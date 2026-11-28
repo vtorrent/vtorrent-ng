@@ -40,7 +40,13 @@ pub const DEFAULT_PERIOD: u32 = 2016;
 /// The default signalling threshold (percent of a period).
 pub const DEFAULT_THRESHOLD_PCT: u32 = 90;
 
-/// No governance activation is scheduled on the current network.
+/// Governance activates at this fixed height on 2.0.0.
+///
+/// A fixed height is used rather than staker signalling so activation cannot be
+/// denied by withholding version bits.
+pub const GOVERNANCE_ACTIVATION_HEIGHT: u32 = 120;
+
+/// No versionbits governance deployment: activation uses the fixed height.
 pub fn governance_deployment() -> Option<Deployment> {
     None
 }
@@ -213,5 +219,25 @@ mod tests {
             deployment_state(&d, 100, 90, 300, &signals),
             DeploymentState::Active
         );
+    }
+}
+
+#[cfg(test)]
+mod activation_height_tests {
+    use super::*;
+
+    #[test]
+    fn governance_is_not_signalled_and_activates_at_the_fixed_height() {
+        assert!(governance_deployment().is_none());
+        assert_eq!(GOVERNANCE_ACTIVATION_HEIGHT, 120);
+    }
+
+    #[test]
+    fn chain_activates_governance_at_the_height() {
+        use crate::chain::Chain;
+
+        let chain = Chain::new_regtest().unwrap();
+        assert!(!chain.governance_active(GOVERNANCE_ACTIVATION_HEIGHT - 1));
+        assert!(chain.governance_active(GOVERNANCE_ACTIVATION_HEIGHT));
     }
 }

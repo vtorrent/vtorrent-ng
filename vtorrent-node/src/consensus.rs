@@ -197,6 +197,9 @@ pub struct ConsensusParams {
     pub min_stake_amount: u64,
     /// Target block time (seconds).
     pub target_block_time: u64,
+    /// Lifetime of outputs created after state-rent activation, in blocks.
+    /// Zero means state rent is not active. Governance-only.
+    pub state_rent_expiry_blocks: u32,
 }
 
 impl Default for ConsensusParams {
@@ -208,6 +211,7 @@ impl Default for ConsensusParams {
             min_stake_age: MIN_STAKE_AGE,
             min_stake_amount: MIN_STAKE_AMOUNT,
             target_block_time: TARGET_BLOCK_TIME,
+            state_rent_expiry_blocks: 0,
         }
     }
 }

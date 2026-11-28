@@ -33,6 +33,9 @@ pub enum ParamId {
     MaxStakeAge = 3,
     MinStakeAmount = 4,
     TargetBlockTime = 5,
+    /// Lifetime of outputs created after activation, in blocks. Zero disables
+    /// state rent; the validator rejects zero from a proposal.
+    StateRentExpiryBlocks = 6,
 }
 
 impl ParamId {
@@ -44,6 +47,7 @@ impl ParamId {
             3 => Self::MaxStakeAge,
             4 => Self::MinStakeAmount,
             5 => Self::TargetBlockTime,
+            6 => Self::StateRentExpiryBlocks,
             _ => return None,
         })
     }
@@ -64,6 +68,14 @@ impl ParamId {
                 next.min_stake_amount = value
             }
             Self::TargetBlockTime if (30..=600).contains(&value) => next.target_block_time = value,
+            // Raise-only: a later proposal may lengthen the lifetime but never
+            // shorten an existing output's expiry.
+            Self::StateRentExpiryBlocks
+                if (525_600..=21_024_000).contains(&value)
+                    && value as u32 >= params.state_rent_expiry_blocks =>
+            {
+                next.state_rent_expiry_blocks = value as u32
+            }
             _ => return Err(invalid("governance parameter outside allowed range")),
         }
         if next.min_stake_age > next.max_stake_age {

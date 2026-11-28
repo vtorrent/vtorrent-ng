@@ -574,6 +574,15 @@ fn apply_transaction_journaled(
                 ));
             }
             if let Some(utxo) = chain.utxo_set.remove(&key) {
+                if chain
+                    .utxo_expiry_height(&utxo)
+                    .is_some_and(|expiry| height >= expiry)
+                {
+                    chain.utxo_set.insert(key, utxo);
+                    return Err(NodeError::InvalidTransaction(
+                        "input has expired under state rent".into(),
+                    ));
+                }
                 journal.changes.push(UtxoChange::Removed {
                     key,
                     utxo: utxo.clone(),

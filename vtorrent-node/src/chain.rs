@@ -336,6 +336,17 @@ impl Chain {
         self.params
     }
 
+    /// Height at or after which `utxo` can no longer be spent, if state rent is
+    /// active. The lifetime is raise-only under governance, so an expiry never
+    /// moves earlier once assigned.
+    pub fn utxo_expiry_height(&self, utxo: &Utxo) -> Option<u32> {
+        let lifetime = self.params.state_rent_expiry_blocks;
+        if lifetime == 0 {
+            return None;
+        }
+        Some(utxo.height.saturating_add(lifetime))
+    }
+
     /// Governance is disabled until a consensus deployment is scheduled and active.
     pub fn governance_active(&self, height: u32) -> bool {
         #[cfg(any(test, feature = "test-util"))]
@@ -344,7 +355,9 @@ impl Chain {
         }
         let (deployment, period) = self.governance_deployment_config();
         let Some(deployment) = deployment else {
-            return false;
+            // No signalling deployment: governance activates at the fixed
+            // launch height. Test/regtest keep the override above.
+            return height >= crate::deployments::GOVERNANCE_ACTIVATION_HEIGHT;
         };
         let signals = self.count_signals(deployment.bit, period);
         crate::deployments::deployment_state(
