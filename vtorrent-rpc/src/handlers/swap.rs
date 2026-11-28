@@ -1258,6 +1258,9 @@ async fn refund_with_broadcast(
                 let order = order
                     .as_ref()
                     .ok_or_else(|| RpcError::NotFound("VTR order metadata missing".into()))?;
+                // A retry relays the saved refund (or its latest bump), so from
+                // this point it may confirm from a peer's mempool.
+                swap.vtr_refund_broadcast = true;
                 crate::swap_recovery::persist(state, order, Some(swap)).await?;
                 let txid = crate::refund_bump::submit_latest(state, swap).await?;
                 return Ok(SwapActionResponse {

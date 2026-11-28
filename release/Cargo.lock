@@ -5548,7 +5548,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-btc"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "bitcoin",
  "fs2",
@@ -5567,7 +5567,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-cli"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -5588,7 +5588,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-core"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "bs58",
  "hex",
@@ -5604,7 +5604,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-daemon"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5643,7 +5643,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-migrate"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "aes",
  "cbc",
@@ -5661,7 +5661,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-node"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -5704,7 +5704,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-overlay"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "chacha20poly1305",
  "hex",
@@ -5721,7 +5721,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-p2p"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "bincode",
  "bytes",
@@ -5741,7 +5741,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-rpc"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "axum",
  "base64 0.21.7",
@@ -5775,7 +5775,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-script"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "ripemd",
@@ -5788,7 +5788,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-snapshot"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5806,7 +5806,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-spv"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "bincode",
  "hex",
@@ -5871,7 +5871,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-torrent"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "bincode",
  "hex",
@@ -5894,7 +5894,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-wallet"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "argon2",
  "base32 0.4.0",
@@ -5918,7 +5918,7 @@ dependencies = [
 
 [[package]]
 name = "vtorrent-wallet-service"
-version = "2.0.0-beta.3"
+version = "2.0.0"
 dependencies = [
  "bitcoin",
  "hex",
