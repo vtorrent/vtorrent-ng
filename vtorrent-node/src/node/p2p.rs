@@ -153,7 +153,7 @@ impl super::Node {
         // Dials are bounded and run in parallel, so a poisoned PEX list cannot
         // stall block/stake processing for one timeout per candidate.
         const MAX_DIALS_PER_TICK: usize = 4;
-        let count = self.peer_manager.peer_count();
+        let count = self.peer_manager.outbound_peer_count();
         if count < TARGET_OUTBOUND {
             tracing::debug!(
                 "Low peer count ({}/{}), refreshing peer sources",
@@ -188,9 +188,20 @@ impl super::Node {
                 }
             }
 
+            // Hardcoded bootstrap peers are the last resort when DNS and PEX
+            // are both poisoned. They are exempt from bans, so a failure here
+            // is a real absence, not a ban.
+            for seed in vtorrent_p2p::peer_manager::BOOTSTRAP_PEERS
+                .iter()
+                .take(MAX_DIALS_PER_TICK)
+            {
+                self.peer_manager.try_dial_host((*seed).to_string()).await;
+            }
+
             // Then supplement from PEX. These dials are queued, not awaited,
             // so a poisoned list cannot stall this tick.
-            let covered = self.peer_manager.peer_count() + self.peer_manager.pending_dial_count();
+            let covered =
+                self.peer_manager.outbound_peer_count() + self.peer_manager.pending_dial_count();
             for addr in self
                 .peer_manager
                 .get_peer_candidates((TARGET_OUTBOUND - covered.min(TARGET_OUTBOUND)) * 2)

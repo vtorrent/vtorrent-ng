@@ -810,11 +810,12 @@ impl BtcSync {
             .await?;
         let mut scanned = 0;
         let mut last_error = None;
+        let deadline = tokio::time::Instant::now() + SYNC_PASS_TIMEOUT;
         for index in responsive {
             let peer = &mut peers[index];
             let resume = start_height.saturating_add(scanned as u32);
             match self
-                .scan_utxos_bip158_inner(peer, resume, &mut scanned)
+                .scan_utxos_bip158_inner(peer, resume, &mut scanned, Some(deadline))
                 .await
             {
                 Ok(()) if scanned == expected => return Ok(scanned),
@@ -865,7 +866,7 @@ impl BtcSync {
                 )));
             }
             let mut scanned = 0;
-            self.scan_utxos_bip158_inner(peer, start_height, &mut scanned)
+            self.scan_utxos_bip158_inner(peer, start_height, &mut scanned, None)
                 .await?;
             Ok(scanned)
         })
@@ -878,6 +879,7 @@ impl BtcSync {
         peer: &mut BtcPeer,
         start_height: u32,
         scanned: &mut usize,
+        pass_deadline: Option<tokio::time::Instant>,
     ) -> Result<()> {
         use bitcoin::bip158::BlockFilter;
 
@@ -1044,6 +1046,11 @@ impl BtcSync {
                     }
                 }
                 *scanned += 1;
+                if pass_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+                    // Return at a block boundary so the caller can persist the
+                    // progress instead of restarting the whole pass.
+                    return Ok(());
+                }
             }
         }
         Ok(())

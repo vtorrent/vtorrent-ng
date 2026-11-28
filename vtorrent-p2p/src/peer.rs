@@ -54,6 +54,9 @@ pub enum PeerState {
 pub struct Peer {
     pub addr: SocketAddr,
     pub state: PeerState,
+    /// True when this node opened the connection. Only outbound peers count
+    /// toward the outbound target, so inbound flood cannot suppress discovery.
+    pub outbound: bool,
     pub best_height: u32,
     pub user_agent: String,
     pub services: u64,
