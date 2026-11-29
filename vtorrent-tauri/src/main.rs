@@ -47,6 +47,7 @@ fn main() {
             commands::verify_backup,
             commands::restore_backup,
             commands::create_cold_stake,
+            commands::import_cold_stake,
             commands::fund_cold_stake,
             // Torrent sessions
             commands::get_torrent_sessions,

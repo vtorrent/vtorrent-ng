@@ -472,6 +472,50 @@ impl Wallet {
         self.data.last_modified = unix_now();
     }
 
+    /// Re-import a cold-stake record from an exported spending-key file.
+    ///
+    /// The spending key is verified against the record's spending address and
+    /// its P2CS script, so a wrong or swapped file cannot register a script the
+    /// wallet cannot spend. The WIF stays in the encrypted export; it is never
+    /// stored in the wallet.
+    pub fn restore_cold_stake(&mut self, keys: ColdStakeKeys, spending_wif: &str) -> Result<()> {
+        let privkey = PrivateKey::from_wif(spending_wif)?;
+        let pubkey = privkey.public_key().map_err(WalletError::Core)?;
+        let address = Address::from_pubkey(
+            &pubkey,
+            privkey.is_compressed(),
+            mainnet::PUBKEY_ADDRESS_PREFIX,
+        );
+        if address.to_string() != keys.spending_address {
+            return Err(WalletError::Core(
+                vtorrent_core::error::CoreError::InvalidPrivateKey,
+            ));
+        }
+        let staking_hash = vtorrent_core::address::Address::parse(&keys.staking_address)
+            .map(|address| address.hash)
+            .map_err(WalletError::Core)?;
+        let spending_hash = vtorrent_core::crypto::hash160(&pubkey.serialize());
+        let expected =
+            vtorrent_script::standard::build_p2cs(&staking_hash, &spending_hash, keys.locktime)
+                .map_err(|error| {
+                    WalletError::Serialization(format!("P2CS build failed: {error}"))
+                })?;
+        if expected.as_bytes() != keys.script_pubkey.as_slice() {
+            return Err(WalletError::Serialization(
+                "spending key does not match the cold-stake script".into(),
+            ));
+        }
+        if !self
+            .data
+            .cold_stake
+            .iter()
+            .any(|existing| existing.script_pubkey == keys.script_pubkey)
+        {
+            self.record_cold_stake(&keys);
+        }
+        Ok(())
+    }
+
     /// Import a WIF-encoded private key (from legacy wallet migration).
     /// Returns the new-chain address for this key.
     pub fn import_wif(&mut self, wif: &str, legacy_address: Option<&str>) -> Result<String> {

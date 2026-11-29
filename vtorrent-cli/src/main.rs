@@ -1020,10 +1020,11 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
 
                 let mut passphrase = rpassword::prompt_password("Spending-key file passphrase: ")
                     .unwrap_or_default();
-                let (wif, _address) = vtorrent_wallet::cold_stake_export::load_spending_key(
+                let export = vtorrent_wallet::cold_stake_export::load_spending_key(
                     std::path::Path::new(key_file),
                     &passphrase,
                 )?;
+                let wif = export.wif;
                 passphrase.zeroize();
 
                 let tx = vtorrent_wallet::tx_builder::build_p2cs_spend(

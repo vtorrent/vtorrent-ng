@@ -1453,6 +1453,8 @@ pub async fn create_cold_stake(
         &export_path,
         keys.spending_wif.as_str(),
         &keys.spending_address,
+        &keys.staking_address,
+        keys.locktime,
         &req.spending_key_passphrase,
     )
     .map_err(|e| RpcError::BadRequest(e.to_string()))?;
