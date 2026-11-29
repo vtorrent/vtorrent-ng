@@ -1,189 +1,168 @@
 # vTorrent 2.0.0 Release Notes
 
-**Status: release candidate. Not released.** These notes are a draft for the
-build that passed the internal test suite and is running the fresh 7-day soak.
-For RC14 the solo maintainer selected frontier AI review. No independent human security audit was performed. GPT-6.2 Astra participated in preparing the candidate and reviewing its release evidence. Before publication, record the final security review scope and outcome, soak sign-off, exact SHA, image, and checksums.
+**Status: release candidate (RC18). Not yet published.** These notes describe candidate
+`4372f46`, image `vtorrent/node:rc18`, and the `review-rc15` soak window. Update the SHA,
+image digest, and checksums at tag time.
 
-## Highlights
+## What vTorrent 2.0.0 is
 
-vTorrent 2.0.0 is the mainnet release of the Rust rewrite: Proof-of-Stake
-consensus, BitTorrent incentives, a built-in atomic-swap DEX, and legacy wallet
-recovery. This candidate adds on-chain governance, cold staking, a bounded
-stake-proof service, and real-bitcoind validation of the BTC SPV and swap
-paths.
+A Rust Proof-of-Stake blockchain with a desktop client that combines four things in one
+application: a VTR wallet, incentivized BitTorrent seeding, a peer-to-peer atomic-swap DEX
+against Bitcoin, and recovery of legacy vTorrent balances.
 
-## Changes since beta.3
+- 60-second target block time, 5% annual staking reward, 20,000,000 VTR maximum supply.
+- Minimum stake 1 VTR. Stake maturity between 6 hours and 6 days.
+- Genesis embeds the legacy distribution: 59,375 addresses and 11,589,746.63 VTR claimable by
+  old holders, with no exchange account required.
 
-### Governance
+## Highlights of this release
 
-- Signed votes use recoverable ECDSA over a domain-separated digest bound to
-  the genesis hash, proposal, choice, and voting outpoint.
-- Votes are unique per original outpoint. Vote locks extend to the longest
-  obligation and move with a constrained coinstake re-lock without changing the
-  voting identity.
-- Activation is deterministic and one-shot. Rejected blocks and reorgs restore
-  governance, parameter, UTXO, and supply state atomically.
-- Approved policy: 100 VTR proposal deposit burned on pass or failure, voting
-  windows of 2,880 to 10,080 blocks, activation delay of 2,016 to 20,160 blocks,
-  33% quorum, 66% yes threshold of non-abstain votes, and bounded parameter
-  ranges. `MAX_SUPPLY` and fee policy are not votable.
-- Governance remains inactive. `deployments::governance_deployment()` returns
-  `None`; activation is unscheduled and gated on the external review.
+### Governance is active
 
-### Consensus and staking
+Governance turns on at the fixed height **120**, so it cannot be delayed by withholding
+version bits. Holders can create proposals, vote yes/no/abstain, and see the authoritative tally in
+the desktop app and over RPC. Proposals burn a 100 VTR deposit and are capped to the parameter set
+the chain exposes: annual reward rate, reward age cap, minimum and maximum stake age, minimum
+stake amount, target block time, and state-rent lifetime.
 
-- The P2CS R1 rule requires all positive coinstake value to return to the
-  identical P2CS script, preventing the hot staking key from redirecting funds.
-  The SPV verifier enforces the same rule.
-- OP_RETURN outputs are excluded from the UTXO commitment consistently in the
-  chain and the staking producer.
-- Cold-stake RPC locktimes are capped at `2100000000`, and payment-request and
-  preview amounts are capped at `MAX_SUPPLY`.
-- The staking producer consumes the next block's consensus parameters.
+### State rent ships disabled, behind a vote
 
-### Stake-proof service
+UTXO expiry is implemented and **off by default**. A governance proposal must set the lifetime,
+bounded from one to forty years, before any output can expire. When enabled:
 
-- Canonical stake proofs are reconstructed from retained undo history without
-  mutating the chain. Received proofs bind to the exact canonical coinstake,
-  staking outpoint, Merkle leaf and root, parent modifier, and UTXO path.
-- Journal replay and Merkle construction run outside the chain lock. The
-  handler rechecks canonicality before caching or serving a proof.
-- Cold reconstruction is limited to 100 attempts per source IP and 200
-  process-wide in a sliding 60-second window. Cached proofs bypass the limit.
-- Unavailable proofs are retried for recent canonical blocks: at most 100
-  pending targets, four attempts, 65-second spacing, and a five-minute lifetime.
-- Measured on the 59,430-UTXO workload: reconstruction lock hold fell from about
-  17 ms to 3.5 ms, and eight-peer RPC p95 fell from about 37.6 ms to 2.6 ms.
-  Batch throughput was unchanged.
+- Expiry is computed as creation height plus the lifetime. No output field changes, so the UTXO
+  commitment and existing balances are untouched.
+- Expired outputs become unspendable and are burned from supply at block application, with journal
+  rollback on reorg.
+- The lifetime can be raised or disabled by a later vote, never lowered, so a deadline can never
+  move earlier.
+- The wallet warns 30 days, 7 days, and 1 day before an output expires, and the dashboard lists
+  outputs at risk with a direct path to spend them.
 
-### Bitcoin SPV and atomic swaps
+### Cold staking you can recover
 
-- The BTC header store has an opt-in retention window
-  (`--btc-header-retention`, default 100,000 headers) and keeps the retained set
-  contiguous.
-- Header pruning is amortized with a 1,024-header slack. A mainnet-scale test
-  inserts 870,000 headers and keeps the retained store within 100,000 plus the
-  slack.
-- Two independent daemons agree on a real regtest SPV tip, discover the same
-  funded outputs, persist them across restarts, and follow a reorg that
-  re-includes the funding transactions.
-- A full HTLC swap settles against real BTC SPV: VTR funding, BTC funding, maker
-  BTC claim with a fresh isolated contract scan, and taker VTR claim.
-- A conflicting-spend test proves that a reorged-out funding output disappears
-  after restart.
+The encrypted spending-key export now records the staking address and locktime, so the P2CS script
+can be rebuilt. A new desktop command imports the file, refuses a locktime mismatch or a file from
+the older format, and verifies the rebuilt script before recording it. Losing the app no longer
+means losing a funded cold-stake output.
 
-### Security and RPC
+### Torrents that survive a bad disk
 
-- Six unrouted RPC endpoints now have routes and regression tests.
-- The test-only regtest miner requires the configured API key and the protected
-  request limiter. It is absent from production builds.
-- Cold-staking E2E amount assertions and the SPV proof route were strengthened.
-- The independent genesis verifier (`scripts/verify-genesis.py`) parses the
-  snapshot without the Rust decoder and reproduces the transaction ids, Merkle
-  root, UTXO root, and genesis hash. CI runs it after the workspace tests.
-- Coinstake validation now requires a stakeable script, closing the P2PK
-  kernel-denominator bypass.
-- Governance votes require stake that predates the proposal block, closing the
-  flash-stake window while preserving transferred vote locks.
-- Desktop sends now relay through the P2P broadcast channel instead of stopping
-  at the local mempool.
-- BTC amounts and fees are capped at `MAX_MONEY` and use checked arithmetic.
-- DEX eviction removes remote open orders before local ones; funded and
-  in-progress swaps survive gossip pressure, and an all-local book still stays
-  bounded.
-- `getblocktxn` caps and deduplicates indexes and serializes outside the chain
-  lock. The torrent assembler rejects overlapping blocks and caps buffered
-  blocks per piece.
-- `PaymentUri` decoding no longer panics on multi-byte characters.
-- Sensitive BTC, torrent, and peer reads require the API key. P2P egress and PEX
-  quotas and ban scores are keyed by normalized IP, so reconnects and IPv6
-  rotation do not reset them.
+A torrent pauses with an actionable error after eight consecutive piece-write failures instead of
+re-downloading forever. A piece held past a 900-second hard deadline is reclaimed even if the peer
+keeps dribbling blocks, so one slow peer cannot stall a swarm.
 
-## Testing
+### DEX orders that can be trusted
 
-- The full release-mode workspace suite passed at `ff6f472`, including the
-  node, daemon recovery, RPC, governance, and proof-service tests. The
-  changed crate suites and Clippy passed at `669ee36`, which adds the review
-  remediation fixes. The BTC birthday flag, desktop commands, desktop health fields, shared BTC
-  sync loop, and desktop chain persistence compile and pass Clippy. Rerun the
-  full workspace suite before tagging.
-- The RPC library suite passes 142 tests, including the test-miner auth
-  regression.
-- Real-bitcoind tests cover two-daemon SPV agreement, reorg re-inclusion, the
-  full HTLC swap, and reorged-out funding.
-- The ignored mainnet-scale header retention test inserts 870,000 headers and
-  verifies the retained store stays within the bound.
-- The encrypted-wallet restart test covers import, unlock, send, SIGTERM,
-  `wallet.json` mode 0600, locked restart, wrong-passphrase rejection, restored
-  address and balance, and mempool persistence.
-- The legacy extraction test builds a synthetic encrypted `mkey`/`ckey` wallet
-  and verifies decryption, address derivation, and wrong-passphrase rejection.
-- The real-time proof quota test drains the per-IP allowance, observes the
-  initial denial, and verifies automatic recovery after the 65-second retry.
-- The fresh 7-day soak runs from 2026-10-21T02:47:54Z to 2026-10-28T02:47:54Z
-  on `vtorrent/node:batch-e7691fb`. Sign-off is pending.
+Order gossip is signed by the maker over the full terms and bound to a deterministic order id.
+Receivers verify before the order reaches the book, and locally placed orders now actually reach
+peers.
 
-## Upgrade notes
+### Safer networking
 
-- Protocol v3 remains a hard compatibility boundary. All peers must upgrade
-  together.
-- The fleet upgrade replayed 51,713 persisted blocks to rebuild UTXO
-  commitments. Expect roughly 14 minutes of startup time at that chain height
-  before RPC and staking resume.
-- Governance is inactive in this build. BTC SPV remains disabled on the soak
-  fleet, so the soak does not exercise the swap paths.
-- Existing chain data is preserved. Do not delete `chain.db` during the
-  upgrade.
-- The core soak fleet runs `batch-e7691fb`. The release build includes the BTC
-  wallet birthday flag, desktop commands, desktop health-field updates, the
-  shared BTC sync loop, desktop chain persistence, and the cold-stake/BTC/
-  compact-block/desktop hardening from the adversarial review and must be
-  rebuilt from `70ea7b9` (`bab2456` plus the Playwright E2E setup, the live
-  cold-stake browser test, the Vite dev-origin CORS allowance, the Tauri path
-  capability fix, the durable cold-stake registry persistence fix, the desktop
-  restart/persistence parity fixes, the wallet-path confinement, import
-  overwrite guard, version bump, IPC error surfacing, and staking ownership
-  warnings, and the live desktop journey, restart, and BTC discovery evidence).
-  The frontier-model review's ten findings and three follow-up concerns are addressed across `61f4be4`, `cb765ce`, `f272e64`, `3975693`, `6f82b63`, `07a6881`, `326ce27`, `39da204`, `afe5974`, and `2287026`; verified 2FA enrollment, the torrent control availability, the reviewed send quote, verified encrypted backup and restore, the guided swap workspace, the staking readiness assistant, the activity and recovery center, the cold-stake delegation wizard, node settings and diagnostics, torrent controls and reward accounting, and navigation grouping and accessibility improvements, the external review remediation, the activity journal, and the icon-label audit are in `70ea7b9`. The external review should verify them. The fresh soak window started 2026-10-21T02:47:54Z.
+- Only self-dialed peers count toward the outbound target, so an inbound flood cannot suppress peer
+  discovery. Hardcoded bootstrap seeds are dialled as a last resort.
+- Every peer send is time-bounded, and a stalled peer can no longer wedge the node event loop.
+- Compact-filter downloads are capped by bytes, not message count.
+- `addr` responses are limited per source per hour.
+
+### A node you can stop
+
+The desktop can stop the node and release its listeners and state locks. Locking the wallet,
+restoring a backup, and switching wallets now stop the node first, so staking and torrent sessions
+end cleanly instead of leaving phantom state.
+
+## Security fixes since the last review round
+
+Two Critical and four High findings were found and fixed before this candidate. They are listed so
+that anyone shipping or auditing a build can confirm it contains the fixes.
+
+| Severity | Finding | Fix |
+|---|---|---|
+| Critical | An unauthenticated peer could crash the daemon by sending a version message whose user-agent split a UTF-8 character at the truncation point. | Truncation is character-safe at both sites, and an inbound-slot guard releases the counter on every exit path. |
+| Critical | Block time was only bounded relative to the parent block, so with a genesis timestamp years old a bootstrap claimer could mint roughly three years of rewards in seconds. | A launch-time floor rejects production blocks dated before launch, and the height-1 block must meet it exactly. |
+| High | A BTC claim using a non-minimal true selector was not recognised, so a maker could take BTC and still reclaim VTR. | Claims are identified by the hash-lock preimage rather than a fixed selector, and `OP_PUSHDATA1/2` pushes are recognised. |
+| High | A peer that completed the handshake and stopped reading could stall the node event loop. | Every peer send is bounded and the loop never blocks on one peer. |
+| High | VTR claim retries ignored a conflict, and a refund could be broadcast over a pending claim. | Claim conflicts are recorded and retried with a bump; a refund requires successful local admission and is refused while a claim is pending. |
+| High | An app-created backup could not be restored because restore refused every entry the backup itself contained. | Backups are wallet-only and restore cleanly; BTC, swap, and cold-stake recovery data are preserved separately and documented. |
+
+Additional hardening: restoring over a 2FA-protected wallet now requires the current passphrase and
+code, so an older backup cannot silently remove the second factor.
+
+## Desktop changes
+
+- The welcome screen footer no longer overlaps the last card at short window heights.
+- Wallet entry cards are ordered by first use and each has a keyboard focus ring.
+- Choosing a goal highlights the cards that goal leads to.
+- Goal chips have unambiguous accessible names.
+- The in-app version reads **2.0.0**, matching the installers.
+
+## Downloads
+
+| Platform | File |
+|---|---|
+| macOS (Apple Silicon) | `vTorrent_2.0.0_aarch64.dmg` |
+| macOS (Intel) | `vTorrent_2.0.0_x64.dmg` |
+| Windows | `vTorrent_2.0.0_x64-setup.exe` (NSIS installer) |
+| Linux (Debian/Ubuntu) | `vTorrent_2.0.0_amd64.deb` |
+| Linux (AppImage) | `vTorrent_2.0.0_amd64.AppImage` |
+
+### Installers are unsigned
+
+The bundles carry no code signature and no notarization. Consequences:
+
+- **macOS:** Gatekeeper refuses the app until the quarantine attribute is removed. Either run
+  `xattr -dr com.apple.quarantine /Applications/vTorrent.app` after copying it, or build from
+  source.
+- **Windows:** SmartScreen warns about an unknown publisher.
+- **Linux:** no signature check applies to the `.deb` or AppImage.
+
+Verify the download against the published `SHA256SUMS`. Checksums detect corruption and tampering
+in transit; they do not prove who built the artifact. If `SHA256SUMS.minisig` is present, verify it
+against `release/minisign.pub` with `scripts/verify-release.sh`.
+
+## Verification
+
+- Rust workspace: **1,597 tests passed**, formatting and Clippy clean with warnings denied.
+- Desktop UI: **56 tests**, lint and TypeScript clean.
+- Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
+  regtest and a taker claiming VTR from a separate node.
+- Fuzz targets: 50,000 iterations each across the peer codec, the bounded decoder, the script
+  engine, and PSBT handling, with no crash.
+- Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
+  recovered and converged on the same tip.
+- Soak: a 168-hour three-node window with the exact image, BTC SPV enabled, checked every six hours
+  for tip agreement, restarts, and scrape coverage. Results are recorded in `docs/soak-log.md` and
+  the window's evidence directory.
 
 ## Known limitations
 
-- Governance activation is unscheduled and requires the external review.
-- SPV PoS header acceptance remains fail-closed.
-- The real BTC SPV multi-node swap test passes on regtest. Separate maker and
-  taker VTR nodes remain open.
-- BTC SPV header retention is bounded and tested at 870,000 headers. The
-  mainnet-scale BTC SPV soak and separate maker and taker VTR node validation
-  remain launch gates because swaps are enabled at launch. BTC wallet discovery defaults to
-  the retained floor; set `--btc-birthday` to the wallet creation height to
-  scan older funds.
-- A real-bitcoind reorged-out claim test is not covered. The settlement-state
-  downgrade is covered by unit tests.
-- Cold proof reconstruction is unavailable beyond the retained undo window.
-  The retry queue is in memory and resets on restart.
-- The proof admission budget bounds request counts, not CPU milliseconds.
-- Desktop chain persistence was added. Desktop restart, peer status, and BTC
-  SPV sync/address discovery are covered; the live Tauri cold-stake journey
-  (including durable registry persistence) and two-node propagation are
-  covered. Mainnet-scale BTC SPV soak remains.
-- Desktop BTC SPV on testnet/regtest uses `VTORRENT_BTC_PEER` (for example
-  `127.0.0.1:18448`); mainnet uses DNS seeds.
-- Desktop wallet paths are confined to the app data directory; legacy import
-  refuses to overwrite an existing wallet. The desktop version is 2.0.0.
-- Desktop backups contain the encrypted wallet only. BTC state, swap recovery
-  records, cold-stake registries and keys, and activity history are not included;
-  preserve those files separately. `chain.db`, `mempool.json`, and `staking.json`
-  rebuild or must be restarted.
-- Desktop staking returns the RPC ownership warning and the Staking page
-  displays it when the selected address is not owned by the hot wallet.
-- Frontier-model review follow-ups are fixed: the SPV P2CS verifier enforces
-  principal preservation (`39da204`), BTC reservation release requires a
-  confirmed spend of the reserved input (`f803cf9`/`afe5974`), and the passphrase-retention
-  docs are corrected (`2287026`). See `docs/frontier-review-2026-10-23.md`.
-- Cold-stake funding uses the raw P2CS script via `fund_cold_stake`; the
-  P2SH-hash-as-P2PKH burn address was removed from the API/UI.
+Read these before trusting the release with meaningful value.
 
-## Checksums
+- **BTC filter-header trust has no independent anchor.** BIP157 filters are not committed in block
+  headers, so two colluding peers could hide a maker's claim and a taker could lose the funded BTC.
+  Treat swaps as requiring honest peer connectivity until a separate observation source exists.
+- **A very long BTC filter scan can lose partial progress** and restart from the same cursor if one
+  pass exceeds its time budget.
+- **A fresh node can be eclipsed** by attacker peers. It cannot be made to accept a wrong consensus
+  chain, but it can be stalled.
+- **The soak window runs regtest-fast staking.** It proves availability, restart resilience, and
+  scrape coverage, not mainnet 60-second cadence or real peer churn.
+- **The proof service can briefly delay the node event loop** while it reconstructs a proof.
+- **No independent human security review was commissioned.** The review behind the fixes above was
+  AI-authored and is disclosed as such; the maintainer accepted the residual risk for this release.
+- **Windows installed-app journey was not exercised**; Linux and Intel macOS were.
+- **State rent has never been active on a public chain.** It is implemented and tested on regtest
+  only.
+- **`bincode` 1.x** is pinned and unmaintained. It is part of the consensus byte format, so changing
+  it would require a new genesis. Compensating controls are documented in `docs/mainnet-readiness.md`.
 
-*Populated at tag time by the release pipeline. Include the daemon binary, the
-desktop assets, and the independent genesis verifier output.*
+## Upgrading
+
+There is no earlier mainnet chain. Existing vTorrent holders recover their balance by importing the
+legacy `wallet.dat` or by submitting a claim for their snapshot address.
+
+## Credits
+
+Built by the vTorrent maintainer with AI assistance for implementation and review. Consensus,
+wallet, and swap code were reviewed by frontier AI models; the review records are in `docs/`.
