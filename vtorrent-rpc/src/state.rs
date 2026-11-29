@@ -139,6 +139,9 @@ pub struct AppState {
     /// if enabled) have been verified against `wallet_encrypted`. Cleared on
     /// wallet lock or daemon restart.
     pub wallet_wif: Arc<RwLock<Option<zeroize::Zeroizing<String>>>>,
+    /// Signed DEX announcements waiting to be gossiped by the node.
+    pub order_submit:
+        Option<tokio::sync::mpsc::Sender<vtorrent_node::atomic_swap::OrderAnnouncement>>,
     /// The imported hot-wallet WIF encrypted with the wallet passphrase
     /// (Argon2id + ChaCha20-Poly1305). Set on import (and restored from disk
     /// on startup when `wallet_path` is configured); used to verify the
@@ -250,6 +253,7 @@ impl AppState {
             rewards_earned_sats: Arc::new(RwLock::new(0)),
             events: EventBroadcaster::new(1024),
             wallet_wif: Arc::new(RwLock::new(None)),
+            order_submit: None,
             wallet_encrypted: Arc::new(RwLock::new(None)),
             wallet_totp_secret: Arc::new(RwLock::new(None)),
             wallet_totp_last_step: Arc::new(RwLock::new(None)),
@@ -320,6 +324,7 @@ impl AppState {
             rewards_earned_sats: Arc::new(RwLock::new(0)),
             events: EventBroadcaster::new(1024),
             wallet_wif: Arc::new(RwLock::new(None)),
+            order_submit: None,
             wallet_encrypted: Arc::new(RwLock::new(None)),
             wallet_totp_secret: Arc::new(RwLock::new(None)),
             wallet_totp_last_step: Arc::new(RwLock::new(None)),

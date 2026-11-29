@@ -268,6 +268,7 @@ pub async fn start_node(
     // Wire the P2P broadcast channel. Without this, desktop sends are admitted
     // to the local mempool but never relayed to peers.
     rpc_state.tx_submit = Some(node.tx_submit_sender());
+    rpc_state.order_submit = Some(node.order_submit_sender());
     rpc_state.swap_recovery_dir = Some({
         let path = state
             .wallet_path

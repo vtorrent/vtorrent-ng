@@ -139,7 +139,19 @@ pub async fn place_dex_order_with_state(
     }
     let order_id = hex::encode(order.order_id);
     crate::swap_recovery::persist(state, &order, None).await?;
-    state.order_book.write().await.add_order(order);
+    state.order_book.write().await.add_order(order.clone());
+    // Announce the signed terms so other nodes can discover the order. The
+    // signature is over the announcement, not the wallet passphrase.
+    if let Some(wif) = state.wallet_wif.read().await.clone() {
+        if let Ok(key) = vtorrent_core::keys::PrivateKey::from_wif(&wif) {
+            let mut ann = vtorrent_node::atomic_swap::OrderAnnouncement::from_order(&order);
+            if ann.sign(&key).is_ok() {
+                if let Some(sender) = &state.order_submit {
+                    let _ = sender.try_send(ann);
+                }
+            }
+        }
+    }
 
     Ok(PlaceOrderResponse {
         order_id,
