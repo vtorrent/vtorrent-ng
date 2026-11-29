@@ -316,6 +316,11 @@ impl Chain {
     }
 
     /// Get the best block hash.
+    /// The genesis block hash (height 0), used to bind governance signatures.
+    pub fn genesis_hash(&self) -> [u8; 32] {
+        self.height_index.first().copied().unwrap_or([0u8; 32])
+    }
+
     pub fn best_hash(&self) -> Option<[u8; 32]> {
         self.height_index.last().copied()
     }

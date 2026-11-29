@@ -133,6 +133,14 @@ pub fn build_router(state: AppState) -> Router {
             get(crate::handlers::governance::get_governance_locks),
         )
         .route(
+            "/api/v1/governance/propose",
+            post(crate::handlers::governance::submit_proposal),
+        )
+        .route(
+            "/api/v1/governance/vote",
+            post(crate::handlers::governance::submit_vote),
+        )
+        .route(
             "/api/v1/wallet/contacts",
             get(list_contacts).post(add_contact),
         )

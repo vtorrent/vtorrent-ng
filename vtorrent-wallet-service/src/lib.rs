@@ -80,6 +80,29 @@ pub fn build_payment_to_script_with_keys(
     builder.build(utxos)
 }
 
+/// Build a transaction that burns `deposit` into a governance OP_RETURN and
+/// returns the remainder to `change_address`.
+///
+/// The proposal/marker script is used verbatim; callers must validate it.
+pub fn build_governance_payment(
+    utxos: &[vtorrent_node::chain::Utxo],
+    script_pubkey: Vec<u8>,
+    change_address: &str,
+    deposit_satoshis: u64,
+    fee_rate: u64,
+    wifs: &[&str],
+) -> Result<vtorrent_node::block::Transaction, vtorrent_wallet::error::WalletError> {
+    let mut builder = TxBuilder::new()
+        .recipient_script(script_pubkey, deposit_satoshis)
+        .change_address(change_address)
+        .fee_rate(fee_rate)
+        .min_absolute_fee(MIN_ABSOLUTE_FEE_SATS);
+    for wif in wifs {
+        builder = builder.sign_with_wif(wif);
+    }
+    builder.build(utxos)
+}
+
 /// Inputs for an incentive settlement payment.
 ///
 /// A plain struct (rather than `vtorrent_torrent::payment::PaymentDue`) so
