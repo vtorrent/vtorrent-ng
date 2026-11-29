@@ -27,6 +27,7 @@ export default function WelcomePage() {
       id: 'recover',
       label: 'Recover old VTR',
       hint: 'Import a legacy wallet.dat or restore an encrypted backup.',
+      cards: ['import', 'restore'],
       actions: [
         { label: 'Import legacy wallet', to: '/import' },
         { label: 'Restore backup', to: '/restore' },
@@ -34,6 +35,7 @@ export default function WelcomePage() {
     },
     {
       id: 'payments',
+      cards: ['create', 'open'],
       label: 'Send or receive VTR',
       hint: 'Create a new wallet or open an existing one.',
       actions: [
@@ -43,6 +45,7 @@ export default function WelcomePage() {
     },
     {
       id: 'stake',
+      cards: ['create', 'open'],
       label: 'Stake VTR',
       hint: 'Create or open a wallet, then start staking from the Staking page.',
       actions: [
@@ -52,6 +55,7 @@ export default function WelcomePage() {
     },
     {
       id: 'trade',
+      cards: ['create', 'open'],
       label: 'Trade for BTC',
       hint: 'Create or open a wallet, then open P2P Trade.',
       actions: [
@@ -61,6 +65,7 @@ export default function WelcomePage() {
     },
     {
       id: 'seed',
+      cards: ['create', 'open'],
       label: 'Seed torrents',
       hint: 'Create or open a wallet, then add a torrent.',
       actions: [
@@ -70,6 +75,12 @@ export default function WelcomePage() {
     },
   ]
   const selectedGoal = goals.find(item => item.id === goal)
+  // Highlight the cards the selected goal leads to, so the chips visibly map
+  // to the actions below instead of being decorative.
+  const goalCardRing = (card: string) =>
+    selectedGoal?.cards?.includes(card)
+      ? ' ring-2 ring-vtorrent-400/70 border-vtorrent-400/60'
+      : ''
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -109,7 +120,8 @@ export default function WelcomePage() {
         : 'A BTC repair is pending or incomplete. Authorize it to resume; if it reports a conflict, preserve the files and use assisted recovery.'
 
   return (
-    <div className="min-h-screen gradient-bg flex flex-col items-center justify-center p-6 relative">
+    <div className="min-h-screen gradient-bg flex flex-col p-6">
+      <div className="flex-1 flex flex-col items-center justify-center overflow-y-auto">
       {/* Header */}
       <div className="text-center mb-7 relative">
         <div
@@ -131,9 +143,11 @@ export default function WelcomePage() {
             <span className="text-xs font-mono text-gray-300">
               Block {node.blockHeight.toLocaleString()} · {node.connections} peer{node.connections !== 1 ? 's' : ''}
             </span>
-            <span className="text-xs text-gray-500">
+            <span className="text-xs text-gray-400">
               {node.connections === 0
-                ? 'waiting for peers'
+                ? node.blockHeight === 0
+                  ? 'node starting'
+                  : 'connecting'
                 : node.syncing
                   ? `syncing ${node.syncPercent.toFixed(0)}%`
                   : 'synced'}
@@ -144,15 +158,16 @@ export default function WelcomePage() {
 
       {!showUnlock ? (
         /* Action cards */
-        <div className="w-full max-w-sm space-y-3">
+        <div className="w-full max-w-md space-y-3">
           <div>
-            <p className="text-xs text-gray-500 mb-2">What do you want to do first?</p>
-            <div className="flex flex-wrap gap-2">
+            <p className="text-xs text-gray-400 mb-2" id="goal-prompt">What do you want to do first?</p>
+            <div className="flex flex-wrap gap-2" role="group" aria-labelledby="goal-prompt">
               {goals.map(item => (
                 <button
                   key={item.id}
                   type="button"
                   aria-pressed={goal === item.id}
+                  aria-label={`Goal: ${item.label}`}
                   onClick={() => setGoal(item.id)}
                   className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 ${
                     goal === item.id
@@ -187,61 +202,11 @@ export default function WelcomePage() {
           </div>
 
           <NetworkPicker network={network} onChange={setNetwork} seeds={seeds} onSeedsChange={setSeeds} />
-          {/* Open existing wallet */}
-          <button
-            onClick={() => setShowUnlock(true)}
-            className="w-full group flex items-center gap-4 p-4 rounded-xl bg-navy-900/40 border border-vtorrent-500/50 hover:border-vtorrent-400 hover:bg-navy-900/60 transition-all duration-150 text-left shadow-[0_0_28px_-10px_rgb(var(--vt-500)/0.5)]"
-          >
-            <div className="flex items-center gap-4">
-              <div className="w-10 h-10 rounded-lg bg-vtorrent-500/15 border border-vtorrent-500/30 flex items-center justify-center flex-shrink-0">
-                <Lock size={18} className="text-vtorrent-400" />
-              </div>
-              <div className="flex-1">
-                <p className="font-semibold text-white text-sm">Open Wallet</p>
-                <p className="text-gray-500 text-xs mt-0.5">Unlock your existing vTorrent 2.0 wallet</p>
-              </div>
-              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
-            </div>
-          </button>
-
-          {/* Import legacy wallet */}
-          <button
-            onClick={() => navigate('/import')}
-            className="w-full card hover:border-vtorrent-700/60 transition-all duration-200 text-left group"
-          >
-            <div className="flex items-center gap-4">
-              <div className="w-10 h-10 rounded-lg bg-vtorrent-500/10 border border-vtorrent-500/20 flex items-center justify-center flex-shrink-0">
-                <Download size={18} className="text-vtorrent-400" />
-              </div>
-              <div className="flex-1">
-                <p className="font-semibold text-white text-sm">Import Legacy Wallet</p>
-                <p className="text-gray-500 text-xs mt-0.5">Claim your old VTR from a wallet.dat file</p>
-              </div>
-              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
-            </div>
-          </button>
-
-          {/* Restore from backup */}
-          <button
-            onClick={() => navigate('/restore')}
-            className="w-full card hover:border-vtorrent-700/60 transition-all duration-200 text-left group"
-          >
-            <div className="flex items-center gap-4">
-              <div className="w-10 h-10 rounded-lg bg-vtorrent-500/10 border border-vtorrent-500/20 flex items-center justify-center flex-shrink-0">
-                <Shield size={18} className="text-vtorrent-400" />
-              </div>
-              <div className="flex-1">
-                <p className="font-semibold text-white text-sm">Restore from Backup</p>
-                <p className="text-gray-500 text-xs mt-0.5">Recover an encrypted wallet</p>
-              </div>
-              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
-            </div>
-          </button>
-
           {/* Create new wallet */}
           <button
+            id="card-create"
             onClick={() => navigate('/create')}
-            className="w-full card hover:border-vtorrent-700/60 transition-all duration-200 text-left group"
+            className={`w-full card hover:border-vtorrent-700/60 transition-all duration-200 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-950${goalCardRing('create')}`}
           >
             <div className="flex items-center gap-4">
               <div className="w-10 h-10 rounded-lg bg-vtorrent-500/10 border border-vtorrent-500/20 flex items-center justify-center flex-shrink-0">
@@ -249,28 +214,66 @@ export default function WelcomePage() {
               </div>
               <div className="flex-1">
                 <p className="font-semibold text-white text-sm">Create New Wallet</p>
-                <p className="text-gray-500 text-xs mt-0.5">Start fresh with a new VTR wallet</p>
+                <p className="text-gray-400 text-xs mt-0.5">Start fresh with a new VTR wallet</p>
               </div>
               <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
             </div>
           </button>
 
-          {/* Feature highlights */}
-          <div className="absolute bottom-5 left-6 text-xs text-gray-600 font-mono select-none">
-            v2.0.0
-          </div>
-          <div className="absolute bottom-5 left-1/2 -translate-x-1/2 grid grid-cols-3 gap-2 text-center">
-            {[
-              { icon: Shield, label: 'Built-in 2FA' },
-              { icon: Download, label: 'Earn by Seeding' },
-              { icon: ArrowRight, label: 'P2P Trading' },
-            ].map(({ icon: Icon, label }) => (
-              <div key={label} className="flex flex-col items-center gap-1.5 p-2">
-                <Icon size={14} className="text-vtorrent-500" />
-                <span className="text-xs text-gray-500">{label}</span>
+          {/* Open existing wallet */}
+          <button
+            id="card-open"
+            onClick={() => setShowUnlock(true)}
+            className={`w-full group flex items-center gap-4 p-4 rounded-xl bg-navy-900/40 border border-vtorrent-500/50 hover:border-vtorrent-400 hover:bg-navy-900/60 transition-all duration-150 text-left shadow-[0_0_28px_-10px_rgb(var(--vt-500)/0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-950${goalCardRing('open')}`}
+          >
+            <div className="flex items-center gap-4">
+              <div className="w-10 h-10 rounded-lg bg-vtorrent-500/15 border border-vtorrent-500/30 flex items-center justify-center flex-shrink-0">
+                <Lock size={18} className="text-vtorrent-400" />
               </div>
-            ))}
-          </div>
+              <div className="flex-1">
+                <p className="font-semibold text-white text-sm">Open Wallet</p>
+                <p className="text-gray-400 text-xs mt-0.5">Unlock your existing vTorrent 2.0 wallet</p>
+              </div>
+              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
+            </div>
+          </button>
+
+{/* Import legacy wallet */}
+          <button
+            id="card-import"
+            onClick={() => navigate('/import')}
+            className={`w-full card hover:border-vtorrent-700/60 transition-all duration-200 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-950${goalCardRing('import')}`}
+          >
+            <div className="flex items-center gap-4">
+              <div className="w-10 h-10 rounded-lg bg-vtorrent-500/10 border border-vtorrent-500/20 flex items-center justify-center flex-shrink-0">
+                <Download size={18} className="text-vtorrent-400" />
+              </div>
+              <div className="flex-1">
+                <p className="font-semibold text-white text-sm">Import Legacy Wallet</p>
+                <p className="text-gray-400 text-xs mt-0.5">Claim your old VTR from a wallet.dat file</p>
+              </div>
+              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
+            </div>
+          </button>
+
+{/* Restore from backup */}
+          <button
+            id="card-restore"
+            onClick={() => navigate('/restore')}
+            className={`w-full card hover:border-vtorrent-700/60 transition-all duration-200 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-950${goalCardRing('restore')}`}
+          >
+            <div className="flex items-center gap-4">
+              <div className="w-10 h-10 rounded-lg bg-vtorrent-500/10 border border-vtorrent-500/20 flex items-center justify-center flex-shrink-0">
+                <Shield size={18} className="text-vtorrent-400" />
+              </div>
+              <div className="flex-1">
+                <p className="font-semibold text-white text-sm">Restore from Backup</p>
+                <p className="text-gray-400 text-xs mt-0.5">Restore your encrypted wallet file</p>
+              </div>
+              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
+            </div>
+          </button>
+
         </div>
       ) : (
         /* Unlock form */
@@ -346,6 +349,24 @@ export default function WelcomePage() {
           )}
         </div>
       )}
+      </div>
+
+      {/* Footer: in normal flow so it can never overlap the cards. */}
+      <footer className="relative mt-6 flex flex-col items-center gap-3 text-xs text-gray-600 select-none">
+        <div className="grid grid-cols-3 gap-6 text-center">
+          {[
+            { icon: Shield, label: 'Built-in 2FA' },
+            { icon: Download, label: 'Earn by Seeding' },
+            { icon: ArrowRight, label: 'P2P Trading' },
+          ].map(({ icon: Icon, label }) => (
+            <div key={label} className="flex flex-col items-center gap-1.5">
+              <Icon size={14} className="text-vtorrent-500" />
+              <span className="text-gray-400">{label}</span>
+            </div>
+          ))}
+        </div>
+        <span className="font-mono text-gray-600">v2.0.0</span>
+      </footer>
     </div>
   )
 }

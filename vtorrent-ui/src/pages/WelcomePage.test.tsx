@@ -57,6 +57,46 @@ async function showRepairFor(type: string) {
   await screen.findByRole('heading', { name: 'Repair BTC state' })
 }
 
+describe('welcome layout and goals', () => {
+  afterEach(cleanup)
+
+  it('renders the version footer outside the card list', async () => {
+    render(<WelcomePage />)
+    // The footer must be a sibling of the card list, not an absolutely
+    // positioned overlay that can cover the last card.
+    const footer = screen.getByText('v2.0.0').closest('footer')
+    expect(footer).not.toBeNull()
+    expect(footer?.className ?? '').not.toMatch(/absolute/)
+    const createCard = screen.getByText('Create New Wallet').closest('button')
+    expect(createCard).not.toBeNull()
+    expect(createCard?.contains(footer as Node)).toBe(false)
+  })
+
+  it('highlights the cards a goal points at', async () => {
+    render(<WelcomePage />)
+    const recover = screen.getByRole('button', { name: 'Goal: Recover old VTR' })
+    fireEvent.click(recover)
+    expect(await screen.findByRole('button', { name: 'Import legacy wallet' })).toBeInTheDocument()
+    // The highlight token is the standalone `ring-2` utility; the base class
+    // only ever has the `focus-visible:ring-2` variant.
+    const highlighted = (id: string) => {
+      const cls = document.getElementById(id)?.className ?? ''
+      return /(^|\s)ring-2(\s|$)/.test(cls)
+    }
+    expect(highlighted('card-import')).toBe(true)
+    expect(highlighted('card-restore')).toBe(true)
+    expect(highlighted('card-create')).toBe(false)
+    expect(highlighted('card-open')).toBe(false)
+  })
+
+  it('offers an addressable card for each wallet action', async () => {
+    render(<WelcomePage />)
+    for (const id of ['card-create', 'card-open', 'card-import', 'card-restore']) {
+      expect(document.getElementById(id)).not.toBeNull()
+    }
+  })
+})
+
 describe('welcome onboarding', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -65,7 +105,7 @@ describe('welcome onboarding', () => {
 
   it('guides a staking goal to wallet creation', () => {
     render(<WelcomePage />)
-    const stake = screen.getByRole('button', { name: 'Stake VTR' })
+    const stake = screen.getByRole('button', { name: 'Goal: Stake VTR' })
     fireEvent.click(stake)
     expect(stake).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText(/then start staking/)).toBeInTheDocument()
@@ -76,7 +116,7 @@ describe('welcome onboarding', () => {
 
   it('offers recovery paths for legacy holders', () => {
     render(<WelcomePage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Recover old VTR' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Goal: Recover old VTR' }))
     expect(screen.getByRole('button', { name: 'Import legacy wallet' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Restore backup' })).toBeInTheDocument()
   })
