@@ -157,10 +157,26 @@ Read these before trusting the release with meaningful value.
 - **`bincode` 1.x** is pinned and unmaintained. It is part of the consensus byte format, so changing
   it would require a new genesis. Compensating controls are documented in `docs/mainnet-readiness.md`.
 
+## First launch and the checkpoint
+
+The network starts at a deterministic genesis that embeds the legacy distribution. Expect the
+first blocks shortly after the seeds agree on the genesis hash.
+
+After 10,000 blocks (about seven days), a checkpoint is published as `HEIGHT:HASH` in these notes
+and in `docs/checkpoints.md`, then passed to every seed with `--checkpoint`. Do not run a public
+seed without one afterwards: without it, a new node can be fed a long-range forged chain from
+genesis, and minimum block spacing only slows that down.
+
 ## Upgrading
 
 There is no earlier mainnet chain. Existing vTorrent holders recover their balance by importing the
 legacy `wallet.dat` or by submitting a claim for their snapshot address.
+
+## Reporting a problem
+
+Include the daemon version, the block height, the network, and the exact command or screen that
+failed. Do not paste a passphrase, a WIF, a seed phrase, or a `wallet.dat` file into any report.
+Wallet issues that involve funds should be reported privately rather than in a public issue.
 
 ## Credits
 
