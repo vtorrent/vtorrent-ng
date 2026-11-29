@@ -6,7 +6,8 @@ import {
 } from 'lucide-react'
 import { useWallet, formatVTR, type VtrQuote } from '../hooks/useWallet'
 import { formatInvokeError } from '../api'
-import { useTransactions, useNodeInfo, createPaymentRequest, type TxRecord } from '../hooks/useNode'
+import { useTransactions, useNodeInfo, createPaymentRequest, getWalletUtxos, type TxRecord, type WalletUtxo } from '../hooks/useNode'
+import { useEffect } from 'react'
 import QRCode from 'qrcode.react'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -341,6 +342,33 @@ function SendModal({ onClose, onSent }: SendModalProps) {
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
+  const [expiring, setExpiring] = useState<WalletUtxo[]>([])
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      try {
+        const utxos = await getWalletUtxos()
+        if (!cancelled) {
+          // 30 days at ~60 s blocks. Only outputs with an active expiry warn.
+          const warnWithin = 30 * 24 * 60
+          setExpiring(
+            utxos
+              .filter(u => u.blocksUntilExpiry !== undefined && u.blocksUntilExpiry <= warnWithin)
+              .sort((a, b) => (a.blocksUntilExpiry ?? 0) - (b.blocksUntilExpiry ?? 0))
+          )
+        }
+      } catch {
+        // Expiry is informational; a locked wallet or stopped node is not an error here.
+      }
+    }
+    void load()
+    const timer = window.setInterval(load, 60_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [])
+
   const navigate = useNavigate()
   const { keys, defaultAddress, totalBalance, legacyImportCount, generateAddress } = useWallet()
   const [copied, setCopied] = useState('')
@@ -370,6 +398,33 @@ export default function DashboardPage() {
 
   return (
     <div className="p-6 space-y-6">
+      {expiring.length > 0 && (
+        <div className="card border-amber-500/40 bg-amber-900/10">
+          <h2 className="font-semibold text-amber-300 text-sm flex items-center gap-2">
+            <Clock size={16} /> Outputs nearing expiry
+          </h2>
+          <p className="text-xs text-amber-200/80 mt-1">
+            State rent is active. Spend these outputs before their expiry height or they are burned.
+          </p>
+          <ul className="mt-2 space-y-1 text-xs text-slate-300">
+            {expiring.slice(0, 5).map(u => (
+              <li key={`${u.txid}:${u.vout}`} className="font-mono">
+                {u.txid.slice(0, 12)}…:{u.vout} · {formatVTR(u.valueSatoshis)} ·{' '}
+                {u.blocksUntilExpiry === 0
+                  ? 'expired'
+                  : `${u.blocksUntilExpiry} blocks left`}
+              </li>
+            ))}
+          </ul>
+          <button
+            className="btn-secondary text-xs mt-3"
+            onClick={() => setShowSendModal(true)}
+          >
+            Send VTR
+          </button>
+        </div>
+      )}
+
       {/* Send VTR modal */}
       {showSendModal && (
         <SendModal

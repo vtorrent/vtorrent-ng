@@ -88,6 +88,7 @@ fn main() {
             // Desktop parity: governance, earnings, payment requests, deadlines
             commands::get_governance_params,
             commands::get_governance_proposals,
+            commands::get_wallet_utxos,
             commands::submit_governance_proposal,
             commands::submit_governance_vote,
             commands::get_earnings_summary,

@@ -961,6 +961,29 @@ export async function getGovernanceProposals(): Promise<{ tipHeight: number; pro
   return camel(await rpcGet<unknown>('/api/v1/governance/proposals')) as { tipHeight: number; proposals: GovernanceProposal[] }
 }
 
+export interface WalletUtxo {
+  txid: string
+  vout: number
+  valueSatoshis: number
+  blockHeight: number
+  blockTimestamp: number
+  expiryHeight?: number
+  blocksUntilExpiry?: number
+}
+
+export async function getWalletUtxos(): Promise<WalletUtxo[]> {
+  if (isTauri()) {
+    const response = camel(await tauriInvoke('get_wallet_utxos', { address: null })) as {
+      utxos?: WalletUtxo[]
+    }
+    return response.utxos ?? []
+  }
+  const response = camel(await rpcGet<unknown>('/api/v1/wallet/utxos')) as {
+    utxos?: WalletUtxo[]
+  }
+  return response.utxos ?? []
+}
+
 export async function submitGovernanceProposal(input: {
   param: string
   newValue: number

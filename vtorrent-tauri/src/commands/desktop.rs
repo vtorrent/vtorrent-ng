@@ -39,6 +39,20 @@ pub async fn get_governance_proposals(
 }
 
 #[tauri::command]
+pub async fn get_wallet_utxos(
+    state: State<'_, AppState>,
+) -> Result<vtorrent_rpc::models::WalletUtxosResponse> {
+    let guard = state.node.lock().await;
+    let rpc = rpc_state(guard.as_ref())?;
+    let response = vtorrent_rpc::handlers::wallet::get_wallet_utxos(
+        axum::extract::State(rpc),
+        axum::extract::Query(vtorrent_rpc::models::WalletUtxosQuery { address: None }),
+    )
+    .await?;
+    Ok(response.0)
+}
+
+#[tauri::command]
 pub async fn submit_governance_proposal(
     state: State<'_, AppState>,
     param: String,
