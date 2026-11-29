@@ -75,6 +75,7 @@ export interface WalletState {
 interface WalletContextType extends WalletState {
   unlock: (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[] }) => Promise<void>
   lock: () => void
+  stopNode: () => Promise<void>
   createWallet: (passphrase: string, net?: { network?: string, seeds?: string[] }) => Promise<void>
   importLegacyWallet: (walletDatBase64: string, legacyPassphrase: string | undefined, newPassphrase: string) => Promise<ImportResult>
   enable2FA: (passphrase: string) => Promise<{ uri: string; secret: string }>
@@ -355,6 +356,18 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     setState(prev => ({ ...prev, isUnlocked: false }))
   }, [])
 
+  /// Stop the node so restore, wallet switching, or a network change can
+  /// proceed without restarting the app. Stopping an already-stopped node is
+  /// not an error for the caller.
+  const stopNode = useCallback(async () => {
+    try {
+      await invoke('stop_node')
+    } catch (e) {
+      const message = formatInvokeError(e, '')
+      if (!/not running/i.test(message)) throw e
+    }
+  }, [])
+
   const createWallet = useCallback(async (passphrase: string, net?: { network?: string, seeds?: string[] }) => {
     const info = await invoke<TauriWalletInfo>('create_wallet', {
       passphrase,
@@ -544,6 +557,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       ...state,
       unlock,
       lock,
+      stopNode,
       createWallet,
       importLegacyWallet,
       enable2FA,
