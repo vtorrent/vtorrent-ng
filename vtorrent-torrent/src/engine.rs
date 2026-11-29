@@ -1538,15 +1538,13 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                             failures = write_failures,
                                             "Persistent disk write failure; pausing the torrent instead of re-downloading"
                                         );
-                                        if let Ok(mut guard) = sessions.write().await.get_session_mut(&session_id)
-                                            .map(|session| {
-                                                session.error = Some(
-                                                    "Disk write failed repeatedly; free space or fix permissions and resume"
-                                                        .into(),
-                                                );
-                                            })
+                                        if let Ok(session) =
+                                            sessions.write().await.get_session_mut(&session_id)
                                         {
-                                            // The session carries the error for the UI.
+                                            session.error = Some(
+                                                "Disk write failed repeatedly; free space or fix permissions and resume"
+                                                    .into(),
+                                            );
                                         }
                                         cancel.cancel();
                                         break;
