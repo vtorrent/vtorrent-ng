@@ -1830,13 +1830,18 @@ mod tests {
         (attempt_rx, acquired_rx)
     }
 
+    /// Upper bound for a paused-repair rendezvous. These tests wait on real
+    /// Argon2 work, and CI runners under load can take several seconds per
+    /// derivation; restore now derives twice (backup and the 2FA guard).
+    const REPAIR_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
     fn wait_for_selection_attempt(
         state: &AppState,
         attempt: &std::sync::mpsc::Receiver<()>,
         acquired: &std::sync::mpsc::Receiver<()>,
     ) {
         attempt
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(REPAIR_TEST_TIMEOUT)
             .expect("the command must acquire the wallet selection guard");
         assert!(
             state.try_lock_wallet_selection().is_err(),
@@ -1898,7 +1903,7 @@ mod tests {
         handle: std::thread::ScopedJoinHandle<'_, T>,
         done: std::sync::mpsc::Receiver<()>,
     ) -> T {
-        done.recv_timeout(std::time::Duration::from_secs(5))
+        done.recv_timeout(REPAIR_TEST_TIMEOUT)
             .expect("the competing command must finish after the repair releases the guard");
         handle.join().unwrap()
     }
@@ -1927,7 +1932,7 @@ mod tests {
                 move || repair_btc_state(state, passphrase, None, true)
             });
             authorized_rx
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(REPAIR_TEST_TIMEOUT)
                 .expect("the repair must reach the authorization hook");
             let mut release = RepairRelease {
                 barrier: release.as_ref(),
