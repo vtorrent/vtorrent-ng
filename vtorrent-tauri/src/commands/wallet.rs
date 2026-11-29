@@ -2585,6 +2585,8 @@ mod tests {
                             "source-pass".into(),
                             None,
                             false,
+                            None,
+                            None,
                         )
                     }
                 });
