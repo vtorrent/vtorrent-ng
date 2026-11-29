@@ -1081,6 +1081,11 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
     // A peer that repeatedly serves a piece whose SHA-1 fails is corrupt or
     // malicious; retrying it forever only burns bandwidth and CPU.
     let mut hash_failures: u32 = 0;
+    // A persistent disk failure (full volume, read-only mount, dead device)
+    // cannot be fixed by re-downloading. After this many consecutive failed
+    // writes the session stops with an error instead of looping forever.
+    let mut write_failures: u32 = 0;
+    const MAX_CONSECUTIVE_WRITE_FAILURES: u32 = 8;
     // A swarm that keeps the socket alive but never completes a piece must not
     // hold an active session forever. This is global progress, not per-peer;
     // accepted partial blocks count so a large piece is not mistaken for idle.
@@ -1488,6 +1493,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                 // write releases the claim for a later retry.
                                 if written {
                                     claim.finish();
+                                    write_failures = 0;
                                     // Deterministic progress: verified_bytes is sum of
                                     // SHA1-verified piece lengths via have_bytes, not
                                     // raw received bytes. Prevents progress inflation
@@ -1517,14 +1523,34 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                         .consume_download(piece_data.len() as u64, &cancel)
                                         .await;
                                 } else {
+                                    write_failures = write_failures.saturating_add(1);
                                     tracing::warn!(
                                         piece = index,
+                                        failures = write_failures,
                                         "Could not write a verified piece to disk; re-fetching it"
                                     );
                                     scheduler
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner())
                                         .clear_piece(index, task_id);
+                                    if write_failures >= MAX_CONSECUTIVE_WRITE_FAILURES {
+                                        tracing::error!(
+                                            failures = write_failures,
+                                            "Persistent disk write failure; pausing the torrent instead of re-downloading"
+                                        );
+                                        if let Ok(mut guard) = sessions.write().await.get_session_mut(&session_id)
+                                            .map(|session| {
+                                                session.error = Some(
+                                                    "Disk write failed repeatedly; free space or fix permissions and resume"
+                                                        .into(),
+                                                );
+                                            })
+                                        {
+                                            // The session carries the error for the UI.
+                                        }
+                                        cancel.cancel();
+                                        break;
+                                    }
                                 }
                             }
                         } else {

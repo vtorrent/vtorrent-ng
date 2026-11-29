@@ -204,6 +204,10 @@ struct PieceOwner {
     /// Last time a block for this piece was accepted into the owner's
     /// assembler. An owner that stops making progress is reclaimed.
     last_progress: Instant,
+    /// When this piece was first leased. A peer that drips one block just
+    /// inside the stall window would otherwise keep resetting `last_progress`
+    /// and hold the piece forever, so a hard deadline reclaims it regardless.
+    first_leased: Instant,
 }
 
 /// Shared scheduler state, coordinated across per-peer tasks.
@@ -246,6 +250,9 @@ pub const MAX_ASSEMBLING_BYTES: usize = 64 * 1024 * 1024;
 /// An owned piece that accepts no block for this long is reclaimed from its
 /// task, so a choking or silent peer cannot pin it indefinitely.
 pub const PIECE_STALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// Absolute cap on how long one task may hold a piece, even while dribbling
+/// blocks. Without it a slow-loris peer resets `last_progress` forever.
+pub const PIECE_HARD_DEADLINE: Duration = Duration::from_secs(900);
 /// A peer that stalled a piece is not offered it again for this long.
 const PIECE_STALL_COOLDOWN: Duration = Duration::from_secs(60);
 
@@ -314,7 +321,10 @@ impl SchedulerState {
         let stalled: Vec<(u32, [u8; 20])> = self
             .piece_owner
             .iter()
-            .filter(|(_, owner)| now.duration_since(owner.last_progress) >= PIECE_STALL_TIMEOUT)
+            .filter(|(_, owner)| {
+                now.duration_since(owner.last_progress) >= PIECE_STALL_TIMEOUT
+                    || now.duration_since(owner.first_leased) >= PIECE_HARD_DEADLINE
+            })
             .map(|(piece, owner)| (*piece, owner.task))
             .collect();
         for (piece, task) in stalled {
@@ -392,6 +402,7 @@ impl SchedulerState {
         self.piece_owner.entry(piece).or_insert(PieceOwner {
             task: peer,
             last_progress: Instant::now(),
+            first_leased: Instant::now(),
         });
         let len = piece_len(piece);
         let block_size = self.block_size as u64;
@@ -628,6 +639,27 @@ mod tests {
         // The stalled peer is not immediately handed the same piece again.
         let next = state.select_piece(&peer);
         assert_ne!(next, Some(piece));
+    }
+
+    #[test]
+    fn a_dripping_peer_is_reclaimed_at_the_hard_deadline() {
+        let mut state = SchedulerState::new(2);
+        state.tracker.set_peer_bitfield([1u8; 20], &[0xC0]);
+        let len = |_: u32| 32 * 1024u64;
+        let peer = [1u8; 20];
+        let (piece, begin, _) = state.next_block(&len, peer).unwrap();
+        assert!(state.mark_received(piece, begin, peer));
+
+        // The peer keeps making just enough progress to reset the stall timer
+        // but has held the piece past the hard deadline.
+        {
+            let owner = state.piece_owner.get_mut(&piece).unwrap();
+            owner.last_progress = Instant::now();
+            owner.first_leased = Instant::now() - PIECE_HARD_DEADLINE - Duration::from_secs(1);
+        }
+        let (_, reclaimed) = state.refresh_outstanding(peer);
+        assert!(reclaimed.contains(&piece), "hard deadline must reclaim");
+        assert!(!state.piece_owner.contains_key(&piece));
     }
 
     #[test]
