@@ -2074,9 +2074,41 @@ pub(crate) async fn dispatch_message(
         }
 
         "getaddr" => {
-            // Respond with our known peer list
+            // `addr` responses are up to ~1000 entries and are not covered by
+            // the getdata byte budget, so allow only a small number per hour
+            // per source. A node that legitimately needs peers reconnects.
+            const ADDR_RESPONSES_PER_HOUR: u32 = 4;
+            const ADDR_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
+            let now = std::time::Instant::now();
+            let key = peer_addr.ip().to_canonical();
+            let (count, window_start) =
+                node.peer_addr_served.get(&key).copied().unwrap_or((0, now));
+            let (count, window_start) = if now.duration_since(window_start) >= ADDR_WINDOW {
+                (0, now)
+            } else {
+                (count, window_start)
+            };
+            if count >= ADDR_RESPONSES_PER_HOUR {
+                node.peer_addr_served.insert(key, (count, window_start));
+                tracing::debug!("PEX: addr request from {} rate-limited", peer_addr);
+                return Ok(());
+            }
             let response = node.peer_manager.build_addr_response();
             node.peer_manager.send_to(peer_addr, response).await;
+            node.peer_addr_served
+                .insert(key, (count.saturating_add(1), window_start));
+            if node.peer_addr_served.len() > 10_000 {
+                let mut entries: Vec<(std::net::IpAddr, std::time::Instant)> = node
+                    .peer_addr_served
+                    .iter()
+                    .map(|(addr, (_, start))| (*addr, *start))
+                    .collect();
+                entries.sort_by_key(|(_, start)| *start);
+                let excess = entries.len() - 7_500;
+                for (addr, _) in entries.into_iter().take(excess) {
+                    node.peer_addr_served.remove(&addr);
+                }
+            }
             tracing::debug!("PEX: Sent addr response to {}", peer_addr);
         }
 

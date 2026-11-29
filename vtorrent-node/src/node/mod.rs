@@ -406,6 +406,10 @@ pub struct Node {
     /// (~500 MB out), so the message-count limiter alone does not bound
     /// egress. Each peer gets a byte budget per window.
     pub(crate) peer_served_bytes: std::collections::HashMap<IpAddr, (u64, std::time::Instant)>,
+    /// Per-peer `getaddr` responses in the current hour. `addr` responses can
+    /// be far larger than a getdata block, so they share the same egress
+    /// concern and need their own small allowance.
+    pub(crate) peer_addr_served: std::collections::HashMap<IpAddr, (u32, std::time::Instant)>,
     /// Receiver for locally-submitted transactions (from RPC/wallet).
     /// When a transaction is placed here, the node broadcasts it to all peers.
     tx_submit_rx: mpsc::Receiver<Transaction>,
@@ -500,6 +504,7 @@ impl Node {
             seen_orders: HashSet::new(),
             pex_contributions: std::collections::HashMap::new(),
             peer_served_bytes: std::collections::HashMap::new(),
+            peer_addr_served: std::collections::HashMap::new(),
             tx_submit_rx,
             tx_submit_tx,
             stop_tx: Some(stop_tx),
@@ -579,6 +584,7 @@ impl Node {
             seen_orders: HashSet::new(),
             pex_contributions: std::collections::HashMap::new(),
             peer_served_bytes: std::collections::HashMap::new(),
+            peer_addr_served: std::collections::HashMap::new(),
             tx_submit_rx,
             tx_submit_tx,
             stop_tx: Some(stop_tx),
