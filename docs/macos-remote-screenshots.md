@@ -102,3 +102,33 @@ LaunchAgent helper remains useful for unattended evidence capture and for probin
 If only stills are needed: the LaunchAgent plus `screencapture -x` (full display) or `-D n`
 per display is dependable, and `-R` at the window bounds works when the window is on the active
 Space.
+
+## VNC was tried and does not work here
+
+Screen Sharing listens on 5900 and answers `RFB 003.889`, so a tunnel is possible:
+
+```bash
+ssh -N -L 15905:127.0.0.1:5900 Noch@10.0.2.82
+VNCPASS='…' vncdo -s 127.0.0.1::15905 -u Noch -p "$VNCPASS" capture out.png
+```
+
+It fails at authentication:
+
+- `vncdo` selects Apple Remote Desktop auth (`ardRequestCredentials`) and needs both a username and
+  a password. Supplying both returns `Authentication or authorization failure`.
+- The account is a member of `com.apple.access_screensharing-disabled`, and the group
+  `com.apple.access_screensharing` does not exist on this Mac. That is macOS's "only these users"
+  restriction with an empty allow list.
+- Enabling access needs `sudo`, which this SSH login cannot obtain non-interactively
+  (`sudo -n` fails), and `defaults write /Library/Preferences/com.apple.RemoteManagement` requires
+  root.
+
+So neither the LaunchAgent stills (Space problem) nor VNC (auth disabled) gives a scripted UI
+journey today. What unblocks it, in order of least effort:
+
+1. A person at the machine enables **System Settings → General → Sharing → Screen Sharing** and adds
+   the account, then the VNC path above works.
+2. Or a person grants Accessibility to the SSH/agent process, which lets AppleScript drive the UI
+   and Mission Control directly.
+3. Or the app window is kept on the main display (launch it locally and leave it there), after which
+   `screencapture -x` or `-R` at the window bounds captures it reliably with no extra permission.
