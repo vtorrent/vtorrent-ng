@@ -961,6 +961,37 @@ export async function getGovernanceProposals(): Promise<{ tipHeight: number; pro
   return camel(await rpcGet<unknown>('/api/v1/governance/proposals')) as { tipHeight: number; proposals: GovernanceProposal[] }
 }
 
+export async function submitGovernanceProposal(input: {
+  param: string
+  newValue: number
+  votingBlocks: number
+  activationDelayBlocks: number
+  passphrase: string
+  otpCode?: string
+}): Promise<{ txid: string; proposalId: string; votingEnd: number; activationHeight: number; depositSatoshis: number }> {
+  if (isTauri()) {
+    return camel(await tauriInvoke('submit_governance_proposal', {
+      param: input.param,
+      newValue: input.newValue,
+      votingBlocks: input.votingBlocks,
+      activationDelayBlocks: input.activationDelayBlocks,
+      passphrase: input.passphrase,
+      otpCode: input.otpCode ?? null,
+    })) as { txid: string; proposalId: string; votingEnd: number; activationHeight: number; depositSatoshis: number }
+  }
+  return camel(await rpcPost<unknown>('/api/v1/governance/propose', input)) as { txid: string; proposalId: string; votingEnd: number; activationHeight: number; depositSatoshis: number }
+}
+
+export async function submitGovernanceVote(input: {
+  proposalId: string
+  choice: 'yes' | 'no' | 'abstain'
+  passphrase: string
+  otpCode?: string
+}): Promise<{ txid: string; proposalId: string; choice: string }> {
+  if (isTauri()) return camel(await tauriInvoke('submit_governance_vote', input)) as { txid: string; proposalId: string; choice: string }
+  return camel(await rpcPost<unknown>('/api/v1/governance/vote', input)) as { txid: string; proposalId: string; choice: string }
+}
+
 // ─── Swap deadlines ───────────────────────────────────────────────────────────
 
 export interface SwapDeadline {

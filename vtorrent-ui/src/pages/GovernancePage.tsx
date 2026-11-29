@@ -4,6 +4,8 @@ import { formatVTR } from '../hooks/useWallet'
 import {
   getGovernanceParams,
   getGovernanceProposals,
+  submitGovernanceProposal,
+  submitGovernanceVote,
   type GovernanceParams,
   type GovernanceProposal,
 } from '../hooks/useNode'
@@ -14,6 +16,14 @@ export default function GovernancePage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const [passphrase, setPassphrase] = useState('')
+  const [otpCode, setOtpCode] = useState('')
+  const [paramName, setParamName] = useState('TargetBlockTime')
+  const [newValue, setNewValue] = useState('60')
+  const [votingBlocks, setVotingBlocks] = useState('2880')
+  const [activationDelay, setActivationDelay] = useState('2016')
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionMessage, setActionMessage] = useState<string | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
   const load = () => setReloadNonce(n => n + 1)
 
@@ -39,6 +49,37 @@ export default function GovernancePage() {
       cancelled = true
     }
   }, [reloadNonce])
+
+  const handlePropose = async () => {
+    setActionError(null)
+    setActionMessage(null)
+    try {
+      const result = await submitGovernanceProposal({
+        param: paramName,
+        newValue: Number(newValue),
+        votingBlocks: Number(votingBlocks),
+        activationDelayBlocks: Number(activationDelay),
+        passphrase,
+        otpCode: otpCode || undefined,
+      })
+      setActionMessage(`Proposal ${result.proposalId} submitted; voting ends at ${result.votingEnd}.`)
+      load()
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const handleVote = async (proposalId: string, choice: 'yes' | 'no' | 'abstain') => {
+    setActionError(null)
+    setActionMessage(null)
+    try {
+      await submitGovernanceVote({ proposalId, choice, passphrase, otpCode: otpCode || undefined })
+      setActionMessage(`Vote recorded for ${proposalId}.`)
+      load()
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e))
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -69,6 +110,53 @@ export default function GovernancePage() {
         )}
       </div>
 
+      <div className="card space-y-3">
+        <h2 className="font-semibold text-white text-sm">Wallet approval</h2>
+        <p className="text-xs text-slate-500">
+          Proposals burn a 100 VTR deposit and votes lock the voting output until voting ends.
+        </p>
+        <div className="grid gap-2 md:grid-cols-2">
+          <input
+            type="password"
+            className="input-field"
+            placeholder="Wallet passphrase"
+            value={passphrase}
+            onChange={event => setPassphrase(event.target.value)}
+          />
+          <input
+            type="text"
+            className="input-field"
+            placeholder="2FA code (if enabled)"
+            maxLength={6}
+            value={otpCode}
+            onChange={event => setOtpCode(event.target.value.replace(/\D/g, ''))}
+          />
+        </div>
+      </div>
+
+      <div className="card space-y-3">
+        <h2 className="font-semibold text-white text-sm">New proposal</h2>
+        <div className="grid gap-2 md:grid-cols-4">
+          <select className="input-field" value={paramName} onChange={event => setParamName(event.target.value)}>
+            <option>TargetBlockTime</option>
+            <option>PosAnnualRateBps</option>
+            <option>RewardAgeCap</option>
+            <option>MinStakeAge</option>
+            <option>MaxStakeAge</option>
+            <option>MinStakeAmount</option>
+            <option>StateRentExpiryBlocks</option>
+          </select>
+          <input className="input-field" value={newValue} onChange={event => setNewValue(event.target.value)} placeholder="New value" />
+          <input className="input-field" value={votingBlocks} onChange={event => setVotingBlocks(event.target.value)} placeholder="Voting blocks" />
+          <input className="input-field" value={activationDelay} onChange={event => setActivationDelay(event.target.value)} placeholder="Activation delay" />
+        </div>
+        <button className="btn-primary text-sm" onClick={handlePropose} disabled={!passphrase}>
+          Submit proposal
+        </button>
+        {actionError && <p className="text-red-400 text-sm">{actionError}</p>}
+        {actionMessage && <p className="text-emerald-400 text-sm">{actionMessage}</p>}
+      </div>
+
       <div className="card">
         <h2 className="font-semibold text-white text-sm mb-3">Proposals</h2>
         {proposals.length === 0 ? (
@@ -95,6 +183,20 @@ export default function GovernancePage() {
                 <div className="text-xs text-slate-500 mt-1">
                   created {p.createdHeight} · voting ends {p.votingEnd} · activates {p.activationHeight}
                 </div>
+                {!p.decided && (
+                  <div className="flex gap-2 mt-2">
+                    {(['yes', 'no', 'abstain'] as const).map(choice => (
+                      <button
+                        key={choice}
+                        className="btn-secondary text-xs capitalize"
+                        disabled={!passphrase}
+                        onClick={() => handleVote(p.id, choice)}
+                      >
+                        {choice}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>
