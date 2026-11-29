@@ -124,15 +124,27 @@ pub async fn get_wallet_utxos(
     };
     utxos.sort_by_key(|utxo| (utxo.height, utxo.txid, utxo.vout));
     let total_satoshis = utxos.iter().map(|utxo| utxo.value).sum();
+    // Expiry is derived from the live consensus parameter, so the UI shows the
+    // same deadline consensus enforces.
+    let (expiry_lifetime, tip_height) = {
+        let chain = state.chain.lock().await;
+        (chain.params().state_rent_expiry_blocks, chain.best_height())
+    };
     let utxos = utxos
         .into_iter()
-        .map(|utxo| WalletUtxoResponse {
-            txid: hex::encode(utxo.txid),
-            vout: utxo.vout,
-            value_satoshis: utxo.value,
-            script_pubkey: hex::encode(utxo.script_pubkey),
-            block_height: utxo.height,
-            block_timestamp: utxo.timestamp,
+        .map(|utxo| {
+            let expiry_height =
+                (expiry_lifetime > 0).then(|| utxo.height.saturating_add(expiry_lifetime));
+            WalletUtxoResponse {
+                txid: hex::encode(utxo.txid),
+                vout: utxo.vout,
+                value_satoshis: utxo.value,
+                script_pubkey: hex::encode(utxo.script_pubkey),
+                block_height: utxo.height,
+                block_timestamp: utxo.timestamp,
+                expiry_height,
+                blocks_until_expiry: expiry_height.map(|expiry| expiry.saturating_sub(tip_height)),
+            }
         })
         .collect();
 
@@ -141,6 +153,26 @@ pub async fn get_wallet_utxos(
         total_satoshis,
         utxos,
     }))
+}
+
+#[cfg(test)]
+mod expiry_view_tests {
+    #[test]
+    fn expiry_and_remaining_blocks_are_derived_from_the_live_parameter() {
+        // Mirrors the handler: expiry exists only while the parameter is set,
+        // and remaining blocks never underflow past the tip.
+        let view = |creation: u32, lifetime: u32, tip: u32| {
+            let expiry = (lifetime > 0).then(|| creation.saturating_add(lifetime));
+            expiry.map(|expiry| expiry.saturating_sub(tip))
+        };
+        assert_eq!(view(10, 0, 100), None, "rent disabled means no expiry");
+        assert_eq!(view(10, 1_000, 100), Some(910));
+        assert_eq!(
+            view(10, 1_000, 5_000),
+            Some(0),
+            "an expired output has no credit"
+        );
+    }
 }
 
 pub async fn get_addresses(
@@ -1453,6 +1485,8 @@ pub async fn create_cold_stake(
         &export_path,
         keys.spending_wif.as_str(),
         &keys.spending_address,
+        &keys.staking_address,
+        keys.locktime,
         &req.spending_key_passphrase,
     )
     .map_err(|e| RpcError::BadRequest(e.to_string()))?;

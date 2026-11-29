@@ -6,7 +6,7 @@ use axum::{extract::State, Json};
 use serde::Serialize;
 use std::sync::Arc;
 
-use crate::error::RpcResult;
+use crate::error::{RpcError, RpcResult};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -138,6 +138,249 @@ pub async fn get_governance_locks(
     Ok(Json(LocksResponse {
         tip_height: tip as u64,
         locks,
+    }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct SubmitProposalRequest {
+    /// Parameter name, as returned by the proposals view: e.g. `TargetBlockTime`.
+    pub param: String,
+    pub new_value: u64,
+    /// Voting window length in blocks.
+    pub voting_blocks: u32,
+    /// Delay between voting end and activation, in blocks.
+    pub activation_delay_blocks: u32,
+    pub passphrase: zeroize::Zeroizing<String>,
+    pub otp_code: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubmitProposalResponse {
+    pub txid: String,
+    pub proposal_id: String,
+    pub voting_end: u32,
+    pub activation_height: u32,
+    pub deposit_satoshis: u64,
+}
+
+fn param_from_name(name: &str) -> Option<vtorrent_node::governance::ParamId> {
+    use vtorrent_node::governance::ParamId;
+    Some(match name {
+        "PosAnnualRateBps" => ParamId::PosAnnualRateBps,
+        "RewardAgeCap" => ParamId::RewardAgeCap,
+        "MinStakeAge" => ParamId::MinStakeAge,
+        "MaxStakeAge" => ParamId::MaxStakeAge,
+        "MinStakeAmount" => ParamId::MinStakeAmount,
+        "TargetBlockTime" => ParamId::TargetBlockTime,
+        "StateRentExpiryBlocks" => ParamId::StateRentExpiryBlocks,
+        _ => return None,
+    })
+}
+
+/// POST /api/v1/governance/propose
+///
+/// Builds and submits a proposal transaction. The deposit is burned in the
+/// OP_RETURN, so the caller must approve the spend with the wallet passphrase.
+pub async fn submit_proposal(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SubmitProposalRequest>,
+) -> RpcResult<Json<SubmitProposalResponse>> {
+    use vtorrent_node::governance::{
+        proposal_id_of, Proposal, MAX_ACTIVATION_DELAY, MAX_VOTING_BLOCKS, MIN_ACTIVATION_DELAY,
+        MIN_PROPOSAL_DEPOSIT, MIN_VOTING_BLOCKS,
+    };
+
+    crate::handlers::authorize_wallet_operation(
+        &state,
+        req.passphrase.as_str(),
+        req.otp_code.as_deref(),
+    )
+    .await?;
+    let param = param_from_name(&req.param)
+        .ok_or_else(|| RpcError::BadRequest(format!("Unknown parameter {}", req.param)))?;
+    if !(MIN_VOTING_BLOCKS..=MAX_VOTING_BLOCKS).contains(&req.voting_blocks) {
+        return Err(RpcError::BadRequest(format!(
+            "voting_blocks must be within [{MIN_VOTING_BLOCKS}, {MAX_VOTING_BLOCKS}]"
+        )));
+    }
+    if !(MIN_ACTIVATION_DELAY..=MAX_ACTIVATION_DELAY).contains(&req.activation_delay_blocks) {
+        return Err(RpcError::BadRequest(format!(
+            "activation_delay_blocks must be within [{MIN_ACTIVATION_DELAY}, {MAX_ACTIVATION_DELAY}]"
+        )));
+    }
+
+    let height = {
+        let chain = state.chain.lock().await;
+        chain.best_height().saturating_add(1)
+    };
+    let change_address = state
+        .wallet_change_address
+        .read()
+        .await
+        .clone()
+        .ok_or(RpcError::WalletLocked)?;
+    let wif = state
+        .wallet_wif
+        .read()
+        .await
+        .clone()
+        .ok_or(RpcError::WalletLocked)?;
+    let proposal = Proposal {
+        param,
+        new_value: req.new_value,
+        voting_end: height.saturating_add(req.voting_blocks),
+        activation_height: height
+            .saturating_add(req.voting_blocks)
+            .saturating_add(req.activation_delay_blocks),
+        deposit: MIN_PROPOSAL_DEPOSIT,
+    };
+    let mut script = vtorrent_script::Script::new();
+    script.push_opcode(0x6a);
+    script
+        .push_data(&proposal.encode())
+        .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+
+    let spendable = {
+        let chain = state.chain.lock().await;
+        chain.get_utxos_for_address(&change_address)
+    };
+    let tx = vtorrent_wallet_service::build_governance_payment(
+        &spendable,
+        script.as_bytes().to_vec(),
+        &change_address,
+        MIN_PROPOSAL_DEPOSIT,
+        vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
+        &[wif.as_str()],
+    )
+    .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    let txid = tx.txid();
+    crate::swap_recovery::submit_vtr(&state, &tx).await?;
+    let proposal_id = proposal_id_of(&proposal, height);
+    Ok(Json(SubmitProposalResponse {
+        txid: hex::encode(txid),
+        proposal_id: hex::encode(proposal_id),
+        voting_end: proposal.voting_end,
+        activation_height: proposal.activation_height,
+        deposit_satoshis: proposal.deposit,
+    }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct SubmitVoteRequest {
+    /// Proposal id as returned by the proposals view (16 hex characters).
+    pub proposal_id: String,
+    /// `yes`, `no`, or `abstain`.
+    pub choice: String,
+    pub passphrase: zeroize::Zeroizing<String>,
+    pub otp_code: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubmitVoteResponse {
+    pub txid: String,
+    pub proposal_id: String,
+    pub choice: String,
+}
+
+/// POST /api/v1/governance/vote
+pub async fn submit_vote(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SubmitVoteRequest>,
+) -> RpcResult<Json<SubmitVoteResponse>> {
+    use vtorrent_node::governance::{SignedVote, Vote, VoteChoice};
+
+    crate::handlers::authorize_wallet_operation(
+        &state,
+        req.passphrase.as_str(),
+        req.otp_code.as_deref(),
+    )
+    .await?;
+    let id: [u8; 8] = hex::decode(&req.proposal_id)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| RpcError::BadRequest("proposal_id must be 16 hex characters".into()))?;
+    let choice = match req.choice.to_ascii_lowercase().as_str() {
+        "yes" => VoteChoice::Yes,
+        "no" => VoteChoice::No,
+        "abstain" => VoteChoice::Abstain,
+        other => {
+            return Err(RpcError::BadRequest(format!(
+                "choice must be yes, no, or abstain (got {other})"
+            )))
+        }
+    };
+    let wif = state
+        .wallet_wif
+        .read()
+        .await
+        .clone()
+        .ok_or(RpcError::WalletLocked)?;
+    let key = vtorrent_core::keys::PrivateKey::from_wif(&wif)
+        .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    let (height, genesis, voter_utxos) = {
+        let chain = state.chain.lock().await;
+        let voter = key
+            .public_key()
+            .ok()
+            .map(|pubkey| {
+                vtorrent_core::address::Address::from_pubkey(
+                    &pubkey,
+                    key.is_compressed(),
+                    vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
+                )
+                .to_string()
+            })
+            .unwrap_or_default();
+        (
+            chain.best_height().saturating_add(1),
+            chain.genesis_hash(),
+            chain.get_utxos_for_address(&voter),
+        )
+    };
+    let voter_utxo = voter_utxos
+        .iter()
+        .max_by_key(|utxo| utxo.value)
+        .ok_or_else(|| RpcError::BadRequest("No spendable output for the voting key".into()))?;
+    let secret = secp256k1::SecretKey::from_slice(key.as_bytes())
+        .map_err(|_| RpcError::BadRequest("invalid voting key".into()))?;
+    let vote = SignedVote::sign(
+        Vote {
+            proposal_id: id,
+            choice,
+        },
+        (voter_utxo.txid, voter_utxo.vout),
+        genesis,
+        &secret,
+    );
+    let script = vote
+        .script()
+        .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    let change_address = state
+        .wallet_change_address
+        .read()
+        .await
+        .clone()
+        .ok_or(RpcError::WalletLocked)?;
+    let spendable = {
+        let chain = state.chain.lock().await;
+        chain.get_utxos_for_address(&change_address)
+    };
+    let tx = vtorrent_wallet_service::build_governance_payment(
+        &spendable,
+        script.clone(),
+        &change_address,
+        1,
+        vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
+        &[wif.as_str()],
+    )
+    .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    let txid = tx.txid();
+    crate::swap_recovery::submit_vtr(&state, &tx).await?;
+    tracing::info!(height, proposal = %req.proposal_id, "Governance vote submitted");
+    Ok(Json(SubmitVoteResponse {
+        txid: hex::encode(txid),
+        proposal_id: req.proposal_id,
+        choice: req.choice,
     }))
 }
 

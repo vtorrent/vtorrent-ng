@@ -8,6 +8,7 @@ import Layout from './Layout'
 vi.mock('../hooks/useWallet', () => ({
   useWallet: () => ({
     lock: vi.fn(),
+    stopNode: vi.fn(),
     totalBalance: 0,
     has2FA: false,
     keys: [],

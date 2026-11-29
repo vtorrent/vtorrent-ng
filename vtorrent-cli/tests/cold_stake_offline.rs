@@ -55,6 +55,8 @@ fn interactive_offline_spend_uses_the_actual_funding_output() {
         &key_path,
         &keys.spending_wif,
         &keys.spending_address,
+        &keys.staking_address,
+        keys.locktime,
         "test-passphrase",
     )
     .unwrap();

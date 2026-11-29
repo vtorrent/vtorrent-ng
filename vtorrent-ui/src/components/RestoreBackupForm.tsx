@@ -14,13 +14,15 @@ interface RestoreBackupFormProps {
 }
 
 export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps) {
-  const { verifyBackup, restoreBackup } = useWallet()
+  const { verifyBackup, restoreBackup, has2FA } = useWallet()
   const [fileName, setFileName] = useState('')
   const [backupBase64, setBackupBase64] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [preview, setPreview] = useState<BackupPreview | null>(null)
   const [confirmOverwrite, setConfirmOverwrite] = useState(false)
+  const [currentPassphrase, setCurrentPassphrase] = useState('')
+  const [currentOtpCode, setCurrentOtpCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -68,7 +70,9 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
         backupBase64,
         passphrase,
         otpCode || undefined,
-        true
+        true,
+        has2FA ? currentPassphrase : undefined,
+        has2FA && currentOtpCode ? currentOtpCode : undefined
       )
       setMessage('Backup restored.')
       await onRestored({
@@ -96,6 +100,31 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
           anything is replaced.
         </p>
       </div>
+
+      {has2FA && (
+        <div className="space-y-2 rounded-lg border border-amber-700/40 bg-amber-900/10 p-3">
+          <p className="text-amber-300 text-sm">
+            This device has 2FA enabled. Enter the current wallet passphrase and code to
+            confirm the restore. A backup made before 2FA was enabled would otherwise
+            remove the second factor.
+          </p>
+          <input
+            type="password"
+            className="input-field"
+            placeholder="Current wallet passphrase"
+            value={currentPassphrase}
+            onChange={event => setCurrentPassphrase(event.target.value)}
+          />
+          <input
+            type="text"
+            className="input-field font-mono tracking-widest text-center"
+            placeholder="Current 000000"
+            maxLength={6}
+            value={currentOtpCode}
+            onChange={event => setCurrentOtpCode(event.target.value.replace(/\D/g, ''))}
+          />
+        </div>
+      )}
 
       <div>
         <label className="label">Backup file</label>

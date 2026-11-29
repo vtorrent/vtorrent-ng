@@ -10,6 +10,7 @@ const wallet = vi.hoisted(() => ({
   verify: vi.fn(),
   restore: vi.fn(),
   lock: vi.fn(),
+  stop: vi.fn(),
 }))
 
 vi.mock('../hooks/useWallet', () => ({
@@ -19,6 +20,7 @@ vi.mock('../hooks/useWallet', () => ({
     restoreBackup: wallet.restore,
     has2FA: false,
     lock: wallet.lock,
+    stopNode: wallet.stop,
   }),
 }))
 

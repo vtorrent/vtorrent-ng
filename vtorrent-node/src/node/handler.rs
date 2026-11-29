@@ -2074,9 +2074,41 @@ pub(crate) async fn dispatch_message(
         }
 
         "getaddr" => {
-            // Respond with our known peer list
+            // `addr` responses are up to ~1000 entries and are not covered by
+            // the getdata byte budget, so allow only a small number per hour
+            // per source. A node that legitimately needs peers reconnects.
+            const ADDR_RESPONSES_PER_HOUR: u32 = 4;
+            const ADDR_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
+            let now = std::time::Instant::now();
+            let key = peer_addr.ip().to_canonical();
+            let (count, window_start) =
+                node.peer_addr_served.get(&key).copied().unwrap_or((0, now));
+            let (count, window_start) = if now.duration_since(window_start) >= ADDR_WINDOW {
+                (0, now)
+            } else {
+                (count, window_start)
+            };
+            if count >= ADDR_RESPONSES_PER_HOUR {
+                node.peer_addr_served.insert(key, (count, window_start));
+                tracing::debug!("PEX: addr request from {} rate-limited", peer_addr);
+                return Ok(());
+            }
             let response = node.peer_manager.build_addr_response();
             node.peer_manager.send_to(peer_addr, response).await;
+            node.peer_addr_served
+                .insert(key, (count.saturating_add(1), window_start));
+            if node.peer_addr_served.len() > 10_000 {
+                let mut entries: Vec<(std::net::IpAddr, std::time::Instant)> = node
+                    .peer_addr_served
+                    .iter()
+                    .map(|(addr, (_, start))| (*addr, *start))
+                    .collect();
+                entries.sort_by_key(|(_, start)| *start);
+                let excess = entries.len() - 7_500;
+                for (addr, _) in entries.into_iter().take(excess) {
+                    node.peer_addr_served.remove(&addr);
+                }
+            }
             tracing::debug!("PEX: Sent addr response to {}", peer_addr);
         }
 
@@ -2266,7 +2298,7 @@ pub(crate) async fn dispatch_message(
                 // any error-message formatting: orders arrive unauthenticated,
                 // and an unvalidated `maker_address` was previously echoed
                 // through a byte-slice truncation (panic) on cancel.
-                if !valid_dex_announcement(&ann, now as u32) {
+                if !valid_dex_announcement(&ann, now as u32) || !ann.verify() {
                     node.peer_manager
                         .record_misbehaviour(peer_addr, Misbehaviour::MalformedMessage)
                         .await;
@@ -2618,6 +2650,7 @@ mod ping_liveness_tests {
     fn announcement(now: u32) -> crate::atomic_swap::OrderAnnouncement {
         crate::atomic_swap::OrderAnnouncement {
             order_id: [7; 32],
+            signature: None,
             maker_address: "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
             maker_btc_address: Some("bcrt1q50rtrmj2f8vl9tem8qpfw36ylw5jg9j2dkku3w".into()),
             vtr_amount: 1_000_000,
@@ -2644,5 +2677,29 @@ mod ping_liveness_tests {
         let mut too_far = announcement(now);
         too_far.expiry = now + 8 * 24 * 3600;
         assert!(!super::valid_dex_announcement(&too_far, now));
+    }
+
+    #[test]
+    fn dex_announcements_require_a_matching_maker_signature() {
+        let now = 1_800_000_000u32;
+        let key = vtorrent_core::keys::PrivateKey::from_bytes([0x42; 32], true).unwrap();
+        let address = vtorrent_core::address::Address::from_pubkey(
+            &key.public_key().unwrap(),
+            true,
+            vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
+        );
+        let mut ann = announcement(now);
+        ann.maker_address = address.to_string();
+        ann.order_id = ann.compute_order_id();
+        assert!(!ann.verify(), "an unsigned announcement must not verify");
+        ann.sign(&key).unwrap();
+        assert!(ann.verify(), "the maker's own signature must verify");
+
+        let mut tampered = ann.clone();
+        tampered.vtr_amount += 1;
+        assert!(!tampered.verify(), "changing the terms must invalidate it");
+        let mut wrong_id = ann.clone();
+        wrong_id.order_id[0] ^= 0xff;
+        assert!(!wrong_id.verify(), "a mismatched order id must fail");
     }
 }

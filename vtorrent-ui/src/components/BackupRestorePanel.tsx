@@ -7,7 +7,7 @@ import RestoreBackupForm from './RestoreBackupForm'
 
 export default function BackupRestorePanel() {
   const navigate = useNavigate()
-  const { createBackup, has2FA, lock } = useWallet()
+  const { createBackup, has2FA, lock, stopNode } = useWallet()
   const [passphrase, setPassphrase] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [info, setInfo] = useState<BackupInfo | null>(null)
@@ -34,6 +34,8 @@ export default function BackupRestorePanel() {
   }
 
   const handleRestored = async () => {
+    // Release the node so the restored wallet can open without a restart.
+    await stopNode()
     await lock()
     navigate('/')
   }

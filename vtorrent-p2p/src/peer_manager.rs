@@ -437,6 +437,7 @@ impl PeerManager {
             Peer {
                 addr: peer_addr,
                 state: PeerState::Connecting,
+                outbound: true,
                 best_height: 0,
                 user_agent: String::new(),
                 services: 0,
@@ -669,6 +670,7 @@ impl PeerManager {
                 Peer {
                     addr: peer_addr,
                     state: PeerState::Connecting,
+                    outbound: false,
                     best_height: 0,
                     user_agent: String::new(),
                     services: 0,
@@ -821,6 +823,7 @@ impl PeerManager {
             Peer {
                 addr,
                 state: PeerState::Connected,
+                outbound: true,
                 best_height: 0,
                 user_agent,
                 services: 0,
@@ -887,6 +890,14 @@ impl PeerManager {
         self.peers
             .values()
             .filter(|p| p.state == PeerState::Connected)
+            .count()
+    }
+
+    /// Connected peers this node dialed itself.
+    pub fn outbound_peer_count(&self) -> usize {
+        self.peers
+            .values()
+            .filter(|p| p.state == PeerState::Connected && p.outbound)
             .count()
     }
 

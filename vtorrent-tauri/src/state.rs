@@ -33,6 +33,8 @@ pub struct NodeHandle {
     pub start_time: std::time::Instant,
     /// Where the mempool is persisted, if persistence is enabled.
     pub mempool_path: Option<std::path::PathBuf>,
+    /// Asks the node event loop to exit so its listeners and locks release.
+    pub stop: tokio::sync::watch::Sender<bool>,
 }
 
 /// Global application state managed by Tauri.

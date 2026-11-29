@@ -2267,3 +2267,39 @@ fn test_reorg_works_after_pruning() {
     assert_eq!(chain.best_height(), 33);
     assert_eq!(chain.best_hash(), Some(prev));
 }
+
+#[cfg(test)]
+mod state_rent_tests {
+    use super::*;
+
+    fn rent_chain(lifetime: u32) -> Chain {
+        let mut chain = Chain::new_regtest().unwrap();
+        chain.params.state_rent_expiry_blocks = lifetime;
+        chain
+    }
+
+    fn utxo_at(height: u32) -> Utxo {
+        Utxo {
+            txid: [7u8; 32],
+            vout: 0,
+            value: crate::consensus::COIN,
+            script_pubkey: vec![0x51],
+            height,
+            timestamp: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn expiry_is_disabled_when_the_parameter_is_zero() {
+        let chain = Chain::new_regtest().unwrap();
+        assert_eq!(chain.params.state_rent_expiry_blocks, 0);
+        assert_eq!(chain.utxo_expiry_height(&utxo_at(10)), None);
+    }
+
+    #[test]
+    fn expiry_is_creation_height_plus_the_lifetime() {
+        let chain = rent_chain(1_000);
+        assert_eq!(chain.utxo_expiry_height(&utxo_at(10)), Some(1_010));
+        assert_eq!(chain.utxo_expiry_height(&utxo_at(0)), Some(1_000));
+    }
+}

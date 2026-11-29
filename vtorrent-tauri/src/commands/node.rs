@@ -374,6 +374,7 @@ pub async fn start_node(
     // Wire the P2P broadcast channel. Without this, desktop sends are admitted
     // to the local mempool but never relayed to peers.
     rpc_state.tx_submit = Some(node.tx_submit_sender());
+    rpc_state.order_submit = Some(node.order_submit_sender());
     rpc_state.swap_recovery_dir = Some({
         let path = state
             .wallet_path
@@ -416,6 +417,7 @@ pub async fn start_node(
         network: network_name.to_string(),
         start_time: std::time::Instant::now(),
         mempool_path: Some(mempool_path.clone()),
+        stop: node.stop_handle(),
     };
     *node_guard = Some(handle);
     // Both swap reconcilers are required: the BTC loop observes the maker's
@@ -591,6 +593,55 @@ pub async fn start_node(
     tracing::info!("vTorrent node started in background");
     drop(node_guard);
     get_node_info(state).await
+}
+
+/// Stop the node so its listeners, RPC state, and wallet/state locks release.
+///
+/// The desktop previously required an app restart to switch wallets, restore a
+/// backup, or change networks.
+#[tauri::command]
+pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
+    let mut guard = state.node.lock().await;
+    let handle = guard
+        .take()
+        .ok_or_else(|| TauriError::NodeError("Node is not running".into()))?;
+    let _ = handle.stop.send(true);
+    // Give the event loop a moment to drop its listeners before the caller
+    // opens a wallet or starts a new node.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tracing::info!("vTorrent node stop requested from the desktop");
+    Ok(())
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stop_node_releases_the_handle_and_signals_the_loop() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: vtorrent_rpc::state::AppState::new(),
+            network: "vtorrent-mainnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop,
+        });
+
+        stop_node(state.clone()).await.unwrap();
+        assert!(state.node.lock().await.is_none(), "handle must be released");
+        assert!(*stopped.borrow(), "the event loop must be told to stop");
+
+        let error = stop_node(state).await.expect_err("a second stop must fail");
+        assert!(error.to_string().contains("not running"), "{error}");
+    }
 }
 
 #[tauri::command]

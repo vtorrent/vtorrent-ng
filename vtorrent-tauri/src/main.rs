@@ -31,6 +31,7 @@ fn main() {
             // Node lifecycle
             commands::start_node,
             commands::get_node_info,
+            commands::stop_node,
             commands::probe_seed_peers,
             // Transactions
             commands::get_transactions,
@@ -46,6 +47,7 @@ fn main() {
             commands::verify_backup,
             commands::restore_backup,
             commands::create_cold_stake,
+            commands::import_cold_stake,
             commands::fund_cold_stake,
             // Torrent sessions
             commands::get_torrent_sessions,
@@ -86,6 +88,9 @@ fn main() {
             // Desktop parity: governance, earnings, payment requests, deadlines
             commands::get_governance_params,
             commands::get_governance_proposals,
+            commands::get_wallet_utxos,
+            commands::submit_governance_proposal,
+            commands::submit_governance_vote,
             commands::get_earnings_summary,
             commands::create_payment_request,
             commands::get_swap_deadlines,

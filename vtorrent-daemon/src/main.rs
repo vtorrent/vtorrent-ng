@@ -661,6 +661,7 @@ async fn main() -> anyhow::Result<()> {
     // Share the DEX order book between the node (for gossip) and RPC (for the
     // order-book API), so received orders are visible to both.
     node.set_order_book(Arc::clone(&rpc_state.order_book));
+    rpc_state.order_submit = Some(node.order_submit_sender());
 
     // ── Wire node events → RPC WebSocket broadcaster + BlockStore ────────────
     //

@@ -406,16 +406,26 @@ pub struct Node {
     /// (~500 MB out), so the message-count limiter alone does not bound
     /// egress. Each peer gets a byte budget per window.
     pub(crate) peer_served_bytes: std::collections::HashMap<IpAddr, (u64, std::time::Instant)>,
+    /// Per-peer `getaddr` responses in the current hour. `addr` responses can
+    /// be far larger than a getdata block, so they share the same egress
+    /// concern and need their own small allowance.
+    pub(crate) peer_addr_served: std::collections::HashMap<IpAddr, (u32, std::time::Instant)>,
     /// Receiver for locally-submitted transactions (from RPC/wallet).
     /// When a transaction is placed here, the node broadcasts it to all peers.
     tx_submit_rx: mpsc::Receiver<Transaction>,
+    /// Cooperative stop signal and its latched flag.
+    stop_tx: Option<tokio::sync::watch::Sender<bool>>,
+    stop_rx: tokio::sync::watch::Receiver<bool>,
     /// Sender half — cloned and given to AppState so RPC can inject transactions.
     tx_submit_tx: mpsc::Sender<Transaction>,
     /// Receiver for locally-minted blocks (from the regtest faucet).
     /// When a block is placed here, the node announces it to all peers.
     block_submit_rx: mpsc::Receiver<Block>,
+    /// Signed order announcements from RPC/desktop, gossiped to peers.
+    order_submit_rx: mpsc::Receiver<crate::atomic_swap::OrderAnnouncement>,
     /// Sender half — cloned and given to AppState so the faucet can inject blocks.
     block_submit_tx: mpsc::Sender<Block>,
+    order_submit_tx: mpsc::Sender<crate::atomic_swap::OrderAnnouncement>,
     /// Receiver for runtime staking control commands (from RPC/tauri).
     staking_rx: mpsc::Receiver<StakingCommand>,
     /// Sender half — cloned and given to AppState to start/stop staking at runtime.
@@ -447,6 +457,8 @@ impl Node {
             peer_manager.set_public_addr(public);
         }
         let (tx_submit_tx, tx_submit_rx) = mpsc::channel(256);
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let (order_submit_tx, order_submit_rx) = mpsc::channel(64);
         let (overlay_tx, overlay_rx) = mpsc::channel(256);
 
         let staking = if config.staking_enabled {
@@ -496,10 +508,15 @@ impl Node {
             seen_orders: HashSet::new(),
             pex_contributions: std::collections::HashMap::new(),
             peer_served_bytes: std::collections::HashMap::new(),
+            peer_addr_served: std::collections::HashMap::new(),
             tx_submit_rx,
             tx_submit_tx,
+            stop_tx: Some(stop_tx),
+            stop_rx,
             block_submit_rx,
             block_submit_tx,
+            order_submit_rx,
+            order_submit_tx,
             staking_rx,
             staking_control_tx,
         })
@@ -523,6 +540,8 @@ impl Node {
             peer_manager.set_public_addr(public);
         }
         let (tx_submit_tx, tx_submit_rx) = mpsc::channel(256);
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let (order_submit_tx, order_submit_rx) = mpsc::channel(64);
         let (overlay_tx, overlay_rx) = mpsc::channel(256);
 
         let staking = if config.staking_enabled {
@@ -572,10 +591,15 @@ impl Node {
             seen_orders: HashSet::new(),
             pex_contributions: std::collections::HashMap::new(),
             peer_served_bytes: std::collections::HashMap::new(),
+            peer_addr_served: std::collections::HashMap::new(),
             tx_submit_rx,
             tx_submit_tx,
+            stop_tx: Some(stop_tx),
+            stop_rx,
             block_submit_rx,
             block_submit_tx,
+            order_submit_rx,
+            order_submit_tx,
             staking_rx,
             staking_control_tx,
         })
@@ -646,9 +670,20 @@ impl Node {
         self.order_book = Some(order_book);
     }
 
-    /// Broadcast a new order announcement to all connected peers.
-    pub async fn broadcast_order(&mut self, order: &crate::atomic_swap::SwapOrder) {
-        let ann = OrderAnnouncement::from_order(order);
+    /// Broadcast a signed order announcement to all connected peers.
+    ///
+    /// The maker signs the terms with the order's own key, so a receiving peer
+    /// can prove the announcement came from `maker_address`.
+    pub async fn broadcast_order(
+        &mut self,
+        order: &crate::atomic_swap::SwapOrder,
+        maker_key: &vtorrent_core::keys::PrivateKey,
+    ) {
+        let mut ann = OrderAnnouncement::from_order(order);
+        if ann.sign(maker_key).is_err() {
+            tracing::warn!("Could not sign the order announcement; not broadcasting");
+            return;
+        }
         self.seen_orders.insert(order.order_id);
         let payload = if self.peer_versions.values().any(|v| is_v2_peer(*v)) {
             encode_v2(&ann).unwrap_or_else(|e| {
@@ -676,6 +711,11 @@ impl Node {
     /// Returns a cloned sender that can be used to submit locally-created
     /// transactions (e.g. from the RPC wallet) into the node's event loop.
     /// The node will add them to the mempool and broadcast an `inv` to peers.
+    /// Sender for signed DEX announcements to gossip.
+    pub fn order_submit_sender(&self) -> mpsc::Sender<crate::atomic_swap::OrderAnnouncement> {
+        self.order_submit_tx.clone()
+    }
+
     pub fn tx_submit_sender(&self) -> mpsc::Sender<Transaction> {
         self.tx_submit_tx.clone()
     }
@@ -707,6 +747,13 @@ impl Node {
     }
 
     /// Start the node — connects to peers and begins the event loop.
+    /// A handle that asks the running node to leave its event loop.
+    pub fn stop_handle(&self) -> tokio::sync::watch::Sender<bool> {
+        self.stop_tx
+            .clone()
+            .expect("node stop channel is initialised at construction")
+    }
+
     pub async fn start(&mut self) -> Result<()> {
         tracing::info!("Starting vTorrent node on {}", self.config.listen_addr);
 
@@ -789,7 +836,19 @@ impl Node {
         let mut proof_retry_at = std::time::Instant::now();
 
         loop {
+            if *self.stop_rx.borrow() {
+                tracing::info!("Node stop requested; leaving the event loop");
+                break Ok(());
+            }
             tokio::select! {
+                // Cooperative stop: a Tauri or daemon caller can ask the node
+                // to release its listeners and locks without restarting.
+                changed = self.stop_rx.changed() => {
+                    if changed.is_ok() && *self.stop_rx.borrow() {
+                        tracing::info!("Node stop requested; leaving the event loop");
+                        break Ok(());
+                    }
+                }
                 // Poll peer events every 100ms
                 _ = tokio::time::sleep(Duration::from_millis(100)) => {
                     let best_height = {
@@ -876,6 +935,25 @@ impl Node {
                     // Without this the ban manager's maps grow without bound
                     // (remote-triggerable memory exhaustion via IP rotation).
                     self.peer_manager.prune_bans().await;
+                }
+
+                Some(ann) = self.order_submit_rx.recv() => {
+                    if ann.verify() {
+                        let payload = match serde_json::to_vec(&ann) {
+                            Ok(payload) => payload,
+                            Err(error) => {
+                                tracing::warn!("Could not serialize DEX announcement: {}", error);
+                                Vec::new()
+                            }
+                        };
+                        if !payload.is_empty() {
+                            self.peer_manager
+                                .broadcast(NetMessage::new("dexorder", payload))
+                                .await;
+                        }
+                    } else {
+                        tracing::warn!("Refusing to gossip an unsigned DEX announcement");
+                    }
                 }
 
                 // DHT: periodically re-announce ourselves
@@ -1368,7 +1446,17 @@ mod tests {
             100_000,
             48 * 3600,
         );
-        let ann = OrderAnnouncement::from_order(&order);
+        let key = vtorrent_core::keys::PrivateKey::from_bytes([0x31; 32], true).unwrap();
+        let address = vtorrent_core::address::Address::from_pubkey(
+            &key.public_key().unwrap(),
+            true,
+            vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
+        );
+        let mut order = order;
+        order.maker_address = address.to_string();
+        let mut ann = OrderAnnouncement::from_order(&order);
+        ann.order_id = ann.compute_order_id();
+        ann.sign(&key).unwrap();
         let payload = serde_json::to_vec(&ann).unwrap();
         let peer_addr: std::net::SocketAddr = "127.0.0.1:12348".parse().unwrap();
 
@@ -1376,6 +1464,16 @@ mod tests {
             .await
             .unwrap();
 
+        assert_eq!(book.read().await.open_order_count(), 1);
+
+        // An unsigned announcement for the same terms must be refused.
+        let mut unsigned = ann.clone();
+        unsigned.signature = None;
+        unsigned.order_id[0] ^= 0x01;
+        let payload = serde_json::to_vec(&unsigned).unwrap();
+        node.handle_message(peer_addr, NetMessage::new("dexorder", payload))
+            .await
+            .unwrap();
         assert_eq!(book.read().await.open_order_count(), 1);
     }
 }

@@ -39,6 +39,70 @@ pub async fn get_governance_proposals(
 }
 
 #[tauri::command]
+pub async fn get_wallet_utxos(
+    state: State<'_, AppState>,
+) -> Result<vtorrent_rpc::models::WalletUtxosResponse> {
+    let guard = state.node.lock().await;
+    let rpc = rpc_state(guard.as_ref())?;
+    let response = vtorrent_rpc::handlers::wallet::get_wallet_utxos(
+        axum::extract::State(rpc),
+        axum::extract::Query(vtorrent_rpc::models::WalletUtxosQuery { address: None }),
+    )
+    .await?;
+    Ok(response.0)
+}
+
+#[tauri::command]
+pub async fn submit_governance_proposal(
+    state: State<'_, AppState>,
+    param: String,
+    new_value: u64,
+    voting_blocks: u32,
+    activation_delay_blocks: u32,
+    passphrase: String,
+    otp_code: Option<String>,
+) -> Result<vtorrent_rpc::handlers::governance::SubmitProposalResponse> {
+    let guard = state.node.lock().await;
+    let rpc = rpc_state(guard.as_ref())?;
+    let response = vtorrent_rpc::handlers::governance::submit_proposal(
+        axum::extract::State(rpc),
+        axum::Json(vtorrent_rpc::handlers::governance::SubmitProposalRequest {
+            param,
+            new_value,
+            voting_blocks,
+            activation_delay_blocks,
+            passphrase: zeroize::Zeroizing::new(passphrase),
+            otp_code,
+        }),
+    )
+    .await?;
+    Ok(response.0)
+}
+
+#[tauri::command]
+pub async fn submit_governance_vote(
+    state: State<'_, AppState>,
+    proposal_id: String,
+    choice: String,
+    passphrase: String,
+    otp_code: Option<String>,
+) -> Result<vtorrent_rpc::handlers::governance::SubmitVoteResponse> {
+    let guard = state.node.lock().await;
+    let rpc = rpc_state(guard.as_ref())?;
+    let response = vtorrent_rpc::handlers::governance::submit_vote(
+        axum::extract::State(rpc),
+        axum::Json(vtorrent_rpc::handlers::governance::SubmitVoteRequest {
+            proposal_id,
+            choice,
+            passphrase: zeroize::Zeroizing::new(passphrase),
+            otp_code,
+        }),
+    )
+    .await?;
+    Ok(response.0)
+}
+
+#[tauri::command]
 pub async fn get_earnings_summary(
     state: State<'_, AppState>,
     window: String,

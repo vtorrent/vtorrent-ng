@@ -54,6 +54,9 @@ pub enum PeerState {
 pub struct Peer {
     pub addr: SocketAddr,
     pub state: PeerState,
+    /// True when this node opened the connection. Only outbound peers count
+    /// toward the outbound target, so inbound flood cannot suppress discovery.
+    pub outbound: bool,
     pub best_height: u32,
     pub user_agent: String,
     pub services: u64,
@@ -135,6 +138,10 @@ pub async fn run_peer(stream: TcpStream, addr: SocketAddr, config: PeerTaskConfi
     .await
     {
         tracing::warn!("Timed out or failed sending version to {}", addr);
+        let _ = config
+            .event_tx
+            .send(PeerEvent::Disconnected { peer_addr: addr })
+            .await;
         return;
     }
 
@@ -214,12 +221,15 @@ pub async fn run_peer(stream: TcpStream, addr: SocketAddr, config: PeerTaskConfi
                                         break;
                                     }
                                     peer_version = Some(v);
-                                    let _ = send_bounded(
+                                    if !send_bounded(
                                         &mut framed,
                                         NetMessage::new("verack", vec![]),
                                         std::time::Duration::from_secs(10),
                                     )
-                                    .await;
+                                    .await
+                                    {
+                                        break;
+                                    }
                                 } else {
                                     tracing::warn!("Rejecting peer {} with malformed version", addr);
                                     break;
@@ -252,12 +262,15 @@ pub async fn run_peer(stream: TcpStream, addr: SocketAddr, config: PeerTaskConfi
                                     } else {
                                         serde_json::to_vec(&pong).unwrap_or_default()
                                     };
-                                    let _ = send_bounded(
+                                    if !send_bounded(
                                         &mut framed,
                                         NetMessage::new("pong", payload),
                                         std::time::Duration::from_secs(10),
                                     )
-                                    .await;
+                                    .await
+                                    {
+                                        break;
+                                    }
                                 }
                             }
                             _ => {
@@ -284,7 +297,7 @@ pub async fn run_peer(stream: TcpStream, addr: SocketAddr, config: PeerTaskConfi
                         if !send_bounded(
                             &mut framed,
                             msg,
-                            std::time::Duration::from_secs(10),
+                            std::time::Duration::from_secs(60),
                         )
                         .await
                         {

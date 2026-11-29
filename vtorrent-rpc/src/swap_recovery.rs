@@ -81,9 +81,19 @@ fn read_record(path: &Path, password: &str) -> RpcResult<Option<Record>> {
         serde_json::from_slice(&bytes).map_err(|_| failure("invalid encrypted record"))?;
     let plaintext = decrypt_wallet(&encrypted, password)
         .map_err(|_| failure("record authentication failed"))?;
-    let record: Record =
+    let mut record: Record =
         serde_json::from_slice(&plaintext).map_err(|_| failure("invalid record payload"))?;
-    if record.version != 1
+    if record.version == 1 {
+        // Version 1 did not record whether a refund was relayed. Treat any
+        // recorded refund as relayed: clearing it could spend the HTLC while a
+        // peer still holds it.
+        if let Some(swap) = record.swap.as_mut() {
+            if swap.vtr_refund_txid.is_some() {
+                swap.vtr_refund_broadcast = true;
+            }
+        }
+    }
+    if !(record.version == 1 || record.version == 2)
         || path.file_stem().and_then(|s| s.to_str()) != Some(&hex::encode(record.order.order_id))
     {
         return Err(failure("record version or order identity mismatch"));
@@ -219,7 +229,7 @@ async fn persist_for_wallet_inner(
         return Ok(());
     };
     let record = Record {
-        version: 1,
+        version: 2,
         order: order.clone(),
         swap: swap.cloned(),
     };
@@ -291,6 +301,15 @@ async fn persist_for_wallet_inner(
                         if !replaces_claim && !clears_unadmitted_refund {
                             return Err(failure("refusing to replace a prepared transaction"));
                         }
+                    }
+                }
+            }
+        }
+        if let Some(previous) = read_record(&path, &password)? {
+            if let Some(old) = previous.swap.as_ref() {
+                if let Some(new) = record.swap.as_ref() {
+                    if old.vtr_refund_broadcast && !new.vtr_refund_broadcast {
+                        return Err(failure("refusing to drop a relayed refund record"));
                     }
                 }
             }
@@ -435,6 +454,7 @@ pub async fn restore_with_wif(state: &AppState, wif: &str) -> RpcResult<()> {
                         current.btc_amount = swap.btc_amount;
                         current.btc_expiry = swap.btc_expiry;
                     }
+                    current.vtr_refund_broadcast |= swap.vtr_refund_broadcast;
                     fill!(
                         preimage,
                         vtr_funding_txid,
@@ -580,7 +600,7 @@ mod tests {
 
     fn claim(value: u64, prev_txid: [u8; 32], script: Vec<u8>) -> Transaction {
         Transaction {
-            version: 1,
+            version: 2,
             tx_type: TxType::AtomicSwap,
             inputs: vec![TxInput {
                 prev_txid,

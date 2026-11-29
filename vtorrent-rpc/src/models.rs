@@ -104,6 +104,13 @@ pub struct WalletUtxoResponse {
     pub script_pubkey: String,
     pub block_height: u32,
     pub block_timestamp: u32,
+    /// Height at or after which the output can no longer be spent. Present only
+    /// when gated state rent is active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expiry_height: Option<u32>,
+    /// Blocks left before expiry, when an expiry is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocks_until_expiry: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

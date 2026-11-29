@@ -45,7 +45,7 @@ const navGroups = [
 ]
 
 export default function Layout() {
-  const { lock, totalBalance, has2FA, keys } = useWallet()
+  const { lock, stopNode, totalBalance, has2FA, keys } = useWallet()
   const { theme, toggle: toggleTheme } = useTheme()
   const { unread } = useNotifications()
   const navigate = useNavigate()
@@ -53,7 +53,10 @@ export default function Layout() {
   // Poll node info every 8 seconds for live sidebar status
   const { data: nodeInfo, loading: nodeLoading } = useNodeInfo(8_000)
 
-  const handleLock = () => {
+  const handleLock = async () => {
+    // Stop the node first so staking, torrent sessions, and the wallet lock
+    // release together instead of leaving a phantom staking state.
+    await stopNode()
     lock()
     navigate('/')
   }

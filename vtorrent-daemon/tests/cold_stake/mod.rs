@@ -115,11 +115,12 @@ async fn cold_stake_funding_propagates_and_confirms_on_two_daemons() {
 
     // Spend the confirmed P2CS output offline, using only the encrypted
     // spending-key export, then submit the signed transaction to the node.
-    let (spending_wif, _) = vtorrent_wallet::cold_stake_export::load_spending_key(
+    let spending_wif = vtorrent_wallet::cold_stake_export::load_spending_key(
         std::path::Path::new(keys["spending_key_file"].as_str().unwrap()),
         "test-pass",
     )
-    .unwrap();
+    .unwrap()
+    .wif;
     let funding_txid: [u8; 32] = hex::decode(&txid).unwrap().try_into().unwrap();
     let spend = vtorrent_wallet::tx_builder::build_p2cs_spend(
         &vtorrent_wallet::tx_builder::P2csSpendInput {

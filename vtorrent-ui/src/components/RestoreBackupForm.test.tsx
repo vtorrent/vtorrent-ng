@@ -13,6 +13,7 @@ vi.mock('../hooks/useWallet', () => ({
   useWallet: () => ({
     verifyBackup: wallet.verify,
     restoreBackup: wallet.restore,
+    has2FA: false,
   }),
 }))
 
@@ -71,7 +72,9 @@ describe('restore backup form', () => {
       'YmFja3Vw',
       'password',
       undefined,
-      true
+      true,
+      undefined,
+      undefined
     ))
     expect(onRestored).toHaveBeenCalledWith({
       preview,

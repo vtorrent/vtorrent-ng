@@ -1189,11 +1189,13 @@ pub async fn create_cold_stake(
         &export_path,
         keys.spending_wif.as_str(),
         &keys.spending_address,
+        &keys.staking_address,
+        keys.locktime,
         &spending_key_passphrase,
     )?;
     // The export is the only copy of the spending key. Verify it decrypts
     // before the wallet and registry advertise the script as fundable.
-    let (loaded_wif, loaded_address) = vtorrent_wallet::cold_stake_export::load_spending_key(
+    let loaded = vtorrent_wallet::cold_stake_export::load_spending_key(
         &export_path,
         &spending_key_passphrase,
     )
@@ -1201,7 +1203,10 @@ pub async fn create_cold_stake(
         let _ = std::fs::remove_file(&export_path);
         TauriError::from(error)
     })?;
-    if loaded_wif.as_str() != keys.spending_wif.as_str() || loaded_address != keys.spending_address
+    if loaded.wif.as_str() != keys.spending_wif.as_str()
+        || loaded.spending_address != keys.spending_address
+        || loaded.staking_address.as_deref() != Some(keys.staking_address.as_str())
+        || loaded.locktime != Some(keys.locktime)
     {
         let _ = std::fs::remove_file(&export_path);
         return Err(TauriError::InvalidInput(
@@ -1226,6 +1231,94 @@ pub async fn create_cold_stake(
         script_hash,
         staking_wif: keys.staking_wif,
         spending_key_file: export_path.display().to_string(),
+        staking_address: keys.staking_address,
+        spending_address: keys.spending_address,
+        locktime: keys.locktime,
+    })
+}
+
+/// Restore a cold-stake record from an exported spending-key file.
+///
+/// The file is decrypted with its own passphrase and the key must match the
+/// record's spending address and P2CS script before anything is stored.
+#[tauri::command]
+pub fn import_cold_stake(
+    state: State<'_, AppState>,
+    spending_key_path: String,
+    spending_key_passphrase: String,
+    locktime: u32,
+    label: Option<String>,
+) -> Result<ColdStakeKeys> {
+    let passphrase = zeroize::Zeroizing::new(spending_key_passphrase);
+    let path = std::path::PathBuf::from(spending_key_path);
+    let export = vtorrent_wallet::cold_stake_export::load_spending_key(&path, &passphrase)
+        .map_err(|error| TauriError::Wallet(error.to_string()))?;
+    let staking_address = export.staking_address.clone().ok_or_else(|| {
+        TauriError::InvalidInput(
+            "This spending-key file predates format 2 and does not record the staking address; regenerate it from the original wallet".into(),
+        )
+    })?;
+    let recorded_locktime = export.locktime.ok_or_else(|| {
+        TauriError::InvalidInput(
+            "This spending-key file predates format 2 and does not record the locktime; regenerate it from the original wallet".into(),
+        )
+    })?;
+    if recorded_locktime != locktime {
+        return Err(TauriError::InvalidInput(format!(
+            "Locktime mismatch: file records {recorded_locktime}, request has {locktime}"
+        )));
+    }
+    // Rebuild the P2CS script from the recorded addresses; no synthetic
+    // staking key is derived, so the imported record matches the original.
+    let keys = vtorrent_wallet::wallet::ColdStakeKeys {
+        staking_wif: zeroize::Zeroizing::new(String::new()),
+        spending_wif: export.wif.clone(),
+        staking_address,
+        spending_address: export.spending_address.clone(),
+        script_pubkey: Vec::new(),
+        locktime,
+        label,
+        created_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0),
+    };
+    let mut keys = keys;
+    keys.script_pubkey = vtorrent_script::standard::build_p2cs(
+        &vtorrent_core::address::Address::parse(&keys.staking_address)
+            .map_err(|error| TauriError::InvalidInput(error.to_string()))?
+            .hash,
+        &vtorrent_core::address::Address::parse(&keys.spending_address)
+            .map_err(|error| TauriError::InvalidInput(error.to_string()))?
+            .hash,
+        keys.locktime,
+    )
+    .map_err(|error| TauriError::InvalidInput(format!("P2CS build failed: {error}")))?
+    .as_bytes()
+    .to_vec();
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    wallet
+        .restore_cold_stake(keys.clone(), export.wif.as_str())
+        .map_err(TauriError::from)?;
+    let wallet_path = state.wallet_path.lock().unwrap().clone();
+    if let Some(wallet_path) = wallet_path {
+        let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
+        vtorrent_wallet::cold_stake_registry::add(&wallet_path, &script_hash).map_err(|error| {
+            TauriError::Io(format!("Could not persist cold-stake script hash: {error}"))
+        })?;
+    }
+    persist_wallet(&state, wallet)?;
+    state
+        .cold_stake_scripts
+        .lock()
+        .unwrap()
+        .insert(keys.script_pubkey.clone());
+    Ok(ColdStakeKeys {
+        script_pubkey: hex::encode(&keys.script_pubkey),
+        script_hash: hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey)),
+        staking_wif: keys.staking_wif,
+        spending_key_file: path.display().to_string(),
         staking_address: keys.staking_address,
         spending_address: keys.spending_address,
         locktime: keys.locktime,
@@ -2602,6 +2695,7 @@ mod tests {
             network: "vtorrent-regtest".to_string(),
             start_time: std::time::Instant::now(),
             mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
         });
 
         let registry_dir = unique_wallet_dir("cold-stake-fund");
@@ -2798,12 +2892,12 @@ mod tests {
             .unwrap();
         assert_ne!(keys.spending_key_file, second.spending_key_file);
         for entry in [&keys, &second] {
-            let (_, address) = vtorrent_wallet::cold_stake_export::load_spending_key(
+            let export = vtorrent_wallet::cold_stake_export::load_spending_key(
                 std::path::Path::new(&entry.spending_key_file),
                 "test-pass",
             )
             .unwrap();
-            assert_eq!(address, entry.spending_address);
+            assert_eq!(export.spending_address, entry.spending_address);
         }
         // Locktime 0 uses the minimal OP_0 encoding, so the script is shorter
         // than the legacy fixed PUSH4 form.
@@ -2852,6 +2946,7 @@ mod tests {
             network: "vtorrent-regtest".to_string(),
             start_time: std::time::Instant::now(),
             mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
         });
 
         let error = crate::commands::dex::match_dex_order(
@@ -3051,6 +3146,7 @@ mod tests {
             network: "vtorrent-regtest".to_string(),
             start_time: std::time::Instant::now(),
             mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
         });
 
         let recipient = Wallet::create("other")
@@ -3218,6 +3314,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn import_cold_stake_rebuilds_and_rejects_a_mismatched_locktime() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        use tauri::Manager;
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let dir = unique_wallet_dir("import-cold-stake");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wallet_path = dir.join("wallet.vtr");
+        let wallet = Wallet::create("test-pass").unwrap();
+        wallet.save(&wallet_path).unwrap();
+        *state.wallet.lock().unwrap() = Some(wallet);
+        *state.wallet_path.lock().unwrap() = Some(wallet_path);
+
+        let created = create_cold_stake(state.clone(), 500_000, None, "cold-pass".into(), None)
+            .await
+            .unwrap();
+
+        // A second wallet imports the export; the P2CS script must match.
+        let restored_path = dir.join("restored.vtr");
+        Wallet::create("other-pass")
+            .unwrap()
+            .save(&restored_path)
+            .unwrap();
+        *state.wallet.lock().unwrap() =
+            Some(Wallet::load(&restored_path, "other-pass", None).unwrap());
+        *state.wallet_path.lock().unwrap() = Some(restored_path);
+
+        let wrong = import_cold_stake(
+            state.clone(),
+            created.spending_key_file.clone(),
+            "cold-pass".into(),
+            1,
+            None,
+        )
+        .expect_err("a different locktime must not rebuild a different script");
+        assert!(wrong.to_string().contains("Locktime"), "{wrong}");
+
+        let imported = import_cold_stake(
+            state.clone(),
+            created.spending_key_file.clone(),
+            "cold-pass".into(),
+            500_000,
+            None,
+        )
+        .unwrap();
+        assert_eq!(imported.script_pubkey, created.script_pubkey);
+        assert_eq!(imported.staking_address, created.staking_address);
+        assert_eq!(imported.spending_address, created.spending_address);
+        assert!(state
+            .wallet
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .has_cold_stake_script(&hex::decode(&imported.script_pubkey).unwrap()));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn create_cold_stake_requires_an_active_wallet() {
         let app = tauri::test::mock_builder()
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -3350,6 +3508,7 @@ mod tests {
                 network: "vtorrent-regtest".to_string(),
                 start_time: std::time::Instant::now(),
                 mempool_path: None,
+                stop: tokio::sync::watch::channel(false).0,
             });
         });
         let error = create_wallet(

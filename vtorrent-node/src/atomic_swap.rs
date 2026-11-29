@@ -490,6 +490,10 @@ pub struct SwapOrder {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OrderAnnouncement {
     pub order_id: [u8; 32],
+    /// Recoverable signature by the maker over the announcement terms, so a
+    /// peer cannot place or mutate an order for another address.
+    #[serde(default)]
+    pub signature: Option<String>,
     pub maker_address: String,
     pub maker_btc_address: Option<String>,
     pub vtr_amount: u64,
@@ -504,6 +508,7 @@ impl OrderAnnouncement {
     pub fn from_order(order: &SwapOrder) -> Self {
         Self {
             order_id: order.order_id,
+            signature: None,
             maker_address: order.maker_address.clone(),
             maker_btc_address: order.maker_btc_address.clone(),
             vtr_amount: order.vtr_amount,
@@ -512,6 +517,64 @@ impl OrderAnnouncement {
             hash_lock: order.hash_lock,
             expiry: order.expiry,
         }
+    }
+
+    /// Canonical message signed by the maker. Every economically relevant field
+    /// is included, so changing any of them invalidates the signature.
+    pub fn signing_message(&self) -> String {
+        format!(
+            "vTorrent DEX order\nid={}\nmaker={}\nbtc={}\noffer={}\nasset={}\nrequest={}\nhash_lock={}\nexpiry={}",
+            hex::encode(self.order_id),
+            self.maker_address,
+            self.maker_btc_address.as_deref().unwrap_or(""),
+            self.vtr_amount,
+            self.target_asset,
+            self.target_amount,
+            self.hash_lock.map(hex::encode).unwrap_or_default(),
+            self.expiry,
+        )
+    }
+
+    /// Attach the maker's signature.
+    pub fn sign(&mut self, key: &vtorrent_core::keys::PrivateKey) -> Result<()> {
+        let signed = vtorrent_core::message::sign_message(key, &self.signing_message()).map_err(
+            |error| NodeError::InvalidTransaction(format!("order signing failed: {error}")),
+        )?;
+        self.signature = Some(signed.signature);
+        Ok(())
+    }
+
+    /// Verify the maker's signature and that the order id matches the terms.
+    pub fn verify(&self) -> bool {
+        let Some(signature) = self.signature.as_deref() else {
+            return false;
+        };
+        if self.order_id != self.compute_order_id() {
+            return false;
+        }
+        vtorrent_core::message::verify_message(
+            &self.maker_address,
+            &self.signing_message(),
+            signature,
+        )
+        .unwrap_or(false)
+    }
+
+    /// Deterministic order id over the signed terms (excludes the signature).
+    pub fn compute_order_id(&self) -> [u8; 32] {
+        let mut data = Vec::new();
+        data.extend_from_slice(self.maker_address.as_bytes());
+        data.extend_from_slice(&self.vtr_amount.to_le_bytes());
+        data.extend_from_slice(self.target_asset.as_bytes());
+        data.extend_from_slice(&self.target_amount.to_le_bytes());
+        if let Some(btc) = &self.maker_btc_address {
+            data.extend_from_slice(btc.as_bytes());
+        }
+        if let Some(hash_lock) = self.hash_lock {
+            data.extend_from_slice(&hash_lock);
+        }
+        data.extend_from_slice(&self.expiry.to_le_bytes());
+        sha256_bytes(&data)
     }
 
     /// Reconstruct a `SwapOrder` from an announcement (no preimage/funding).
