@@ -2,9 +2,50 @@
 
 ## Summary
 
-Screen Sharing is now enabled for `Noch` and VNC capture works. **UI input does not work**, because
-the Mac is sitting at the login window and nothing has an Aqua session that accepts HID events.
-The installed-app journeys therefore remain unverified on macOS.
+Screen Sharing is enabled for `Noch`, VNC capture works, and **a login with the account password
+now succeeds over VNC**. The app launches and renders its welcome screen. Full click-through
+journeys are still not scripted, because the session relocks and Mission Control interfered.
+
+### Update: login and launch confirmed
+
+Typing the account password at the login/lock screen over VNC does work. After login:
+
+- The desktop appears with a menu bar and the app running (`pid 19854`).
+- `/tmp/wininfo` reports a 1500×950 window at 40,60, `onscreen=yes`, `alpha=1.00`.
+- A capture of the session showed the vTorrent window with **"vTorrent 2.0"**, the five goal
+  buttons, and the `0 · 0 peers waiting for peers` indicator.
+
+To keep the session alive while driving it:
+
+```bash
+sudo defaults write /Library/Preferences/com.apple.loginwindow DisableScreenLock -bool true
+sudo launchctl asuser 501 defaults write com.apple.screensaver idleTime -int 0
+sudo launchctl asuser 501 defaults write com.apple.screensaver askForPassword -int 0
+sudo pmset -a displaysleep 0 sleep 0
+caffeinate -d -u -t 7200 &
+```
+
+Note that `stat -f%Su /dev/console` may keep reporting `root` even while the desktop is usable;
+it is not a reliable liveness signal on this macOS build. Trust the capture and the window list
+instead.
+
+### Remaining obstacles to scripted journeys
+
+- **Session relocks.** Without the settings above, the session returns to the lock screen within a
+  couple of minutes, which invalidated several capture attempts mid-run.
+- **Mission Control.** Sending `key code 53` (Escape) while Mission Control was open left the
+  display showing a Space overview, so captures showed wallpaper even though the window was
+  `onscreen=yes`.
+- **`screencapture -l <window-id>` still fails** for this app even with a live session, while a
+  whole-display capture succeeds. Use the full-display capture and crop.
+- **VNC coordinates are Retina-doubled.** The framebuffer is 7200×2100 for three displays whose
+  logical extents are 1680×1050 and two 1920×1080. A window at AX `40,60` is not at VNC `40,60`;
+  compute from the captured frame instead of assuming.
+
+## Original findings (still accurate)
+
+**UI input did not work while the machine sat at the login window** with no Aqua session. The
+installed-app journeys therefore remain unverified on macOS.
 
 ## What was enabled
 
