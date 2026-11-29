@@ -109,6 +109,13 @@ bound is covered by an 870,000-header test.
    output with the release checksums. Do not generate a production signing key
    or certificate without explicit authorization; if signing is enabled,
    `release/minisign.pub` must be committed and the secret configured first.
+
+   **Unsigned installers are the default.** State this in the release body and link
+   the install note: macOS users must clear the quarantine attribute
+   (`xattr -dr com.apple.quarantine /Applications/vTorrent.app`), Windows shows
+   a SmartScreen unknown-publisher warning, and Linux skips the check entirely.
+   Signing and notarization are separate, later decisions that need an Apple
+   Developer ID and a Windows certificate.
 3. **Bring up the seeds first**: deploy the launch binary to seed1/2/3; verify
    they agree on the genesis hash and connect.
 4. **Publish bootstrap**: update `bootstrap/peers.txt` and the DNS seeds
