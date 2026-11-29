@@ -409,6 +409,9 @@ pub struct Node {
     /// Receiver for locally-submitted transactions (from RPC/wallet).
     /// When a transaction is placed here, the node broadcasts it to all peers.
     tx_submit_rx: mpsc::Receiver<Transaction>,
+    /// Cooperative stop signal and its latched flag.
+    stop_tx: Option<tokio::sync::watch::Sender<bool>>,
+    stop_rx: tokio::sync::watch::Receiver<bool>,
     /// Sender half — cloned and given to AppState so RPC can inject transactions.
     tx_submit_tx: mpsc::Sender<Transaction>,
     /// Receiver for locally-minted blocks (from the regtest faucet).
@@ -447,6 +450,7 @@ impl Node {
             peer_manager.set_public_addr(public);
         }
         let (tx_submit_tx, tx_submit_rx) = mpsc::channel(256);
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let (overlay_tx, overlay_rx) = mpsc::channel(256);
 
         let staking = if config.staking_enabled {
@@ -498,6 +502,8 @@ impl Node {
             peer_served_bytes: std::collections::HashMap::new(),
             tx_submit_rx,
             tx_submit_tx,
+            stop_tx: Some(stop_tx),
+            stop_rx,
             block_submit_rx,
             block_submit_tx,
             staking_rx,
@@ -523,6 +529,7 @@ impl Node {
             peer_manager.set_public_addr(public);
         }
         let (tx_submit_tx, tx_submit_rx) = mpsc::channel(256);
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let (overlay_tx, overlay_rx) = mpsc::channel(256);
 
         let staking = if config.staking_enabled {
@@ -574,6 +581,8 @@ impl Node {
             peer_served_bytes: std::collections::HashMap::new(),
             tx_submit_rx,
             tx_submit_tx,
+            stop_tx: Some(stop_tx),
+            stop_rx,
             block_submit_rx,
             block_submit_tx,
             staking_rx,
@@ -707,6 +716,13 @@ impl Node {
     }
 
     /// Start the node — connects to peers and begins the event loop.
+    /// A handle that asks the running node to leave its event loop.
+    pub fn stop_handle(&self) -> tokio::sync::watch::Sender<bool> {
+        self.stop_tx
+            .clone()
+            .expect("node stop channel is initialised at construction")
+    }
+
     pub async fn start(&mut self) -> Result<()> {
         tracing::info!("Starting vTorrent node on {}", self.config.listen_addr);
 
@@ -789,7 +805,19 @@ impl Node {
         let mut proof_retry_at = std::time::Instant::now();
 
         loop {
+            if *self.stop_rx.borrow() {
+                tracing::info!("Node stop requested; leaving the event loop");
+                break Ok(());
+            }
             tokio::select! {
+                // Cooperative stop: a Tauri or daemon caller can ask the node
+                // to release its listeners and locks without restarting.
+                changed = self.stop_rx.changed() => {
+                    if changed.is_ok() && *self.stop_rx.borrow() {
+                        tracing::info!("Node stop requested; leaving the event loop");
+                        break Ok(());
+                    }
+                }
                 // Poll peer events every 100ms
                 _ = tokio::time::sleep(Duration::from_millis(100)) => {
                     let best_height = {

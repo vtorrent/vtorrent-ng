@@ -1791,6 +1791,7 @@ mod tests {
             network: "vtorrent-regtest".to_string(),
             start_time: std::time::Instant::now(),
             mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
         });
 
         let registry_dir = unique_wallet_dir("cold-stake-fund");
@@ -2041,6 +2042,7 @@ mod tests {
             network: "vtorrent-regtest".to_string(),
             start_time: std::time::Instant::now(),
             mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
         });
 
         let error = crate::commands::dex::match_dex_order(
@@ -2240,6 +2242,7 @@ mod tests {
             network: "vtorrent-regtest".to_string(),
             start_time: std::time::Instant::now(),
             mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
         });
 
         let recipient = Wallet::create("other")
@@ -2539,6 +2542,7 @@ mod tests {
                 network: "vtorrent-regtest".to_string(),
                 start_time: std::time::Instant::now(),
                 mempool_path: None,
+                stop: tokio::sync::watch::channel(false).0,
             });
         });
         let error = create_wallet(

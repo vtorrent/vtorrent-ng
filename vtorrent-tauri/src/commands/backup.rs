@@ -337,16 +337,53 @@ pub fn restore_backup(
     passphrase: String,
     otp_code: Option<String>,
     confirm_overwrite: bool,
+    current_passphrase: Option<String>,
+    current_otp_code: Option<String>,
 ) -> Result<BackupPreview> {
     let _node_guard = crate::commands::wallet::ensure_node_stopped(state.inner())?;
     let passphrase = zeroize::Zeroizing::new(passphrase);
     let otp_code = otp_code.map(zeroize::Zeroizing::new);
+    let current_passphrase = current_passphrase.map(zeroize::Zeroizing::new);
+    let current_otp_code = current_otp_code.map(zeroize::Zeroizing::new);
     let (bundle, wallet, files) = decode_and_verify(
         &backup_base64,
         passphrase.as_str(),
         otp_code.as_ref().map(|code| code.as_str()),
         true,
     )?;
+    // Restoring a pre-2FA backup over a wallet that has 2FA would silently
+    // remove the second factor. Require the current wallet's credentials.
+    let current_wallet_path = state
+        .wallet_path
+        .lock()
+        .map_err(|_| TauriError::WalletLocked)?
+        .clone();
+    if let Some(path) = current_wallet_path.filter(|path| path.exists()) {
+        let has_2fa = state
+            .wallet
+            .lock()
+            .map_err(|_| TauriError::WalletLocked)?
+            .as_ref()
+            .map(|wallet| wallet.has_2fa())
+            .unwrap_or(false);
+        if has_2fa {
+            let Some(current_passphrase) = current_passphrase.as_deref() else {
+                return Err(TauriError::Unauthorized(
+                    "Restoring over a 2FA wallet requires the current wallet passphrase".into(),
+                ));
+            };
+            Wallet::load(
+                &path,
+                current_passphrase,
+                current_otp_code.as_deref().map(|code| code.as_str()),
+            )
+            .map_err(|_| {
+                TauriError::Unauthorized(
+                    "Current wallet passphrase or code is invalid; refusing to restore".into(),
+                )
+            })?;
+        }
+    }
 
     let app_data_dir =
         state.app_data_dir.lock().unwrap().clone().ok_or_else(|| {
@@ -572,13 +609,103 @@ mod tests {
         assert_eq!(preview.files, vec![WALLET_ENTRY.to_string()]);
 
         state.set_app_data_dir(target.clone());
-        restore_backup(state.clone(), backup_base64, "password".into(), None, false).unwrap();
+        restore_backup(
+            state.clone(),
+            backup_base64,
+            "password".into(),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(target.join(WALLET_ENTRY).exists());
         assert!(!target.join("wallet.swaps/order.json").exists());
         assert!(!target.join("wallet.cold_stake.json").exists());
 
         let _ = std::fs::remove_dir_all(&source);
         let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn restore_over_a_2fa_wallet_requires_the_current_credentials() {
+        use base64::Engine;
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let root = std::env::temp_dir().join(format!("vtr-restore-2fa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let backup_wallet = Wallet::create("backup-pass").unwrap();
+        let backup_path = root.join("backup-wallet.vtr");
+        backup_wallet.save(&backup_path).unwrap();
+        let mut entries = Vec::new();
+        add_entry(&mut entries, WALLET_ENTRY, &backup_path).unwrap();
+        let bundle = BackupBundle {
+            format_version: BACKUP_FORMAT_VERSION,
+            created_at: unix_now(),
+            files: entries,
+        };
+        let encrypted =
+            encrypt_wallet(&serde_json::to_vec(&bundle).unwrap(), "backup-pass").unwrap();
+        let backup = BackupFile {
+            format_version: BACKUP_FORMAT_VERSION,
+            encrypted,
+        };
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&backup).unwrap());
+
+        // A live wallet with 2FA enabled is the restore target.
+        let live = Wallet::create("live-pass").unwrap();
+        let live_path = root.join(WALLET_ENTRY);
+        live.save(&live_path).unwrap();
+        let mut live = Wallet::load(&live_path, "live-pass", None).unwrap();
+        let pending = live.enable_2fa().unwrap();
+        let code = vtorrent_wallet::otp::TotpSecret::from_base32(&pending.secret_base32)
+            .unwrap()
+            .current_code()
+            .unwrap();
+        assert!(live.confirm_pending_2fa(&code).unwrap());
+        live.save(&live_path).unwrap();
+
+        *state.wallet_path.lock().unwrap() = Some(live_path.clone());
+        *state.wallet.lock().unwrap() = Some(live);
+        state.set_app_data_dir(root.clone());
+
+        let error = restore_backup(
+            state.clone(),
+            encoded.clone(),
+            "backup-pass".into(),
+            None,
+            true,
+            None,
+            None,
+        )
+        .expect_err("restoring over 2FA needs the current passphrase");
+        assert!(error.to_string().contains("2FA"), "{error}");
+        assert!(
+            Wallet::load(&live_path, "live-pass", None).is_err(),
+            "wallet must be untouched"
+        );
+
+        let error = restore_backup(
+            state.clone(),
+            encoded,
+            "backup-pass".into(),
+            None,
+            true,
+            Some("wrong".into()),
+            None,
+        )
+        .expect_err("a wrong current passphrase must not authorize the restore");
+        assert!(error.to_string().contains("invalid"), "{error}");
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -621,6 +748,8 @@ mod tests {
             "password".into(),
             None,
             false,
+            None,
+            None,
         )
         .expect_err("a wallet restore must not inherit another registry");
         assert!(!target.join(WALLET_ENTRY).exists());
@@ -634,13 +763,23 @@ mod tests {
             "password".into(),
             None,
             false,
+            None,
+            None,
         )
         .expect_err("a wallet restore must not inherit existing swap state");
         assert!(!target.join(WALLET_ENTRY).exists());
         std::fs::remove_file(existing_swaps.join("order.json")).unwrap();
         std::fs::remove_dir(existing_swaps).unwrap();
-        let restored =
-            restore_backup(state.clone(), encoded, "password".into(), None, false).unwrap();
+        let restored = restore_backup(
+            state.clone(),
+            encoded,
+            "password".into(),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(restored.wallet_address, address);
         assert!(target.join(WALLET_ENTRY).exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -678,7 +817,7 @@ mod tests {
         let encoded =
             base64::engine::general_purpose::STANDARD.encode(std::fs::read(info.path).unwrap());
         state.set_app_data_dir(target.clone());
-        restore_backup(state, encoded, "password".into(), None, false)
+        restore_backup(state, encoded, "password".into(), None, false, None, None)
             .expect_err("older recovery records must not replace newer swap state");
         assert_eq!(
             std::fs::read(target.join("wallet.swaps/order.json")).unwrap(),
@@ -731,7 +870,7 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&backup).unwrap());
         std::fs::write(target.join("other-state.json"), b"existing").unwrap();
         state.set_app_data_dir(target.clone());
-        restore_backup(state, encoded, "password".into(), None, true)
+        restore_backup(state, encoded, "password".into(), None, true, None, None)
             .expect_err("unknown backup entries must not write arbitrary files");
         assert_eq!(
             std::fs::read(target.join("other-state.json")).unwrap(),
@@ -773,7 +912,7 @@ mod tests {
         let encoded =
             base64::engine::general_purpose::STANDARD.encode(std::fs::read(info.path).unwrap());
         state.set_app_data_dir(target.clone());
-        restore_backup(state, encoded, "password".into(), None, true)
+        restore_backup(state, encoded, "password".into(), None, true, None, None)
             .expect_err("older backup must not overwrite the cold-stake registry");
         assert_eq!(
             std::fs::read(target.join("wallet.cold_stake.json")).unwrap(),

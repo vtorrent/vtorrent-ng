@@ -95,7 +95,9 @@ interface WalletContextType extends WalletState {
     backupBase64: string,
     passphrase: string,
     otpCode: string | undefined,
-    confirmOverwrite: boolean
+    confirmOverwrite: boolean,
+    currentPassphrase?: string,
+    currentOtpCode?: string
   ) => Promise<BackupPreview>
   repairBtcState: (
     passphrase: string,
@@ -508,13 +510,17 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     backupBase64: string,
     passphrase: string,
     otpCode: string | undefined,
-    confirmOverwrite: boolean
+    confirmOverwrite: boolean,
+    currentPassphrase?: string,
+    currentOtpCode?: string
   ): Promise<BackupPreview> => {
     return invoke<BackupPreview>('restore_backup', {
       backupBase64,
       passphrase,
       otpCode: otpCode ?? null,
       confirmOverwrite,
+      currentPassphrase: currentPassphrase ?? null,
+      currentOtpCode: currentOtpCode ?? null,
     })
   }, [])
 

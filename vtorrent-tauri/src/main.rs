@@ -31,6 +31,7 @@ fn main() {
             // Node lifecycle
             commands::start_node,
             commands::get_node_info,
+            commands::stop_node,
             commands::probe_seed_peers,
             // Transactions
             commands::get_transactions,
