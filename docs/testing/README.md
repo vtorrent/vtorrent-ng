@@ -59,6 +59,15 @@ sidebar click, asserting each one rendered and capturing a screenshot. Runs
 against the browser mock, so no daemon or display is needed. See
 `docs/testing/screens/README.md`.
 
+## Dependency audit — about 10 seconds
+
+```bash
+./scripts/audit-deps.sh
+```
+
+Scans the reviewed release lockfile and then re-checks the one ignored advisory
+(`RUSTSEC-2026-0620`) to confirm it is still justified. CI runs the same script.
+
 ## Environment
 
 `/tmp` on the development host is a 31 GB tmpfs and has hit its quota during a
