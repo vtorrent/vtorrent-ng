@@ -22,8 +22,21 @@ permissions:
 jobs:
   # ─── Rust tests ─────────────────────────────────────────────────────────────
   test:
-    name: Rust Tests
+    # Split into parallel lanes so the pipeline is bounded by its slowest
+    # suite (governance recovery, ~9 min) instead of the sum (~27 min).
+    name: Rust Tests (${{ matrix.suite }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - libs
+          - integration
+          - default-features
+          - recovery-governance
+          - recovery-reorg
+          - recovery-swap
+          - recovery-wallet
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -46,12 +59,38 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Use release lockfile
         run: cp release/Cargo.lock Cargo.lock
-      - name: Run all workspace tests
-        run: cargo test --locked --workspace --all-features
-      - name: Run workspace tests with default features
-        run: cargo test --locked --workspace
+      - name: Run all workspace unit tests
+        if: matrix.suite == 'libs'
+        run: cargo test --locked --workspace --all-features --lib
       - name: Verify genesis independently
+        if: matrix.suite == 'libs'
         run: python3 scripts/verify-genesis.py
+      - name: Run integration suites
+        if: matrix.suite == 'integration'
+        run: |
+          cargo test --locked -p vtorrent-daemon --features test-util --test integration
+          cargo test --locked -p vtorrent-daemon --features test-util --test btc_legacy_guard
+          cargo test --locked -p vtorrent-daemon --features test-util --test btc_state_stage
+          cargo test --locked -p vtorrent-daemon --features test-util --test process_recovery
+          cargo test --locked -p vtorrent-daemon --features test-util --test torrent_incentive_e2e
+          cargo test --locked -p vtorrent-daemon --features test-util --test torrent_seeder_e2e
+          cargo test --locked -p vtorrent-btc --tests
+          cargo test --locked -p vtorrent-tauri --features test-util
+      - name: Run workspace tests with default features
+        if: matrix.suite == 'default-features'
+        run: cargo test --locked --workspace
+      - name: Run governance recovery scenarios
+        if: matrix.suite == 'recovery-governance'
+        run: cargo test --locked -p vtorrent-daemon --features test-util --test recovery_governance
+      - name: Run reorg recovery scenarios
+        if: matrix.suite == 'recovery-reorg'
+        run: cargo test --locked -p vtorrent-daemon --features test-util --test recovery_reorg
+      - name: Run swap recovery scenario
+        if: matrix.suite == 'recovery-swap'
+        run: cargo test --locked -p vtorrent-daemon --features test-util --test recovery_swap
+      - name: Run wallet and sync recovery scenarios
+        if: matrix.suite == 'recovery-wallet'
+        run: cargo test --locked -p vtorrent-daemon --features test-util --test recovery_wallet
 
   # ─── Rust quality gates ─────────────────────────────────────────────────────
   quality:
