@@ -79,6 +79,25 @@ flaky-unidentified and Task 5 of the plan reproduces it before anyone spends mor
 - The Argon2 parameters are the reason wallet and Tauri suites take seconds, not milliseconds. They
   are correct for production and should not be lowered for tests.
 
+## Outcome (2026-11-30, same day)
+
+The split is implemented and measured.
+
+| Suite | Before | After | Notes |
+|---|---:|---:|---|
+| `process_recovery` | 1,067 s (24 tests) | 29 s (12 tests) | keeps `rpc_polling`, `cold_stake`, `btc_spv` |
+| `recovery_governance` | — | 568 s (4 + 2 ignored) | own binary |
+| `recovery_reorg` | — | 372 s (5 tests) | own binary, includes the two sigterm/sigkill tests |
+| `recovery_swap` | — | 91 s | own binary |
+| `recovery_wallet` | — | 29 s | sync_status + wallet_restart |
+| fast lane (`scripts/test-fast.sh`) | — | **3 min 45 s** | unit suites + cheap integration |
+| `cargo test -p vtorrent-daemon --features test-util` | 17 min 59 s | **17 min 30 s** | binaries still run serially |
+
+**Correction to this document's earlier claim:** cargo does **not** run test binaries
+concurrently. Moving scenarios into separate binaries makes each suite individually
+runnable and lets CI put them in separate jobs, but a plain `cargo test` still runs the
+binaries one after another. The local win is the fast lane; the CI win is the matrix.
+
 ## Policy note
 
 The 168-hour soak gates a **release**, not development. Nothing in this analysis touches the running
