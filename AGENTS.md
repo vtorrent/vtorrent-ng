@@ -43,6 +43,9 @@ cargo build --workspace
 # Run all tests (914 tests currently pass)
 cargo test --workspace
 
+# Fast feedback while iterating (~4 min; skips the recovery scenarios)
+scripts/test-fast.sh
+
 # Formatting and linting (enforced in CI)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
