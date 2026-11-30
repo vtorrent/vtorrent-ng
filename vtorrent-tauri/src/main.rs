@@ -38,6 +38,12 @@ fn main() {
             commands::get_activity,
             commands::get_transaction,
             commands::get_app_info,
+            #[cfg(feature = "test-util")]
+            commands::test_support::test_wallet_state,
+            #[cfg(feature = "test-util")]
+            commands::test_support::test_create_wallet,
+            #[cfg(feature = "test-util")]
+            commands::test_support::test_unlock_and_start,
             commands::set_btc_peer,
             commands::get_diagnostics,
             commands::restart_app,

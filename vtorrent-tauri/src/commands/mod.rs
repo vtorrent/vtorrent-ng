@@ -4,6 +4,8 @@ pub mod dex;
 pub mod node;
 pub mod settings;
 pub mod staking;
+#[cfg(feature = "test-util")]
+pub mod test_support;
 pub mod torrent;
 pub mod wallet;
 

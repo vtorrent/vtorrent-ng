@@ -48,6 +48,11 @@ tokio-util  = { workspace = true }
 thiserror   = "1"
 tracing     = "0.1"
 
+[features]
+# Test-only helpers for the automated desktop journeys. Never enabled in a
+# release build; the commands refuse paths outside the app data directory.
+test-util = []
+
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 totp-rs = { workspace = true }
