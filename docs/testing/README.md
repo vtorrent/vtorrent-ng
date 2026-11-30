@@ -48,6 +48,17 @@ name. Note that **cargo runs test binaries sequentially**, so splitting alone
 does not shorten a plain `cargo test -p vtorrent-daemon`; the speed-up comes
 from running fewer targets locally and from separate CI jobs.
 
+## UI journey — about 20 seconds
+
+```bash
+cd vtorrent-ui && pnpm exec playwright test e2e/journey.spec.ts
+```
+
+Creates a wallet through the welcome screen and walks all eleven screens by
+sidebar click, asserting each one rendered and capturing a screenshot. Runs
+against the browser mock, so no daemon or display is needed. See
+`docs/testing/screens/README.md`.
+
 ## Environment
 
 `/tmp` on the development host is a 31 GB tmpfs and has hit its quota during a
