@@ -5,7 +5,7 @@
 # Base images are pinned by digest for reproducible builds (see
 # docs/mainnet-readiness.md §4). Update the digest deliberately (security
 # updates), re-run the reproducible-build check, and bump the release notes.
-FROM rust:1.90-slim@sha256:7fa728f3678acf5980d5db70960cf8491aff9411976789086676bdf0c19db39e AS builder
+FROM rust:1.92-slim@sha256:bf3368a992915f128293ac76917ab6e561e4dda883273c8f5c9f6f8ea37a378e AS builder
 WORKDIR /build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

@@ -100,7 +100,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # The audit tool is not part of the shipped graph, so it is built with
-      # current stable rather than the pinned 1.90 MSRV: `cargo install` without
+      # current stable rather than the release MSRV: `cargo install` without
       # `--locked` pulled a dependency requiring rustc 1.96 and failed every run
       # from 2026-10-29 onward. The version is pinned and installed with the
       # crate's own lockfile so the tool itself stays reproducible.

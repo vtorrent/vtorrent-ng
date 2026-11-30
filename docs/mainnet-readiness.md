@@ -124,6 +124,10 @@ snapshot, two-person review, and an explicit decision for each record.
       tested; `POST /api/v1/blockchain/bootstrap` mines it. Genesis has no
       stakeable UTXO, so this is the only way a fresh chain begins staking.
       See `docs/superpowers/specs/2026-09-21-genesis-bootstrap-and-stakeable-script-design.md`.
+- **Toolchain:** the release image builds with `rust:1.92-slim`, pinned by digest in
+  `docker/Dockerfile`. Note that 1.92 produces different daemon bytes than 1.90 for identical
+  source, so a 1.90 soak image does not cover a 1.92 build. See
+  `docs/toolchain-192-binary-identity.md`.
 - [ ] **RC18 frontier AI review**: record the exact-SHA security review and findings disposition under the [RC18 review policy](release-candidate-rc14.md#review-policy-for-200). The maintainer waived independent human review for this release only. The release-evidence review alone does not close this item.
 
 ## 2. Testnet Soak
