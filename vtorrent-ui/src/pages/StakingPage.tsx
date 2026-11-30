@@ -169,14 +169,19 @@ export default function StakingPage() {
         <h2 className="text-sm font-medium text-gray-300">Staking Details</h2>
 
         <div className="grid grid-cols-2 gap-x-8 gap-y-3 text-sm">
-          <DetailRow
-            label="Staking Address"
-            value={
-              <span className="break-all select-all" title={stakingAddress ?? ''}>
-                {stakingAddress ?? '—'}
-              </span>
-            }
-          />
+          {/* The address is 34 base58 characters and is the longest value in
+              this grid; let it span both columns so it does not force the
+              row taller than the neighbouring column. */}
+          <div className="col-span-2">
+            <DetailRow
+              label="Staking Address"
+              value={
+                <span className="break-all select-all" title={stakingAddress ?? ''}>
+                  {stakingAddress ?? '—'}
+                </span>
+              }
+            />
+          </div>
           <DetailRow label="Eligible UTXOs" value={eligibleUtxos.toString()} />
           <DetailRow
             label="Avg per UTXO"

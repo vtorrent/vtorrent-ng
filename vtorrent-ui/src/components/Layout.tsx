@@ -84,15 +84,22 @@ export default function Layout() {
           </div>
         </div>
 
-        {/* Balance summary */}
-        <div className="hidden lg:block px-4 py-4 border-b border-vtorrent-900/30">
+        {/* Balance summary. Scrolls with the page content rather than being
+            pinned: at the configured minimum window height the sidebar has
+            more content than room, and the navigation must win. */}
+        <div className="hidden lg:block px-4 py-3 border-b border-vtorrent-900/30">
           <p className="text-xs text-gray-500 mb-1">Total Balance</p>
           <p className="text-vtorrent-300 font-mono font-medium text-sm">{formatVTR(totalBalance)}</p>
           <p className="text-xs text-gray-500 mt-1">{keys.length} address{keys.length !== 1 ? 'es' : ''}</p>
         </div>
 
-        {/* Navigation */}
-        <nav aria-label="Primary" className="flex-1 px-2 lg:px-3 py-3 space-y-4 overflow-y-auto">
+        {/* Navigation. min-h-0 lets the list shrink and scroll inside the
+            flex column; without it the list overflows and the Powered-by /
+            Notifications footer is pushed off-screen on shorter displays. */}
+        <nav
+          aria-label="Primary"
+          className="flex-1 min-h-0 px-2 lg:px-3 py-3 space-y-4 overflow-y-auto scroll-smooth"
+        >
           {navGroups.map(group => (
             <div key={group.label}>
               <p className="hidden lg:block px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-600">
@@ -122,8 +129,10 @@ export default function Layout() {
           ))}
         </nav>
 
-        {/* Node Status Panel */}
-        <div className="px-2 lg:px-4 py-4 border-t border-vtorrent-900/30 space-y-3">
+        {/* Node Status Panel. Kept to the online indicator plus the three
+            footer buttons; block/mempool detail lives on the dashboard so the
+            navigation keeps usable height on 900px-tall windows. */}
+        <div className="flex-shrink-0 px-2 lg:px-4 py-2 border-t border-vtorrent-900/30 space-y-1">
 
           {/* Online / Offline indicator */}
           <div className="hidden lg:flex items-center justify-between">
@@ -154,9 +163,10 @@ export default function Layout() {
             </span>
           )}
 
-          {/* Block height */}
+          {/* Block height. One line: the detail is on the dashboard, this is
+              a glance-able confirmation that the node is following the tip. */}
           {isOnline && (
-            <div className="hidden lg:block space-y-1.5">
+            <div className="hidden lg:block space-y-1">
               <div className="flex items-center justify-between">
                 <span className="text-xs text-gray-600">Block</span>
                 <span className="text-xs text-gray-400 font-mono">
@@ -232,7 +242,7 @@ export default function Layout() {
             onClick={() => navigate('/notifications')}
             aria-label="Notifications"
             title="Notifications"
-            className="w-full flex items-center justify-center lg:justify-start gap-2 px-3 py-2 rounded-lg text-sm text-gray-400 hover:text-gray-200 hover:bg-navy-800/60 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-900"
+            className="w-full flex items-center justify-center lg:justify-start gap-2 px-3 py-1.5 rounded-lg text-sm text-gray-400 hover:text-gray-200 hover:bg-navy-800/60 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-900"
           >
             <Bell size={14} />
             <span className="hidden lg:inline">Notifications</span>
@@ -244,7 +254,7 @@ export default function Layout() {
           {/* Theme toggle */}
           <button
             onClick={toggleTheme}
-            className="w-full flex items-center justify-center lg:justify-start gap-2 px-3 py-2 rounded-lg text-sm text-gray-400 hover:text-gray-200 hover:bg-navy-800/60 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-900"
+            className="w-full flex items-center justify-center lg:justify-start gap-2 px-3 py-1.5 rounded-lg text-sm text-gray-400 hover:text-gray-200 hover:bg-navy-800/60 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-900"
             title={theme === 'legacy' ? 'Switch to modern theme' : 'Switch to legacy theme'}
             aria-label={theme === 'legacy' ? 'Switch to modern theme' : 'Switch to legacy theme'}
           >
@@ -257,7 +267,7 @@ export default function Layout() {
             onClick={handleLock}
             aria-label="Lock Wallet"
             title="Lock Wallet"
-            className="w-full flex items-center justify-center lg:justify-start gap-2 px-3 py-2 rounded-lg text-sm text-gray-400 hover:text-red-400 hover:bg-red-900/10 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-900"
+            className="w-full flex items-center justify-center lg:justify-start gap-2 px-3 py-1.5 rounded-lg text-sm text-gray-400 hover:text-red-400 hover:bg-red-900/10 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-900"
           >
             <Lock size={14} />
             <span className="hidden lg:inline">Lock Wallet</span>

@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { useWallet, formatVTR, type VtrQuote } from '../hooks/useWallet'
 import { formatInvokeError } from '../api'
-import { useTransactions, useNodeInfo, createPaymentRequest, getWalletUtxos, type TxRecord, type WalletUtxo } from '../hooks/useNode'
+import { useTransactions, useNodeInfo, useStakingStatus, createPaymentRequest, getWalletUtxos, type TxRecord, type WalletUtxo } from '../hooks/useNode'
 import { useEffect } from 'react'
 import QRCode from 'qrcode.react'
 
@@ -377,6 +377,10 @@ export default function DashboardPage() {
 
   // Live node info (block height, connections, sync status)
   const { data: nodeInfo } = useNodeInfo(10_000)
+  const { data: stakingStatus, loading: stakingLoading } = useStakingStatus()
+  // Staking is only "active" when the backend reports an enabled staker with
+  // an owned address; the card must never advertise it on a cold wallet.
+  const stakingActive = !!stakingStatus?.enabled && stakingStatus?.owned === true
 
   // Live transaction history — last 20 confirmed txs
   const { data: txs, loading: txLoading, error: txError, refresh: refreshTxs } = useTransactions(20)
@@ -479,8 +483,16 @@ export default function DashboardPage() {
         </div>
         <div className="card">
           <p className="text-xs text-gray-500 mb-1">Staking Status</p>
-          <p className="text-xl font-bold text-emerald-400">Active</p>
-          <p className="text-xs text-gray-600 mt-1">~5% APR</p>
+          {stakingLoading ? (
+            <p className="text-xl font-bold text-gray-400">Checking…</p>
+          ) : stakingActive ? (
+            <p className="text-xl font-bold text-emerald-400">Active</p>
+          ) : (
+            <p className="text-xl font-bold text-gray-400">Inactive</p>
+          )}
+          <p className="text-xs text-gray-600 mt-1">
+            {stakingActive ? '~5% APR' : nodeInfo ? 'Not staking' : 'Node offline'}
+          </p>
         </div>
       </div>
 

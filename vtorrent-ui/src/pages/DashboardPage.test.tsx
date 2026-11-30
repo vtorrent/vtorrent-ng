@@ -48,6 +48,12 @@ vi.mock('../hooks/useNode', () => ({
     refresh: vi.fn(),
   }),
   createPaymentRequest: vi.fn(),
+  useStakingStatus: () => ({
+    data: null,
+    loading: false,
+    error: null,
+    refresh: vi.fn(),
+  }),
 }))
 
 vi.mock('qrcode.react', () => ({
@@ -114,5 +120,22 @@ describe('send review', () => {
     ))
     expect(await screen.findByText('Transaction Sent')).toBeInTheDocument()
     expect(screen.getByText('a'.repeat(64))).toBeInTheDocument()
+  })
+})
+
+describe('staking status card', () => {
+  afterEach(cleanup)
+
+  it('does not claim staking is active when the node is offline', () => {
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    )
+
+    // The mocked wallet holds no staking keys and the status feed returns
+    // nothing, so the card must not advertise an active staker.
+    expect(screen.getByText('Staking Status')).toBeInTheDocument()
+    expect(screen.queryByText('Active')).not.toBeInTheDocument()
   })
 })

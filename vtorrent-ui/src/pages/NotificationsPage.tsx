@@ -28,7 +28,7 @@ export default function NotificationsPage() {
   const { notifications, markAllRead, clear } = useNotifications()
 
   return (
-    <div className="space-y-6">
+    <div className="p-6 space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold flex items-center gap-2">
           <Bell size={22} className="text-amber-400" /> Notifications
