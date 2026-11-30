@@ -92,6 +92,20 @@ jobs:
         if: matrix.suite == 'recovery-wallet'
         run: cargo test --locked -p vtorrent-daemon --features test-util --test recovery_wallet
 
+  # The matrix legs are named "Rust Tests (<suite>)". This aggregate keeps the
+  # historic "Rust Tests" check name so a required-status rule written against
+  # it still resolves.
+  test-status:
+    name: Rust Tests
+    needs: [test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every test lane
+        run: |
+          echo "matrix result: ${{ needs.test.result }}"
+          [ "${{ needs.test.result }}" = "success" ]
+
   # ─── Rust quality gates ─────────────────────────────────────────────────────
   quality:
     name: Rust Format and Clippy

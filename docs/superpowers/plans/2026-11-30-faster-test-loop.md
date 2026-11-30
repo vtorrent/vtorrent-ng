@@ -14,7 +14,7 @@
 
 - No production code changes. Test harness and CI only.
 - Every existing test must still run in the default `cargo test --workspace --all-features` invocation.
-- The daemon binary and image digest must not change; verify with the recorded `review-rc15` daemon hash `39900f5e…` before and after.
+- The daemon binary and image digest must not change; verify against the `26a0bcd7…` daemon built by the rust 1.92 image from RC20 (`39900f5e…` is the older 1.90/RC15 image and is not the comparison point for this branch).
 - Use `TMPDIR=/mnt/temp/pass15-tests` for every run; `/tmp` is a 31 GB tmpfs that already hit quota once.
 
 ## Review Focus
@@ -179,7 +179,7 @@ Expected on the next run: total wall time bounded by the slowest lane (recovery,
 
 **Files:** `docs/2026-11-30-test-loop-analysis.md` (append findings)
 
-- [ ] **Step 1: Reproduce it**
+- [x] **Step 1: Reproduce it**
 
 Run the RPC lib suite ten times and count failures:
 
@@ -193,7 +193,7 @@ done
 
 Record it in the analysis document with the failure output. If it does not reproduce in ten runs, record that and move on; do not spend more time.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add docs/2026-11-30-test-loop-analysis.md
@@ -204,7 +204,7 @@ git commit -m "docs: record the flaky RPC test investigation"
 
 **Files:** none
 
-- [ ] **Step 1: Rebuild and compare the daemon hash**
+- [x] **Step 1: Rebuild and compare the daemon hash**
 
 ```bash
 W=/mnt/temp/opencode-builds
@@ -218,6 +218,6 @@ rm -f "$W/verify.tar"
 
 Expected: `26a0bcd7…` — the rust 1.92 daemon from RC20. Any other value means a non-test file changed.
 
-- [ ] **Step 2: Report**
+- [x] **Step 2: Report**
 
 State the measured fast-lane and full-suite times, and confirm the daemon hash is unchanged.

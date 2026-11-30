@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Fast feedback lane: unit tests plus the cheap integration suites.
 #
-# Excludes the four recovery scenario binaries (governance, reorg, swap,
-# wallet). Those take about 17 minutes together and are not needed for
-# every inner-loop iteration. Run the full suite before a push.
+# Excludes the four heavy recovery scenario binaries (governance, reorg, swap,
+# wallet). Those take about 17 minutes together and are not needed for every
+# inner-loop iteration. Run the full suite before a push.
 #
 #   ./scripts/test-fast.sh
 #
@@ -12,13 +12,29 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-export TMPDIR=${TMPDIR:-/mnt/temp/pass15-tests}
+
+# /mnt/temp is the large scratch volume on the development host, where /tmp is
+# a small tmpfs. Everywhere else use the platform default so the lane works on
+# macOS and CI.
+if [ -z "${TMPDIR:-}" ]; then
+  if [ -d /mnt/temp ]; then
+    export TMPDIR=/mnt/temp/pass15-tests
+  else
+    TMPDIR="$(mktemp -d)"
+    export TMPDIR
+  fi
+fi
 mkdir -p "$TMPDIR"
 
-echo "== unit tests (all crates) =="
+echo "== unit tests (lib targets) =="
 cargo test --workspace --all-features --lib
 
+echo "== unit tests (binary targets) =="
+cargo test -p vtorrent-daemon --features test-util --bins
+cargo test -p vtorrent-cli --bins
+
 echo "== daemon integration (fast targets) =="
+cargo test -p vtorrent-daemon --features test-util --test process_recovery
 cargo test -p vtorrent-daemon --features test-util --test integration
 cargo test -p vtorrent-daemon --features test-util --test btc_legacy_guard
 cargo test -p vtorrent-daemon --features test-util --test btc_state_stage
@@ -27,8 +43,5 @@ cargo test -p vtorrent-daemon --features test-util --test torrent_seeder_e2e
 
 echo "== crate integration tests =="
 cargo test -p vtorrent-btc --tests
-
-echo "== desktop backend =="
-cargo test -p vtorrent-tauri --features test-util
 
 echo "fast lane passed"

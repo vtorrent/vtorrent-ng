@@ -8,11 +8,12 @@ Two lanes. Use the fast lane while you iterate, the full suite before a push.
 ./scripts/test-fast.sh
 ```
 
-Runs every crate's unit tests plus the cheap integration suites: daemon
-`integration`, `btc_legacy_guard`, `btc_state_stage`, the torrent end-to-end
-tests, `vtorrent-btc` integration, and the desktop backend.
+Runs every crate's unit tests — lib targets and binary targets (`vtorrent-daemon`,
+`vtorrent-cli`) — plus the cheap integration suites: `process_recovery`, daemon
+`integration`, `btc_legacy_guard`, `btc_state_stage`, the torrent end-to-end tests,
+and `vtorrent-btc` integration.
 
-Measured on 2026-11-30 (rust 1.92, warm build): **3 min 45 s**.
+Measured on 2026-11-30 (rust 1.90, warm build): **4 min**.
 
 ## Full suite — about 27 minutes
 
@@ -20,7 +21,7 @@ Measured on 2026-11-30 (rust 1.92, warm build): **3 min 45 s**.
 TMPDIR=/mnt/temp/pass15-tests cargo test --workspace --all-features
 ```
 
-Includes the four recovery scenario binaries:
+Includes the recovery scenario binaries and the remaining daemon integration suites:
 
 | Binary | Tests | Time |
 |---|---:|---:|
@@ -31,6 +32,10 @@ Includes the four recovery scenario binaries:
 | `process_recovery` | 12 (+7 ignored) | ~30 s |
 
 ## Why the recovery scenarios are excluded from the fast lane
+
+The four heavy binaries (`recovery_governance`, `recovery_reorg`, `recovery_swap`,
+`recovery_wallet`) are excluded. The lighter `process_recovery` binary — helper
+retry/deadline tests plus `cold_stake` — is included and costs about 30 seconds.
 
 Each scenario boots real daemons, mines blocks, and replays the genesis
 snapshot. A single reorg test costs about 25 seconds and the governance
@@ -52,7 +57,9 @@ full run. Point `TMPDIR` at real disk:
 export TMPDIR=/mnt/temp/pass15-tests
 ```
 
-`scripts/test-fast.sh` sets this automatically when `TMPDIR` is unset.
+`scripts/test-fast.sh` uses `/mnt/temp/pass15-tests` when it exists and `TMPDIR`
+is unset; otherwise it makes a temporary directory, so the lane also works on
+macOS and CI.
 
 ## Known flaky
 
