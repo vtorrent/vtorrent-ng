@@ -187,6 +187,14 @@ predecessor still counts for the byte-identical components it exercised, and the
 delta gets its own targeted evidence. The sign-off therefore names the commit the
 window ran on, and that commit must equal the release commit.
 
+**Scope of the gate (2026-11-30).** The window gates the release *tag*, not
+development. Merging test, documentation, or CI changes does not wait for a soak
+to finish; only a change to the shipping daemon binary puts the release image
+back under a fresh window. Development uses `scripts/test-fast.sh` (about four
+minutes) for the inner loop and the full suite before a push — see
+`docs/testing/README.md`. When a shipping delta lands, start its window and keep
+developing; the release waits for the window, nobody else does.
+
 - [x] **3+ node Docker testnet** (`docker/testnet/docker-compose.yml`) ran
       **≥7 days and PASSED** — window `2026-09-29T13:36:22Z` →
       `2026-10-06T13:36:22Z` (+169 h): 3/3 nodes agreed on height (33677) and
