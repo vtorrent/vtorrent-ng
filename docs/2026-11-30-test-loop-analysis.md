@@ -71,6 +71,11 @@ from 18. That is still too slow for an inner loop, so also add:
 The failing test name was not captured because the output was filtered. It is recorded here as
 flaky-unidentified and Task 5 of the plan reproduces it before anyone spends more time on it.
 
+**Reproduction attempt (2026-11-30):** ten consecutive runs of
+`cargo test -p vtorrent-rpc --lib` all passed, 221/221, 88.7–103.6 s each. Not reproduced in
+ten runs. Left open as an unexplained one-off; if it recurs, capture the test name before
+rerunning, because a rerun destroys the evidence.
+
 ## What this does not fix
 
 - `governance_reorg` is genuinely expensive: six scenarios that each mine and replay a governance

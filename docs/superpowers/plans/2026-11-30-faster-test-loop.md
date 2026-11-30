@@ -29,7 +29,7 @@
 
 **Files:** Create `docs/2026-11-30-test-loop-analysis.md`
 
-- [ ] **Step 1: Write the measured baseline**
+- [x] **Step 1: Write the measured baseline**
 
 Record these numbers, already measured on 2026-11-30 with `TMPDIR=/mnt/temp/pass15-tests`:
 
@@ -50,7 +50,7 @@ Record these numbers, already measured on 2026-11-30 with `TMPDIR=/mnt/temp/pass
 
 Also record that `vtorrent-rpc --lib` failed once and passed on rerun, and that the failing test was not identified — note it as flaky until Task 5 reproduces it.
 
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ```bash
 git add docs/2026-11-30-test-loop-analysis.md
@@ -68,11 +68,11 @@ git commit -m "docs: record the current test timings"
 - Consumes: the existing `Daemon` struct, `STARTUP_TIMEOUT`, `MUTATION_TIMEOUT`, and `RECOVERY_SCENARIO` from `process_recovery.rs:40-52`.
 - Produces: `vtorrent_daemon::test_support` is **not** created; instead each test binary declares `mod common;` and uses the same helper names it uses today.
 
-- [ ] **Step 1: Move shared helpers into `tests/common/mod.rs`**
+- [x] **Step 1: Move shared helpers into `tests/common/mod.rs`**
 
 Move the `Daemon` struct and its `start`, `start_with_activation`, `start_configured`, `rpc`, `logs`, `kill` methods, the two timeout constants, and `RECOVERY_SCENARIO`. Mark the module `#![allow(dead_code)]` because not every binary uses every helper.
 
-- [ ] **Step 2: Create the four scenario binaries**
+- [x] **Step 2: Create the four scenario binaries**
 
 Each is a thin file:
 
@@ -84,7 +84,7 @@ mod interrupted_reorg;
 
 with the same `#[cfg(all(target_os = "linux", feature = "test-util"))]` attributes the modules carry today, and each declaring its own `static RECOVERY_SCENARIO`.
 
-- [ ] **Step 3: Verify each binary passes alone and the count is unchanged**
+- [x] **Step 3: Verify each binary passes alone and the count is unchanged**
 
 ```bash
 for t in recovery_governance recovery_reorg recovery_swap recovery_wallet; do
@@ -94,7 +94,7 @@ done
 
 Expected: the same test counts as the module runs above (6, 3, 1, 1), all passing.
 
-- [ ] **Step 4: Verify the default invocation still runs everything**
+- [x] **Step 4: Verify the default invocation still runs everything**
 
 ```bash
 TMPDIR=/mnt/temp/pass15-tests cargo test -p vtorrent-daemon --features test-util 2>&1 | grep 'test result' | awk -F'[ ;]' '{s+=$4} END {print s}'
@@ -102,7 +102,7 @@ TMPDIR=/mnt/temp/pass15-tests cargo test -p vtorrent-daemon --features test-util
 
 Expected: at least the previous total. The binaries now run in parallel, so wall time drops.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add vtorrent-daemon/tests
@@ -115,7 +115,7 @@ git commit -m "test: split the slow recovery scenarios into parallel binaries"
 - Create: `scripts/test-fast.sh`
 - Modify: `docs/testing/README.md` (create if absent)
 
-- [ ] **Step 1: Write the script**
+- [x] **Step 1: Write the script**
 
 `scripts/test-fast.sh` runs everything except the four slow binaries:
 
@@ -133,7 +133,7 @@ cargo test -p vtorrent-btc --tests
 cargo test -p vtorrent-tauri --features test-util
 ```
 
-- [ ] **Step 2: Measure it**
+- [x] **Step 2: Measure it**
 
 ```bash
 time scripts/test-fast.sh
@@ -141,11 +141,11 @@ time scripts/test-fast.sh
 
 Expected: the RPC suite plus the other lib suites, a few minutes. Record the number in `docs/testing/README.md`.
 
-- [ ] **Step 3: Document the two lanes**
+- [x] **Step 3: Document the two lanes**
 
 One short section: `test-fast.sh` for the inner loop, `cargo test --workspace --all-features` before a push, and why the recovery scenarios are excluded from the fast lane.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add scripts/test-fast.sh docs/testing/README.md
@@ -156,17 +156,17 @@ git commit -m "test: add a fast test lane for the development loop"
 
 **Files:** Modify `.github/workflows/build.yml`
 
-- [ ] **Step 1: Replace the single Rust Tests job with a matrix**
+- [x] **Step 1: Replace the single Rust Tests job with a matrix**
 
 Keep the existing `test` job name so branch protection still matches, but add `strategy.matrix.suite` with: `libs`, `recovery`, `integration`. `libs` runs `cargo test --workspace --all-features --lib`; `recovery` runs the four recovery binaries; `integration` runs the remaining daemon and crate integration tests.
 
-- [ ] **Step 2: Verify the workflow parses**
+- [x] **Step 2: Verify the workflow parses**
 
 ```bash
 python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/build.yml')); print('ok')"
 ```
 
-- [ ] **Step 3: Commit and push**
+- [x] **Step 3: Commit and push**
 
 ```bash
 git add .github/workflows/build.yml
