@@ -50,4 +50,37 @@ for version in "${ci_versions[@]}"; do
     fi
 done
 
+# A duplicated YAML key (for example two `with:` blocks on one step) is valid to
+# most parsers but makes GitHub reject the whole workflow, which then schedules
+# no jobs at all. Catch it here.
+if ! python3 - <<'PYCHECK'
+import sys
+import yaml
+
+class Strict(yaml.SafeLoader):
+    pass
+
+def construct_mapping(loader, node, deep=False):
+    seen = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            print(
+                f"duplicate key {key!r} at line {key_node.start_mark.line + 1}",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        seen.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep)
+
+Strict.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_mapping
+)
+yaml.load(open(".github/workflows/build.yml"), Loader=Strict)
+PYCHECK
+then
+    echo "error: .github/workflows/build.yml has a duplicate key" >&2
+    status=1
+fi
+
 exit "$status"

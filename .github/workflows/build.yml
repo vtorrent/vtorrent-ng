@@ -315,7 +315,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned to the release toolchain
         with:
           toolchain: 1.92.0
-        with:
           targets: ${{ matrix.target }}
 
       - name: Ensure the matrix Rust target is installed
