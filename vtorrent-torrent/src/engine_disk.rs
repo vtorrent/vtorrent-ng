@@ -520,14 +520,21 @@ mod adoption_tests {
         }
     }
 
+    /// A unique scratch directory.
+    ///
+    /// A pid+nanos stamp is not enough: `SystemTime::now()` returns the same
+    /// value for calls made concurrently on this host (verified by
+    /// tests/temp_root_uniqueness.rs), and two tests sharing a root makes the
+    /// adoption assertions read each other's bytes. An atomic counter is
+    /// monotonic per process, and `create_dir` still fails loudly if a stale
+    /// directory from a previous run claims the name.
     fn root() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "vtr-adoption-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(root.join("payload")).unwrap();
         root
