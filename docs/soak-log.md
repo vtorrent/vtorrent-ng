@@ -4354,3 +4354,15 @@ ships. Restarting at three hours costs far less than discovering the gap at 168.
 
 `/health` was verified on the live fleet before the window opened: all three
 nodes return `200 {"status":"ok","height":N}` without an API key.
+
+## 2026-12-01 — review-rc23 window starts (isolation fix)
+
+`review-rc23` deployed at `2026-12-01T17:40:00Z` from `vtorrent/node:rc23`
+(image `sha256:4db81546…`, daemon `888ea142…`, SHA `52d1c9d`, rust 1.92.0).
+Window ends `2026-12-08T17:40:00Z`.
+
+Why a restart: `maintain_peers` was dialling the hardcoded public bootstrap
+seeds every low-peer tick regardless of `--isolated`. Regtest shares the
+production magic and port, so an isolated regtest node was calling the live
+seeds. Verified after deploy: zero public-seed dials across all three
+containers.

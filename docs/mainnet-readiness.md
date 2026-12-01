@@ -130,10 +130,11 @@ snapshot, two-person review, and an explicit decision for each record.
   `docs/toolchain-192-binary-identity.md`.
 - [x] **1.92 image coverage: fresh window running.** The maintainer chose to keep the 1.92 image
   rather than record an equivalence waiver. `review-rc21` (daemon `26a0bcd7…`) ran for three hours
-  and was superseded by `review-rc22` (`2026-12-01T17:12:00Z` → `2026-12-08T17:12:00Z`) because
-  adding `/health` changed the daemon. Current window: `vtorrent/node:rc22`, daemon
-  `f56bf65a…`, SHA `24cabb1`. `review-rc15` remains source-level evidence for the 1.90 build only.
-  See `docs/release-candidate-rc22.md`.
+  and was superseded by `review-rc22` (adding `/health`), which was in turn superseded by
+  `review-rc23` (`2026-12-01T17:40:00Z` → `2026-12-08T17:40:00Z`) for an isolation fix in the P2P
+  dial loop. Current window: `vtorrent/node:rc23`, daemon `888ea142…`, SHA `52d1c9d`.
+  `review-rc15` remains source-level evidence for the 1.90 build only.
+  See `docs/release-candidate-rc23.md`.
 - [ ] **RC18 frontier AI review**: record the exact-SHA security review and findings disposition under the [RC18 review policy](release-candidate-rc14.md#review-policy-for-200). The maintainer waived independent human review for this release only. The release-evidence review alone does not close this item.
 
 ## 2. Testnet Soak
