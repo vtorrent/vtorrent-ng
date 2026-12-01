@@ -1,3 +1,4 @@
+pub mod atomic_file;
 pub mod cold_stake_export;
 pub mod cold_stake_registry;
 pub mod encryption;

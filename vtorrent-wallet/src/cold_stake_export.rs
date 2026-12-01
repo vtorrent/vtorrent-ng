@@ -89,11 +89,7 @@ pub fn export_spending_key(
             .map_err(|error| WalletError::Serialization(error.to_string()))?,
     );
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temp = path.with_extension(format!("spending-key.tmp.{}.{}", std::process::id(), nanos));
+    let temp = crate::atomic_file::temp_path(path, "spending-key.tmp");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

@@ -352,11 +352,7 @@ impl Wallet {
         // A unique temp name plus O_EXCL: a predictable name could be
         // pre-created as a symlink by a local attacker, and a stale temp from
         // one failed save must not block every later save in this process.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), nanos));
+        let tmp = crate::atomic_file::temp_path(path, "json.tmp");
         let write_result = (|| -> Result<()> {
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);

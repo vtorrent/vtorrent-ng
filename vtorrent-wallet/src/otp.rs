@@ -281,11 +281,7 @@ fn consume_totp_step_locked(wallet_path: &std::path::Path, step: u64) -> Result<
         return Err(WalletError::OtpReplay);
     }
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let tmp = wallet_path.with_extension(format!("totp-step.tmp.{}.{}", std::process::id(), nanos));
+    let tmp = crate::atomic_file::temp_path(wallet_path, "totp-step.tmp");
     let write_result = (|| -> Result<()> {
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create_new(true);
