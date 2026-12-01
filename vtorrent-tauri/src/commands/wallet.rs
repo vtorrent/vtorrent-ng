@@ -1810,14 +1810,10 @@ mod tests {
     use tauri::Manager;
 
     fn unique_wallet_dir(tag: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "vtr-tauri-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
+        tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join(format!("vtr-tauri-{tag}"))
     }
 
     fn arm_selection_probe(

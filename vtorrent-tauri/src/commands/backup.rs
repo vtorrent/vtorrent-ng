@@ -718,14 +718,10 @@ mod tests {
             .unwrap();
         app.manage(AppState::new());
         let state = app.state::<AppState>();
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-wallet-only-backup-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-wallet-only-backup");
         let source = dir.join("source");
         let target = dir.join("target");
         std::fs::create_dir_all(&source).unwrap();
@@ -795,14 +791,10 @@ mod tests {
             .unwrap();
         app.manage(AppState::new());
         let state = app.state::<AppState>();
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-backup-stale-swap-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-backup-stale-swap");
         let source = dir.join("source");
         let target = dir.join("target");
         std::fs::create_dir_all(source.join("wallet.swaps")).unwrap();
@@ -837,14 +829,10 @@ mod tests {
             .unwrap();
         app.manage(AppState::new());
         let state = app.state::<AppState>();
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-backup-unknown-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-backup-unknown");
         let source = dir.join("source");
         let target = dir.join("target");
         std::fs::create_dir_all(&source).unwrap();
@@ -890,14 +878,10 @@ mod tests {
             .unwrap();
         app.manage(AppState::new());
         let state = app.state::<AppState>();
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-backup-stale-cold-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-backup-stale-cold");
         let source = dir.join("source");
         let target = dir.join("target");
         std::fs::create_dir_all(&source).unwrap();

@@ -898,14 +898,10 @@ mod tests {
 
     #[test]
     fn startup_refuses_a_pending_repair_for_both_networks() {
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-tauri-pending-repair-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-tauri-pending-repair");
         std::fs::create_dir_all(&dir).unwrap();
         let wallet_path = dir.join("wallet.vtr");
         std::fs::write(&wallet_path, b"wallet").unwrap();
@@ -966,14 +962,10 @@ mod tests {
 
     #[test]
     fn startup_refuses_pending_before_missing_state_and_classifies_missing_state() {
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-tauri-pending-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-tauri-pending-missing");
         std::fs::create_dir_all(&dir).unwrap();
         let wallet_path = dir.join("wallet.vtr");
         std::fs::write(&wallet_path, b"wallet").unwrap();
@@ -1011,14 +1003,10 @@ mod tests {
 
     #[test]
     fn startup_error_classes_use_wrapper_text_and_variants() {
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-tauri-startup-classes-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-tauri-startup-classes");
         std::fs::create_dir_all(&dir).unwrap();
 
         let state_path = dir.join("state.json");
@@ -1094,14 +1082,10 @@ mod tests {
             .unwrap();
         app.manage(AppState::new());
         let state = app.state::<AppState>();
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-tauri-node-loader-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-tauri-node-loader");
         std::fs::create_dir_all(&dir).unwrap();
         let wallet_path = dir.join("wallet.vtr");
         let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
@@ -1152,14 +1136,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn startup_classifies_a_symlinked_state_as_assisted_recovery() {
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-tauri-symlink-startup-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-tauri-symlink-startup");
         std::fs::create_dir_all(&dir).unwrap();
         let wallet_path = dir.join("wallet.vtr");
         std::fs::write(&wallet_path, b"wallet").unwrap();
@@ -1191,14 +1171,10 @@ mod tests {
             .unwrap();
         app.manage(AppState::new());
         let state = app.state::<AppState>();
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-tauri-start-node-repair-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-tauri-start-node-repair");
         std::fs::create_dir_all(&dir).unwrap();
         let wallet_path = dir.join("wallet.vtr");
         let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
@@ -1256,14 +1232,10 @@ mod tests {
 
     #[test]
     fn created_wallet_gets_openable_state_for_both_networks() {
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-tauri-initial-btc-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-tauri-initial-btc");
         std::fs::create_dir_all(&dir).unwrap();
         let wallet = dir.join("wallet.vtr");
         let seed = [5u8; 64];
@@ -1282,14 +1254,10 @@ mod tests {
     fn imported_wallet_rebind_keeps_openable_btc_state() {
         use vtorrent_wallet::wallet::Wallet;
 
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-tauri-import-btc-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::TempDir::new()
+            .unwrap()
+            .keep()
+            .join("vtr-tauri-import-btc");
         std::fs::create_dir_all(&dir).unwrap();
         let wallet_path = dir.join("wallet.vtr");
         let mut wallet = Wallet::create("test-pass").unwrap();

@@ -55,4 +55,5 @@ test-util = []
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+tempfile = { workspace = true }
 totp-rs = { workspace = true }
