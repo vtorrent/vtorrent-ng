@@ -1,7 +1,8 @@
 # 2.0.0 release candidate: RC18
 
 **SHA:** `4372f46ef6f81390370e4008d4245ea6649b0bcd` (tag `v2.0.0-rc18`)
-**Daemon:** `39900f5ef12c8acdb9cc979a2b2d627813ee54d0010601b2a4b8c371e4af9479`, byte-identical to the RC15 and RC16 images
+**Daemon (1.90):** `39900f5ef12c8acdb9cc979a2b2d627813ee54d0010601b2a4b8c371e4af9479`, byte-identical to the RC15 and RC16 images
+**Daemon (1.92, after the toolchain bump):** `26a0bcd7856fed3be9a62d652097c0b6761b528e6138633cf71d0eff7efacc78`
 **Soak:** `review-rc15`, `2026-11-29T13:38:13Z` to `2026-12-06T13:38:13Z`
 **Launch floor:** `2026-12-06T00:00:00Z` in `vtorrent-node/src/consensus.rs`
 
@@ -13,9 +14,16 @@ hard deadline, PEX `addr` rate limiting, and the welcome-screen layout and acces
 
 ## Why the window carries forward
 
-`vtorrent/node:rc18` was rebuilt from this SHA and the daemon digest equals the RC15/RB16 image
-byte for byte, so the running `review-rc15` window still covers the shipped daemon under the
+`vtorrent/node:rc18` was rebuilt from this SHA **on rust 1.90** and the daemon digest equals the
+RC15/RC16 image byte for byte, so the running `review-rc15` window covers it under the
 byte-identical-component rule. The desktop changed; its evidence is the RC18 tag CI run.
+
+**Correction (2026-12-01).** The release image was then moved to rust 1.92 for the WebDriver
+plugin. That compiler emits different bytes for identical source, so the 1.92 daemon
+(`26a0bcd7…`) is **not** covered by the `review-rc15` window, which is running the 1.90 image.
+The maintainer chose to bump and continue the soak rather than wait. As a result the window is
+evidence for the source, not for the shipped image, and the release must either document that
+explicitly or run its own window on the 1.92 image. See `docs/toolchain-192-binary-identity.md`.
 
 ## Evidence
 

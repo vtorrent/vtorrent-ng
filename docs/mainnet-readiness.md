@@ -128,6 +128,11 @@ snapshot, two-person review, and an explicit decision for each record.
   `docker/Dockerfile`. Note that 1.92 produces different daemon bytes than 1.90 for identical
   source, so a 1.90 soak image does not cover a 1.92 build. See
   `docs/toolchain-192-binary-identity.md`.
+- [ ] **Decide how the 1.92 image is covered.** The running `review-rc15` window is the rust 1.90
+  image (`39900f5e…`); the release image is rust 1.92 (`26a0bcd7…`). Either (a) record an explicit
+  maintainer equivalence decision for a toolchain-only delta, with the daemon dependency graph and
+  test results as evidence, or (b) run a fresh 168-hour window on the 1.92 image and tag after it.
+  Until one is written down, the window is evidence for the source, not for the shipped image.
 - [ ] **RC18 frontier AI review**: record the exact-SHA security review and findings disposition under the [RC18 review policy](release-candidate-rc14.md#review-policy-for-200). The maintainer waived independent human review for this release only. The release-evidence review alone does not close this item.
 
 ## 2. Testnet Soak
