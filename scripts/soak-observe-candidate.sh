@@ -102,24 +102,41 @@ done
         --data-urlencode "end=${now_epoch}" \
         --data-urlencode 'step=300' \
         "${prom}/api/v1/query_range" 2>/dev/null)" || range_json='{"data":{"result":[]}}'
+    # The first sample is whatever Prometheus actually captured, not a guessed
+    # constant: image pulls and scrape alignment have pushed the first sample
+    # ten minutes into a window. Coverage is therefore measured from the first
+    # real sample, and a window with no samples at all is reported separately.
     range="$(python3 -c '
 import json, sys
 start, end, step = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 result = json.load(sys.stdin)["data"]["result"]
 series = len(result)
-expected = ((end - start) // step + 1) * series
+timestamps = [float(t) for s in result for t, _ in s["values"]]
 values = [v for s in result for _, v in s["values"]]
 down = sum(1 for v in values if v == "0")
-print(series, expected, len(values), down, expected - len(values))
-' "$range_start" "$now_epoch" 300 <<<"$range_json" 2>/dev/null || echo "0 0 0 0 0")"
-    read -r series expected got down gap <<<"$range"
-    echo "- Prometheus range (\`${since_iso}\` + ${startup_grace}s grace to \`${now_iso}\`, 5 min step): series \`${series}\`, samples \`${got}/${expected}\`, down \`${down}\`, missing \`${gap}\`."
+first = int(min(timestamps)) if timestamps else 0
+expected = ((end - first) // step + 1) * series if timestamps else 0
+print(series, expected, len(values), down, max(0, expected - len(values)), first)
+' "$range_start" "$now_epoch" 300 <<<"$range_json" 2>/dev/null || echo "0 0 0 0 0 0")"
+    read -r series expected got down gap first_sample <<<"$range"
+    if [[ "${first_sample:-0}" -gt 0 ]]; then
+        observed_grace=$(( first_sample - window_start ))
+        coverage_from=$(date -u -d "@${first_sample}" +%Y-%m-%dT%H:%M:%SZ)
+    else
+        observed_grace=$(( startup_grace ))
+        coverage_from="never"
+    fi
+    echo "- Prometheus range (\`${since_iso}\` to \`${now_iso}\`, 5 min step): series \`${series}\`, first sample \`${coverage_from}\` (+${observed_grace}s after deploy), samples \`${got}/${expected}\`, down \`${down}\`, missing \`${gap}\`."
     if [[ "$series" != "3" ]]; then
         echo "- Prometheus range is incomplete: expected 3 candidate series."
         fail=1
     fi
     if (( down > 0 )); then
         echo "- **Down samples detected in the window**; this observation fails."
+        fail=1
+    fi
+    if (( series > 0 && expected <= 0 )); then
+        echo "- **No Prometheus samples in the window yet**; wait for the first scrape."
         fail=1
     fi
     if (( expected > 0 && got * 100 < expected * 95 )); then
