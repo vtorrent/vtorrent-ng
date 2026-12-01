@@ -5581,6 +5581,8 @@ dependencies = [
  "rpassword",
  "secp256k1",
  "serde_json",
+ "tempfile",
+ "tokio",
  "vtorrent-core",
  "vtorrent-node",
  "vtorrent-script",
