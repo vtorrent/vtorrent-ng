@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { describeError } from '../api'
 import {
   Zap, ZapOff, RefreshCw, TrendingUp, Coins, Snowflake,
   CheckCircle, AlertCircle, Info,
@@ -79,7 +80,7 @@ export default function StakingPage() {
       refresh()
     } catch (e) {
       setActionStatus('error')
-      setActionMsg(stakingStartError(e instanceof Error ? e.message : String(e)))
+      setActionMsg(stakingStartError(describeError(e, 'Request failed')))
     }
   }
 
@@ -93,7 +94,7 @@ export default function StakingPage() {
       refresh()
     } catch (e) {
       setActionStatus('error')
-      setActionMsg(stakingStartError(e instanceof Error ? e.message : String(e)))
+      setActionMsg(stakingStartError(describeError(e, 'Request failed')))
     }
   }
 
@@ -359,7 +360,7 @@ function ColdStakePanel() {
     try {
       setKeys(await createColdStake(0, coldStakePassphrase))
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(describeError(e, 'Request failed'))
     } finally {
       setBusy(false)
     }
@@ -385,7 +386,7 @@ function ColdStakePanel() {
       setTxid(nextTxid)
       setFundedSats(sats)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(describeError(e, 'Request failed'))
     } finally {
       setPassphrase('')
       setOtpCode('')
@@ -412,7 +413,7 @@ function ColdStakePanel() {
         )
       }
     } catch (e) {
-      setVerifyMsg(e instanceof Error ? e.message : String(e))
+      setVerifyMsg(describeError(e, 'Request failed'))
     } finally {
       setVerifying(false)
     }
@@ -458,7 +459,7 @@ function ColdStakePanel() {
       await startStaking(parsed.staking_address, parsed.staking_wif)
       setDelegateMsg('Staking started with the imported staking key.')
     } catch (e) {
-      setDelegateError(e instanceof Error ? e.message : String(e))
+      setDelegateError(describeError(e, 'Request failed'))
     } finally {
       setDelegateBusy(false)
     }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { describeError } from '../api'
 import { Coins, Zap, Download, ArrowLeftRight, RefreshCw } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import { getEarningsSummary, type EarningsSummary } from '../hooks/useNode'
@@ -34,7 +35,7 @@ export default function EarningsPage() {
         const d = await getEarningsSummary(window)
         if (!cancelled) setData(d)
       } catch (e: unknown) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+        if (!cancelled) setError(describeError(e, 'Request failed'))
       } finally {
         if (!cancelled) setLoading(false)
       }

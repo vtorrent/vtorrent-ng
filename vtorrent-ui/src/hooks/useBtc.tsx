@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { camel, isTauri, rpcGet, rpcPost, tauriInvoke } from '../api'
+import { camel, isTauri, rpcGet, rpcPost, tauriInvoke, describeError } from '../api'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -58,7 +58,7 @@ export function useBtcStatus(intervalMs = 10_000) {
           setError(null)
         }
       } catch (e) {
-        if (active) setError(e instanceof Error ? e.message : String(e))
+        if (active) setError(describeError(e, 'Could not reach the node'))
       }
     }
     poll()
@@ -84,7 +84,7 @@ export function useBtcAddress() {
       const addr = await fetchBtcAddress()
       setAddress(addr)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(describeError(e, 'Could not reach the node'))
     } finally {
       setLoading(false)
     }
@@ -112,7 +112,7 @@ export function useSendBtc() {
       })) as { txid: string }
       return data.txid
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(describeError(e, 'Could not reach the node'))
       return null
     } finally {
       setLoading(false)
@@ -134,7 +134,7 @@ export function useSendBtc() {
         })) as { txid: string }
         return data.txid
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
+        setError(describeError(e, 'Could not reach the node'))
         return null
       } finally {
         setLoading(false)

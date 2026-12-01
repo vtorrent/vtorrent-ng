@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { describeError } from '../api'
 import {
   Upload, Download, Play, Pause, Trash2, Plus,
   Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle
@@ -60,7 +61,7 @@ export default function TorrentPage() {
       setShowAdd(false)
       refresh()
     } catch (e) {
-      setAddError(e instanceof Error ? e.message : String(e))
+      setAddError(describeError(e, 'Request failed'))
     } finally {
       setAdding(false)
     }

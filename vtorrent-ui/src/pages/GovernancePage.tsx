@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { describeError } from '../api'
 import { Landmark, RefreshCw } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import {
@@ -39,7 +40,7 @@ export default function GovernancePage() {
           setProposals(pr.proposals)
         }
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+        if (!cancelled) setError(describeError(e, 'Request failed'))
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -65,7 +66,7 @@ export default function GovernancePage() {
       setActionMessage(`Proposal ${result.proposalId} submitted; voting ends at ${result.votingEnd}.`)
       load()
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e))
+      setActionError(describeError(e, 'Request failed'))
     }
   }
 
@@ -77,7 +78,7 @@ export default function GovernancePage() {
       setActionMessage(`Vote recorded for ${proposalId}.`)
       load()
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e))
+      setActionError(describeError(e, 'Request failed'))
     }
   }
 

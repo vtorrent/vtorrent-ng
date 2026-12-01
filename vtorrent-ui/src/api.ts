@@ -53,6 +53,26 @@ export function formatInvokeError(error: unknown, fallback: string): string {
   return fallback
 }
 
+/**
+ * Transport failures the browser throws when the node is unreachable. These
+ * are not actionable for a user, and "Failed to fetch" says nothing about what
+ * to do, so they are replaced with guidance.
+ */
+const TRANSPORT_ERROR = /failed to fetch|networkerror|load failed|fetch failed|econnrefused|econnreset|network request failed/i
+
+/**
+ * Render a fetch rejection for display. Keeps messages that explain the actual
+ * failure and replaces transport noise with something the user can act on.
+ */
+export function describeError(error: unknown, fallback: string): string {
+  const message = formatInvokeError(error, '')
+  if (!message.trim()) return fallback
+  if (TRANSPORT_ERROR.test(message)) {
+    return 'Cannot reach the node. Check that it is running, then try again.'
+  }
+  return message
+}
+
 export type BtcRecoveryKind = 'pending_repair' | 'assisted_recovery' | 'missing_state'
 
 const BTC_RECOVERY_TYPES: Record<string, BtcRecoveryKind> = {

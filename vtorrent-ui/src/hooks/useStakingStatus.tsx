@@ -11,7 +11,7 @@
  * transparently falls back to polling so the UI never stalls.
  */
 
-import { camel, fetchWsToken, isTauri, RPC_BASE, rpcGet, tauriInvoke } from '../api'
+import { camel, fetchWsToken, isTauri, RPC_BASE, rpcGet, tauriInvoke, describeError } from '../api'
 import { useState, useEffect, useCallback, useRef } from 'react'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -84,7 +84,7 @@ export function useStakingStatus(_pollIntervalMs = 8_000): {
       setError(null)
     } catch (e) {
       if (!mountedRef.current) return
-      setError(e instanceof Error ? e.message : String(e))
+      setError(describeError(e, 'Could not reach the node'))
     } finally {
       if (mountedRef.current) setLoading(false)
     }

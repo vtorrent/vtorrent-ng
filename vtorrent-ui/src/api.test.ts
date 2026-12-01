@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { btcRecoveryKind, camel, formatInvokeError } from './api'
+import { btcRecoveryKind, camel, describeError, formatInvokeError } from './api'
 
 describe('camel', () => {
   it('normalizes Tauri snake_case node info to camelCase', () => {
@@ -65,5 +65,34 @@ describe('btcRecoveryKind', () => {
     expect(btcRecoveryKind({ type: 'Wallet', message: 'in use' })).toBeNull()
     expect(btcRecoveryKind(new Error('Incorrect passphrase'))).toBeNull()
     expect(btcRecoveryKind(null)).toBeNull()
+  })
+})
+
+describe('describeError', () => {
+  it('replaces browser transport noise with an actionable message', () => {
+    // These are the exact strings the browser throws when the node is not
+    // reachable; the pages used to show them verbatim.
+    for (const message of [
+      'Failed to fetch',
+      'TypeError: Failed to fetch',
+      'NetworkError when attempting to fetch resource.',
+      'Load failed',
+      'fetch failed',
+      'connect ECONNREFUSED 127.0.0.1:22525',
+    ]) {
+      expect(describeError(new TypeError(message), 'fallback')).toBe(
+        'Cannot reach the node. Check that it is running, then try again.'
+      )
+    }
+  })
+
+  it('keeps messages that explain the actual failure', () => {
+    expect(describeError(new Error('Cannot attest 00ff:0 — not enough confirmations'), 'fallback'))
+      .toBe('Cannot attest 00ff:0 — not enough confirmations')
+  })
+
+  it('falls back for values that carry no message', () => {
+    expect(describeError(null, 'Could not load governance')).toBe('Could not load governance')
+    expect(describeError({}, 'Could not load governance')).toBe('Could not load governance')
   })
 })

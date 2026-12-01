@@ -9,7 +9,7 @@
  * without a full page reload.
  */
 
-import { camel, fetchWsToken, isTauri, rpcDelete, rpcGet, rpcPost, tauriInvoke, RPC_BASE } from '../api'
+import { camel, fetchWsToken, isTauri, rpcDelete, rpcGet, rpcPost, tauriInvoke, RPC_BASE, describeError } from '../api'
 import { useState, useEffect, useCallback, useRef } from 'react'
 
 // ─── Type declarations ────────────────────────────────────────────────────────
@@ -281,7 +281,7 @@ function usePoll<T>(
       setData(result)
       setError(null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(describeError(e, 'Could not reach the node'))
     } finally {
       inFlightRef.current = false
       setLoading(false)
@@ -357,7 +357,7 @@ export function useStakingStatus(_intervalMs = 8_000): {
       setError(null)
     } catch (e) {
       if (!mountedRef.current) return
-      setError(e instanceof Error ? e.message : String(e))
+      setError(describeError(e, 'Could not reach the node'))
     } finally {
       if (mountedRef.current) setLoading(false)
     }

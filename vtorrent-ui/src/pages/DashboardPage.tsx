@@ -5,7 +5,7 @@ import {
   ArrowDownLeft, Clock, Wifi, WifiOff, Send, X, CheckCircle, AlertCircle,
 } from 'lucide-react'
 import { useWallet, formatVTR, type VtrQuote } from '../hooks/useWallet'
-import { formatInvokeError } from '../api'
+import { formatInvokeError, describeError } from '../api'
 import { useTransactions, useNodeInfo, useStakingStatus, createPaymentRequest, getWalletUtxos, type TxRecord, type WalletUtxo } from '../hooks/useNode'
 import { useEffect } from 'react'
 import QRCode from 'qrcode.react'
@@ -692,7 +692,7 @@ function ReceiveCard() {
       setUri(r.uri)
       setAddress(r.address)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(describeError(e, 'Request failed'))
     } finally {
       setBusy(false)
     }

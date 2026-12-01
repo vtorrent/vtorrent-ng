@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { describeError } from '../api'
 import {
   Plus, CheckCircle, XCircle,
   Zap, Info, RefreshCw, AlertCircle, ArrowRightLeft
@@ -102,7 +103,7 @@ export default function TradePage() {
       setSwapResult(success)
       refresh()
     } catch (e) {
-      setSwapError(e instanceof Error ? e.message : String(e))
+      setSwapError(describeError(e, 'Request failed'))
     } finally {
       setSwapBusy(false)
     }

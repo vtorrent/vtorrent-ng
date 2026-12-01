@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { describeError } from '../api'
 import {
   Gift, Search, ArrowRight, CheckCircle, AlertCircle,
   RefreshCw, Key, Wallet, Info, ExternalLink,
@@ -51,7 +52,7 @@ export default function LegacyClaimPage() {
       setClaimInfo(info)
       setStatus('idle')
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : String(e))
+      setErrorMsg(describeError(e, 'Request failed'))
       setStatus('error')
     }
   }
@@ -69,7 +70,7 @@ export default function LegacyClaimPage() {
       setStep('done')
       setStatus('idle')
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : String(e))
+      setErrorMsg(describeError(e, 'Request failed'))
       setStatus('error')
     }
   }
