@@ -279,6 +279,9 @@ pub fn build_router(state: AppState) -> Router {
         // restricts them.
         .route("/ws", get(ws_handler))
         .route("/metrics", get(metrics_handler))
+        // Unauthenticated liveness for systemd, Docker, and load balancers.
+        // Returns only status and height; see handlers/health.rs.
+        .route("/health", get(health::health))
         .merge(public_routes)
         .merge(query_routes)
         .merge(protected)

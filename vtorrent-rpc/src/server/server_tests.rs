@@ -1715,3 +1715,41 @@ async fn websocket_requires_api_key_when_configured() {
     assert!(reuse.is_err(), "WebSocket tokens must be single-use");
     server.abort();
 }
+
+// A cheap liveness probe. Every other probe is either authenticated or does
+// real work: `/api/v1/info` needs the API key on a public bind, takes three
+// locks, and computes sync state. A probe must be unauthenticated (systemd,
+// Docker, and load balancers have no key), must not touch the wallet, and must
+// stay cheap under a tight interval.
+#[tokio::test]
+async fn health_is_unauthenticated_and_reports_the_tip() {
+    let mut state = AppState::new();
+    state.rpc_api_key = Some("secret".into());
+    let (status, body) = get(build_router(state), "/health").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "health must not require the API key"
+    );
+    assert_eq!(body["status"], "ok");
+    assert!(
+        body["height"].is_u64(),
+        "health should report the tip height: {body}"
+    );
+}
+
+#[tokio::test]
+async fn health_leaks_no_operational_detail() {
+    let (status, body) = get(build_router(AppState::new()), "/health").await;
+    assert_eq!(status, StatusCode::OK);
+    // A public endpoint gets exactly two facts; no version, peers, wallet, or
+    // path detail that would help map a deployment.
+    let object = body.as_object().expect("health returns an object");
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec!["height", "status"],
+        "unexpected health fields: {keys:?}"
+    );
+}

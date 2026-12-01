@@ -9,8 +9,9 @@ torrent, swap, claim, broadcast and SPV endpoint requires the key — including
 the read-only wallet/staking/DEX endpoints, which expose the hot wallet
 address, balances, UTXO set and order book. Only node-info, blockchain
 lookups, mempool, fee estimate, BTC/SPV status, peers, `/metrics` and `/ws`
-remain open. When the key is unset (the loopback default) all endpoints are
-open; the daemon refuses to bind a non-loopback address without a key.
+remain open, as does `/health`. When the key is unset (the loopback default)
+all endpoints are open; the daemon refuses to bind a non-loopback address
+without a key.
 
 New hot-wallet imports encrypt the WIF and optional TOTP secret together, so
 2FA remains enforced after restart. Older WIF-only files remain readable, but
@@ -18,6 +19,24 @@ they contain no saved TOTP configuration: re-import with the original TOTP
 secret to persist 2FA. Old binaries cannot unlock the new encrypted payload.
 
 ---
+
+## Health
+
+### GET /health
+
+Unauthenticated liveness probe for systemd, Docker, and load balancers.
+Returns `200` whenever the server can serve a request. It reports only the
+status and the current tip height — not sync state, peers, or version — so it
+stays cheap enough to poll every few seconds and reveals nothing about the
+deployment.
+
+```bash
+curl -s http://127.0.0.1:22525/health
+# {"height":204,"status":"ok"}
+```
+
+Use it for liveness. Use `/api/v1/info` (which needs the API key on a
+non-loopback bind) when you need sync state, peer count, or the tip hash.
 
 ## Node Info
 

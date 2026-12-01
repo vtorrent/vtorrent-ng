@@ -14,6 +14,7 @@ pub mod dex;
 pub mod diagnostics;
 pub mod earnings;
 pub mod governance;
+pub mod health;
 pub mod prelude;
 pub mod regtest;
 pub mod staking;
