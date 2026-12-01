@@ -26,7 +26,16 @@ follows `docs/incident-comms.md`.
 ## Daily Health Check
 
 ```bash
-scripts/soak-status.sh                      # soak fleet
+scripts/soak-status.sh                      # running soak fleet
+scripts/soak-observe.sh <window_start_epoch> # evidence block for docs/soak-log.md
+```
+
+Both discover the fleet from docker (`review-rc15-1..3` by default; override with
+`SOAK_PREFIX`) and read the RPC key from the mounted secrets file. A wrong key
+returns 401 with an empty body, which looks like "endpoint missing", so the
+scripts fail loudly instead of reporting unavailable data.
+
+```bash
 ssh root@91.98.80.38 'systemctl is-active vtorrent; curl -s localhost:22525/api/v1/info'
 ssh root@2.29.8.113 'systemctl is-active vtorrent; curl -s localhost:22525/api/v1/info'
 ssh root@5.161.90.55 'systemctl is-active vtorrent; curl -s localhost:22525/api/v1/info'

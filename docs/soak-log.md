@@ -4296,3 +4296,34 @@ the ledger debt), and the extended desktop legacy BTC-state guard. The pass-14
   the full 168 hours.
 
 This is a candidate window, not release evidence.
+## 2026-12-01 — daily observation (window +36h)
+
+Read-only check at `2026-12-01T01:46Z` (window start `2026-11-29T13:38:13Z`).
+
+- review-rc15-1: height **2122**, hash `a2cd9ca31ff5d12b…`, syncing=false, connections=2, mempool=0, container_mem=100.8MiB
+- review-rc15-2: height **2122**, hash `a2cd9ca31ff5d12b…`, syncing=false, connections=1, mempool=0, container_mem=123.1MiB
+- review-rc15-3: height **2122**, hash `a2cd9ca31ff5d12b…`, syncing=false, connections=1, mempool=0, container_mem=120.2MiB
+
+All three nodes agree on height and tip hash.
+
+- review-rc15-1: staking enabled=false, owned=false, eligible UTXOs=0, blocks staked this run=0.
+- review-rc15-2: staking enabled=true, owned=true, eligible UTXOs=1, blocks staked this run=1482.
+- review-rc15-3: staking enabled=true, owned=true, eligible UTXOs=0, blocks staked this run=713.
+
+- Block cadence within the window: n=2122 min=1 median=61.0 max=66 mean=61.3 slow(>120s)=0.
+
+- Prometheus since window start (after 120s startup grace):
+  - node1:22525: 8666/8666 samples, down=0, gaps>30s=0
+  - node2:22525: 8666/8666 samples, down=0, gaps>30s=0
+  - node3:22525: 8666/8666 samples, down=0, gaps>30s=0
+
+- Errors since window start:
+  - review-rc15-1: errors=0, panics/deep-reorgs=0, reorgs=37, restarts=0
+  - review-rc15-2: errors=0, panics/deep-reorgs=0, reorgs=39, restarts=0
+  - review-rc15-3: errors=0, panics/deep-reorgs=0, reorgs=35, restarts=0
+
+- BTC SPV: height=978267, synced=true, initialized=true.
+
+Earliest sign-off: **2026-12-06T13:38Z** (window start + 7 days). Next daily observation due 2026-12-02.
+
+Note: recorded after correcting the observation scripts, which had been reading a stale fleet and a stale API key. Earlier daily entries for this window should be re-run before sign-off.
