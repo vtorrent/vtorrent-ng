@@ -703,3 +703,20 @@ actions, operator approval.
 
 > Resolved 2026-08-24: seed nodes deployed (vtr-seed1 DE, vtr-seed2 FI),
 > peers.txt published with real IPs, DNS seeds live on `vtorrent.org`.
+
+### Soak status 2026-12-01
+
+Window `review-rc15`, `2026-11-29T13:38:13Z` to `2026-12-06T13:38:13Z`, **36 h elapsed of 168 h**.
+The fleet is `vtorrent/node:rc15`, daemon `39900f5e…`, three containers, zero restarts.
+
+| Check | Result |
+|---|---|
+| Tip agreement | 2123, one hash across all three nodes |
+| Prometheus coverage | 8666/8666 scrapes per node, 0 down, 0 gaps > 30 s |
+| Errors / restarts | 0 errors, 0 panics, 0 deep reorgs, 0 restarts |
+| Reorgs | 35–39 depth-1 reorgs per node (routine at `--regtest-fast-stake`) |
+| Staking | active on two nodes: 1482 and 713 blocks staked |
+| BTC SPV | synced, height 978,267 |
+
+Sign-off is due after `2026-12-06T13:38:13Z`. Before it counts, the 1.92 image question above must
+be settled, because this window is running the 1.90 daemon.
