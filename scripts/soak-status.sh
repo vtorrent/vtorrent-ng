@@ -5,17 +5,17 @@
 # The fleet is discovered from docker by container-name prefix rather than being
 # hardcoded, and the RPC port is read from each container. A stale port list is
 # how an observation ends up reporting on the wrong fleet: the `vtr-node*`
-# containers are an older run, while the release window is `review-rc15-*`.
+# older runs are `vtr-node*` and `review-rc15*`; the release window is `review-rc21-*`.
 
 set -euo pipefail
 
-PREFIX="${SOAK_PREFIX:-review-rc15}"
+PREFIX="${SOAK_PREFIX:-review-rc21}"
 # The release fleet reads its key from a file mounted at /run/vtr-api-key and
-# exposed on the host under target/review-rc15-secrets. A wrong key returns 401
+# exposed on the host under target/review-rc21-secrets. A wrong key returns 401
 # with an empty body, which reads as "endpoint missing" in a summary line.
 API_KEY="${VTORRENT_RPC_KEY:-${SOAK_API_KEY:-}}"
-if [ -z "$API_KEY" ] && [ -r "${SOAK_KEY_FILE:-target/review-rc15-secrets/api-key}" ]; then
-    API_KEY=$(cat "${SOAK_KEY_FILE:-target/review-rc15-secrets/api-key}")
+if [ -z "$API_KEY" ] && [ -r "${SOAK_KEY_FILE:-target/review-rc21-secrets/api-key}" ]; then
+    API_KEY=$(cat "${SOAK_KEY_FILE:-target/review-rc21-secrets/api-key}")
 fi
 if [ -z "$API_KEY" ]; then
     echo "no API key: set VTORRENT_RPC_KEY or SOAK_KEY_FILE" >&2

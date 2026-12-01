@@ -23,10 +23,10 @@ set -euo pipefail
 
 WINDOW_START="${1:-1790140560}" # 2026-09-23T05:16:00Z (first post-redeploy stake)
 # The fleet is discovered from docker rather than hardcoded. The `vtr-node*`
-# containers are an older run; the release window is `review-rc15-*`. Reporting
+# older runs are `vtr-node*` and `review-rc15*`; the release window is `review-rc21-*`. Reporting
 # on the wrong fleet is worse than reporting nothing, so this prefers discovery
 # and fails loudly otherwise.
-SOAK_PREFIX="${SOAK_PREFIX:-review-rc15}"
+SOAK_PREFIX="${SOAK_PREFIX:-review-rc21}"
 SOAK_RPC_PORT="${SOAK_RPC_PORT:-22525}"
 mapfile -t SOAK_CONTAINERS < <(
     docker ps --filter "name=^${SOAK_PREFIX}-[0-9]+$" --format '{{.Names}}' | sort -V
@@ -44,11 +44,11 @@ done
 PRIMARY_PORT="${NODES[0]%%:*}"
 PRIMARY_NAME="${SOAK_CONTAINERS[0]}"
 # The release fleet reads its key from a file mounted at /run/vtr-api-key and
-# exposed on the host under target/review-rc15-secrets. A wrong key returns 401
+# exposed on the host under target/review-rc21-secrets. A wrong key returns 401
 # with an empty body, which reads as "endpoint missing" in a summary line.
 API_KEY="${VTORRENT_RPC_KEY:-${SOAK_API_KEY:-}}"
-if [ -z "$API_KEY" ] && [ -r "${SOAK_KEY_FILE:-target/review-rc15-secrets/api-key}" ]; then
-    API_KEY=$(cat "${SOAK_KEY_FILE:-target/review-rc15-secrets/api-key}")
+if [ -z "$API_KEY" ] && [ -r "${SOAK_KEY_FILE:-target/review-rc21-secrets/api-key}" ]; then
+    API_KEY=$(cat "${SOAK_KEY_FILE:-target/review-rc21-secrets/api-key}")
 fi
 if [ -z "$API_KEY" ]; then
     echo "no API key: set VTORRENT_RPC_KEY or SOAK_KEY_FILE" >&2
