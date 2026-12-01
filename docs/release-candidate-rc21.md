@@ -42,7 +42,8 @@ RC18's source tree the changes are tests, CI, documentation, and desktop UI:
 ## Outstanding before publication
 
 1. Complete the `review-rc21` window (ends `2026-12-08T13:34:12Z`) with daily observations.
-2. Cold-stake funding-attestation end-to-end verification (`docs/mainnet-readiness.md`).
+2. ~~Cold-stake funding-attestation end-to-end verification~~ — done 2026-12-01,
+   `vtorrent-cli/tests/cold_stake_attestation_e2e.rs`, passing in CI.
 3. macOS signing decision: the DMG is unsigned and Gatekeeper blocks it until quarantine is
    cleared.
 4. Independent human review remains waived, not passed.
