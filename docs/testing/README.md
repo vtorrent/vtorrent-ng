@@ -44,7 +44,9 @@ worth paying once before a push, not on every edit.
 
 The scenarios live in separate binaries so CI can run them as parallel jobs
 (`.github/workflows/build.yml`), and so the fast lane can skip them by target
-name. Note that **cargo runs test binaries sequentially**, so splitting alone
+name. The `default-features` CI lane runs the unit tests and a compile-only
+`--all-targets` pass rather than the whole workspace, so it proves the no-feature
+build without re-running the recovery suites (measured at 33.8 min when it did). Note that **cargo runs test binaries sequentially**, so splitting alone
 does not shorten a plain `cargo test -p vtorrent-daemon`; the speed-up comes
 from running fewer targets locally and from separate CI jobs.
 

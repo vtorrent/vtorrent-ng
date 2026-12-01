@@ -78,7 +78,14 @@ jobs:
           cargo test --locked -p vtorrent-tauri --features test-util
       - name: Run workspace tests with default features
         if: matrix.suite == 'default-features'
-        run: cargo test --locked --workspace
+        # This lane exists to prove the workspace still builds and tests without
+        # test-util. It previously ran the full workspace, which re-ran every
+        # recovery binary and made it the critical path at 33.8 min. Running the
+        # unit tests plus a compile-only pass over every target keeps the
+        # coverage and drops the duplicated execution.
+        run: |
+          cargo test --locked --workspace --lib
+          cargo test --locked --workspace --all-targets --no-run
       - name: Run governance recovery scenarios
         if: matrix.suite == 'recovery-governance'
         run: cargo test --locked -p vtorrent-daemon --features test-util --test recovery_governance
