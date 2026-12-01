@@ -4327,3 +4327,17 @@ All three nodes agree on height and tip hash.
 Earliest sign-off: **2026-12-06T13:38Z** (window start + 7 days). Next daily observation due 2026-12-02.
 
 Note: recorded after correcting the observation scripts, which had been reading a stale fleet and a stale API key. Earlier daily entries for this window should be re-run before sign-off.
+
+## 2026-12-01 — review-rc21 window starts (1.92 image)
+
+`review-rc21` deployed at `2026-12-01T13:34:12Z` from `vtorrent/node:rc21`
+(image `sha256:51f6fab8…`, daemon `26a0bcd7…`, SHA `fa2339a`, rust 1.92.0).
+Window ends `2026-12-08T13:34:12Z`.
+
+This replaces `review-rc15` as the release window. RC15 ran the rust 1.90
+daemon (`39900f5e…`); the release image is built by 1.92, which emits different
+bytes for identical source. The 1.90 run stays as source-level evidence, not as
+exact-image evidence.
+
+Initial state: three nodes, tip agreement at height 3, staking on nodes 2 and 3,
+Prometheus up on all three targets.
