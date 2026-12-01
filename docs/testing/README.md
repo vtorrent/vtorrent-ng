@@ -46,7 +46,7 @@ The scenarios live in separate binaries so CI can run them as parallel jobs
 (`.github/workflows/build.yml`), and so the fast lane can skip them by target
 name. The `default-features` CI lane runs the unit tests and a compile-only
 `--all-targets` pass rather than the whole workspace, so it proves the no-feature
-build without re-running the recovery suites (measured at 33.8 min when it did). Note that **cargo runs test binaries sequentially**, so splitting alone
+build without re-running the recovery suites. Note that **cargo runs test binaries sequentially**, so splitting alone
 does not shorten a plain `cargo test -p vtorrent-daemon`; the speed-up comes
 from running fewer targets locally and from separate CI jobs.
 
@@ -69,6 +69,18 @@ against the browser mock, so no daemon or display is needed. See
 
 Scans the reviewed release lockfile and then re-checks the one ignored advisory
 (`RUSTSEC-2026-0620`) to confirm it is still justified. CI runs the same script.
+
+## CI wall time
+
+The Rust test job was a single 75-minute serial run. Split into parallel lanes it
+is bounded by the slowest lane, and the whole pipeline (including benchmark,
+audit, Docker, and frontend jobs) completes in about **34 minutes**.
+
+Almost all of that is compilation, not test execution: the debug profile is
+unoptimised, so `vtorrent-store` alone spends about 65 s in Argon2 and
+`vtorrent-tauri` about 120 s. Switching CI to a `cargo nextest` runner or enabling
+optimisation for the test profile are the next levers, both larger changes than
+lane splitting.
 
 ## Environment
 
