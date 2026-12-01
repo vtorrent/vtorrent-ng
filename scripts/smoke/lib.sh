@@ -36,11 +36,16 @@ start_daemon() {
     local data_dir="$1" rpc_addr="$2" listen_addr="$3"
     shift 3
     mkdir -p "$data_dir"
+    # --testnet lets the torrent layer accept private addresses; regtest already
+    # forces isolation, and maintain_peers no longer dials the public seeds, so
+    # a two-node smoke test stays a two-node test.
     "$DAEMON_BIN" \
         --regtest \
+        --testnet \
         --data-dir "$data_dir" \
         --rpc-addr "$rpc_addr" \
         --listen "$listen_addr" \
+        --public-addr "$listen_addr" \
         --no-dht \
         --log-level info \
         "$@" > "$data_dir/daemon.log" 2>&1 &

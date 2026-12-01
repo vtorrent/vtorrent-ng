@@ -191,11 +191,19 @@ impl super::Node {
             // Hardcoded bootstrap peers are the last resort when DNS and PEX
             // are both poisoned. They are exempt from bans, so a failure here
             // is a real absence, not a ban.
-            for seed in vtorrent_p2p::peer_manager::BOOTSTRAP_PEERS
-                .iter()
-                .take(MAX_DIALS_PER_TICK)
-            {
-                self.peer_manager.try_dial_host((*seed).to_string()).await;
+            //
+            // Isolated nodes must not dial them: regtest shares the production
+            // magic and port, so a locally-minted non-PoS block gossiped to a
+            // live seed is exactly the accident --isolated exists to prevent.
+            // This path was the one bootstrap stage missing the check, so an
+            // isolated regtest node still called the public seeds every tick.
+            if !self.config.isolated {
+                for seed in vtorrent_p2p::peer_manager::BOOTSTRAP_PEERS
+                    .iter()
+                    .take(MAX_DIALS_PER_TICK)
+                {
+                    self.peer_manager.try_dial_host((*seed).to_string()).await;
+                }
             }
 
             // Then supplement from PEX. These dials are queued, not awaited,

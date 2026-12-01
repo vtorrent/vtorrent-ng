@@ -1358,6 +1358,71 @@ mod tests {
         .expect("node init failed")
     }
 
+    fn isolated_test_node() -> Node {
+        Node::new(NodeConfig {
+            listen_addr: "127.0.0.1:0".to_string(),
+            use_overlay: false,
+            use_dht: false,
+            isolated: true,
+            ..NodeConfig::default()
+        })
+        .expect("node init failed")
+    }
+
+    /// An isolated node must never dial the production seeds.
+    ///
+    /// Regtest shares the mainnet magic and the production port, so gossiping a
+    /// locally-minted non-PoS block to a live seed is exactly the accident
+    /// `--isolated` exists to prevent. Every other bootstrap stage checks the
+    /// flag; `maintain_peers` did not, so an isolated regtest node called all
+    /// three public seeds on every low-peer tick.
+    /// Positive control for the test above: an *unisolated* node must still
+    /// dial the hardcoded seeds, otherwise the guard could be "fixed" by
+    /// disabling the fallback entirely and no test would notice.
+    #[tokio::test]
+    async fn maintain_peers_still_dials_public_seeds_when_not_isolated() {
+        let mut node = test_node();
+        node.maintain_peers().await;
+        assert!(
+            node.peer_manager.pending_dial_count() > 0,
+            "a non-isolated node with no peers must reach for the bootstrap seeds"
+        );
+    }
+
+    /// A configured seed on loopback must be dialable while isolated: the
+    /// smoke fleet and the recovery scenarios depend on it, so isolation must
+    /// suppress the *public* fallbacks only.
+    #[tokio::test]
+    async fn isolated_node_dials_its_configured_local_seed() {
+        let mut node = Node::new(NodeConfig {
+            listen_addr: "127.0.0.1:0".to_string(),
+            use_overlay: false,
+            use_dht: false,
+            isolated: true,
+            extra_seeds: vec!["127.0.0.1:22499".to_string()],
+            ..NodeConfig::default()
+        })
+        .expect("node init failed");
+        node.maintain_peers().await;
+        assert!(
+            node.peer_manager.pending_dial_count() > 0,
+            "an isolated node must still dial explicitly configured seeds"
+        );
+    }
+
+    #[tokio::test]
+    async fn maintain_peers_does_not_dial_public_seeds_when_isolated() {
+        let mut node = isolated_test_node();
+        // The dial is queued by maintain_peers; without a listener the ticks
+        // are cheap and nothing is awaited on a real connection.
+        node.maintain_peers().await;
+        assert_eq!(
+            node.peer_manager.pending_dial_count(),
+            0,
+            "an isolated node queued outbound dials"
+        );
+    }
+
     #[tokio::test]
     async fn invalid_tx_from_peer_records_misbehaviour() {
         use crate::block::{Transaction, TxType};
