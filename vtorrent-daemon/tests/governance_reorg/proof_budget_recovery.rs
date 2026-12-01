@@ -108,7 +108,9 @@ fn count(log: &str, hash: [u8; 32], marker: &str, outcome: Option<bool>) -> usiz
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual release-mode test of real quota expiry and 65-second retry deadlines"]
 async fn daemon_proof_quota_expires_and_automatic_retry_completes() {
-    assert!(!cfg!(debug_assertions), "run with --release");
+    if cfg!(debug_assertions) {
+        panic!("run with --release");
+    }
     let _scenario = RECOVERY_SCENARIO.lock().await;
     let directory = tempfile::Builder::new()
         .prefix("vtr-proof-budget-recovery-")

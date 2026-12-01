@@ -234,15 +234,18 @@ impl Daemon {
         if let Some(seed) = seed {
             command.args(["--seed", seed]);
         }
+        // const blocks: the feature set is fixed at compile time, so these are
+        // compile-time checks rather than runtime assertions.
         if let Some(height) = activation {
-            assert!(
-                cfg!(feature = "test-util"),
-                "governance recovery tests require test-util"
-            );
+            if !cfg!(feature = "test-util") {
+                panic!("governance recovery tests require test-util");
+            }
             command.env("VTR_GOVERNANCE_TEST_ACTIVATION", height.to_string());
         }
         if let Some(boundary) = reorg_pause {
-            assert!(cfg!(feature = "test-util"));
+            if !cfg!(feature = "test-util") {
+                panic!("governance recovery tests require test-util");
+            }
             command.env("VTR_TEST_REORG_PAUSE_AFTER", boundary.to_string());
         }
         if let Some((btc_seed, btc_peer)) = btc {

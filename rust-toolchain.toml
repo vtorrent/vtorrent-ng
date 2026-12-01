@@ -1,8 +1,12 @@
 # Pin the Rust toolchain so local, CI, and Docker builds agree.
 #
-# The Dockerfile builds from `rust:1.90-slim`; pinning the same channel here
+# The Dockerfile builds from `rust:1.92-slim`; pinning the same channel here
 # makes `cargo`/`rustup` and the CI toolchain match, which is required for the
 # reproducible-build guarantee (see docs/mainnet-readiness.md §4).
+#
+# scripts/check-toolchain-consistency.sh fails CI if this file, the Dockerfile,
+# and the workflow disagree. That drift is how the 1.90/1.92 mismatch happened:
+# the image moved, the pin did not.
 [toolchain]
-channel = "1.90.0"
+channel = "1.92.0"
 components = ["rustfmt", "clippy"]

@@ -507,7 +507,9 @@ async fn wait_btc(daemon: &mut Daemon, tip: u64, balance: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual release-mode test; requires the vtr-btc-regtest container"]
 async fn independent_daemons_agree_on_btc_spv_tip_and_reorg() {
-    assert!(!cfg!(debug_assertions), "run with --release");
+    if cfg!(debug_assertions) {
+        panic!("run with --release");
+    }
     let _scenario = RECOVERY_SCENARIO.lock().await;
     ensure_wallet();
     let nanos = std::time::SystemTime::now()
@@ -659,7 +661,9 @@ async fn mine_vtr(daemon: &Daemon) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual release-mode test; requires the vtr-btc-regtest container"]
 async fn multi_node_htlc_swap_settles_across_real_btc_spv() {
-    assert!(!cfg!(debug_assertions), "run with --release");
+    if cfg!(debug_assertions) {
+        panic!("run with --release");
+    }
     let _scenario = RECOVERY_SCENARIO.lock().await;
     ensure_wallet();
     let nanos = std::time::SystemTime::now()
@@ -818,7 +822,9 @@ async fn wait_height(daemon: &Daemon, target: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual release-mode test; requires the vtr-btc-regtest container"]
 async fn taker_claims_vtr_on_a_separate_node() {
-    assert!(!cfg!(debug_assertions), "run with --release");
+    if cfg!(debug_assertions) {
+        panic!("run with --release");
+    }
     let _scenario = RECOVERY_SCENARIO.lock().await;
     ensure_wallet();
     let nanos = std::time::SystemTime::now()
@@ -954,7 +960,9 @@ async fn taker_claims_vtr_on_a_separate_node() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "manual release-mode test; requires the vtr-btc-regtest container"]
 async fn btc_spv_drops_a_reorged_out_funding_output() {
-    assert!(!cfg!(debug_assertions), "run with --release");
+    if cfg!(debug_assertions) {
+        panic!("run with --release");
+    }
     let _scenario = RECOVERY_SCENARIO.lock().await;
     ensure_wallet();
     let nanos = std::time::SystemTime::now()

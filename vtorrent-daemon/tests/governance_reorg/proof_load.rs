@@ -161,10 +161,9 @@ async fn wave(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual release-mode proof request cost experiment"]
 async fn canonical_proof_request_cost() {
-    assert!(
-        !cfg!(debug_assertions),
-        "run this experiment with --release"
-    );
+    if cfg!(debug_assertions) {
+        panic!("run this experiment with --release");
+    }
     let _scenario = RECOVERY_SCENARIO.lock().await;
     let directory = tempfile::tempdir().unwrap();
     let fixture = fixture(true);
