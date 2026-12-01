@@ -23,6 +23,12 @@ fi
 api_key="$(cat "$key_file")"
 prom="${PROM_URL:-http://127.0.0.1:23973}"
 
+# Prometheus starts scraping after the fleet is up, so the first scrape of the
+# window is later than window_start. Counting those minutes as "missing data"
+# failed the very first observation of every new window.
+startup_grace="${SOAK_STARTUP_GRACE:-300}"
+range_start=$((window_start + startup_grace))
+
 now_epoch=$(date +%s)
 now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 since_iso=$(date -u -d "@${window_start}" +%Y-%m-%dT%H:%M:%SZ)
@@ -92,7 +98,7 @@ done
     # sample or a coverage gap (Prometheus itself unavailable / data lost).
     range_json="$(curl -fsS --max-time 20 --get \
         --data-urlencode 'query=up{job="vtorrent-daemon"}' \
-        --data-urlencode "start=${window_start}" \
+        --data-urlencode "start=${range_start}" \
         --data-urlencode "end=${now_epoch}" \
         --data-urlencode 'step=300' \
         "${prom}/api/v1/query_range" 2>/dev/null)" || range_json='{"data":{"result":[]}}'
@@ -105,9 +111,9 @@ expected = ((end - start) // step + 1) * series
 values = [v for s in result for _, v in s["values"]]
 down = sum(1 for v in values if v == "0")
 print(series, expected, len(values), down, expected - len(values))
-' "$window_start" "$now_epoch" 300 <<<"$range_json" 2>/dev/null || echo "0 0 0 0 0")"
+' "$range_start" "$now_epoch" 300 <<<"$range_json" 2>/dev/null || echo "0 0 0 0 0")"
     read -r series expected got down gap <<<"$range"
-    echo "- Prometheus range (\`${since_iso}\` to \`${now_iso}\`, 5 min step): series \`${series}\`, samples \`${got}/${expected}\`, down \`${down}\`, missing \`${gap}\`."
+    echo "- Prometheus range (\`${since_iso}\` + ${startup_grace}s grace to \`${now_iso}\`, 5 min step): series \`${series}\`, samples \`${got}/${expected}\`, down \`${down}\`, missing \`${gap}\`."
     if [[ "$series" != "3" ]]; then
         echo "- Prometheus range is incomplete: expected 3 candidate series."
         fail=1
