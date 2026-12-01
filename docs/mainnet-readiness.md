@@ -389,7 +389,7 @@ developing; the release waits for the window, nobody else does.
 - [x] **Reproducible build check**: two independent clean (`--no-cache`) builds
       of the same source produce the **identical daemon binary**
       (`sha256 8c9993fd…`, 2026-10-08). **Pinned**: `rust-toolchain.toml`
-      (1.90.0) + Docker base images by digest. `Cargo.lock` is gitignored
+      (1.92.0, guarded by `scripts/check-toolchain-consistency.sh`) + Docker base images by digest. `Cargo.lock` is gitignored
       (workspace-library pattern); release builds should archive the lock used.
 - [x] **Pass-14 candidate reproducibility**: two clean `--no-cache` builds
       from `a0724dd` produced the identical daemon binary

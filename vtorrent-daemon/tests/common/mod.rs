@@ -33,8 +33,9 @@ pub fn daemon_executable() -> PathBuf {
         .join("vtorrent-daemon")
 }
 
-// Each scenario replays the full genesis snapshot; keep scenarios from starving
-// one another on CI while retaining concurrent nodes within each scenario.
+// Serialises scenarios *within this test binary*: each replays the full genesis
+// snapshot, so they would starve one another if run together. Separate binaries
+// (and separate CI jobs) run independently. Keep one static per binary.
 pub static RECOVERY_SCENARIO: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MUTATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -121,7 +122,9 @@ pub async fn wait_tip(
     })
 }
 
-/// Keeps the original `rpc_polling::<helper>` call sites working.
+/// Keeps the original `rpc_polling::<helper>` call sites working. The helpers
+/// live here so every recovery binary can use them; `process_recovery` also
+/// declares its own `rpc_polling` test module, which shadows this name there.
 pub mod rpc_polling {
     pub use super::{get_json, get_json_with_deadline, post_json_once, wait_tip};
 }

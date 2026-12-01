@@ -31,7 +31,7 @@ it is that almost all of it runs serially in one test binary.
 | `cold_stake` | 1 | 30 s |
 | `sync_status` | — | 21 s |
 | `wallet_restart` | 1 | 20 s |
-| `rpc_polling` | 12 | 1 s |
+| `rpc_polling` | 11 | 1 s |
 
 ## Root cause
 
@@ -40,8 +40,8 @@ scenario acquires it. The comment explains why: each scenario replays the full g
 they are serialised to avoid starving one another on CI.
 
 That mutex is per-process. Because every scenario lives in the **same** test binary, Cargo has one
-process and the mutex serialises all 24 tests. A single reorg test measures 25.9 s; six governance
-reorg tests at roughly that cost produce the 630 s.
+process and the mutex serialises all 24 tests. A single reorg test measures 25.9 s; the six
+governance scenarios each mine a governance fork and together took 630 s (about 95 s each).
 
 The mutex is still the right tool **per scenario** — concurrent nodes inside one scenario are fine,
 separate scenarios are not. The mistake is the scope: one mutex across everything.
@@ -90,7 +90,7 @@ The split is implemented and measured.
 
 | Suite | Before | After | Notes |
 |---|---:|---:|---|
-| `process_recovery` | 1,067 s (24 tests) | 29 s (12 tests) | keeps `rpc_polling`, `cold_stake`, `btc_spv` |
+| `process_recovery` | 1,079 s (24 tests) | 29 s (12 tests) | keeps `rpc_polling`, `cold_stake`, `btc_spv` |
 | `recovery_governance` | — | 568 s (4 + 2 ignored) | own binary |
 | `recovery_reorg` | — | 372 s (5 tests) | own binary, includes the two sigterm/sigkill tests |
 | `recovery_swap` | — | 91 s | own binary |
