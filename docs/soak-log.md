@@ -4341,3 +4341,16 @@ exact-image evidence.
 
 Initial state: three nodes, tip agreement at height 3, staking on nodes 2 and 3,
 Prometheus up on all three targets.
+
+## 2026-12-01 — review-rc22 window starts (adds /health)
+
+`review-rc22` deployed at `2026-12-01T17:12:00Z` from `vtorrent/node:rc22`
+(image `sha256:691eff62…`, daemon `f56bf65a…`, SHA `24cabb1`, rust 1.92.0).
+Window ends `2026-12-08T17:12:00Z`.
+
+Why a restart: adding the unauthenticated `/health` probe changed the daemon
+binary, so the three-hour-old `review-rc21` window could no longer cover what
+ships. Restarting at three hours costs far less than discovering the gap at 168.
+
+`/health` was verified on the live fleet before the window opened: all three
+nodes return `200 {"status":"ok","height":N}` without an API key.

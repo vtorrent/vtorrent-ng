@@ -30,7 +30,7 @@ scripts/soak-status.sh                      # running soak fleet
 scripts/soak-observe.sh <window_start_epoch> # evidence block for docs/soak-log.md
 ```
 
-Both discover the fleet from docker (`review-rc21-1..3` by default; override with
+Both discover the fleet from docker (`review-rc22-1..3` by default; override with
 `SOAK_PREFIX`) and read the RPC key from the mounted secrets file. A wrong key
 returns 401 with an empty body, which looks like "endpoint missing", so the
 scripts fail loudly instead of reporting unavailable data.
@@ -41,8 +41,14 @@ ssh root@2.29.8.113 'systemctl is-active vtorrent; curl -s localhost:22525/api/v
 ssh root@5.161.90.55 'systemctl is-active vtorrent; curl -s localhost:22525/api/v1/info'
 ```
 
-Healthy = service active, height equal across seeds, connections ≥ 1 per node,
-disk < 85%, no crash-looping units.
+For a liveness probe that needs no API key, use `/health`:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' localhost:22525/health   # 200 = serving
+```
+
+Healthy = service active, `/health` returns 200, height equal across seeds,
+connections ≥ 1 per node, disk < 85%, no crash-looping units.
 
 ## Alert Triage
 
