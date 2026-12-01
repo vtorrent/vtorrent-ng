@@ -1,8 +1,9 @@
 # vTorrent 2.0.0 Release Notes
 
-**Status: release candidate (RC18). Not yet published.** These notes describe candidate
-`4372f46`, image `vtorrent/node:rc18`, and the `review-rc15` soak window. Update the SHA,
-image digest, and checksums at tag time.
+**Status: release candidate (RC21). Not yet published.** These notes describe candidate
+`fa2339a`, image `vtorrent/node:rc21` (daemon `26a0bcd7…`, rust 1.92.0), and the `review-rc21`
+soak window, which ends `2026-12-08T13:34:12Z`. Update the SHA, image digest, and checksums at
+tag time.
 
 ## What vTorrent 2.0.0 is
 
