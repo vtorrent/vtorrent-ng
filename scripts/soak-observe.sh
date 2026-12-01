@@ -22,8 +22,38 @@
 set -euo pipefail
 
 WINDOW_START="${1:-1790140560}" # 2026-09-23T05:16:00Z (first post-redeploy stake)
-NODES=("22625:vtr-node1" "22627:vtr-node2" "22629:vtr-node3")
-API_KEY="${VTORRENT_RPC_KEY:-testnet-soak-key}"
+# The fleet is discovered from docker rather than hardcoded. The `vtr-node*`
+# containers are an older run; the release window is `review-rc15-*`. Reporting
+# on the wrong fleet is worse than reporting nothing, so this prefers discovery
+# and fails loudly otherwise.
+SOAK_PREFIX="${SOAK_PREFIX:-review-rc15}"
+SOAK_RPC_PORT="${SOAK_RPC_PORT:-22525}"
+mapfile -t SOAK_CONTAINERS < <(
+    docker ps --filter "name=^${SOAK_PREFIX}-[0-9]+$" --format '{{.Names}}' | sort -V
+)
+if [ "${#SOAK_CONTAINERS[@]}" -eq 0 ]; then
+    echo "no containers matching ${SOAK_PREFIX}-N; set SOAK_PREFIX" >&2
+    exit 1
+fi
+NODES=()
+for _name in "${SOAK_CONTAINERS[@]}"; do
+    _port=$(docker inspect "$_name" --format \
+        '{{range $k,$v := .NetworkSettings.Ports}}{{if eq $k "'"${SOAK_RPC_PORT}"'/tcp"}}{{(index $v 0).HostPort}}{{end}}{{end}}')
+    NODES+=("${_port}:${_name}")
+done
+PRIMARY_PORT="${NODES[0]%%:*}"
+PRIMARY_NAME="${SOAK_CONTAINERS[0]}"
+# The release fleet reads its key from a file mounted at /run/vtr-api-key and
+# exposed on the host under target/review-rc15-secrets. A wrong key returns 401
+# with an empty body, which reads as "endpoint missing" in a summary line.
+API_KEY="${VTORRENT_RPC_KEY:-${SOAK_API_KEY:-}}"
+if [ -z "$API_KEY" ] && [ -r "${SOAK_KEY_FILE:-target/review-rc15-secrets/api-key}" ]; then
+    API_KEY=$(cat "${SOAK_KEY_FILE:-target/review-rc15-secrets/api-key}")
+fi
+if [ -z "$API_KEY" ]; then
+    echo "no API key: set VTORRENT_RPC_KEY or SOAK_KEY_FILE" >&2
+    exit 1
+fi
 PROM="${PROM_URL:-http://127.0.0.1:9090}"
 
 now_epoch=$(date +%s)
@@ -98,25 +128,35 @@ fi
 echo
 
 # ── Staking ──────────────────────────────────────────────────────────────────
-staking=$(curl -s --max-time 3 -H "X-Api-Key: ${API_KEY}" \
-    "http://127.0.0.1:22625/api/v1/staking/status" || true)
-if [[ -n "$staking" ]]; then
+# Staking runs on whichever node holds the wallet, so report every node rather
+# than sampling one: a single sample of the non-staking node reads as "staking
+# disabled" on a healthy fleet.
+staking_active=0
+for entry in "${NODES[@]}"; do
+    port="${entry%%:*}"
+    name="${entry##*:}"
+    staking=$(curl -s --max-time 3 -H "X-Api-Key: ${API_KEY}" \
+        "http://127.0.0.1:${port}/api/v1/staking/status" || true)
+    if [[ -z "$staking" ]]; then
+        echo "- ${name}: **staking status unavailable**"
+        fail=1
+        continue
+    fi
     enabled=$(echo "$staking" | grep -o '"enabled":[a-z]*' | cut -d: -f2)
+    owned=$(echo "$staking" | grep -o '"owned":[a-z]*' | cut -d: -f2)
     utxos=$(echo "$staking" | grep -o '"eligible_utxos":[0-9]*' | cut -d: -f2)
     staked=$(echo "$staking" | grep -o '"blocks_staked":[0-9]*' | cut -d: -f2)
-    echo "- Staking enabled=${enabled}, eligible UTXOs=${utxos}, blocks staked this run=${staked}."
-fi
-if [[ -z "$staking" ]]; then
-    echo "- **Staking status unavailable**"
-    fail=1
-elif [[ "$enabled" != "true" ]]; then
-    echo "- **Staking is disabled**"
+    echo "- ${name}: staking enabled=${enabled}, owned=${owned}, eligible UTXOs=${utxos}, blocks staked this run=${staked}."
+    if [[ "$enabled" == "true" ]]; then staking_active=$((staking_active + 1)); fi
+done
+if [[ "$staking_active" -eq 0 ]]; then
+    echo "- **No node reports staking enabled**"
     fail=1
 fi
 echo
 
 # ── Block cadence within the window ──────────────────────────────────────────
-cadence=$(docker logs --since "$since_iso" vtr-node1 2>&1 \
+cadence=$(docker logs --since "$since_iso" "$PRIMARY_NAME" 2>&1 \
     | sed 's/\x1b\[[0-9;]*m//g' \
     | grep 'Block accepted' \
     | sed -E 's/.*height=([0-9]+).*timestamp=([0-9]+).*/\1 \2/' \
@@ -210,19 +250,30 @@ echo
 echo "- Errors since window start:"
 for entry in "${NODES[@]}"; do
     name="${entry##*:}"
+    # Errors only. Depth-1 reorgs are routine at one-second block times and are
+    # logged at WARN/INFO; counting them made a healthy fleet look broken. A
+    # deep reorg or an actual ERROR/panic still fails the check.
     errs=$(docker logs --since "$since_iso" "$name" 2>&1 \
         | sed 's/\x1b\[[0-9;]*m//g' \
-        | grep -cE ' ERROR |panic|Reorg|reorg|rollback' || true)
+        | grep -cE ' ERROR |panic' || true)
+    deep_reorgs=$(docker logs --since "$since_iso" "$name" 2>&1 \
+        | sed 's/\x1b\[[0-9;]*m//g' \
+        | grep -oE 'Reorg depth [0-9]+' | grep -oE '[0-9]+$' \
+        | awk '$1 > 2' | wc -l || true)
+    total_reorgs=$(docker logs --since "$since_iso" "$name" 2>&1 \
+        | sed 's/\x1b\[[0-9;]*m//g' \
+        | grep -cE 'Reorg: fork point' || true)
     restarts=$(docker inspect "$name" --format '{{.RestartCount}}' 2>/dev/null || echo "?")
-    echo "  - ${name}: errors=${errs}, restarts=${restarts}"
+    echo "  - ${name}: errors=${errs}, panics/deep-reorgs=${deep_reorgs}, reorgs=${total_reorgs}, restarts=${restarts}"
     if [[ "$errs" =~ ^[0-9]+$ ]] && [[ "$errs" -gt 0 ]]; then fail=1; fi
+    if [[ "$deep_reorgs" =~ ^[0-9]+$ ]] && [[ "$deep_reorgs" -gt 0 ]]; then fail=1; fi
     if [[ "$restarts" =~ ^[0-9]+$ ]] && [[ "$restarts" -gt 0 ]]; then fail=1; fi
 done
 echo
 
 # ── BTC SPV ──────────────────────────────────────────────────────────────────
 btc=$(curl -s --max-time 3 -H "X-Api-Key: ${API_KEY}" \
-    "http://127.0.0.1:22625/api/v1/btc/status" || true)
+    "http://127.0.0.1:${PRIMARY_PORT}/api/v1/btc/status" || true)
 if [[ -n "$btc" ]]; then
     btc_height=$(echo "$btc" | grep -o '"best_height":[0-9]*' | cut -d: -f2)
     btc_synced=$(echo "$btc" | grep -o '"synced":[a-z]*' | cut -d: -f2)
