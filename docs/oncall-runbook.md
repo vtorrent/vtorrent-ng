@@ -30,7 +30,7 @@ scripts/soak-status.sh                      # running soak fleet
 scripts/soak-observe.sh <window_start_epoch> # evidence block for docs/soak-log.md
 ```
 
-Both discover the fleet from docker (`review-rc15-1..3` by default; override with
+Both discover the fleet from docker (`review-rc21-1..3` by default; override with
 `SOAK_PREFIX`) and read the RPC key from the mounted secrets file. A wrong key
 returns 401 with an empty body, which looks like "endpoint missing", so the
 scripts fail loudly instead of reporting unavailable data.
