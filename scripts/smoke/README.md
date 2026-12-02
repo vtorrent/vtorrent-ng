@@ -94,20 +94,20 @@ before investigating further.
 
 ## Known broken: `vtr-refund.sh`
 
-Three API changes broke it, and two are now fixed: `/api/v1/swap/refund` needs
-the wallet `passphrase` and the `leg` field, and the HTLC funding must be
-confirmed before either the claim or the refund path will build a spend
-(`mine_blocks` in `lib.sh` now does that).
+Three API changes broke it; the first two are fixed (the refund endpoint needs
+the wallet `passphrase` and `leg`, and the HTLC funding must be confirmed before
+a spend can be built — `mine_blocks` does that). The remaining problem is the
+expiry itself:
 
-It still fails after advancing mocktime, with:
+- `MIN_HTLC_LOCKTIME` is **3600 seconds**, so a short expiry cannot be used to
+  make the test quick — the daemon rejects anything under an hour.
+- `/api/v1/debug/mocktime` does not help. Mined blocks carry wall-clock
+  timestamps (verified: mocktime was set 4 hours ahead and the mined block still
+  used the real time), and `CHECKLOCKTIMEVERIFY` compares against the chain's
+  median time past.
 
-```
-VTR recovery transaction is invalid: Script verification failed ...
-HTLC: locktime has not expired
-```
-
-`CHECKLOCKTIMEVERIFY` compares the transaction locktime against the chain's
-median time past, not the node's mocktime, so the script has to mine the chain
-past the refund height instead of calling `/api/v1/debug/mocktime`. That is a
-rewrite of the script rather than a one-line fix, so it stays out of CI until
-someone does it. A script that cannot pass is not a gate.
+So the "refund before expiry is rejected" half runs quickly, but "refund after
+expiry succeeds" requires the chain to genuinely pass a one-hour locktime. Making
+this a gate needs a two-phase run (set up, wait out the hour, complete) or a
+test-only override of `MIN_HTLC_LOCKTIME`. Until then it stays out of CI and out
+of the fast lane.
