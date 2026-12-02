@@ -12,8 +12,10 @@ standalone or wired into CI once GitHub Actions billing is restored.
 
 ## CI status
 
-`two-node.sh` and `vtr-swap.sh` run in the CI `integration` lane and in
-`scripts/test-fast.sh`. `vtr-refund.sh` does **not** and is currently broken —
+`two-node.sh` runs in the CI `integration` lane and in `scripts/test-fast.sh`.
+`vtr-swap.sh` runs in the fast lane but is **not** gated in CI: it passes
+locally yet fails intermittently on the CI runner at the DEX match step, and a
+test that is not reliable is not a gate. `vtr-refund.sh` is not run anywhere —
 see "Known broken" below.
 
 ## Running
@@ -82,6 +84,13 @@ docker exec vtr-btc-regtest bitcoin-cli -regtest -rpcuser=user -rpcpassword=pass
 
 The VTR smoke tests use deterministic, regtest-only keys (defined in
 `lib.sh`). They are not secret and must never be used on mainnet.
+
+## Flaky in CI: `vtr-swap.sh`
+
+Locally it passes repeatedly. On the GitHub runner the `dex/match` call exits
+non-zero about half the time, before the HTLC funding txid is printed. The
+script pipes that call to `/dev/null`, so the response body is lost; capture it
+before investigating further.
 
 ## Known broken: `vtr-refund.sh`
 
