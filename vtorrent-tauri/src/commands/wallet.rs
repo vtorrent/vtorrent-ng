@@ -3273,8 +3273,30 @@ mod tests {
         assert!(matches!(missing_otp, TauriError::TwoFAFailed));
     }
 
+    /// Wait until the current TOTP step has most of its window left.
+    ///
+    /// This test enrols with a code and then replays it. A code is only valid
+    /// inside its 30-second step, so starting near the end of one makes the
+    /// replay look like an *invalid* code rather than a *replayed* one. That is
+    /// a wall-clock assumption, and it is why this test failed under
+    /// instrumentation, where the same work takes longer.
+    fn wait_for_fresh_totp_step() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        loop {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            if now % 30 <= 5 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
     #[test]
     fn staged_2fa_enrollment_persists_only_after_confirmation() {
+        wait_for_fresh_totp_step();
         let app = tauri::test::mock_builder()
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
