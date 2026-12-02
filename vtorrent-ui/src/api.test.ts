@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest'
-import { btcRecoveryKind, camel, describeError, formatInvokeError } from './api'
+// @vitest-environment jsdom
+import { describe, it, expect, vi } from 'vitest'
+import { btcRecoveryKind, camel, describeError, formatInvokeError, rpcGet, RPC_TIMEOUT_MS } from './api'
 
 describe('camel', () => {
   it('normalizes Tauri snake_case node info to camelCase', () => {
@@ -94,5 +95,45 @@ describe('describeError', () => {
   it('falls back for values that carry no message', () => {
     expect(describeError(null, 'Could not load governance')).toBe('Could not load governance')
     expect(describeError({}, 'Could not load governance')).toBe('Could not load governance')
+  })
+})
+
+describe('rpc timeouts', () => {
+  it('gives up on a request that never answers', async () => {
+    // A hung daemon used to leave every poll pending forever, so the UI showed
+    // a spinner and no error until the browser itself gave up.
+    const originalFetch = globalThis.fetch
+    let seen: AbortSignal | undefined
+    globalThis.fetch = vi.fn((_url: string, init?: RequestInit) => {
+      seen = init?.signal ?? undefined
+      return new Promise((_resolve, reject) => {
+        seen?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+    }) as unknown as typeof fetch
+
+    vi.useFakeTimers()
+    try {
+      const pending = rpcGet('/api/v1/info')
+      const assertion = expect(pending).rejects.toThrow(/did not answer/i)
+      await vi.advanceTimersByTimeAsync(RPC_TIMEOUT_MS + 1)
+      await assertion
+      expect(seen).toBeDefined()
+    } finally {
+      vi.useRealTimers()
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('still returns a normal response', async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })) as unknown as typeof fetch
+    try {
+      await expect(rpcGet('/api/v1/info')).resolves.toEqual({ ok: true })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })

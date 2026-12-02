@@ -105,14 +105,46 @@ export function btcRecoveryKind(error: unknown): BtcRecoveryKind | null {
 
 // ─── Generic fetch helpers ─────────────────────────────────────────────────────
 
+/**
+ * How long a single RPC request may take before it is abandoned.
+ *
+ * Without a bound, a hung or wedged daemon leaves every poll pending forever:
+ * the UI shows a spinner and no error, and nothing recovers until the browser
+ * gives up minutes later. Local RPC answers in milliseconds, so 15 s is already
+ * generous.
+ */
+export const RPC_TIMEOUT_MS = 15_000
+
+async function fetchWithTimeout(input: string, init: RequestInit = {}): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS)
+  try {
+    return await fetch(input, { ...init, signal: controller.signal })
+  } catch (error) {
+    if (controller.signal.aborted) {
+      const seconds = Math.round(RPC_TIMEOUT_MS / 1000)
+      // Attach the cause manually: the TS lib target here predates
+      // `new Error(msg, { cause })`, but the lint rule wants the chain kept.
+      const timeout = new Error(
+        `The node did not answer within ${seconds}s. Check that it is running, then try again.`
+      )
+      ;(timeout as Error & { cause?: unknown }).cause = error
+      throw timeout
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function rpcGet<T>(path: string): Promise<T> {
-  const res = await fetch(`${RPC_BASE}${path}`, { headers: authHeaders() })
+  const res = await fetchWithTimeout(`${RPC_BASE}${path}`, { headers: authHeaders() })
   if (!res.ok) throw new Error(`RPC ${path} → ${res.status}`)
   return res.json() as Promise<T>
 }
 
 export async function rpcPost<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${RPC_BASE}${path}`, {
+  const res = await fetchWithTimeout(`${RPC_BASE}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
@@ -130,7 +162,7 @@ export async function rpcPost<T>(path: string, body: unknown): Promise<T> {
 }
 
 export async function rpcDelete<T>(path: string): Promise<T> {
-  const res = await fetch(`${RPC_BASE}${path}`, {
+  const res = await fetchWithTimeout(`${RPC_BASE}${path}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
