@@ -1829,7 +1829,13 @@ mod tests {
     /// Upper bound for a paused-repair rendezvous. These tests wait on real
     /// Argon2 work, and CI runners under load can take several seconds per
     /// derivation; restore now derives twice (backup and the 2FA guard).
-    const REPAIR_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    /// Bound for the barrier-synchronised repair tests.
+    ///
+    /// These perform real Argon2id wallet operations, so the bound is
+    /// wall-clock rather than a correctness limit. 30 seconds is ample at normal
+    /// speed and was exceeded under instrumentation, where the same work takes
+    /// several times longer.
+    const REPAIR_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
     fn wait_for_selection_attempt(
         state: &AppState,
