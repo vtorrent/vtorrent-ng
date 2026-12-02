@@ -865,6 +865,29 @@ fn unix_now() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    /// Wait until the current TOTP step has most of its window left.
+    ///
+    /// These tests enrol with a code and then replay it after some work. A TOTP
+    /// code is only valid inside its 30-second step, so starting near the end of
+    /// one makes the replays look like *invalid* codes rather than *replayed*
+    /// ones. That is a wall-clock assumption, not a behaviour under test, and it
+    /// is why both 2FA tests failed under instrumentation, where the same work
+    /// takes longer.
+    fn wait_for_fresh_totp_step() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        loop {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            // 25 seconds of headroom in a 30-second step.
+            if now % 30 <= 5 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1007,6 +1030,7 @@ mod tests {
 
     #[test]
     fn test_wallet_2fa_required_on_load() {
+        wait_for_fresh_totp_step();
         let mut wallet = Wallet::create("test-pass").expect("Create failed");
         let config = wallet.enable_2fa().expect("Enable 2FA failed");
         let base32 = config.secret_base32();
@@ -1030,15 +1054,10 @@ mod tests {
 
     #[test]
     fn wallet_copy_cannot_reuse_otp_and_consumed_step_is_encrypted() {
-        let dir = std::env::temp_dir().join(format!(
-            "vtr-wallet-copy-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        wait_for_fresh_totp_step();
+        // tempfile owns uniqueness; a pid+timestamp name can collide because
+        // SystemTime is not unique across concurrent calls.
+        let dir = tempfile::tempdir().unwrap().keep();
         let first = dir.join("wallet-a.vtr");
         let second = dir.join("wallet-b.vtr");
         let mut wallet = Wallet::create("test-pass").unwrap();

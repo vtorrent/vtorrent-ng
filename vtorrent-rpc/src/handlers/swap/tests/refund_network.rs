@@ -92,7 +92,7 @@ async fn start(
             }
         });
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PROPAGATION_TIMEOUT, async {
         loop {
             if tokio::net::TcpStream::connect(address).await.is_ok() {
                 break;
@@ -112,7 +112,7 @@ async fn start(
 }
 
 async fn connected(node: &mut RunningNode) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(PROPAGATION_TIMEOUT, async {
         loop {
             if matches!(
                 &*node.events.recv().await.unwrap(),
@@ -127,7 +127,7 @@ async fn connected(node: &mut RunningNode) {
 }
 
 async fn reorganized(node: &mut RunningNode) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(PROPAGATION_TIMEOUT, async {
         loop {
             if matches!(&*node.events.recv().await.unwrap(), NodeEvent::Reorg { .. }) {
                 break;
@@ -139,7 +139,7 @@ async fn reorganized(node: &mut RunningNode) {
 }
 
 async fn wait_mempool(node: &RunningNode, txid: [u8; 32]) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(PROPAGATION_TIMEOUT, async {
         loop {
             if node
                 .state
@@ -164,8 +164,17 @@ async fn wait_mempool(node: &RunningNode, txid: [u8; 32]) {
     });
 }
 
+/// Upper bound for real TCP propagation between the in-process nodes.
+///
+/// These tests move blocks over actual sockets, so the bound is wall-clock, not
+/// a correctness limit. Ten seconds was enough on an idle machine and not
+/// enough under instrumentation: `cargo llvm-cov` roughly doubles runtime and
+/// three of these tests failed with "did not adopt tip". Kept generous on
+/// purpose — a slow pass is better than a false failure.
+const PROPAGATION_TIMEOUT: Duration = Duration::from_secs(45);
+
 async fn wait_tip(node: &RunningNode, hash: [u8; 32]) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(PROPAGATION_TIMEOUT, async {
         loop {
             if node.state.chain.lock().await.best_hash() == Some(hash) {
                 break;
@@ -333,7 +342,7 @@ async fn refund_network_replacement_crosses_tcp_after_peer_restart() {
         .unwrap()
         .clone();
     let block = mine(&a, Some(latest), 3).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(PROPAGATION_TIMEOUT, async {
         loop {
             if c.state.chain.lock().await.best_hash() == Some(block.hash()) {
                 break;
