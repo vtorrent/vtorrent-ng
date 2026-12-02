@@ -29,6 +29,19 @@ prom="${PROM_URL:-http://127.0.0.1:23973}"
 startup_grace="${SOAK_STARTUP_GRACE:-300}"
 range_start=$((window_start + startup_grace))
 
+# The window must not start before the fleet did. A hand-entered start that is
+# earlier than the containers makes the window look older than the image has
+# actually run, which would allow a sign-off that has not been earned.
+container_started=$(docker inspect "${name}-1" --format '{{.State.StartedAt}}' 2>/dev/null || true)
+if [[ -n "$container_started" ]]; then
+    started_epoch=$(date -u -d "$container_started" +%s 2>/dev/null || echo 0)
+    if (( started_epoch > 0 && window_start < started_epoch - 60 )); then
+        echo "error: window start $(date -u -d "@${window_start}" +%FT%TZ) precedes the fleet start $(date -u -d "@${started_epoch}" +%FT%TZ)" >&2
+        echo "       use the created_at from deployment.txt; the window cannot be older than the image" >&2
+        exit 3
+    fi
+fi
+
 now_epoch=$(date +%s)
 now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 since_iso=$(date -u -d "@${window_start}" +%Y-%m-%dT%H:%M:%SZ)

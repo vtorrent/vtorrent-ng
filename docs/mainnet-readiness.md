@@ -131,7 +131,7 @@ snapshot, two-person review, and an explicit decision for each record.
 - [x] **1.92 image coverage: fresh window running.** The maintainer chose to keep the 1.92 image
   rather than record an equivalence waiver. `review-rc21` (daemon `26a0bcd7…`) ran for three hours
   and was superseded by `review-rc22` (adding `/health`), which was in turn superseded by
-  `review-rc23` (`2026-12-01T17:40:00Z` → `2026-12-08T17:40:00Z`) for an isolation fix in the P2P
+  `review-rc23` (`2026-12-01T23:22:58Z` → `2026-12-08T23:22:58Z`) for an isolation fix in the P2P
   dial loop. Current window: `vtorrent/node:rc23`, daemon `888ea142…`, SHA `52d1c9d`.
   `review-rc15` remains source-level evidence for the 1.90 build only.
   See `docs/release-candidate-rc23.md`.

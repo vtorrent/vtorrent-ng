@@ -4,7 +4,7 @@
 **Toolchain:** rust `1.92.0` (`rust:1.92-slim`, digest pinned in `docker/Dockerfile`)
 **Daemon:** `888ea142d9e38ea8c2372ca539dab0c51ac9c07354fc524951868e59ee211844`
 **Image:** `vtorrent/node:rc23`, `sha256:4db81546b9dc5e8f817bad2d40493d6d649efa5f709bda409e15d19a4779eab0`
-**Soak:** `review-rc23`, `2026-12-01T17:40:00Z` to `2026-12-08T17:40:00Z`
+**Soak:** `review-rc23`, `2026-12-01T23:22:58Z` to `2026-12-08T23:22:58Z`
 **Evidence:** `/mnt/temp/vtorrent-ng-evidence/rc23/`
 
 ## What changed

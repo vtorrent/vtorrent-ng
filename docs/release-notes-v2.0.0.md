@@ -2,7 +2,7 @@
 
 **Status: release candidate (RC23). Not yet published.** These notes describe candidate
 `52d1c9d`, image `vtorrent/node:rc23` (daemon `888ea142…`, rust 1.92.0), and the `review-rc23`
-soak window, which ends `2026-12-08T17:40:00Z`. Update the SHA, image digest, and checksums at
+soak window, which ends `2026-12-08T23:22:58Z`. Update the SHA, image digest, and checksums at
 tag time.
 
 ## What vTorrent 2.0.0 is
