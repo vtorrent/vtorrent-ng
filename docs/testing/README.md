@@ -61,20 +61,36 @@ sidebar click, asserting each one rendered and capturing a screenshot. Runs
 against the browser mock, so no daemon or display is needed. See
 `docs/testing/screens/README.md`.
 
-## Coverage — about 20 minutes
+## Coverage
+
+`cargo llvm-cov` works, but treating its output as a precise score is a trap:
 
 ```bash
 rustup component add llvm-tools --toolchain 1.92.0
 cargo install cargo-llvm-cov --locked --version 0.6.19
-cargo llvm-cov --workspace --all-features --lib --summary-only
+cargo llvm-cov -p vtorrent-core --lib --summary-only
 ```
 
-Not a CI gate: instrumentation roughly doubles runtime and the suite is already
-the long pole. Use it to find untested code, not to block a merge.
+Two reasons not to publish a table from it:
 
-Per-file numbers are the useful signal. A crate's `TOTAL` row blends every
-workspace crate built by the run, so crates whose tests did not execute appear
-as 0% and drag the total down.
+- **Test code is in the denominator.** Inline `#[cfg(test)]` modules are counted
+  with the production lines they sit beside, while a crate that keeps tests in
+  `tests/` files gets those excluded. Two crates measured "the same way" are not
+  comparable.
+- **`-p <crate>` builds the crate's dependencies too.** Their files appear at 0%
+  because their tests did not run, which drags the `TOTAL` row down. A crate's
+  own `TOTAL` is only meaningful when the report holds just that crate.
+
+Per-file numbers for a single crate are the useful signal. Spot checks on
+2026-12-02: `vtorrent-core` 91.5% lines, and every file in `vtorrent-wallet`
+between 74% and 97%.
+
+**Known limitation:** `cargo llvm-cov --workspace` currently fails on
+`commands::wallet::tests::staged_2fa_enrollment_persists_only_after_confirmation`
+in `vtorrent-tauri`, which asserts a TOTP replay is rejected with one specific
+error and can hit a step rollover when instrumentation slows the work. Five
+other wall-clock assumptions were fixed this way (see the commit log); this one
+needs a test-only clock injection to be deterministic.
 
 ## Dependency audit — about 10 seconds
 
