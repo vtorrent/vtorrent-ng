@@ -61,6 +61,21 @@ sidebar click, asserting each one rendered and capturing a screenshot. Runs
 against the browser mock, so no daemon or display is needed. See
 `docs/testing/screens/README.md`.
 
+## Coverage — about 20 minutes
+
+```bash
+rustup component add llvm-tools --toolchain 1.92.0
+cargo install cargo-llvm-cov --locked --version 0.6.19
+cargo llvm-cov --workspace --all-features --lib --summary-only
+```
+
+Not a CI gate: instrumentation roughly doubles runtime and the suite is already
+the long pole. Use it to find untested code, not to block a merge.
+
+Per-file numbers are the useful signal. A crate's `TOTAL` row blends every
+workspace crate built by the run, so crates whose tests did not execute appear
+as 0% and drag the total down.
+
 ## Dependency audit — about 10 seconds
 
 ```bash
