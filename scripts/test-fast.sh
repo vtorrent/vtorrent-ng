@@ -44,8 +44,13 @@ cargo test -p vtorrent-daemon --features test-util --test torrent_seeder_e2e
 echo "== crate integration tests =="
 cargo test -p vtorrent-btc --tests
 
-# The cold-stake attestation E2E spawns the daemon binary.
+# The cold-stake attestation E2E and the smoke tests spawn the daemon binary,
+# and the smoke tests mine, so this must be the test-util build.
 cargo build -p vtorrent-daemon --features test-util
 cargo test -p vtorrent-cli --tests
+
+echo "== regtest smoke =="
+bash scripts/smoke/two-node.sh
+bash scripts/smoke/vtr-swap.sh
 
 echo "fast lane passed"

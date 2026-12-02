@@ -11,10 +11,13 @@ A_DATA="/tmp/vtr-smoke-a"
 B_DATA="/tmp/vtr-smoke-b"
 rm -rf "$A_DATA" "$B_DATA"
 
+# Start A and wait for it before starting B. Launching both in the same
+# millisecond lets B dial A before A's listener exists; the connect is refused
+# and the smoke test then fails intermittently on a healthy build.
 start_daemon "$A_DATA" 127.0.0.1:22525 127.0.0.1:22526
-start_daemon "$B_DATA" 127.0.0.1:22527 127.0.0.1:22528 --seed 127.0.0.1:22526
-
 wait_for_rpc http://127.0.0.1:22525/api/v1/info
+
+start_daemon "$B_DATA" 127.0.0.1:22527 127.0.0.1:22528 --seed 127.0.0.1:22526
 wait_for_rpc http://127.0.0.1:22527/api/v1/info
 sleep 3
 

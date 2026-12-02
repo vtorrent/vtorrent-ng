@@ -29,9 +29,12 @@ echo "=== match (fund VTR HTLC) ==="
 rpc POST http://127.0.0.1:22525/api/v1/dex/match \
     "{\"order_id\":\"$ORDER_ID\",\"taker_address\":\"$TAKER_ADDR\",\"passphrase\":\"testpass\"}" > /dev/null
 
+echo "=== confirm the HTLC funding ==="
+mine_blocks http://127.0.0.1:22525 2
+
 echo "=== refund BEFORE expiry (should fail) ==="
 BEFORE=$(rpc POST http://127.0.0.1:22525/api/v1/swap/refund \
-    "{\"order_id\":\"$ORDER_ID\"}")
+    "{\"order_id\":\"$ORDER_ID\",\"leg\":\"vtr\",\"passphrase\":\"testpass\"}")
 echo "$BEFORE"
 if ! echo "$BEFORE" | grep -q "not expired"; then
     echo "FAIL: refund before expiry was not rejected" >&2
@@ -45,7 +48,7 @@ rpc POST http://127.0.0.1:22525/api/v1/debug/mocktime \
 
 echo "=== refund AFTER expiry (should succeed) ==="
 AFTER=$(rpc POST http://127.0.0.1:22525/api/v1/swap/refund \
-    "{\"order_id\":\"$ORDER_ID\"}")
+    "{\"order_id\":\"$ORDER_ID\",\"leg\":\"vtr\",\"passphrase\":\"testpass\"}")
 echo "$AFTER"
 REFUND_TXID=$(jq_field "$AFTER" txid)
 

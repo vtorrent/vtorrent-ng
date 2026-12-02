@@ -52,6 +52,19 @@ start_daemon() {
     DAEMON_PIDS+=("$!")
 }
 
+# Mine one or more blocks. Requires a daemon built with --features test-util;
+# the HTLC claim and refund paths refuse until the funding transaction is
+# confirmed, and a mempool-only funding is why both scripts used to fail.
+# Usage: mine_blocks <url> [count]
+mine_blocks() {
+    local url="$1" count="${2:-1}"
+    for _ in $(seq 1 "$count"); do
+        rpc POST "${url%/api/v1/*}/api/v1/blockchain/mine" \
+            "{\"address\":\"${MAKER_ADDR}\",\"amount_satoshis\":100000000}" > /dev/null
+    done
+    sleep 2
+}
+
 # Poll an RPC endpoint until it returns a non-empty body (or timeout).
 # Usage: wait_for_rpc <url> [timeout_secs]
 wait_for_rpc() {

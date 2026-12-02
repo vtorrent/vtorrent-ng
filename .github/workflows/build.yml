@@ -83,6 +83,10 @@ jobs:
           # The cold-stake attestation E2E spawns the daemon binary.
           cargo build --locked -p vtorrent-daemon --features test-util || status=1
           cargo test --locked -p vtorrent-cli --tests || status=1
+          # Hermetic two-node P2P and VTR swap smoke tests. They mine, so they
+          # need the test-util build above.
+          bash scripts/smoke/two-node.sh || status=1
+          bash scripts/smoke/vtr-swap.sh || status=1
           exit $status
       - name: Run workspace tests with default features
         if: matrix.suite == 'default-features'

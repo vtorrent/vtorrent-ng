@@ -10,6 +10,12 @@ standalone or wired into CI once GitHub Actions billing is restored.
 - `curl`
 - For `bip158.sh` only: Docker + a Bitcoin Core regtest node
 
+## CI status
+
+`two-node.sh` and `vtr-swap.sh` run in the CI `integration` lane and in
+`scripts/test-fast.sh`. `vtr-refund.sh` does **not** and is currently broken —
+see "Known broken" below.
+
 ## Running
 
 ```bash
@@ -76,3 +82,23 @@ docker exec vtr-btc-regtest bitcoin-cli -regtest -rpcuser=user -rpcpassword=pass
 
 The VTR smoke tests use deterministic, regtest-only keys (defined in
 `lib.sh`). They are not secret and must never be used on mainnet.
+
+## Known broken: `vtr-refund.sh`
+
+Three API changes broke it, and two are now fixed: `/api/v1/swap/refund` needs
+the wallet `passphrase` and the `leg` field, and the HTLC funding must be
+confirmed before either the claim or the refund path will build a spend
+(`mine_blocks` in `lib.sh` now does that).
+
+It still fails after advancing mocktime, with:
+
+```
+VTR recovery transaction is invalid: Script verification failed ...
+HTLC: locktime has not expired
+```
+
+`CHECKLOCKTIMEVERIFY` compares the transaction locktime against the chain's
+median time past, not the node's mocktime, so the script has to mine the chain
+past the refund height instead of calling `/api/v1/debug/mocktime`. That is a
+rewrite of the script rather than a one-line fix, so it stays out of CI until
+someone does it. A script that cannot pass is not a gate.

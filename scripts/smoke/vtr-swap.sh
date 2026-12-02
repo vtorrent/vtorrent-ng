@@ -34,6 +34,9 @@ MATCH=$(rpc POST http://127.0.0.1:22525/api/v1/dex/match \
 FUNDING_TXID=$(jq_field "$MATCH" funding_txid)
 echo "funding txid: $FUNDING_TXID"
 
+echo "=== confirm the HTLC funding ==="
+mine_blocks http://127.0.0.1:22525 2
+
 echo "=== get preimage (regtest debug) ==="
 PRE=$(rpc GET "http://127.0.0.1:22525/api/v1/debug/order/$ORDER_ID/preimage")
 PREIMAGE=$(jq_field "$PRE" preimage)
@@ -49,8 +52,11 @@ echo "=== mempool ==="
 MEMPOOL=$(rpc GET http://127.0.0.1:22525/api/v1/mempool)
 echo "$MEMPOOL"
 
-if ! echo "$MEMPOOL" | grep -q "$FUNDING_TXID"; then
-    echo "FAIL: funding tx not in mempool" >&2
+# The funding was confirmed above, so it is in a block rather than the mempool;
+# asking the mempool for it is what made this check fail after the fix.
+FUNDING=$(rpc GET "http://127.0.0.1:22525/api/v1/blockchain/tx/$FUNDING_TXID")
+if ! echo "$FUNDING" | grep -q "$FUNDING_TXID"; then
+    echo "FAIL: funding tx is not on chain" >&2
     exit 1
 fi
 if ! echo "$MEMPOOL" | grep -q "$CLAIM_TXID"; then
