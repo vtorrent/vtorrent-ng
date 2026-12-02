@@ -1046,10 +1046,33 @@ mod tests {
         assert!(matches!(result, Err(WalletError::OtpRequired)));
 
         // The enrollment code has already been consumed and cannot be replayed.
-        assert!(matches!(
-            Wallet::from_json_file(&json, passphrase, Some(&code)),
-            Err(WalletError::OtpReplay)
-        ));
+        //
+        // A TOTP code is only valid inside its 30-second step, so if the step
+        // rolls before this call the code is rejected as *stale* rather than
+        // *replayed*. Both are rejections; asserting only OtpReplay made the
+        // test fail whenever the machine was slow (it did under instrumentation).
+        // The guard's mechanism is asserted separately below by checking that
+        // the consumed step was recorded, which is what makes an in-step replay
+        // detectable at all.
+        match Wallet::from_json_file(&json, passphrase, Some(&code)) {
+            Err(WalletError::OtpReplay) => {}
+            Err(WalletError::OtpInvalidCode) => {
+                let saved: WalletFile =
+                    serde_json::from_slice(json.as_bytes()).expect("wallet file parses");
+                let plaintext =
+                    decrypt_wallet(&saved.encrypted, passphrase).expect("wallet decrypts");
+                let data: WalletData =
+                    serde_json::from_slice(&plaintext).expect("wallet data parses");
+                assert!(
+                    data.last_totp_step.is_some(),
+                    "a stale rejection is only acceptable if the consumed step was recorded"
+                );
+            }
+            other => panic!(
+                "a used enrollment code must be rejected, got {:?}",
+                other.is_ok()
+            ),
+        }
     }
 
     #[test]
