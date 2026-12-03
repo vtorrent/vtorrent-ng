@@ -168,6 +168,7 @@ export default function SettingsPage() {
           <label className="label">BTC peer (host:port)</label>
           <div className="flex gap-2">
             <input
+          aria-label="Bitcoin peer host and port"
               className="input-field font-mono"
               value={peerValue}
               onChange={event => setPeerDraft(event.target.value)}

@@ -12,6 +12,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 
+const PUBLIC = ['/', '/create', '/import', '/restore']
+
 const NAV = [
   'Dashboard',
   'Activity',
@@ -66,15 +68,36 @@ async function scan(page: Page, screen: string) {
   ).toEqual([])
 }
 
-test('no serious accessibility violations on any screen', async ({ page }) => {
-  await createWallet(page)
-  await scan(page, 'Dashboard')
+// Two palettes ship: the default espresso "legacy" theme and the modern teal
+// one, which is opt-in (`vtr-theme=modern`). Contrast has to hold in both, and
+// scanning only the default would leave whichever one is opt-in unmeasured.
+for (const theme of ['legacy', 'modern'] as const) {
+  test(`no serious accessibility violations on any screen (${theme} theme)`, async ({ page }) => {
+    await page.addInitScript((name) => {
+      try {
+        window.localStorage.setItem('vtr-theme', name)
+      } catch {
+        /* storage unavailable */
+      }
+    }, theme)
 
-  for (const label of NAV) {
-    const link = page.getByRole('link', { name: label, exact: true })
-    await expect(link, `sidebar is missing "${label}"`).toBeVisible()
-    await link.click()
-    await page.waitForTimeout(900)
-    await scan(page, label)
-  }
-})
+    // Public screens too: they carry the same palette and their own buttons.
+    for (const route of PUBLIC) {
+      await page.goto(route)
+      await page.waitForTimeout(500)
+      await scan(page, `${route} (${theme})`)
+    }
+
+    await page.goto('/')
+    await createWallet(page)
+    await scan(page, `Dashboard (${theme})`)
+
+    for (const label of NAV) {
+      const link = page.getByRole('link', { name: label, exact: true })
+      await expect(link, `sidebar is missing "${label}"`).toBeVisible()
+      await link.click()
+      await page.waitForTimeout(900)
+      await scan(page, `${label} (${theme})`)
+    }
+  })
+}

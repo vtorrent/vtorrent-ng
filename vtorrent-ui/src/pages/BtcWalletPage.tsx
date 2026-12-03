@@ -70,18 +70,21 @@ export default function BtcWalletPage() {
       <div className="bg-navy-800 rounded-lg p-4 space-y-3">
         <h2 className="font-semibold">Send</h2>
         <input
+          aria-label="Bitcoin destination address"
           value={toAddress}
           onChange={(e) => setToAddress(e.target.value)}
           placeholder="bc1q destination"
           className="w-full bg-navy-900 p-2 rounded text-sm"
         />
         <input
+          aria-label="Amount in satoshis"
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
           placeholder="amount in satoshis"
           className="w-full bg-navy-900 p-2 rounded text-sm"
         />
         <input
+          aria-label="Wallet passphrase"
           type="password"
           value={passphrase}
           onChange={(e) => setPassphrase(e.target.value)}
@@ -90,6 +93,7 @@ export default function BtcWalletPage() {
           className="w-full bg-navy-900 p-2 rounded text-sm"
         />
         <input
+          aria-label="2FA code"
           value={otpCode}
           onChange={(e) => setOtpCode(e.target.value)}
           placeholder="2FA code (if enabled)"

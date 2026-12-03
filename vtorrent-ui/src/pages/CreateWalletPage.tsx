@@ -73,6 +73,7 @@ export default function CreateWalletPage() {
             <label className="label">Passphrase</label>
             <div className="relative">
               <input
+          aria-label="Passphrase"
                 type={showPass ? 'text' : 'password'}
                 className={`input-field pr-10${error ? ' input-invalid' : ''}`}
                 placeholder="Choose a strong passphrase"
@@ -84,6 +85,7 @@ export default function CreateWalletPage() {
               <button
                 type="button"
                 onClick={() => setShowPass(!showPass)}
+                aria-label={showPass ? 'Hide passphrase' : 'Show passphrase'}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-300"
               >
                 {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -108,6 +110,7 @@ export default function CreateWalletPage() {
           <div>
             <label className="label">Confirm Passphrase</label>
             <input
+          aria-label="Confirm passphrase"
               type="password"
               className={`input-field${error ? ' input-invalid' : ''}`}
               placeholder="Repeat your passphrase"

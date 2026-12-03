@@ -705,6 +705,7 @@ function ReceiveCard() {
         <div className="flex-1">
           <label className="label">Amount (VTR, optional)</label>
           <input
+          aria-label="Amount in VTR for the payment request"
             className="input-field"
             placeholder="0.0"
             value={amount}

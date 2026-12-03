@@ -124,6 +124,7 @@ export default function LegacyClaimPage() {
           <div className="space-y-2">
             <label className="text-xs text-gray-400">Legacy VTR Address</label>
             <input
+          aria-label="Legacy VTR address"
               type="text"
               placeholder="V…"
               value={legacyAddress}
@@ -138,7 +139,7 @@ export default function LegacyClaimPage() {
           <button
             onClick={handleCheck}
             disabled={!legacyAddress.trim() || status === 'loading'}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-vtorrent-600 hover:bg-vtorrent-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium transition-all"
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-vtorrent-700 hover:bg-vtorrent-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium transition-all"
           >
             {status === 'loading' ? (
               <RefreshCw size={14} className="animate-spin" />
@@ -181,7 +182,7 @@ export default function LegacyClaimPage() {
                   </div>
                   <button
                     onClick={() => setStep('confirm')}
-                    className="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-vtorrent-600 hover:bg-vtorrent-500 text-white text-sm font-medium transition-all"
+                    className="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-vtorrent-700 hover:bg-vtorrent-800 text-white text-sm font-medium transition-all"
                   >
                     Proceed to Claim
                     <ArrowRight size={14} />
@@ -243,6 +244,7 @@ export default function LegacyClaimPage() {
               </select>
             ) : (
               <input
+          aria-label="Legacy VTR address"
                 type="text"
                 placeholder="V…"
                 value={recipientAddress}
@@ -271,7 +273,7 @@ export default function LegacyClaimPage() {
             <button
               onClick={handleSubmit}
               disabled={!wifKey.trim() || !recipientAddress.trim() || status === 'loading'}
-              className="flex items-center gap-2 px-5 py-2 rounded-lg bg-vtorrent-600 hover:bg-vtorrent-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium transition-all"
+              className="flex items-center gap-2 px-5 py-2 rounded-lg bg-vtorrent-700 hover:bg-vtorrent-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium transition-all"
             >
               {status === 'loading' ? (
                 <RefreshCw size={14} className="animate-spin" />

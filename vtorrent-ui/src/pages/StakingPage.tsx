@@ -237,7 +237,7 @@ export default function StakingPage() {
           <button
             onClick={handleStart}
             disabled={actionStatus === 'loading' || !effectiveAddress}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-lg bg-vtorrent-600 hover:bg-vtorrent-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium transition-all"
+            className="flex items-center gap-2 px-5 py-2.5 rounded-lg bg-vtorrent-700 hover:bg-vtorrent-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium transition-all"
           >
             {actionStatus === 'loading' ? (
               <RefreshCw size={14} className="animate-spin" />
@@ -509,6 +509,7 @@ function ColdStakePanel() {
             <strong> spending key</strong> stays offline and is the only key that can move funds.
           </p>
           <input
+          aria-label="Spending-key file passphrase"
             type="password"
             className="input-field mb-3"
             placeholder="Export passphrase for the spending-key file (min 8 characters)"

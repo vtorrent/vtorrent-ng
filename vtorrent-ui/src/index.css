@@ -21,6 +21,11 @@
   --nv-900: 10 17 24;
   --nv-950: 6 12 18;
   --bg: 6 12 18;
+  /* Primary button: the modern teal is light enough that white text only
+     reaches 2.9:1. Dark ink reaches 6.6:1, and hovering to a lighter teal keeps
+     it above the floor. */
+  --btn-fg: 6 12 18;
+  --btn-hover: var(--vt-400);
 }
 
 [data-theme='legacy'] {
@@ -40,6 +45,10 @@
   --nv-900: 36 22 22;
   --nv-950: 24 14 14;
   --bg: 24 14 14;
+  /* Espresso teal is dark, so white text is the legible choice (6.9:1) and
+     hover darkens rather than lightens to keep it that way. */
+  --btn-fg: 255 255 255;
+  --btn-hover: var(--vt-700);
 }
 
 @layer base {
@@ -80,11 +89,12 @@
 
   .btn-primary {
     background-color: rgb(var(--vt-500));
-    @apply text-white font-semibold px-5 py-2.5 rounded-lg transition-all duration-150
+    color: rgb(var(--btn-fg));
+    @apply font-semibold px-5 py-2.5 rounded-lg transition-all duration-150
            focus:outline-none focus:ring-2 disabled:opacity-50 disabled:cursor-not-allowed;
   }
   .btn-primary:hover {
-    background-color: rgb(var(--vt-400));
+    background-color: rgb(var(--btn-hover));
   }
   .btn-primary:focus {
     --tw-ring-color: rgb(var(--vt-400));

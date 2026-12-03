@@ -108,6 +108,7 @@ export default function ActivityPage() {
         <div className="relative flex-1">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <input
+          aria-label="Search activity"
             className="input-field pl-9"
             placeholder="Search by txid or type"
             value={query}

@@ -144,6 +144,7 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
       <div>
         <label className="label">Wallet passphrase</label>
         <input
+          aria-label="Backup passphrase"
           type="password"
           className="input-field"
           value={passphrase}
@@ -156,6 +157,7 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
       <div>
         <label className="label">Authenticator code (if the backup wallet has 2FA)</label>
         <input
+          aria-label="2FA code"
           type="text"
           inputMode="numeric"
           maxLength={6}

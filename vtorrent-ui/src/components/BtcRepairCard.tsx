@@ -55,6 +55,7 @@ export default function BtcRepairCard({
       <p className="text-xs text-gray-400">{description}</p>
       <input
         type="password"
+        aria-label="Wallet passphrase"
         value={passphrase}
         onChange={e => setPassphrase(e.target.value)}
         placeholder="Wallet passphrase"
@@ -63,6 +64,7 @@ export default function BtcRepairCard({
       />
       <input
         type="text"
+        aria-label="2FA code"
         value={otp}
         onChange={e => setOtp(e.target.value)}
         placeholder="2FA code (if enabled)"

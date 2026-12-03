@@ -79,7 +79,7 @@ export default function ImportWizardPage() {
           {(['upload', 'passphrase', 'importing', 'result'] as Step[]).map((s, i) => (
             <div key={s} className="flex items-center gap-2 flex-1">
               <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 transition-all ${
-                step === s ? 'bg-vtorrent-500 text-white' :
+                step === s ? 'bg-vtorrent-700 text-white' :
                 ['upload', 'passphrase', 'importing', 'result'].indexOf(step) > i
                   ? 'bg-vtorrent-700 text-vtorrent-300'
                   : 'bg-navy-800 text-gray-400'
