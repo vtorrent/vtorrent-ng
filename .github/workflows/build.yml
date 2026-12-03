@@ -278,7 +278,7 @@ jobs:
         working-directory: vtorrent-ui
         run: >-
           pnpm exec playwright test
-          e2e/journey.spec.ts e2e/a11y.spec.ts e2e/axe.spec.ts
+          e2e/journey.spec.ts e2e/a11y.spec.ts e2e/axe.spec.ts e2e/labels.spec.ts
 
   # ─── Daemon image ───────────────────────────────────────────────────────────
   # Build the shipping daemon image from the tracked lockfile with no layer
