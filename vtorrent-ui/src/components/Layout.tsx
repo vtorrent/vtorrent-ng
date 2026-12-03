@@ -88,9 +88,9 @@ export default function Layout() {
             pinned: at the configured minimum window height the sidebar has
             more content than room, and the navigation must win. */}
         <div className="hidden lg:block px-4 py-3 border-b border-vtorrent-900/30">
-          <p className="text-xs text-gray-500 mb-1">Total Balance</p>
+          <p className="text-xs text-gray-400 mb-1">Total Balance</p>
           <p className="text-vtorrent-300 font-mono font-medium text-sm">{formatVTR(totalBalance)}</p>
-          <p className="text-xs text-gray-500 mt-1">{keys.length} address{keys.length !== 1 ? 'es' : ''}</p>
+          <p className="text-xs text-gray-400 mt-1">{keys.length} address{keys.length !== 1 ? 'es' : ''}</p>
         </div>
 
         {/* Navigation. min-h-0 lets the list shrink and scroll inside the
@@ -102,7 +102,7 @@ export default function Layout() {
         >
           {navGroups.map(group => (
             <div key={group.label}>
-              <p className="hidden lg:block px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-600">
+              <p className="hidden lg:block px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
                 {group.label}
               </p>
               <div className="space-y-1">
@@ -138,21 +138,21 @@ export default function Layout() {
           <div className="hidden lg:flex items-center justify-between">
             <div className="flex items-center gap-2">
               {nodeLoading && !nodeInfo ? (
-                <RefreshCw size={11} className="text-gray-600 animate-spin" />
+                <RefreshCw size={11} className="text-gray-400 animate-spin" />
               ) : isOnline ? (
                 <Wifi size={11} className="text-emerald-400" />
               ) : (
-                <WifiOff size={11} className="text-gray-600" />
+                <WifiOff size={11} className="text-gray-400" />
               )}
               <span className={clsx(
                 'text-xs font-medium',
-                isOnline ? 'text-emerald-400' : 'text-gray-600'
+                isOnline ? 'text-emerald-400' : 'text-gray-400'
               )}>
                 {nodeLoading && !nodeInfo ? 'Connecting…' : isOnline ? 'Online' : 'Offline'}
               </span>
             </div>
             {isOnline && (
-              <span className="text-xs text-gray-600">
+              <span className="text-xs text-gray-400">
                 {peerCount} peer{peerCount !== 1 ? 's' : ''}
               </span>
             )}
@@ -168,7 +168,7 @@ export default function Layout() {
           {isOnline && (
             <div className="hidden lg:block space-y-1">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-gray-600">Block</span>
+                <span className="text-xs text-gray-400">Block</span>
                 <span className="text-xs text-gray-400 font-mono">
                   {blockHeight.toLocaleString()}
                 </span>
@@ -182,7 +182,7 @@ export default function Layout() {
                       <RefreshCw size={9} className="animate-spin" />
                       Syncing
                     </span>
-                    <span className="text-xs text-gray-600">{syncPct.toFixed(1)}%</span>
+                    <span className="text-xs text-gray-400">{syncPct.toFixed(1)}%</span>
                   </div>
                   <div className="w-full h-1 bg-navy-800 rounded-full overflow-hidden">
                     <div
@@ -206,11 +206,11 @@ export default function Layout() {
               {/* Mempool */}
               {mempoolCount > 0 && (
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-gray-600 flex items-center gap-1">
+                  <span className="text-xs text-gray-400 flex items-center gap-1">
                     <Cpu size={9} />
                     Mempool
                   </span>
-                  <span className="text-xs text-gray-500">
+                  <span className="text-xs text-gray-400">
                     {mempoolCount.toLocaleString()} tx{mempoolCount !== 1 ? 's' : ''}
                   </span>
                 </div>

@@ -85,14 +85,14 @@ export default function EarningsPage() {
 
       {/* Headline total */}
       <div className="card">
-        <div className="text-xs uppercase tracking-wide text-slate-500">
+        <div className="text-xs uppercase tracking-wide text-slate-400">
           Total earned ({window})
         </div>
         <div className="text-3xl font-semibold mt-1 text-amber-300">
           {data ? formatVTR(data.totalEarnedSats) : '—'}
         </div>
         {data && (
-          <div className="text-xs text-slate-500 mt-1">as of block {data.asOfHeight}</div>
+          <div className="text-xs text-slate-400 mt-1">as of block {data.asOfHeight}</div>
         )}
       </div>
 
@@ -105,7 +105,7 @@ export default function EarningsPage() {
           <div className="text-2xl font-semibold mt-2">
             {data ? formatVTR(data.staking.rewardsSats) : '—'}
           </div>
-          <div className="text-xs text-slate-500 mt-1">
+          <div className="text-xs text-slate-400 mt-1">
             {data ? `${data.staking.blocks} reward block(s)` : ''}
           </div>
         </div>
@@ -117,7 +117,7 @@ export default function EarningsPage() {
           <div className="text-2xl font-semibold mt-2">
             {data ? formatVTR(data.torrents.earnedSats) : '—'}
           </div>
-          <div className="text-xs text-slate-500 mt-1">
+          <div className="text-xs text-slate-400 mt-1">
             {data
               ? `${data.torrents.sessions} session(s) · paid ${formatVTR(data.torrents.paidSats)} · ↑${formatBytes(data.torrents.uploadedBytes)} ↓${formatBytes(data.torrents.downloadedBytes)}`
               : ''}
@@ -131,13 +131,13 @@ export default function EarningsPage() {
           <div className="text-2xl font-semibold mt-2">
             {data ? `${data.swaps.completed}` : '—'}
           </div>
-          <div className="text-xs text-slate-500 mt-1">
+          <div className="text-xs text-slate-400 mt-1">
             {data ? `completed · ${data.swaps.open} open` : ''}
           </div>
         </div>
       </div>
 
-      <p className="text-xs text-slate-500">
+      <p className="text-xs text-slate-400">
         Torrent earnings are net of payments to peers. Amounts are informational.
       </p>
     </div>

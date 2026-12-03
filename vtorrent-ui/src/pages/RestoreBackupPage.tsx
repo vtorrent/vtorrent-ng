@@ -19,7 +19,7 @@ export default function RestoreBackupPage() {
       <div className="w-full max-w-md mb-6">
         <button
           onClick={() => navigate('/')}
-          className="flex items-center gap-2 text-gray-500 hover:text-gray-300 text-sm transition-colors"
+          className="flex items-center gap-2 text-gray-400 hover:text-gray-300 text-sm transition-colors"
         >
           <ArrowLeft size={14} /> Back
         </button>

@@ -103,9 +103,9 @@ export default function BackupRestorePanel() {
 
         {info && (
           <div className="rounded-lg border border-vtorrent-900/40 bg-navy-900/50 p-3 space-y-1.5 text-sm">
-            <p className="text-gray-500 text-xs">Backup path</p>
+            <p className="text-gray-400 text-xs">Backup path</p>
             <p className="font-mono text-xs text-vtorrent-300 break-all">{info.path}</p>
-            <p className="text-xs text-gray-500">
+            <p className="text-xs text-gray-400">
               {info.fileCount} files · {info.size.toLocaleString()} bytes
             </p>
           </div>
@@ -125,7 +125,7 @@ export default function BackupRestorePanel() {
         <RestoreBackupForm onRestored={handleRestored} />
       </div>
 
-      <div className="flex items-start gap-2 text-xs text-gray-600">
+      <div className="flex items-start gap-2 text-xs text-gray-400">
         <Lock size={13} className="mt-0.5 flex-shrink-0" />
         <p>
           Restoring replaces the current wallet. The app returns to the welcome screen

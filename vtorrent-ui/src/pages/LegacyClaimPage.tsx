@@ -130,7 +130,7 @@ export default function LegacyClaimPage() {
               onChange={e => setLegacyAddress(e.target.value)}
               className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-vtorrent-500/50 font-mono"
             />
-            <p className="text-xs text-gray-600">
+            <p className="text-xs text-gray-400">
               Enter the legacy address that held VTR before the migration snapshot.
             </p>
           </div>
@@ -157,7 +157,7 @@ export default function LegacyClaimPage() {
                   <span>This address has already been claimed.</span>
                 </div>
               ) : claimInfo.claimableSatoshis === 0 ? (
-                <div className="flex items-center gap-2 text-gray-500 text-sm">
+                <div className="flex items-center gap-2 text-gray-400 text-sm">
                   <Info size={14} />
                   <span>No claimable balance found for this address.</span>
                 </div>
@@ -168,13 +168,13 @@ export default function LegacyClaimPage() {
                     <span>Claimable balance found!</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-xs text-gray-500">Amount</span>
+                    <span className="text-xs text-gray-400">Amount</span>
                     <span className="text-sm font-mono text-vtorrent-300 font-medium">
                       {formatVTR(claimInfo.claimableSatoshis)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-xs text-gray-500">Address</span>
+                    <span className="text-xs text-gray-400">Address</span>
                     <span className="text-xs font-mono text-gray-400 truncate max-w-[200px]">
                       {claimInfo.address}
                     </span>
@@ -204,11 +204,11 @@ export default function LegacyClaimPage() {
           {/* Summary */}
           <div className="p-3 rounded-lg bg-vtorrent-900/20 border border-vtorrent-800/20 text-sm space-y-1">
             <div className="flex justify-between">
-              <span className="text-gray-500">Claiming</span>
+              <span className="text-gray-400">Claiming</span>
               <span className="font-mono text-vtorrent-300">{formatVTR(claimInfo.claimableSatoshis)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-gray-500">From</span>
+              <span className="text-gray-400">From</span>
               <span className="font-mono text-gray-400 text-xs">{claimInfo.address.slice(0, 20)}…</span>
             </div>
           </div>
@@ -223,7 +223,7 @@ export default function LegacyClaimPage() {
               onChange={e => setWifKey(e.target.value)}
               className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-vtorrent-500/50 font-mono"
             />
-            <p className="text-xs text-gray-600">
+            <p className="text-xs text-gray-400">
               Your WIF key is used locally to sign the claim transaction. It is never sent to any server.
             </p>
           </div>
@@ -301,16 +301,16 @@ export default function LegacyClaimPage() {
 
           <div className="p-3 rounded-lg bg-navy-900/60 border border-vtorrent-900/30 text-left space-y-2">
             <div className="flex justify-between text-sm">
-              <span className="text-gray-500">Amount Claimed</span>
+              <span className="text-gray-400">Amount Claimed</span>
               <span className="font-mono text-vtorrent-300 font-medium">{formatVTR(claimedSats)}</span>
             </div>
             <div className="flex justify-between text-sm">
-              <span className="text-gray-500">Transaction ID</span>
+              <span className="text-gray-400">Transaction ID</span>
               <span className="font-mono text-gray-400 text-xs truncate max-w-[200px]">{txid}</span>
             </div>
           </div>
 
-          <p className="text-xs text-gray-600">
+          <p className="text-xs text-gray-400">
             Your VTR will appear in your wallet after the transaction is confirmed (typically within 1–2 blocks).
           </p>
 
@@ -325,7 +325,7 @@ export default function LegacyClaimPage() {
       )}
 
       {/* Info footer */}
-      <div className="flex items-start gap-2 px-4 py-3 rounded-lg bg-navy-900/30 border border-vtorrent-900/20 text-gray-500 text-xs">
+      <div className="flex items-start gap-2 px-4 py-3 rounded-lg bg-navy-900/30 border border-vtorrent-900/20 text-gray-400 text-xs">
         <Info size={12} className="mt-0.5 shrink-0" />
         <span>
           The legacy snapshot was taken at block 1,200,000 of the original vTorrent chain.
@@ -368,14 +368,14 @@ function StepIndicator({ current }: StepIndicatorProps) {
               ? 'text-emerald-400'
               : i === currentIdx
               ? 'text-vtorrent-300'
-              : 'text-gray-600'
+              : 'text-gray-400'
           }`}>
             <span className={`w-5 h-5 rounded-full flex items-center justify-center text-xs border ${
               i < currentIdx
                 ? 'bg-emerald-900/30 border-emerald-700/40 text-emerald-400'
                 : i === currentIdx
                 ? 'bg-vtorrent-900/30 border-vtorrent-600/40 text-vtorrent-300'
-                : 'bg-navy-900/40 border-vtorrent-900/20 text-gray-600'
+                : 'bg-navy-900/40 border-vtorrent-900/20 text-gray-400'
             }`}>
               {i < currentIdx ? <CheckCircle size={10} /> : i + 1}
             </span>

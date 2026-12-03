@@ -115,11 +115,11 @@ export default function TradePage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-white">P2P Trade</h1>
-          <p className="text-gray-500 text-sm mt-0.5">Trade VTR directly with other users via atomic swaps. No exchange. No custodian.</p>
+          <p className="text-gray-400 text-sm mt-0.5">Trade VTR directly with other users via atomic swaps. No exchange. No custodian.</p>
         </div>
         <button
           onClick={refresh}
-          className="p-2 rounded-lg hover:bg-navy-800 text-gray-500 hover:text-gray-300 transition-colors"
+          className="p-2 rounded-lg hover:bg-navy-800 text-gray-400 hover:text-gray-300 transition-colors"
           title="Refresh order book"
           aria-label="Refresh order book"
         >
@@ -151,7 +151,7 @@ export default function TradePage() {
             className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
               tab === t
                 ? 'bg-vtorrent-500/15 text-vtorrent-300 border border-vtorrent-500/20'
-                : 'text-gray-500 hover:text-gray-300'
+                : 'text-gray-400 hover:text-gray-300'
             }`}
           >
             {t === 'orderbook' ? 'Order Book' : t === 'create' ? 'Create Order' : t === 'myorders' ? 'My Orders' : 'Swap'}
@@ -168,7 +168,7 @@ export default function TradePage() {
               Could not load order book — node may be offline.
             </div>
           ) : loading && orders.length === 0 ? (
-            <div className="flex items-center gap-2 text-xs text-gray-600 py-4">
+            <div className="flex items-center gap-2 text-xs text-gray-400 py-4">
               <RefreshCw size={12} className="animate-spin" />
               Loading order book…
             </div>
@@ -178,18 +178,18 @@ export default function TradePage() {
               <div className="card">
                 <h3 className="text-sm font-semibold text-red-400 mb-3">Sell Orders (Asks)</h3>
                 <div className="space-y-1">
-                  <div className="grid grid-cols-3 text-xs text-gray-600 pb-2 border-b border-navy-800">
+                  <div className="grid grid-cols-3 text-xs text-gray-400 pb-2 border-b border-navy-800">
                     <span>Rate</span>
                     <span className="text-right">Amount (VTR)</span>
                     <span className="text-right">Expires</span>
                   </div>
                   {sells.length === 0 ? (
-                    <p className="text-xs text-gray-600 py-3">No sell orders.</p>
+                    <p className="text-xs text-gray-400 py-3">No sell orders.</p>
                   ) : sells.map((order: DexOrder) => (
                     <div key={order.id} className="grid grid-cols-3 text-xs py-1.5 hover:bg-red-900/10 rounded px-1 cursor-pointer transition-colors">
                       <span className="text-red-400 font-mono">{order.rate.toFixed(8)}</span>
                       <span className="text-right text-gray-300 font-mono">{formatVTR(order.offerAmountSatoshis)}</span>
-                      <span className="text-right text-gray-600">{expiresIn(order.expiresAt)}</span>
+                      <span className="text-right text-gray-400">{expiresIn(order.expiresAt)}</span>
                     </div>
                   ))}
                 </div>
@@ -199,25 +199,25 @@ export default function TradePage() {
               <div className="card">
                 <h3 className="text-sm font-semibold text-emerald-400 mb-3">Buy Orders (Bids)</h3>
                 <div className="space-y-1">
-                  <div className="grid grid-cols-3 text-xs text-gray-600 pb-2 border-b border-navy-800">
+                  <div className="grid grid-cols-3 text-xs text-gray-400 pb-2 border-b border-navy-800">
                     <span>Rate</span>
                     <span className="text-right">Amount (VTR)</span>
                     <span className="text-right">Expires</span>
                   </div>
                   {buys.length === 0 ? (
-                    <p className="text-xs text-gray-600 py-3">No buy orders.</p>
+                    <p className="text-xs text-gray-400 py-3">No buy orders.</p>
                   ) : buys.map((order: DexOrder) => (
                     <div key={order.id} className="grid grid-cols-3 text-xs py-1.5 hover:bg-emerald-900/10 rounded px-1 cursor-pointer transition-colors">
                       <span className="text-emerald-400 font-mono">{order.rate.toFixed(8)}</span>
                       <span className="text-right text-gray-300 font-mono">{formatVTR(order.requestAmountSatoshis)}</span>
-                      <span className="text-right text-gray-600">{expiresIn(order.expiresAt)}</span>
+                      <span className="text-right text-gray-400">{expiresIn(order.expiresAt)}</span>
                     </div>
                   ))}
                 </div>
               </div>
 
               {spread && (
-                <div className="col-span-2 text-center text-xs text-gray-500">
+                <div className="col-span-2 text-center text-xs text-gray-400">
                   Spread: <span className="text-vtorrent-400 font-mono">{spread}%</span>
                   &nbsp;·&nbsp;
                   Best ask: <span className="text-red-400 font-mono">{sells[0]?.rate.toFixed(8)}</span>
@@ -243,7 +243,7 @@ export default function TradePage() {
             <button
               onClick={() => setOrderType('buy')}
               className={`flex-1 py-2 rounded-md text-sm font-medium transition-all ${
-                orderType === 'buy' ? 'bg-emerald-600 text-white' : 'text-gray-500 hover:text-gray-300'
+                orderType === 'buy' ? 'bg-emerald-600 text-white' : 'text-gray-400 hover:text-gray-300'
               }`}
             >
               Buy VTR
@@ -251,7 +251,7 @@ export default function TradePage() {
             <button
               onClick={() => setOrderType('sell')}
               className={`flex-1 py-2 rounded-md text-sm font-medium transition-all ${
-                orderType === 'sell' ? 'bg-red-600 text-white' : 'text-gray-500 hover:text-gray-300'
+                orderType === 'sell' ? 'bg-red-600 text-white' : 'text-gray-400 hover:text-gray-300'
               }`}
             >
               Sell VTR
@@ -280,12 +280,12 @@ export default function TradePage() {
               />
             </div>
             <div className="bg-navy-800/60 rounded-lg p-3 flex justify-between text-sm">
-              <span className="text-gray-500">Total</span>
+              <span className="text-gray-400">Total</span>
               <span className="font-mono text-gray-300">{total} BTC</span>
             </div>
 
-            <div className="flex gap-2 bg-navy-800/40 border border-navy-700/40 rounded-lg p-3 text-xs text-gray-500">
-              <Info size={13} className="flex-shrink-0 mt-0.5 text-gray-600" />
+            <div className="flex gap-2 bg-navy-800/40 border border-navy-700/40 rounded-lg p-3 text-xs text-gray-400">
+              <Info size={13} className="flex-shrink-0 mt-0.5 text-gray-400" />
               <p>Orders are broadcast to the vTorrent P2P network. When matched, an HTLC contract is created automatically. The swap completes atomically — both sides succeed or neither does.</p>
             </div>
 
@@ -313,7 +313,7 @@ export default function TradePage() {
               Could not load orders — node may be offline.
             </div>
           ) : orders.length === 0 ? (
-            <p className="text-xs text-gray-600 py-4">No orders yet. Create one in the "Create Order" tab.</p>
+            <p className="text-xs text-gray-400 py-4">No orders yet. Create one in the "Create Order" tab.</p>
           ) : (
             <div className="space-y-3">
               {orders.map((order: DexOrder) => {
@@ -331,9 +331,9 @@ export default function TradePage() {
                         <span className="text-xs text-gray-400">
                           {formatVTR(side === 'sell' ? order.offerAmountSatoshis : order.requestAmountSatoshis)}
                         </span>
-                        <span className="text-xs text-gray-600">@ {order.rate.toFixed(8)}</span>
+                        <span className="text-xs text-gray-400">@ {order.rate.toFixed(8)}</span>
                       </div>
-                      <p className="text-xs text-gray-600 mt-0.5">{createdAgo(order.createdAt)}</p>
+                      <p className="text-xs text-gray-400 mt-0.5">{createdAgo(order.createdAt)}</p>
                     </div>
                     <div className="flex items-center gap-2">
                       {order.status === 'open' && (
@@ -375,7 +375,7 @@ export default function TradePage() {
               <ArrowRightLeft size={16} className="text-vtorrent-400" />
               Advanced swap controls
             </summary>
-            <p className="text-xs text-gray-500 mt-3 mb-4">
+            <p className="text-xs text-gray-400 mt-3 mb-4">
               Match (fund VTR), fund BTC, let the maker claim BTC, then claim VTR. Expiry only enables a refund; it does not prove one occurred.
             </p>
 
@@ -416,7 +416,7 @@ export default function TradePage() {
                 value={takerOtp}
                 onChange={e => setTakerOtp(e.target.value)}
               />
-              <p className="text-xs text-slate-500 mt-1">
+              <p className="text-xs text-slate-400 mt-1">
                 Signs with the imported wallet key — the private key never leaves the backend.
               </p>
             </div>

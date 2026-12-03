@@ -184,26 +184,26 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
       {preview && (
         <div className="rounded-lg border border-vtorrent-900/40 bg-navy-900/50 p-3 space-y-2 text-sm">
           <div className="flex justify-between gap-4">
-            <span className="text-gray-500">Wallet</span>
+            <span className="text-gray-400">Wallet</span>
             <span className="font-mono text-gray-300 text-right break-all">
               {preview.walletAddress}
             </span>
           </div>
           <div className="flex justify-between gap-4">
-            <span className="text-gray-500">Created</span>
+            <span className="text-gray-400">Created</span>
             <span className="text-gray-400">
               {new Date(preview.createdAt * 1000).toLocaleString()}
             </span>
           </div>
           <div className="flex justify-between gap-4">
-            <span className="text-gray-500">Files</span>
+            <span className="text-gray-400">Files</span>
             <span className="text-gray-400">{preview.fileCount}</span>
           </div>
           <div className="flex justify-between gap-4">
-            <span className="text-gray-500">2FA</span>
+            <span className="text-gray-400">2FA</span>
             <span className="text-gray-400">{preview.has2FA ? 'Enabled' : 'Disabled'}</span>
           </div>
-          <p className="text-xs text-gray-600 break-all">{preview.files.join(', ')}</p>
+          <p className="text-xs text-gray-400 break-all">{preview.files.join(', ')}</p>
         </div>
       )}
 
@@ -220,7 +220,7 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
         of the current wallet is kept in the backups folder.
       </label>
 
-      <p className="text-xs text-gray-600">
+      <p className="text-xs text-gray-400">
         Restore requires the node to be stopped. If the node is running, lock the wallet
         and restart the app, then restore from the welcome screen.
       </p>

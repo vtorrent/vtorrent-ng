@@ -14,7 +14,7 @@ export default function HealthStrip({ info }: { info: NodeHealth }) {
   const { data, error } = info
   if (!data) {
     if (error) return <p className="text-xs text-red-400" role="status">Node health unavailable: {error}</p>
-    return <p className="text-xs text-gray-500" role="status">Loading node health…</p>
+    return <p className="text-xs text-gray-400" role="status">Loading node health…</p>
   }
   return (
     <div className="px-4 py-3 rounded-lg bg-navy-900/30 border border-vtorrent-900/20 text-xs text-gray-300 font-mono" role="status">

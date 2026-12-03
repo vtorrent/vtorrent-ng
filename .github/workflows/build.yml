@@ -269,6 +269,16 @@ jobs:
       - name: Audit frontend dependencies
         working-directory: vtorrent-ui
         run: pnpm audit --prod --audit-level=high
+      # Rendering, navigation, and accessibility were verified by hand before
+      # this; a UI regression had no way to fail a build.
+      - name: Install Playwright browser
+        working-directory: vtorrent-ui
+        run: pnpm exec playwright install --with-deps chromium
+      - name: UI journey, names, and accessibility
+        working-directory: vtorrent-ui
+        run: >-
+          pnpm exec playwright test
+          e2e/journey.spec.ts e2e/a11y.spec.ts e2e/axe.spec.ts
 
   # ─── Daemon image ───────────────────────────────────────────────────────────
   # Build the shipping daemon image from the tracked lockfile with no layer

@@ -142,7 +142,7 @@ export default function StakingPage() {
         <StatCard
           label="Status"
           value={isEnabled ? 'Active' : 'Inactive'}
-          icon={isEnabled ? <Zap size={16} className="text-emerald-400" /> : <ZapOff size={16} className="text-gray-500" />}
+          icon={isEnabled ? <Zap size={16} className="text-emerald-400" /> : <ZapOff size={16} className="text-gray-400" />}
           accent={isEnabled ? 'emerald' : 'gray'}
         />
         <StatCard
@@ -263,7 +263,7 @@ export default function StakingPage() {
       </div>
 
       {/* Info note */}
-      <div className="flex items-start gap-2 px-4 py-3 rounded-lg bg-navy-900/30 border border-vtorrent-900/20 text-gray-500 text-xs">
+      <div className="flex items-start gap-2 px-4 py-3 rounded-lg bg-navy-900/30 border border-vtorrent-900/20 text-gray-400 text-xs">
         <Info size={12} className="mt-0.5 shrink-0" />
         <span>
           vTorrent uses Proof-of-Stake consensus. Staking requires at least 1 VTR in a
@@ -298,7 +298,7 @@ function StatCard({ label, value, icon, accent }: StatCardProps) {
     <div className={`rounded-xl border p-4 space-y-2 ${accentBg[accent]}`}>
       <div className="flex items-center gap-2">
         {icon}
-        <span className="text-xs text-gray-500">{label}</span>
+        <span className="text-xs text-gray-400">{label}</span>
       </div>
       <p className="text-sm font-medium text-gray-200 font-mono truncate">{value}</p>
     </div>
@@ -314,7 +314,7 @@ interface DetailRowProps {
 function DetailRow({ label, value, hint }: DetailRowProps) {
   return (
     <div className="flex flex-col gap-0.5">
-      <span className="text-gray-500 text-xs flex items-center gap-1">
+      <span className="text-gray-400 text-xs flex items-center gap-1">
         {label}
         {hint && (
           <span title={hint} className="cursor-help">
@@ -487,7 +487,7 @@ function ColdStakePanel() {
         <button
           onClick={() => setRole('owner')}
           className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-all ${
-            role === 'owner' ? 'bg-vtorrent-500/15 text-vtorrent-300' : 'text-gray-500 hover:text-gray-300'
+            role === 'owner' ? 'bg-vtorrent-500/15 text-vtorrent-300' : 'text-gray-400 hover:text-gray-300'
           }`}
         >
           Fund a contract
@@ -495,7 +495,7 @@ function ColdStakePanel() {
         <button
           onClick={() => setRole('delegate')}
           className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-all ${
-            role === 'delegate' ? 'bg-vtorrent-500/15 text-vtorrent-300' : 'text-gray-500 hover:text-gray-300'
+            role === 'delegate' ? 'bg-vtorrent-500/15 text-vtorrent-300' : 'text-gray-400 hover:text-gray-300'
           }`}
         >
           Run a staking node
@@ -504,7 +504,7 @@ function ColdStakePanel() {
 
       {role === 'owner' ? (
         <>
-          <p className="text-xs text-gray-500 mb-3">
+          <p className="text-xs text-gray-400 mb-3">
             Stake from a node that holds only the <strong>staking key</strong>. The
             <strong> spending key</strong> stays offline and is the only key that can move funds.
           </p>
@@ -520,25 +520,25 @@ function ColdStakePanel() {
             <div className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <div className="text-gray-500">Staking address (hot)</div>
+                  <div className="text-gray-400">Staking address (hot)</div>
                   <div className="font-mono text-amber-300 break-all">{keys.stakingAddress}</div>
                 </div>
                 <div>
-                  <div className="text-gray-500">Spending address (cold)</div>
+                  <div className="text-gray-400">Spending address (cold)</div>
                   <div className="font-mono text-red-300 break-all">{keys.spendingAddress}</div>
                 </div>
               </div>
               <div>
-                <div className="text-gray-500">P2CS script (fund this)</div>
+                <div className="text-gray-400">P2CS script (fund this)</div>
                 <div data-testid="cold-stake-script" className="font-mono text-vtorrent-300 break-all">{keys.scriptPubkey}</div>
               </div>
               <div>
-                <div className="text-gray-500">Script hash</div>
+                <div className="text-gray-400">Script hash</div>
                 <div data-testid="cold-stake-script-hash" className="font-mono text-gray-400 break-all">{keys.scriptHash}</div>
               </div>
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-gray-500">Staking key package (hot — give to the staking node)</div>
+                  <div className="text-gray-400">Staking key package (hot — give to the staking node)</div>
                   <button
                     data-testid="cold-stake-copy-staking"
                     onClick={() => copy(stakingPackage, 'staking')}
@@ -551,7 +551,7 @@ function ColdStakePanel() {
               </div>
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-gray-500">Encrypted spending-key file (keep offline)</div>
+                  <div className="text-gray-400">Encrypted spending-key file (keep offline)</div>
                   <button
                     data-testid="cold-stake-copy-spending"
                     onClick={() => copy(keys.spendingKeyFile, 'spending')}
@@ -626,7 +626,7 @@ function ColdStakePanel() {
                   )}
                 </div>
               )}
-              <p className="text-gray-500">
+              <p className="text-gray-400">
                 The old P2SH label is not stakeable. Fund the raw script above; do not
                 send to the label with a generic send.
               </p>
@@ -635,7 +635,7 @@ function ColdStakePanel() {
         </>
       ) : (
         <div className="space-y-3 text-xs">
-          <p className="text-gray-500">
+          <p className="text-gray-400">
             Paste the staking package from the contract owner. The node uses the
             staking key to sign coinstakes. Never paste the spending key here.
           </p>
@@ -656,7 +656,7 @@ function ColdStakePanel() {
           >
             {delegateBusy ? 'Starting…' : 'Start staking with this key'}
           </button>
-          <p className="text-gray-500">
+          <p className="text-gray-400">
             The staking key is hot and session-only. Re-import the package after
             restarting the app. Keep the spending key offline; it is the only key that
             can move the delegated funds.

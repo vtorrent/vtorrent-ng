@@ -64,7 +64,7 @@ export default function Toasts() {
             </div>
             <button
               onClick={() => setDismissed(d => [...d, n.id])}
-              className="text-slate-500 hover:text-slate-300"
+              className="text-slate-400 hover:text-slate-300"
               aria-label="Dismiss"
             >
               <X size={14} />

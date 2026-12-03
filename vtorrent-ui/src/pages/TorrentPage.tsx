@@ -27,9 +27,9 @@ function formatSpeed(bps: number): string {
 function EmptyState({ title, action }: { title: string; action: string }) {
   return (
     <div className="flex flex-col items-center justify-center py-16 text-center border border-dashed border-navy-700/60 rounded-xl bg-navy-800/20">
-      <HardDrive size={32} className="text-gray-600 mb-3" />
+      <HardDrive size={32} className="text-gray-400 mb-3" />
       <p className="text-sm font-medium text-gray-300">{title}</p>
-      <p className="text-xs text-gray-500 mt-1">{action}</p>
+      <p className="text-xs text-gray-400 mt-1">{action}</p>
     </div>
   )
 }
@@ -82,12 +82,12 @@ export default function TorrentPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-white">Torrents</h1>
-          <p className="text-gray-500 text-sm mt-0.5">Earn VTR by seeding. Pay VTR for faster downloads.</p>
+          <p className="text-gray-400 text-sm mt-0.5">Earn VTR by seeding. Pay VTR for faster downloads.</p>
         </div>
         <div className="flex items-center gap-2">
           <button
             onClick={refresh}
-            className="p-2 rounded-lg hover:bg-navy-800 text-gray-500 hover:text-gray-300 transition-colors"
+            className="p-2 rounded-lg hover:bg-navy-800 text-gray-400 hover:text-gray-300 transition-colors"
             title="Refresh"
             aria-label="Refresh torrents"
           >
@@ -108,28 +108,28 @@ export default function TorrentPage() {
         <div className="card">
           <div className="flex items-center gap-2 mb-1">
             <Coins size={14} className="text-vtorrent-400" />
-            <p className="text-xs text-gray-500">Total Earned</p>
+            <p className="text-xs text-gray-400">Total Earned</p>
           </div>
           <p className="font-mono font-bold text-vtorrent-300">{formatVTR(totalEarned)}</p>
         </div>
         <div className="card">
           <div className="flex items-center gap-2 mb-1">
             <TrendingUp size={14} className="text-emerald-400" />
-            <p className="text-xs text-gray-500">Upload Speed</p>
+            <p className="text-xs text-gray-400">Upload Speed</p>
           </div>
           <p className="font-mono font-bold text-emerald-300">{formatSpeed(totalUpload)}</p>
         </div>
         <div className="card">
           <div className="flex items-center gap-2 mb-1">
             <HardDrive size={14} className="text-blue-400" />
-            <p className="text-xs text-gray-500">Active Seeds</p>
+            <p className="text-xs text-gray-400">Active Seeds</p>
           </div>
           <p className="font-bold text-blue-300">{activeSeeders}</p>
         </div>
         <div className="card">
           <div className="flex items-center gap-2 mb-1">
             <Users size={14} className="text-purple-400" />
-            <p className="text-xs text-gray-500">Connected Peers</p>
+            <p className="text-xs text-gray-400">Connected Peers</p>
           </div>
           <p className="font-bold text-purple-300">{totalPeers}</p>
         </div>
@@ -208,7 +208,7 @@ export default function TorrentPage() {
             Could not load torrent sessions — node may be offline.
           </div>
         ) : loading && sessions.length === 0 ? (
-          <div className="flex items-center gap-2 text-xs text-gray-600 py-4">
+          <div className="flex items-center gap-2 text-xs text-gray-400 py-4">
             <RefreshCw size={12} className="animate-spin" />
             Loading sessions…
           </div>
@@ -225,7 +225,7 @@ export default function TorrentPage() {
                   <div className="flex items-start justify-between gap-3 mb-3">
                     <div className="flex-1 min-w-0">
                       <p className="font-medium text-gray-200 text-sm truncate">{torrent.name}</p>
-                      <p className="text-xs text-gray-600 font-mono mt-0.5 truncate">{torrent.infoHash}</p>
+                      <p className="text-xs text-gray-400 font-mono mt-0.5 truncate">{torrent.infoHash}</p>
                     </div>
                     <div className="flex items-center gap-2 flex-shrink-0">
                       <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
@@ -241,7 +241,7 @@ export default function TorrentPage() {
 
                   {/* Progress bar */}
                   <div className="mb-3">
-                    <div className="flex justify-between text-xs text-gray-500 mb-1">
+                    <div className="flex justify-between text-xs text-gray-400 mb-1">
                       <span>
                         {progressPct}% — {formatSize(torrent.downloadedBytes)} / {formatSize(torrent.sizeBytes)}
                       </span>
@@ -259,7 +259,7 @@ export default function TorrentPage() {
 
                   {/* Speed and earnings */}
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-4 text-xs text-gray-500">
+                    <div className="flex items-center gap-4 text-xs text-gray-400">
                       {torrent.downloadSpeed > 0 && (
                         <span className="flex items-center gap-1">
                           <Download size={11} className="text-blue-400" />
@@ -301,14 +301,14 @@ export default function TorrentPage() {
                               ? 'Resume torrent (not available yet)'
                               : 'Pause torrent (not available yet)'
                           }
-                          className="p-1.5 rounded-lg text-gray-600 opacity-50 cursor-not-allowed"
+                          className="p-1.5 rounded-lg text-gray-400 opacity-50 cursor-not-allowed"
                         >
                           {torrent.state === 'Paused' ? <Play size={13} /> : <Pause size={13} />}
                         </button>
                         <button
                           onClick={() => handleRemove(torrent.id)}
                           aria-label={`Remove ${torrent.name}`}
-                          className="p-1.5 rounded-lg hover:bg-red-900/20 text-gray-500 hover:text-red-400 transition-colors"
+                          className="p-1.5 rounded-lg hover:bg-red-900/20 text-gray-400 hover:text-red-400 transition-colors"
                         >
                           <Trash2 size={13} />
                         </button>
@@ -346,7 +346,7 @@ function RewardStat({
         : 'text-gray-300'
   return (
     <div className="card">
-      <p className="text-xs text-gray-500">{label}</p>
+      <p className="text-xs text-gray-400">{label}</p>
       <p className={`font-mono text-sm mt-1 ${color}`}>{value}</p>
     </div>
   )

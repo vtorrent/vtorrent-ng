@@ -66,7 +66,7 @@ export default function ImportWizardPage() {
       <div className="w-full max-w-lg mb-6">
         <button
           onClick={() => navigate('/')}
-          className="flex items-center gap-2 text-gray-500 hover:text-gray-300 text-sm transition-colors"
+          className="flex items-center gap-2 text-gray-400 hover:text-gray-300 text-sm transition-colors"
         >
           <ArrowLeft size={14} />
           Back
@@ -82,7 +82,7 @@ export default function ImportWizardPage() {
                 step === s ? 'bg-vtorrent-500 text-white' :
                 ['upload', 'passphrase', 'importing', 'result'].indexOf(step) > i
                   ? 'bg-vtorrent-700 text-vtorrent-300'
-                  : 'bg-navy-800 text-gray-600'
+                  : 'bg-navy-800 text-gray-400'
               }`}>
                 {['upload', 'passphrase', 'importing', 'result'].indexOf(step) > i
                   ? '✓' : i + 1}
@@ -129,14 +129,14 @@ export default function ImportWizardPage() {
                 <div className="flex flex-col items-center gap-2">
                   <CheckCircle size={32} className="text-vtorrent-400" />
                   <p className="font-medium text-white">{walletFile.name}</p>
-                  <p className="text-gray-500 text-sm">{(walletFile.size / 1024).toFixed(1)} KB</p>
+                  <p className="text-gray-400 text-sm">{(walletFile.size / 1024).toFixed(1)} KB</p>
                   <p className="text-vtorrent-400 text-xs">Click to change file</p>
                 </div>
               ) : (
                 <div className="flex flex-col items-center gap-2">
-                  <FileText size={32} className="text-gray-600" />
+                  <FileText size={32} className="text-gray-400" />
                   <p className="text-gray-400 font-medium">Drop wallet.dat here</p>
-                  <p className="text-gray-600 text-sm">or click to browse</p>
+                  <p className="text-gray-400 text-sm">or click to browse</p>
                 </div>
               )}
             </div>
@@ -195,7 +195,7 @@ export default function ImportWizardPage() {
                   value={newPassphrase}
                   onChange={e => setNewPassphrase(e.target.value)}
                 />
-                <p className="text-xs text-gray-500 mt-1">
+                <p className="text-xs text-gray-400 mt-1">
                   Your imported keys are re-encrypted with this passphrase. Use a strong, unique passphrase.
                 </p>
               </div>
@@ -207,7 +207,7 @@ export default function ImportWizardPage() {
                 </div>
               )}
 
-              <div className="bg-navy-800/60 rounded-lg p-3 text-xs text-gray-500 space-y-1">
+              <div className="bg-navy-800/60 rounded-lg p-3 text-xs text-gray-400 space-y-1">
                 <p className="text-gray-400 font-medium">What about 2FA?</p>
                 <p>If your old wallet had 2FA enabled, the tool detects the OTP secret but does not migrate it. Enable 2FA again in Security Center after import.</p>
               </div>
@@ -247,7 +247,7 @@ export default function ImportWizardPage() {
                 'Deriving legacy addresses...',
                 'Checking snapshot balances...',
               ].map((msg, i) => (
-                <div key={i} className="flex items-center gap-2 text-xs text-gray-500">
+                <div key={i} className="flex items-center gap-2 text-xs text-gray-400">
                   <div className="w-1 h-1 rounded-full bg-vtorrent-500 animate-pulse-slow" style={{ animationDelay: `${i * 0.3}s` }} />
                   {msg}
                 </div>
@@ -287,11 +287,11 @@ export default function ImportWizardPage() {
             <div className="grid grid-cols-2 gap-3 mb-5">
               <div className="bg-navy-800/60 rounded-lg p-3 text-center">
                 <p className="text-2xl font-bold text-vtorrent-300">{result.keysFound}</p>
-                <p className="text-xs text-gray-500 mt-0.5">Keys Found</p>
+                <p className="text-xs text-gray-400 mt-0.5">Keys Found</p>
               </div>
               <div className="bg-navy-800/60 rounded-lg p-3 text-center">
                 <p className="text-lg font-bold text-emerald-300 font-mono">{formatVTR(result.claimableBalance)}</p>
-                <p className="text-xs text-gray-500 mt-0.5">Claimable Balance</p>
+                <p className="text-xs text-gray-400 mt-0.5">Claimable Balance</p>
               </div>
             </div>
 
@@ -318,7 +318,7 @@ export default function ImportWizardPage() {
 
             {/* Addresses */}
             <div className="space-y-2 mb-5">
-              <p className="text-xs text-gray-500 font-medium">Imported Addresses</p>
+              <p className="text-xs text-gray-400 font-medium">Imported Addresses</p>
               {result.addresses.map(addr => (
                 <div key={addr} className="address-mono text-xs">
                   {addr}

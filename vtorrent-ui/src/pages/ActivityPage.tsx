@@ -36,7 +36,7 @@ function KindIcon({ kind }: { kind: ReturnType<typeof txKind> }) {
   if (kind === 'receive') return <ArrowDownLeft size={15} className="text-emerald-400" />
   if (kind === 'send') return <ArrowUpRight size={15} className="text-red-400" />
   if (kind === 'stake') return <TrendingUp size={15} className="text-vtorrent-400" />
-  return <Clock size={15} className="text-gray-500" />
+  return <Clock size={15} className="text-gray-400" />
 }
 
 function StatusBadge({ status }: { status: ActivityItem['status'] }) {
@@ -106,7 +106,7 @@ export default function ActivityPage() {
 
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-600" />
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <input
             className="input-field pl-9"
             placeholder="Search by txid or type"
@@ -122,7 +122,7 @@ export default function ActivityPage() {
               className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-all ${
                 statusFilter === status
                   ? 'bg-vtorrent-500/15 text-vtorrent-300 border border-vtorrent-500/20'
-                  : 'text-gray-500 hover:text-gray-300'
+                  : 'text-gray-400 hover:text-gray-300'
               }`}
             >
               {status}
@@ -153,11 +153,11 @@ export default function ActivityPage() {
       )}
 
       {loading && activity.length === 0 ? (
-        <div className="card flex items-center gap-2 text-xs text-gray-500">
+        <div className="card flex items-center gap-2 text-xs text-gray-400">
           <RefreshCw size={12} className="animate-spin" /> Loading activity…
         </div>
       ) : filtered.length === 0 ? (
-        <div className="card text-sm text-gray-500">
+        <div className="card text-sm text-gray-400">
           No transactions match this filter.
         </div>
       ) : (
@@ -183,7 +183,7 @@ export default function ActivityPage() {
                     <p className="text-xs font-medium text-gray-300 capitalize">{item.txType}</p>
                     <StatusBadge status={item.status} />
                   </div>
-                  <p className="text-xs text-gray-600 font-mono truncate">{item.txid}</p>
+                  <p className="text-xs text-gray-400 font-mono truncate">{item.txid}</p>
                 </div>
                 <div className="text-right flex-shrink-0">
                   <p className={`text-xs font-mono font-medium ${
@@ -191,7 +191,7 @@ export default function ActivityPage() {
                   }`}>
                     {kind === 'send' ? '-' : '+'}{formatVTR(item.amountSatoshis)}
                   </p>
-                  <p className="text-xs text-gray-600">
+                  <p className="text-xs text-gray-400">
                     {item.status === 'pending'
                       ? 'pending'
                       : `${item.confirmations} conf · ${relativeTime(item.timestamp)}`}
@@ -216,7 +216,7 @@ export default function ActivityPage() {
               <h2 className="text-sm font-semibold text-white">Transaction details</h2>
               <button
                 onClick={() => setSelectedTxid(null)}
-                className="p-1.5 rounded-lg text-gray-500 hover:text-gray-300 hover:bg-navy-800"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-300 hover:bg-navy-800"
                 aria-label="Close details"
               >
                 <X size={16} />
@@ -225,12 +225,12 @@ export default function ActivityPage() {
 
             <div className="space-y-3 text-sm">
               <div>
-                <p className="text-xs text-gray-500 mb-1">Transaction ID</p>
+                <p className="text-xs text-gray-400 mb-1">Transaction ID</p>
                 <div className="flex items-start gap-2">
                   <p className="font-mono text-xs text-gray-300 break-all flex-1">{selected.txid}</p>
                   <button
                     onClick={copyTxid}
-                    className="p-1.5 rounded-lg text-gray-500 hover:text-vtorrent-300 hover:bg-navy-800"
+                    className="p-1.5 rounded-lg text-gray-400 hover:text-vtorrent-300 hover:bg-navy-800"
                     title="Copy transaction ID"
                     aria-label="Copy transaction ID"
                   >
@@ -239,33 +239,33 @@ export default function ActivityPage() {
                 </div>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-gray-500">Status</span>
+                <span className="text-gray-400">Status</span>
                 <StatusBadge status={selected.status} />
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-gray-500">Type</span>
+                <span className="text-gray-400">Type</span>
                 <span className="text-gray-300 capitalize">{selected.txType}</span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-gray-500">Amount</span>
+                <span className="text-gray-400">Amount</span>
                 <span className="font-mono text-gray-200">{formatVTR(selected.amountSatoshis)}</span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-gray-500">Fee</span>
+                <span className="text-gray-400">Fee</span>
                 <span className="font-mono text-gray-400">{formatVTR(selected.feeSatoshis)}</span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-gray-500">Block</span>
+                <span className="text-gray-400">Block</span>
                 <span className="text-gray-400">
                   {selected.blockHeight > 0 ? selected.blockHeight.toLocaleString() : 'Pending'}
                 </span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-gray-500">Confirmations</span>
+                <span className="text-gray-400">Confirmations</span>
                 <span className="text-gray-400">{selected.confirmations}</span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-gray-500">Time</span>
+                <span className="text-gray-400">Time</span>
                 <span className="text-gray-400">
                   {new Date(selected.timestamp * 1000).toLocaleString()}
                 </span>

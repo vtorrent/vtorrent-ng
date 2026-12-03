@@ -52,7 +52,7 @@ export default function BtcRepairCard({
       <h2 className="text-sm font-medium text-gray-300 flex items-center gap-2">
         <ShieldAlert size={15} className="text-amber-400" /> {title}
       </h2>
-      <p className="text-xs text-gray-500">{description}</p>
+      <p className="text-xs text-gray-400">{description}</p>
       <input
         type="password"
         value={passphrase}

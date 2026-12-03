@@ -107,13 +107,13 @@ export default function GovernancePage() {
             <Field label="Reward age cap" value={`${Math.round(params.rewardAgeCap / 86400)}d`} />
           </div>
         ) : (
-          <p className="text-sm text-slate-500">Loading…</p>
+          <p className="text-sm text-slate-400">Loading…</p>
         )}
       </div>
 
       <div className="card space-y-3">
         <h2 className="font-semibold text-white text-sm">Wallet approval</h2>
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-slate-400">
           Proposals burn a 100 VTR deposit and votes lock the voting output until voting ends.
         </p>
         <div className="grid gap-2 md:grid-cols-2">
@@ -138,7 +138,12 @@ export default function GovernancePage() {
       <div className="card space-y-3">
         <h2 className="font-semibold text-white text-sm">New proposal</h2>
         <div className="grid gap-2 md:grid-cols-4">
-          <select className="input-field" value={paramName} onChange={event => setParamName(event.target.value)}>
+          <select
+            aria-label="Parameter to change"
+            className="input-field"
+            value={paramName}
+            onChange={event => setParamName(event.target.value)}
+          >
             <option>TargetBlockTime</option>
             <option>PosAnnualRateBps</option>
             <option>RewardAgeCap</option>
@@ -161,7 +166,7 @@ export default function GovernancePage() {
       <div className="card">
         <h2 className="font-semibold text-white text-sm mb-3">Proposals</h2>
         {proposals.length === 0 ? (
-          <p className="text-sm text-slate-500">No proposals.</p>
+          <p className="text-sm text-slate-400">No proposals.</p>
         ) : (
           <div className="space-y-2">
             {proposals.map(p => (
@@ -181,7 +186,7 @@ export default function GovernancePage() {
                 <div className="text-xs text-slate-400 mt-1">
                   yes {formatVTR(p.yes)} · no {formatVTR(p.no)} · abstain {formatVTR(p.abstain)}
                 </div>
-                <div className="text-xs text-slate-500 mt-1">
+                <div className="text-xs text-slate-400 mt-1">
                   created {p.createdHeight} · voting ends {p.votingEnd} · activates {p.activationHeight}
                 </div>
                 {!p.decided && (
@@ -210,7 +215,7 @@ export default function GovernancePage() {
 function Field({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <div className="text-xs text-slate-500">{label}</div>
+      <div className="text-xs text-slate-400">{label}</div>
       <div className="font-mono">{value}</div>
     </div>
   )

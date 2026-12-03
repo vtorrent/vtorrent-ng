@@ -95,8 +95,8 @@ function Step({
     <div className="flex items-start gap-3">
       <div className="mt-0.5">{icon}</div>
       <div>
-        <p className={`text-sm ${state === 'pending' ? 'text-gray-600' : 'text-gray-200'}`}>{label}</p>
-        {detail && <p className="text-xs text-gray-500 mt-0.5">{detail}</p>}
+        <p className={`text-sm ${state === 'pending' ? 'text-gray-400' : 'text-gray-200'}`}>{label}</p>
+        {detail && <p className="text-xs text-gray-400 mt-0.5">{detail}</p>}
       </div>
     </div>
   )
@@ -477,7 +477,7 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
             <Zap size={16} className="text-vtorrent-400" />
             Swap workspace
           </h2>
-          <p className="text-xs text-gray-500 mt-1">
+          <p className="text-xs text-gray-400 mt-1">
             Select an order, follow the timeline, and take the next valid action.
           </p>
         </div>
@@ -497,7 +497,7 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
           Import a match from another node
         </summary>
         <div className="space-y-3 mt-3">
-          <p className="text-xs text-gray-500">
+          <p className="text-xs text-gray-400">
             Paste the maker&apos;s match response JSON. Your wallet address becomes
             the taker, and every term is verified against the confirmed VTR HTLC.
           </p>
@@ -539,7 +539,7 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
       </details>
 
       {orders.length === 0 ? (
-        <div className="card text-sm text-gray-500">
+        <div className="card text-sm text-gray-400">
           No orders yet. Create an order or wait for the order book to update.
         </div>
       ) : (
@@ -565,7 +565,7 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
                     <span className="text-sm text-gray-200">
                       {formatAsset(order.offerAmountSatoshis, order.offerAsset)}
                     </span>
-                    <span className="text-xs text-gray-600">for</span>
+                    <span className="text-xs text-gray-400">for</span>
                     <span className="text-sm text-gray-300">
                       {formatAsset(order.requestAmountSatoshis, order.requestAsset)}
                     </span>
@@ -580,7 +580,7 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
                     {order.status}
                   </span>
                 </div>
-                <div className="flex items-center gap-3 mt-1 text-xs text-gray-600">
+                <div className="flex items-center gap-3 mt-1 text-xs text-gray-400">
                   <span className="font-mono">{order.rate.toFixed(8)}</span>
                   <span>expires {new Date(order.expiresAt * 1000).toLocaleDateString()}</span>
                   <span className="font-mono truncate">{order.id.slice(0, 12)}…</span>
@@ -599,11 +599,11 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
                 {orderSide(selected) === 'buy' ? 'Buy' : 'Sell'}{' '}
                 {formatAsset(selected.offerAmountSatoshis, selected.offerAsset)}
               </p>
-              <p className="text-xs text-gray-500 mt-0.5">
+              <p className="text-xs text-gray-400 mt-0.5">
                 You are the {role}. Order {selected.id.slice(0, 12)}…
               </p>
             </div>
-            <span className="text-xs text-gray-500">
+            <span className="text-xs text-gray-400">
               {selected.status === 'matched' ? 'Active swap' : selected.status}
             </span>
           </div>
@@ -702,9 +702,9 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
             >
               {busy ? 'Refreshing…' : 'Refresh chain state'}
             </button>
-            <details className="text-xs text-gray-500">
+            <details className="text-xs text-gray-400">
               <summary className="cursor-pointer hover:text-gray-300">Advanced details</summary>
-              <div className="mt-2 space-y-1 font-mono text-[11px] text-gray-500 break-all">
+              <div className="mt-2 space-y-1 font-mono text-[11px] text-gray-400 break-all">
                 <p>order: {selected.id}</p>
                 <p>vtr: {vtr?.state ?? 'unknown'}</p>
                 <p>btc: {btc?.state ?? 'not scanned'}</p>

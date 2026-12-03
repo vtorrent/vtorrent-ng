@@ -51,7 +51,7 @@ export default function NetworkPicker({ network, onChange, seeds, onSeedsChange 
             className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize transition-all duration-150 ${
               network === n
                 ? 'bg-vtorrent-500/20 text-vtorrent-300 border border-vtorrent-500/40'
-                : 'text-gray-500 hover:text-gray-300 border border-transparent'
+                : 'text-gray-400 hover:text-gray-300 border border-transparent'
             }`}
           >
             {n}
@@ -59,7 +59,7 @@ export default function NetworkPicker({ network, onChange, seeds, onSeedsChange 
         ))}
       </div>
       {network === 'testnet' && (
-        <p className="text-[11px] text-gray-500">
+        <p className="text-[11px] text-gray-400">
           Testnet joins the soak network (regtest chain — coins are worthless).
         </p>
       )}
@@ -69,11 +69,11 @@ export default function NetworkPicker({ network, onChange, seeds, onSeedsChange 
             <button
               type="button"
               onClick={() => setExpanded(e => !e)}
-              className="flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-300 transition-colors"
+              className="flex items-center gap-1.5 text-xs text-gray-400 hover:text-gray-300 transition-colors"
             >
               <FlaskConical size={12} className="text-amber-400" />
               Custom seed peers
-              <span className="text-gray-600 font-normal">(optional)</span>
+              <span className="text-gray-400 font-normal">(optional)</span>
               <ChevronDown
                 size={12}
                 className={`transition-transform duration-150 ${showSeeds ? 'rotate-180' : ''}`}
@@ -101,7 +101,7 @@ export default function NetworkPicker({ network, onChange, seeds, onSeedsChange 
             />
           )}
           {scanMsg && (
-            <p className="text-[11px] text-gray-500 mt-1.5">{scanMsg}</p>
+            <p className="text-[11px] text-gray-400 mt-1.5">{scanMsg}</p>
           )}
         </div>
       )}

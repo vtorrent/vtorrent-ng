@@ -107,14 +107,14 @@ export default function SecurityCenterPage() {
     <div className="p-6 space-y-6">
       <div>
         <h1 className="text-xl font-bold text-white">Security Center</h1>
-        <p className="text-gray-500 text-sm mt-0.5">Manage wallet security and authentication</p>
+        <p className="text-gray-400 text-sm mt-0.5">Manage wallet security and authentication</p>
       </div>
 
       {/* Security overview */}
       <div className="grid grid-cols-3 gap-4">
         <div className="card">
           <div className="flex items-center gap-2 mb-2">
-            <Shield size={16} className={has2FA ? 'text-emerald-400' : 'text-gray-600'} />
+            <Shield size={16} className={has2FA ? 'text-emerald-400' : 'text-gray-400'} />
             <p className="text-sm font-medium text-gray-300">2FA Status</p>
           </div>
           {has2FA
@@ -190,17 +190,17 @@ export default function SecurityCenterPage() {
               </div>
               <div className="flex-1 space-y-3">
                 <div>
-                  <p className="text-xs text-gray-500 mb-1">Manual entry secret</p>
+                  <p className="text-xs text-gray-400 mb-1">Manual entry secret</p>
                   <div className="flex items-center gap-2">
                     <code className="font-mono text-sm text-vtorrent-300 bg-navy-800 px-3 py-1.5 rounded-lg border border-vtorrent-900/40 flex-1 break-all">
                       {totpSecret}
                     </code>
-                    <button onClick={copySecret} className="text-gray-500 hover:text-vtorrent-400 transition-colors">
+                    <button onClick={copySecret} className="text-gray-400 hover:text-vtorrent-400 transition-colors">
                       {copied ? <CheckCircle size={16} className="text-vtorrent-400" /> : <Copy size={16} />}
                     </button>
                   </div>
                 </div>
-                <div className="bg-navy-800/60 rounded-lg p-3 text-xs text-gray-500 space-y-1">
+                <div className="bg-navy-800/60 rounded-lg p-3 text-xs text-gray-400 space-y-1">
                   <p className="text-gray-400 font-medium">Backup this secret!</p>
                   <p>Store it securely. If you lose your phone, this is the only way to recover access to your wallet.</p>
                 </div>
@@ -247,7 +247,7 @@ export default function SecurityCenterPage() {
             <CheckCircle size={20} className="text-emerald-400 flex-shrink-0" />
             <div>
               <p className="text-emerald-300 font-medium text-sm">2FA Successfully Enabled</p>
-              <p className="text-gray-500 text-xs mt-0.5">Your wallet now requires a TOTP code on every unlock.</p>
+              <p className="text-gray-400 text-xs mt-0.5">Your wallet now requires a TOTP code on every unlock.</p>
             </div>
           </div>
         )}
@@ -270,7 +270,7 @@ export default function SecurityCenterPage() {
             ) : (
               <form onSubmit={handleDisable2FA} className="space-y-3 border border-red-800/30 rounded-lg p-4 bg-red-900/10">
                 <p className="text-red-300 text-sm font-medium">Confirm disable 2FA</p>
-                <p className="text-gray-500 text-xs">Enter your wallet passphrase and current authenticator code to confirm.</p>
+                <p className="text-gray-400 text-xs">Enter your wallet passphrase and current authenticator code to confirm.</p>
                 <input
                   type="password"
                   className="input-field"
@@ -318,7 +318,7 @@ export default function SecurityCenterPage() {
             { label: 'Storage',        value: 'Local encrypted file only' },
           ].map(({ label, value }) => (
             <div key={label} className="flex justify-between py-1.5 border-b border-navy-800/60 last:border-0">
-              <span className="text-gray-500">{label}</span>
+              <span className="text-gray-400">{label}</span>
               <span className="text-gray-300 font-mono text-xs">{value}</span>
             </div>
           ))}

@@ -216,7 +216,7 @@ export default function WelcomePage() {
                 <p className="font-semibold text-white text-sm">Create New Wallet</p>
                 <p className="text-gray-400 text-xs mt-0.5">Start fresh with a new VTR wallet</p>
               </div>
-              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
+              <ArrowRight size={16} className="text-gray-400 group-hover:text-vtorrent-400 transition-colors" />
             </div>
           </button>
 
@@ -234,7 +234,7 @@ export default function WelcomePage() {
                 <p className="font-semibold text-white text-sm">Open Wallet</p>
                 <p className="text-gray-400 text-xs mt-0.5">Unlock your existing vTorrent 2.0 wallet</p>
               </div>
-              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
+              <ArrowRight size={16} className="text-gray-400 group-hover:text-vtorrent-400 transition-colors" />
             </div>
           </button>
 
@@ -252,7 +252,7 @@ export default function WelcomePage() {
                 <p className="font-semibold text-white text-sm">Import Legacy Wallet</p>
                 <p className="text-gray-400 text-xs mt-0.5">Claim your old VTR from a wallet.dat file</p>
               </div>
-              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
+              <ArrowRight size={16} className="text-gray-400 group-hover:text-vtorrent-400 transition-colors" />
             </div>
           </button>
 
@@ -270,7 +270,7 @@ export default function WelcomePage() {
                 <p className="font-semibold text-white text-sm">Restore from Backup</p>
                 <p className="text-gray-400 text-xs mt-0.5">Restore your encrypted wallet file</p>
               </div>
-              <ArrowRight size={16} className="text-gray-600 group-hover:text-vtorrent-400 transition-colors" />
+              <ArrowRight size={16} className="text-gray-400 group-hover:text-vtorrent-400 transition-colors" />
             </div>
           </button>
 
@@ -301,7 +301,7 @@ export default function WelcomePage() {
               <div>
                 <label className="label">
                   2FA Code
-                  <span className="text-gray-600 font-normal ml-1">(if enabled)</span>
+                  <span className="text-gray-400 font-normal ml-1">(if enabled)</span>
                 </label>
                 <input
                   type="text"
@@ -352,7 +352,7 @@ export default function WelcomePage() {
       </div>
 
       {/* Footer: in normal flow so it can never overlap the cards. */}
-      <footer className="relative mt-6 flex flex-col items-center gap-3 text-xs text-gray-600 select-none">
+      <footer className="relative mt-6 flex flex-col items-center gap-3 text-xs text-gray-400 select-none">
         <div className="grid grid-cols-3 gap-6 text-center">
           {[
             { icon: Shield, label: 'Built-in 2FA' },
@@ -365,7 +365,7 @@ export default function WelcomePage() {
             </div>
           ))}
         </div>
-        <span className="font-mono text-gray-600">v2.0.0</span>
+        <span className="font-mono text-gray-400">v2.0.0</span>
       </footer>
     </div>
   )

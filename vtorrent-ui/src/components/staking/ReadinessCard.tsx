@@ -26,8 +26,8 @@ function CheckRow({
   return (
     <div className="flex items-center gap-2 text-xs">
       {icon}
-      <span className={state === 'pending' ? 'text-gray-500' : 'text-gray-300'}>{label}</span>
-      {detail && <span className="text-gray-600">· {detail}</span>}
+      <span className={state === 'pending' ? 'text-gray-400' : 'text-gray-300'}>{label}</span>
+      {detail && <span className="text-gray-400">· {detail}</span>}
     </div>
   )
 }
@@ -113,22 +113,22 @@ export default function ReadinessCard({
 
       <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs">
         <div className="flex justify-between gap-3">
-          <span className="text-gray-500">Available balance</span>
+          <span className="text-gray-400">Available balance</span>
           <span className="font-mono text-gray-300">{formatVTR(totalBalance)}</span>
         </div>
         <div className="flex justify-between gap-3">
-          <span className="text-gray-500">Eligible stake</span>
+          <span className="text-gray-400">Eligible stake</span>
           <span className="font-mono text-emerald-300">{formatVTR(eligible)}</span>
         </div>
         <div className="flex justify-between gap-3">
-          <span className="text-gray-500">Immature</span>
+          <span className="text-gray-400">Immature</span>
           <span className="font-mono text-amber-300">
             {formatVTR(immature)}
             {nextMaturity ? ` · ${duration(nextMaturity)}` : ''}
           </span>
         </div>
         <div className="flex justify-between gap-3">
-          <span className="text-gray-500">Expired</span>
+          <span className="text-gray-400">Expired</span>
           <span className="font-mono text-gray-400">{formatVTR(expired)}</span>
         </div>
       </div>
@@ -142,7 +142,7 @@ export default function ReadinessCard({
         <CheckRow label="Staking active" state={isEnabled ? 'done' : 'pending'} />
       </div>
 
-      <p className="text-xs text-gray-600">
+      <p className="text-xs text-gray-400">
         Maturity window: {duration(minAge)} to {duration(maxAge)}. Expected rewards are
         estimates; actual rewards vary with network stake and luck.
       </p>

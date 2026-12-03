@@ -128,7 +128,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
           <button
             onClick={onClose}
             aria-label="Close send dialog"
-            className="text-gray-600 hover:text-gray-400 transition-colors"
+            className="text-gray-400 hover:text-gray-400 transition-colors"
           >
             <X size={16} />
           </button>
@@ -140,7 +140,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
             <div className="text-center py-4 space-y-3">
               <CheckCircle size={40} className="text-emerald-400 mx-auto" />
               <p className="text-sm font-medium text-white">Transaction Sent</p>
-              <p className="text-xs text-gray-500 font-mono break-all">{txid}</p>
+              <p className="text-xs text-gray-400 font-mono break-all">{txid}</p>
               <button onClick={onClose} className="btn-primary w-full mt-2">
                 Done
               </button>
@@ -149,25 +149,25 @@ function SendModal({ onClose, onSent }: SendModalProps) {
             <>
               <div className="space-y-2 text-sm">
                 <div className="flex justify-between gap-4">
-                  <span className="text-gray-500">From</span>
+                  <span className="text-gray-400">From</span>
                   <span className="font-mono text-gray-300 text-right">{shortAddress(quote.fromAddress)}</span>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <span className="text-gray-500">To</span>
+                  <span className="text-gray-400">To</span>
                   <span className="font-mono text-gray-300 text-right">{shortAddress(quote.toAddress)}</span>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <span className="text-gray-500">Amount</span>
+                  <span className="text-gray-400">Amount</span>
                   <span className="font-mono text-gray-200 text-right">
                     {formatVTR(quote.amountSatoshis)}
-                    <span className="block text-xs text-gray-600">{quote.amountSatoshis.toLocaleString()} sats</span>
+                    <span className="block text-xs text-gray-400">{quote.amountSatoshis.toLocaleString()} sats</span>
                   </span>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <span className="text-gray-500">Network fee</span>
+                  <span className="text-gray-400">Network fee</span>
                   <span className="font-mono text-gray-200 text-right">
                     {formatVTR(quote.feeSatoshis)}
-                    <span className="block text-xs text-gray-600">
+                    <span className="block text-xs text-gray-400">
                       {quote.feeSatoshis.toLocaleString()} sats · {quote.feeRate} sat/vB
                     </span>
                   </span>
@@ -180,23 +180,23 @@ function SendModal({ onClose, onSent }: SendModalProps) {
                 </div>
                 {quote.changeSatoshis > 0 && (
                   <div className="flex justify-between gap-4">
-                    <span className="text-gray-500">Change</span>
+                    <span className="text-gray-400">Change</span>
                     <span className="font-mono text-gray-400 text-right">{formatVTR(quote.changeSatoshis)}</span>
                   </div>
                 )}
                 <div className="flex justify-between gap-4">
-                  <span className="text-gray-500">Inputs</span>
+                  <span className="text-gray-400">Inputs</span>
                   <span className="text-gray-400">{quote.inputCount}</span>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <span className="text-gray-500">Network</span>
+                  <span className="text-gray-400">Network</span>
                   <span className="text-gray-400">{networkLabel}</span>
                 </div>
               </div>
 
               <div className="space-y-3 border-t border-navy-800 pt-3">
                 <div>
-                  <label className="block text-xs text-gray-500 mb-1.5">
+                  <label className="block text-xs text-gray-400 mb-1.5">
                     Wallet passphrase
                   </label>
                   <input
@@ -210,7 +210,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
                 </div>
                 {has2FA && (
                   <div>
-                    <label className="block text-xs text-gray-500 mb-1.5">
+                    <label className="block text-xs text-gray-400 mb-1.5">
                       2FA code
                     </label>
                     <input
@@ -234,7 +234,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
                 </div>
               )}
 
-              <p className="text-xs text-gray-600">
+              <p className="text-xs text-gray-400">
                 The final fee can change if the chain changes before broadcast.
               </p>
 
@@ -268,7 +268,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
           ) : (
             <>
               <div>
-                <label className="block text-xs text-gray-500 mb-1.5">Recipient Address</label>
+                <label className="block text-xs text-gray-400 mb-1.5">Recipient Address</label>
                 <input
                   type="text"
                   value={toAddress}
@@ -280,7 +280,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
               </div>
 
               <div>
-                <label className="block text-xs text-gray-500 mb-1.5">Amount (VTR)</label>
+                <label className="block text-xs text-gray-400 mb-1.5">Amount (VTR)</label>
                 <div className="relative">
                   <input
                     type="text"
@@ -291,12 +291,12 @@ function SendModal({ onClose, onSent }: SendModalProps) {
                     className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-700 focus:outline-none focus:border-vtorrent-600 transition-colors pr-14"
                     disabled={quoting}
                   />
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-600 font-medium">
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 font-medium">
                     VTR
                   </span>
                 </div>
                 {amountSats > 0 && (
-                  <p className="text-xs text-gray-600 mt-1">
+                  <p className="text-xs text-gray-400 mt-1">
                     = {amountSats.toLocaleString()} satoshis
                   </p>
                 )}
@@ -441,7 +441,7 @@ export default function DashboardPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-white">Dashboard</h1>
-          <p className="text-gray-500 text-sm mt-0.5">Your vTorrent wallet overview</p>
+          <p className="text-gray-400 text-sm mt-0.5">Your vTorrent wallet overview</p>
         </div>
         <div className="flex items-center gap-3">
           {/* Send button */}
@@ -459,7 +459,7 @@ export default function DashboardPage() {
               <span>Block {nodeInfo.blockHeight.toLocaleString()} · {nodeInfo.connections} peers</span>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 text-xs text-gray-600">
+            <div className="flex items-center gap-1.5 text-xs text-gray-400">
               <WifiOff size={13} />
               <span>Node offline</span>
             </div>
@@ -470,19 +470,19 @@ export default function DashboardPage() {
       {/* Stats row */}
       <div className="grid grid-cols-3 gap-4">
         <div className="card">
-          <p className="text-xs text-gray-500 mb-1">Total Balance</p>
+          <p className="text-xs text-gray-400 mb-1">Total Balance</p>
           <p className="text-xl font-bold text-vtorrent-300 font-mono">{formatVTR(totalBalance)}</p>
-          <p className="text-xs text-gray-600 mt-1">≈ $0.00 USD</p>
+          <p className="text-xs text-gray-400 mt-1">≈ $0.00 USD</p>
         </div>
         <div className="card">
-          <p className="text-xs text-gray-500 mb-1">Addresses</p>
+          <p className="text-xs text-gray-400 mb-1">Addresses</p>
           <p className="text-xl font-bold text-white">{keys.length}</p>
           {legacyImportCount > 0 && (
             <p className="text-xs text-amber-400 mt-1">{legacyImportCount} legacy imported</p>
           )}
         </div>
         <div className="card">
-          <p className="text-xs text-gray-500 mb-1">Staking Status</p>
+          <p className="text-xs text-gray-400 mb-1">Staking Status</p>
           {stakingLoading ? (
             <p className="text-xl font-bold text-gray-400">Checking…</p>
           ) : stakingActive ? (
@@ -490,7 +490,7 @@ export default function DashboardPage() {
           ) : (
             <p className="text-xl font-bold text-gray-400">Inactive</p>
           )}
-          <p className="text-xs text-gray-600 mt-1">
+          <p className="text-xs text-gray-400 mt-1">
             {stakingActive ? '~5% APR' : nodeInfo ? 'Not staking' : 'Node offline'}
           </p>
         </div>
@@ -539,13 +539,13 @@ export default function DashboardPage() {
                     </div>
                     <p className="font-mono text-xs text-vtorrent-300 truncate">{key.address}</p>
                     {key.label && (
-                      <p className="text-xs text-gray-500 mt-0.5">{key.label}</p>
+                      <p className="text-xs text-gray-400 mt-0.5">{key.label}</p>
                     )}
                   </div>
                   <button
                     onClick={() => copyAddress(key.address)}
                     aria-label={`Copy address ${key.address}`}
-                    className="text-gray-600 hover:text-vtorrent-400 transition-colors flex-shrink-0"
+                    className="text-gray-400 hover:text-vtorrent-400 transition-colors flex-shrink-0"
                   >
                     {copied === key.address
                       ? <span className="text-xs text-vtorrent-400">Copied!</span>
@@ -582,7 +582,7 @@ export default function DashboardPage() {
               </button>
               <button
                 onClick={refreshTxs}
-                className="text-gray-600 hover:text-vtorrent-400 transition-colors"
+                className="text-gray-400 hover:text-vtorrent-400 transition-colors"
                 title="Refresh"
                 aria-label="Refresh transactions"
               >
@@ -592,7 +592,7 @@ export default function DashboardPage() {
           </div>
 
           {txLoading && txs.length === 0 ? (
-            <div className="flex items-center gap-2 text-gray-600 text-xs py-4">
+            <div className="flex items-center gap-2 text-gray-400 text-xs py-4">
               <RefreshCw size={12} className="animate-spin" />
               Loading transactions…
             </div>
@@ -601,7 +601,7 @@ export default function DashboardPage() {
               Could not load transactions — node may be offline.
             </div>
           ) : txs.length === 0 ? (
-            <div className="flex items-center gap-2 text-gray-600 text-xs py-4">
+            <div className="flex items-center gap-2 text-gray-400 text-xs py-4">
               <Clock size={12} />
               No confirmed transactions yet.
             </div>
@@ -620,11 +620,11 @@ export default function DashboardPage() {
                       {kind === 'receive' ? <ArrowDownLeft size={14} className="text-emerald-400" /> :
                        kind === 'send'    ? <ArrowUpRight  size={14} className="text-red-400" />     :
                        kind === 'stake'   ? <TrendingUp    size={14} className="text-vtorrent-400" /> :
-                       <Clock size={14} className="text-gray-500" />}
+                       <Clock size={14} className="text-gray-400" />}
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-medium text-gray-300 capitalize">{tx.txType.toLowerCase()}</p>
-                      <p className="text-xs text-gray-600 font-mono truncate">{shortTxid(tx.txid)}</p>
+                      <p className="text-xs text-gray-400 font-mono truncate">{shortTxid(tx.txid)}</p>
                     </div>
                     <div className="text-right flex-shrink-0">
                       <p className={`text-xs font-mono font-medium ${
@@ -632,7 +632,7 @@ export default function DashboardPage() {
                       }`}>
                         {kind === 'send' ? '-' : '+'}{tx.display}
                       </p>
-                      <p className="text-xs text-gray-600">{relativeTime(tx.timestamp)}</p>
+                      <p className="text-xs text-gray-400">{relativeTime(tx.timestamp)}</p>
                     </div>
                   </div>
                 )
@@ -647,7 +647,7 @@ export default function DashboardPage() {
                 <Coins size={14} className="text-amber-400" />
                 <p className="text-amber-300 text-xs font-medium">Legacy VTR Ready to Claim</p>
               </div>
-              <p className="text-gray-500 text-xs">
+              <p className="text-gray-400 text-xs">
                 You have {legacyImportCount} imported legacy address{legacyImportCount !== 1 ? 'es' : ''}.
                 Claim your VTR once the new chain launches.
               </p>
@@ -721,7 +721,7 @@ function ReceiveCard() {
           <QRCode value={uri} size={120} />
           <div className="min-w-0">
             <p className="font-mono text-xs text-vtorrent-300 break-all">{address}</p>
-            <p className="font-mono text-[10px] text-gray-500 break-all mt-1">{uri}</p>
+            <p className="font-mono text-[10px] text-gray-400 break-all mt-1">{uri}</p>
             <button
               onClick={() => navigator.clipboard.writeText(uri)}
               className="text-xs text-vtorrent-400 hover:text-vtorrent-300 mt-2"

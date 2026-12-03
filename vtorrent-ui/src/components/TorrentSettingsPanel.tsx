@@ -53,7 +53,7 @@ export default function TorrentSettingsPanel() {
         <button
           onClick={refresh}
           disabled={loading}
-          className="p-1.5 rounded-lg text-gray-500 hover:text-gray-300 hover:bg-navy-800"
+          className="p-1.5 rounded-lg text-gray-400 hover:text-gray-300 hover:bg-navy-800"
           title="Refresh torrent settings"
           aria-label="Refresh torrent settings"
         >
@@ -63,8 +63,9 @@ export default function TorrentSettingsPanel() {
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
-          <label className="label">Download directory</label>
+          <label htmlFor="torrent-download-dir" className="label">Download directory</label>
           <input
+            id="torrent-download-dir"
             data-testid="torrent-download-dir"
             className="input-field font-mono text-xs"
             value={dirValue}
@@ -74,8 +75,9 @@ export default function TorrentSettingsPanel() {
           />
         </div>
         <div>
-          <label className="label">Download limit (KB/s)</label>
+          <label htmlFor="torrent-download-limit" className="label">Download limit (KB/s)</label>
           <input
+            id="torrent-download-limit"
             data-testid="torrent-download-limit"
             className="input-field font-mono text-xs"
             inputMode="numeric"
@@ -85,8 +87,9 @@ export default function TorrentSettingsPanel() {
           />
         </div>
         <div>
-          <label className="label">Upload limit (KB/s)</label>
+          <label htmlFor="torrent-upload-limit" className="label">Upload limit (KB/s)</label>
           <input
+            id="torrent-upload-limit"
             data-testid="torrent-upload-limit"
             className="input-field font-mono text-xs"
             inputMode="numeric"
@@ -96,8 +99,9 @@ export default function TorrentSettingsPanel() {
           />
         </div>
         <div>
-          <label className="label">Seed ratio target (global)</label>
+          <label htmlFor="torrent-seed-ratio" className="label">Seed ratio target (global)</label>
           <input
+            id="torrent-seed-ratio"
             data-testid="torrent-seed-ratio"
             className="input-field font-mono text-xs"
             inputMode="decimal"
@@ -119,7 +123,7 @@ export default function TorrentSettingsPanel() {
         </div>
       </div>
 
-      <p className="text-xs text-gray-600">
+      <p className="text-xs text-gray-400">
         0 means unlimited. The global seed ratio target stops uploads once a
         session reaches that upload/download ratio.
       </p>

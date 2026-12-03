@@ -44,7 +44,7 @@ export default function NotificationsPage() {
       </div>
 
       {notifications.length === 0 ? (
-        <div className="card text-sm text-slate-500">No notifications yet.</div>
+        <div className="card text-sm text-slate-400">No notifications yet.</div>
       ) : (
         <div className="space-y-2">
           {notifications.map(n => {
@@ -60,7 +60,7 @@ export default function NotificationsPage() {
                   {n.body && <div className="text-xs text-slate-400">{n.body}</div>}
                 </div>
                 <div className="flex flex-col items-end gap-1 shrink-0">
-                  <div className="text-xs text-slate-500">{ago(n.createdAt)}</div>
+                  <div className="text-xs text-slate-400">{ago(n.createdAt)}</div>
                   {n.href && (
                     <Link to={n.href} className="text-xs text-vtorrent-400 hover:text-vtorrent-300">
                       Open

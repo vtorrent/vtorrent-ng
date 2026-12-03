@@ -182,7 +182,7 @@ export default function SettingsPage() {
               {savingPeer ? 'Saving…' : 'Save'}
             </button>
           </div>
-          <p className="text-xs text-gray-600 mt-1">
+          <p className="text-xs text-gray-400 mt-1">
             Leave empty to use DNS seeds on mainnet. Testnet and regtest require a peer.
           </p>
           {peerMessage && <p className="text-xs text-emerald-400 mt-1">{peerMessage}</p>}
@@ -201,7 +201,7 @@ export default function SettingsPage() {
             {diagBusy ? 'Building…' : 'Preview diagnostics'}
           </button>
         </div>
-        <p className="text-xs text-gray-500">
+        <p className="text-xs text-gray-400">
           The preview redacts the wallet address and home directory. It never includes
           keys, passphrases, or swap secrets.
         </p>
@@ -228,7 +228,7 @@ export default function SettingsPage() {
         <h2 className="text-sm font-medium text-gray-300 flex items-center gap-2">
           <ShieldAlert size={15} className="text-amber-400" /> Restart
         </h2>
-        <p className="text-xs text-gray-500">
+        <p className="text-xs text-gray-400">
           Restarting stops the node and reloads the app. Use it after changing network
           or BTC peer settings.
         </p>
@@ -247,7 +247,7 @@ export default function SettingsPage() {
 function Row({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="flex justify-between gap-4">
-      <span className="text-gray-500">{label}</span>
+      <span className="text-gray-400">{label}</span>
       <span className={`text-gray-300 text-right break-all ${mono ? 'font-mono text-xs' : ''}`}>
         {value}
       </span>
@@ -268,13 +268,13 @@ function PathRow({
 }) {
   return (
     <div className="flex items-start justify-between gap-3">
-      <span className="text-gray-500">{label}</span>
+      <span className="text-gray-400">{label}</span>
       <div className="flex items-start gap-2 min-w-0">
         <span className="font-mono text-gray-400 break-all text-right">{value ?? '—'}</span>
         {value && (
           <button
             onClick={onCopy}
-            className="p-1 rounded text-gray-600 hover:text-vtorrent-300"
+            className="p-1 rounded text-gray-400 hover:text-vtorrent-300"
             title={`Copy ${label}`}
             aria-label={`Copy ${label}`}
           >
