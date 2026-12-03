@@ -99,11 +99,17 @@ export default function BtcWalletPage() {
         />
         <button
           onClick={handleSend}
-          disabled={sending}
+          disabled={sending || status?.initialized !== true}
           className="flex items-center gap-2 px-4 py-2 bg-vtorrent-600 rounded hover:bg-vtorrent-500 disabled:opacity-50"
         >
           <Send size={16} /> {sending ? 'Sending...' : 'Send'}
         </button>
+        {status?.initialized !== true && (
+          <p className="text-sm text-gray-400">
+            The Bitcoin wallet is not set up yet, so there is nothing to send from. It is
+            created when the node starts with Bitcoin support enabled.
+          </p>
+        )}
         {sendError && <p className="text-sm text-red-400">{sendError}</p>}
         {sent && <p className="text-sm text-amber-400">Submitted; acceptance and confirmation are unconfirmed. TXID: {sent}</p>}
       </div>

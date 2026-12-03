@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import BtcWalletPage from './BtcWalletPage'
 
 const backend = vi.hoisted(() => ({
+  initialized: true,
   send: vi.fn<() => Promise<string | null>>(),
   rebroadcast: vi.fn<(txid: string, passphrase?: string, otp?: string | null) => Promise<string | null>>(),
 }))
@@ -12,7 +13,7 @@ const backend = vi.hoisted(() => ({
 vi.mock('../hooks/useBtc', () => ({
   useBtcStatus: () => ({
     status: {
-      initialized: true,
+      initialized: backend.initialized,
       balanceSatoshis: 0,
       address: null,
       bestHeight: 1,
@@ -55,5 +56,22 @@ describe('BTC pending sends', () => {
     await waitFor(() =>
       expect(backend.rebroadcast).toHaveBeenCalledWith('ab'.repeat(32), 'test-passphrase', null)
     )
+  })
+})
+
+describe('BTC wallet not set up', () => {
+  afterEach(() => {
+    backend.initialized = true
+    cleanup()
+  })
+
+  it('does not offer to send before the wallet is initialised', () => {
+    // The page reported "Not set up" while leaving a fully enabled Send form
+    // underneath, so the only feedback was a failure after filling it in.
+    backend.initialized = false
+    render(<BtcWalletPage />)
+    expect(screen.getByText('Not set up')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /send/i })).toBeDisabled()
+    expect(screen.getByText(/bitcoin wallet is not set up yet/i)).toBeInTheDocument()
   })
 })

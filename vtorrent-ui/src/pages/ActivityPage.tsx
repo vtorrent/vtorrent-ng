@@ -156,6 +156,11 @@ export default function ActivityPage() {
         <div className="card flex items-center gap-2 text-xs text-gray-400">
           <RefreshCw size={12} className="animate-spin" /> Loading activity…
         </div>
+      ) : error && activity.length === 0 ? (
+        // The error card above already explains the failure. Saying "No
+        // transactions match this filter" here would claim the data is empty
+        // when it was never loaded.
+        null
       ) : filtered.length === 0 ? (
         <div className="card text-sm text-gray-400">
           No transactions match this filter.

@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ActivityPage from './ActivityPage'
 import type { ActivityItem } from '../hooks/useNode'
 
@@ -29,11 +29,16 @@ const items: ActivityItem[] = [
   },
 ]
 
+const state = vi.hoisted(() => ({
+  data: [] as ActivityItem[],
+  error: null as string | null,
+}))
+
 vi.mock('../hooks/useNode', () => ({
   useActivity: () => ({
-    data: items,
+    data: state.data,
     loading: false,
-    error: null,
+    error: state.error,
     refresh: vi.fn(),
   }),
 }))
@@ -44,6 +49,10 @@ vi.mock('../hooks/useWallet', () => ({
 
 describe('activity page', () => {
   afterEach(cleanup)
+  beforeEach(() => {
+    state.data = items
+    state.error = null
+  })
 
   it('shows confirmed and pending activity and opens details', () => {
     render(
@@ -82,5 +91,35 @@ describe('activity page', () => {
     })
     expect(screen.queryByText('confirmed-tx')).not.toBeInTheDocument()
     expect(screen.getByText('pending-tx')).toBeInTheDocument()
+  })
+})
+
+describe('activity load failure', () => {
+  afterEach(cleanup)
+
+  it('does not claim there are no matching transactions when loading failed', () => {
+    // The error card already explains the failure; an empty-state line below it
+    // says "No transactions match this filter", which is false — the data was
+    // never loaded.
+    state.data = []
+    state.error = 'Cannot reach the node. Check that it is running, then try again.'
+    render(
+      <MemoryRouter initialEntries={['/activity']}>
+        <ActivityPage />
+      </MemoryRouter>
+    )
+    expect(screen.getByText(/Cannot reach the node/)).toBeInTheDocument()
+    expect(screen.queryByText('No transactions match this filter.')).not.toBeInTheDocument()
+  })
+
+  it('still shows the empty state when the load succeeded', () => {
+    state.data = []
+    state.error = null
+    render(
+      <MemoryRouter initialEntries={['/activity']}>
+        <ActivityPage />
+      </MemoryRouter>
+    )
+    expect(screen.getByText('No transactions match this filter.')).toBeInTheDocument()
   })
 })
