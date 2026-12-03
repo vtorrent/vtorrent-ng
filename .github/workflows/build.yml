@@ -263,6 +263,12 @@ jobs:
       # Exercise the packaging preflight on every push, not first at tag time.
       - name: Check the bundled frontend is current
         run: ./scripts/check-frontend-dist.sh
+      # The desktop job audits production dependencies, but it only runs on
+      # tags, so a vulnerable dependency was first discovered during a release
+      # build. Audit on every push instead.
+      - name: Audit frontend dependencies
+        working-directory: vtorrent-ui
+        run: pnpm audit --prod --audit-level=high
 
   # ─── Daemon image ───────────────────────────────────────────────────────────
   # Build the shipping daemon image from the tracked lockfile with no layer
