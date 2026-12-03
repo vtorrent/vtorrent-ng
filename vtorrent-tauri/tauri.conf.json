@@ -13,10 +13,10 @@
     "windows": [
       {
         "title": "vTorrent",
-      "width": 1200,
-      "height": 900,
-      "minWidth": 900,
-      "minHeight": 900,
+        "width": 1200,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 900,
         "resizable": true,
         "fullscreen": false,
         "decorations": true,
@@ -30,7 +30,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "appimage", "dmg", "nsis"],
+    "targets": [
+      "deb",
+      "appimage",
+      "dmg",
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -39,9 +44,9 @@
       "icons/icon.ico"
     ],
     "category": "Finance",
-    "shortDescription": "vTorrent 2.0 — Decentralized torrent client with built-in VTR wallet and P2P trading",
-    "longDescription": "vTorrent is a next-generation cryptocurrency client that combines a full VTR wallet, incentivized BitTorrent seeding, and peer-to-peer atomic swap trading — all without relying on centralized exchanges.",
-    "copyright": "Copyright © 2024 vTorrent Project",
+    "shortDescription": "vTorrent 2.0 \u2014 Decentralized torrent client with built-in VTR wallet and P2P trading",
+    "longDescription": "vTorrent is a next-generation cryptocurrency client that combines a full VTR wallet, incentivized BitTorrent seeding, and peer-to-peer atomic swap trading \u2014 all without relying on centralized exchanges.",
+    "copyright": "Copyright \u00a9 2024 vTorrent Project",
     "macOS": {
       "minimumSystemVersion": "10.15",
       "signingIdentity": null,
@@ -54,10 +59,15 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libssl-dev"]
+        "depends": [
+          "libssl3 | libssl3t64"
+        ]
       },
       "rpm": {
-        "depends": ["webkit2gtk4.1", "openssl"]
+        "depends": [
+          "webkit2gtk4.1",
+          "openssl-libs"
+        ]
       },
       "appimage": {
         "bundleMediaFramework": true
