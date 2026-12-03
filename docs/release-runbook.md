@@ -113,6 +113,10 @@ gh run list --limit 3          # --branch takes branches, not tags
 - [ ] Draft contains the expected assets: macOS (Intel + Apple Silicon) DMG,
       Windows NSIS `.exe`, Linux `.deb` and `.AppImage`, plus `Cargo.lock`.
 - [ ] Release notes in the draft match `docs/release-notes-v2.0.0.md`.
+- [ ] Before packaging, `./scripts/check-frontend-dist.sh` passes. It fails if
+      `vtorrent-ui/dist` is missing, older than any source file, or still
+      contains sourcemaps — the failure mode is a bundle built around a stale
+      frontend, which nothing else would catch.
 - [ ] Install at least one artifact from the draft and launch it before
       publishing.
 
@@ -143,7 +147,7 @@ These are real, and the release notes must not imply otherwise.
 | Gap | State | Consequence |
 |---|---|---|
 | **Releases are unsigned** | `MINISIGN_SECRET_KEY` unset, `release/minisign.pub` not committed | `SHA256SUMS` gives integrity only; anyone who can replace an asset can replace the checksum |
-| **No `release` environment** | The repo has no environments configured | `release-checksums.yml` declares `environment: release`, but GitHub creates it with **no protection rules**, so the reviewers/deployment-branch guard described in `docs/release-signing.md` is not in force |
+| ~~No `release` environment~~ | **Configured 2026-12-03**: `release` accepts deployments only from tags matching `v*`, with admin bypass disabled | The guard described in `docs/release-signing.md` is now in force. It restricts *when* the checksum job may run; it does not add human approval |
 | **Desktop builds unsigned** | No Apple Developer ID, no Windows code-signing cert | macOS Gatekeeper blocks the DMG until quarantine is cleared; Windows SmartScreen warns |
 | **Windows journey unverified** | Never run on a Windows host | The installer is built but its end-to-end behaviour is unproven |
 | **Independent review** | Waived for this release | Recorded as waived, not passed |

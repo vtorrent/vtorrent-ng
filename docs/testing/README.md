@@ -113,6 +113,17 @@ unoptimised, so `vtorrent-store` alone spends about 65 s in Argon2 and
 optimisation for the test profile are the next levers, both larger changes than
 lane splitting.
 
+## Frontend build preflight — under a second
+
+```bash
+./scripts/check-frontend-dist.sh
+```
+
+Fails if `vtorrent-ui/dist` is missing, older than any source file, or contains
+sourcemaps. The desktop bundle embeds `dist` verbatim and `beforeBuildCommand`
+is empty, so a stale directory would otherwise ship silently. The desktop CI job
+runs it after building the frontend.
+
 ## Environment
 
 `/tmp` on the development host is a 31 GB tmpfs and has hit its quota during a

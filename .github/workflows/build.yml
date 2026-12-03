@@ -356,6 +356,8 @@ jobs:
       - name: Build frontend
         working-directory: vtorrent-ui
         run: pnpm build
+      - name: Check the bundled frontend is current
+        run: ./scripts/check-frontend-dist.sh
 
       - name: Use release lockfile
         run: cp release/Cargo.lock Cargo.lock

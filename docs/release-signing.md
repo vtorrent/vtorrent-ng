@@ -56,8 +56,8 @@ The checksum job does not build the desktop assets; it hashes the files attached
 to the published release. Minisign authenticates the contents of `SHA256SUMS` at
 signing time, not who built the assets. The workflow therefore:
 
-- runs in the protected GitHub `release` environment, so publishing requires
-  the environment's reviewers/deployment rules; and
+- runs in the GitHub `release` environment, which since 2026-12-03 accepts
+  deployments only from tags matching `v*` (admin bypass disabled); and
 - verifies that the release tag commit is an ancestor of `origin/main` before
   generating or signing checksums.
 
