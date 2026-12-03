@@ -508,8 +508,11 @@ function ColdStakePanel() {
             Stake from a node that holds only the <strong>staking key</strong>. The
             <strong> spending key</strong> stays offline and is the only key that can move funds.
           </p>
+          <label className="label" htmlFor="cold-stake-export-passphrase">
+            Spending-key file passphrase
+          </label>
           <input
-          aria-label="Spending-key file passphrase"
+            id="cold-stake-export-passphrase"
             type="password"
             className="input-field mb-3"
             placeholder="Export passphrase for the spending-key file (min 8 characters)"

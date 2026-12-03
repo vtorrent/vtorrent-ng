@@ -50,16 +50,29 @@ build without re-running the recovery suites. Note that **cargo runs test binari
 does not shorten a plain `cargo test -p vtorrent-daemon`; the speed-up comes
 from running fewer targets locally and from separate CI jobs.
 
-## UI journey — about 20 seconds
+## UI suites — about 30 seconds
 
 ```bash
-cd vtorrent-ui && pnpm exec playwright test e2e/journey.spec.ts
+cd vtorrent-ui && pnpm exec playwright test
 ```
 
-Creates a wallet through the welcome screen and walks all eleven screens by
-sidebar click, asserting each one rendered and capturing a screenshot. Runs
-against the browser mock, so no daemon or display is needed. See
-`docs/testing/screens/README.md`.
+Five Playwright suites, all against the browser mock, so no daemon or display is
+needed. They run in the CI `frontend` job on every push.
+
+| Suite | Checks |
+|---|---|
+| `journey.spec.ts` | Creates a wallet, walks all eleven screens by sidebar click, captures each |
+| `a11y.spec.ts` | Every button and link has an accessible name; every image has alt text |
+| `axe.spec.ts` | axe-core WCAG 2.1 AA scan, **both themes**, public and protected screens |
+| `labels.spec.ts` | Every form control has a name that survives typing (not just a placeholder) |
+| `states.spec.ts` | Hover-state contrast and keyboard focus rings, **both themes** |
+
+`axe` and `labels` exist because passing the first two was not enough: axe
+accepts a placeholder as a fallback name, and it only examines the resting DOM,
+so hover states and the opt-in modern palette both went unmeasured.
+
+Screenshots from the journey land in `vtorrent-ui/e2e/screenshots/` (gitignored).
+See `docs/testing/screens/README.md`.
 
 ## Coverage
 

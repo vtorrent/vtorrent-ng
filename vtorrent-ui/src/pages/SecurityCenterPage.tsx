@@ -163,8 +163,11 @@ export default function SecurityCenterPage() {
                 Enable 2FA to add a second layer of protection.
               </p>
             </div>
+            <label className="label" htmlFor="totp-passphrase">
+              Wallet passphrase
+            </label>
             <input
-          aria-label="Wallet passphrase"
+              id="totp-passphrase"
               data-testid="totp-passphrase"
               type="password"
               className="input-field mb-3"
@@ -273,7 +276,7 @@ export default function SecurityCenterPage() {
                 <p className="text-red-300 text-sm font-medium">Confirm disable 2FA</p>
                 <p className="text-gray-400 text-xs">Enter your wallet passphrase and current authenticator code to confirm.</p>
                 <input
-          aria-label="Wallet passphrase"
+                  aria-label="Wallet passphrase"
                   type="password"
                   className="input-field"
                   placeholder="Wallet passphrase"

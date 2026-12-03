@@ -122,9 +122,11 @@ export default function LegacyClaimPage() {
           </h2>
 
           <div className="space-y-2">
-            <label className="text-xs text-gray-400">Legacy VTR Address</label>
+            <label className="text-xs text-gray-400" htmlFor="legacy-address">
+              Legacy VTR Address
+            </label>
             <input
-          aria-label="Legacy VTR address"
+              id="legacy-address"
               type="text"
               placeholder="V…"
               value={legacyAddress}
@@ -216,8 +218,11 @@ export default function LegacyClaimPage() {
 
           {/* WIF key input */}
           <div className="space-y-2">
-            <label className="text-xs text-gray-400">Legacy WIF Private Key</label>
+            <label className="text-xs text-gray-400" htmlFor="legacy-wif">
+              Legacy WIF Private Key
+            </label>
             <input
+              id="legacy-wif"
               type="password"
               placeholder="5… or K… or L…"
               value={wifKey}
@@ -231,7 +236,9 @@ export default function LegacyClaimPage() {
 
           {/* Recipient address */}
           <div className="space-y-2">
-            <label className="text-xs text-gray-400">Recipient Address (new chain)</label>
+            <label className="text-xs text-gray-400" htmlFor="claim-recipient">
+              Recipient Address (new chain)
+            </label>
             {keys.length > 0 ? (
               <select
                 value={recipientAddress}
@@ -244,7 +251,7 @@ export default function LegacyClaimPage() {
               </select>
             ) : (
               <input
-          aria-label="Legacy VTR address"
+                id="claim-recipient"
                 type="text"
                 placeholder="V…"
                 value={recipientAddress}

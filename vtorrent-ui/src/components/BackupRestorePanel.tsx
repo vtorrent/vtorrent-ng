@@ -62,7 +62,7 @@ export default function BackupRestorePanel() {
         <div>
           <label className="label">Wallet passphrase</label>
           <input
-          aria-label="Backup encryption passphrase"
+            aria-label="Backup encryption passphrase"
             type="password"
             className="input-field"
             value={passphrase}
@@ -76,7 +76,7 @@ export default function BackupRestorePanel() {
           <div>
             <label className="label">Authenticator code</label>
             <input
-          aria-label="2FA code"
+              aria-label="2FA code"
               type="text"
               inputMode="numeric"
               maxLength={6}

@@ -165,10 +165,10 @@ export default function SettingsPage() {
           <Row label="Peer" value={appInfo?.btcPeer ?? 'DNS seeds'} mono />
         </div>
         <div>
-          <label className="label">BTC peer (host:port)</label>
+          <label className="label" htmlFor="btc-peer">BTC peer (host:port)</label>
           <div className="flex gap-2">
             <input
-          aria-label="Bitcoin peer host and port"
+              id="btc-peer"
               className="input-field font-mono"
               value={peerValue}
               onChange={event => setPeerDraft(event.target.value)}

@@ -118,7 +118,7 @@ export default function GovernancePage() {
         </p>
         <div className="grid gap-2 md:grid-cols-2">
           <input
-          aria-label="Wallet passphrase"
+            aria-label="Wallet passphrase"
             type="password"
             className="input-field"
             placeholder="Wallet passphrase"
@@ -126,7 +126,7 @@ export default function GovernancePage() {
             onChange={event => setPassphrase(event.target.value)}
           />
           <input
-          aria-label="2FA code"
+            aria-label="2FA code"
             type="text"
             className="input-field"
             placeholder="2FA code (if enabled)"
@@ -155,11 +155,11 @@ export default function GovernancePage() {
             <option>StateRentExpiryBlocks</option>
           </select>
           <input
-          aria-label="New parameter value" className="input-field" value={newValue} onChange={event => setNewValue(event.target.value)} placeholder="New value" />
+            aria-label="New parameter value" className="input-field" value={newValue} onChange={event => setNewValue(event.target.value)} placeholder="New value" />
           <input
-          aria-label="Voting period in blocks" className="input-field" value={votingBlocks} onChange={event => setVotingBlocks(event.target.value)} placeholder="Voting blocks" />
+            aria-label="Voting period in blocks" className="input-field" value={votingBlocks} onChange={event => setVotingBlocks(event.target.value)} placeholder="Voting blocks" />
           <input
-          aria-label="Activation delay in blocks" className="input-field" value={activationDelay} onChange={event => setActivationDelay(event.target.value)} placeholder="Activation delay" />
+            aria-label="Activation delay in blocks" className="input-field" value={activationDelay} onChange={event => setActivationDelay(event.target.value)} placeholder="Activation delay" />
         </div>
         <button className="btn-primary text-sm" onClick={handlePropose} disabled={!passphrase}>
           Submit proposal

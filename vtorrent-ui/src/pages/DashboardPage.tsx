@@ -703,9 +703,9 @@ function ReceiveCard() {
       <h2 className="font-semibold text-white text-sm mb-3">Receive</h2>
       <div className="flex gap-2 items-end">
         <div className="flex-1">
-          <label className="label">Amount (VTR, optional)</label>
+          <label className="label" htmlFor="receive-amount">Amount (VTR, optional)</label>
           <input
-          aria-label="Amount in VTR for the payment request"
+            id="receive-amount"
             className="input-field"
             placeholder="0.0"
             value={amount}

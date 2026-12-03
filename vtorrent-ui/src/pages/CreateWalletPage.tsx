@@ -70,10 +70,10 @@ export default function CreateWalletPage() {
 
         <form onSubmit={handleCreate} className="space-y-4">
           <div>
-            <label className="label">Passphrase</label>
+            <label className="label" htmlFor="wallet-passphrase">Passphrase</label>
             <div className="relative">
               <input
-          aria-label="Passphrase"
+                id="wallet-passphrase"
                 type={showPass ? 'text' : 'password'}
                 className={`input-field pr-10${error ? ' input-invalid' : ''}`}
                 placeholder="Choose a strong passphrase"
@@ -108,9 +108,9 @@ export default function CreateWalletPage() {
           </div>
 
           <div>
-            <label className="label">Confirm Passphrase</label>
+            <label className="label" htmlFor="wallet-passphrase-confirm">Confirm Passphrase</label>
             <input
-          aria-label="Confirm passphrase"
+              id="wallet-passphrase-confirm"
               type="password"
               className={`input-field${error ? ' input-invalid' : ''}`}
               placeholder="Repeat your passphrase"
