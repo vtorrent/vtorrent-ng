@@ -300,7 +300,7 @@ developing; the release waits for the window, nobody else does.
       coverage gaps, and an hourly watchdog alerts if the observation is stale.
       See `docs/2026-11-25_ai-supplementary-review-pass15.md`. This window
       replaces `review-a0724dd`; do not count any earlier window.
-- [ ] **RC18 exact-image soak**: `docs/release-candidate-rc18.md`.
+- [ ] **RC23 exact-image soak**: `docs/release-candidate-rc23.md` (window `2026-12-01T23:22:58Z` to `2026-12-08T23:22:58Z`).
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
       (`2026-09-29T13:36:22Z` → `2026-10-06T13:36:22Z`): node1 staked 1441

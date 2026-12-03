@@ -9,6 +9,7 @@ Start here. Each entry says what the document is for and whether it is current.
 | `release-candidate-rc23.md` | The candidate being shipped: SHA, image, digest, soak window, outstanding gates. **Authoritative for release identity.** |
 | `release-runbook.md` | The ordered procedure for cutting a release: freeze, prove the image, confirm the window, tag, publish, verify. |
 | `mainnet-launch-runbook.md` | Launch-day procedure for the network itself. |
+| `release-signing.md` | Checksums and minisign signing; currently unsigned. |
 | `mainnet-readiness.md` | Checklist of every gate, with evidence. |
 | `release-notes-v2.0.0.md` | User-facing notes for 2.0.0, including known limitations. |
 | `soak-log.md` | Every soak window and its sign-off. |
