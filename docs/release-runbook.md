@@ -4,8 +4,15 @@ The ordered procedure for cutting a vTorrent release. Policy and gates live in
 `docs/mainnet-readiness.md`; this file is the sequence of commands an operator
 runs, and what to check between them.
 
-Written 2026-12-03 against the RC23 cycle. Steps marked **unverified** have not
-been executed end to end yet; confirm the command before relying on it.
+Written 2026-12-03 against the RC23 cycle.
+
+**Dry run, 2026-12-03.** The tag path was exercised end to end with a throwaway
+tag: all four desktop builds passed (Linux, both macOS targets, Windows), the
+frontend preflight ran on every platform, and the workflow produced a draft
+release with `Cargo.lock` and the five installers. The tag and draft were then
+deleted. Two findings came out of it and are fixed: `pnpm audit` rejected the
+frontend over react-router advisories, and it ran only in the tag-gated job.
+The rest of this document has not been executed against a real release.
 
 ---
 
@@ -99,6 +106,10 @@ git push origin v2.0.0
 ```
 
 - [ ] The tag commit is on `main` (`release-checksums.yml` enforces this).
+- [ ] **Never re-point a tag.** Bench-gate resolves its baseline from
+      `github.event.before`; on a force-updated annotated tag that is the old tag
+      object, which a shallow clone does not contain, and the gate fails with
+      `invalid reference`. A newly created tag falls back to `HEAD^` and works.
 - [ ] `.github/workflows/build.yml` runs the desktop matrix on the tag and
       creates a **draft** release (`releaseDraft: true`). It does not publish.
 
