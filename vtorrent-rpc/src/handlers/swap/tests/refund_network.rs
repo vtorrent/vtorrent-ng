@@ -171,7 +171,14 @@ async fn wait_mempool(node: &RunningNode, txid: [u8; 32]) {
 /// enough under instrumentation: `cargo llvm-cov` roughly doubles runtime and
 /// three of these tests failed with "did not adopt tip". Kept generous on
 /// purpose — a slow pass is better than a false failure.
-const PROPAGATION_TIMEOUT: Duration = Duration::from_secs(45);
+const PROPAGATION_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Each scenario below starts nodes and drives real TCP through them. Running
+/// them concurrently on a two-core CI runner starves the propagation they
+/// assert on, which showed up as a mempool wait timing out at 45 s while the
+/// same test passed on re-run. Serialise them; the rest of the crate's tests
+/// stay parallel.
+static NETWORK_SCENARIO: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn wait_tip(node: &RunningNode, hash: [u8; 32]) {
     tokio::time::timeout(PROPAGATION_TIMEOUT, async {
@@ -226,6 +233,7 @@ async fn mine(node: &RunningNode, transaction: Option<Transaction>, tag: u64) ->
 
 #[tokio::test]
 async fn refund_network_replacement_crosses_tcp_after_peer_restart() {
+    let _scenario = NETWORK_SCENARIO.lock().await;
     let directory = tempfile::tempdir().unwrap();
     let (base, id, original) = fixture(&directory.path().join("wallet")).await;
     let initial = blocks(&base).await;
@@ -445,11 +453,13 @@ async fn refund_network_reorg_evicts_losing_refund(replacement_wins: bool) {
 
 #[tokio::test]
 async fn refund_network_reorg_evicts_replacement_when_original_wins() {
+    let _scenario = NETWORK_SCENARIO.lock().await;
     refund_network_reorg_evicts_losing_refund(false).await;
 }
 
 #[tokio::test]
 async fn refund_network_reorg_evicts_original_when_replacement_wins() {
+    let _scenario = NETWORK_SCENARIO.lock().await;
     refund_network_reorg_evicts_losing_refund(true).await;
 }
 
@@ -586,20 +596,24 @@ async fn claim_refund_fork(claim_wins: bool, loser_confirmed: bool) {
 
 #[tokio::test]
 async fn refund_network_pending_refund_loses_to_claim() {
+    let _scenario = NETWORK_SCENARIO.lock().await;
     claim_refund_fork(true, false).await;
 }
 
 #[tokio::test]
 async fn refund_network_confirmed_refund_loses_to_claim() {
+    let _scenario = NETWORK_SCENARIO.lock().await;
     claim_refund_fork(true, true).await;
 }
 
 #[tokio::test]
 async fn refund_network_pending_claim_loses_to_refund() {
+    let _scenario = NETWORK_SCENARIO.lock().await;
     claim_refund_fork(false, false).await;
 }
 
 #[tokio::test]
 async fn refund_network_confirmed_claim_loses_to_refund() {
+    let _scenario = NETWORK_SCENARIO.lock().await;
     claim_refund_fork(false, true).await;
 }
