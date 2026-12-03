@@ -260,6 +260,9 @@ jobs:
       - name: Build frontend
         working-directory: vtorrent-ui
         run: pnpm build
+      # Exercise the packaging preflight on every push, not first at tag time.
+      - name: Check the bundled frontend is current
+        run: ./scripts/check-frontend-dist.sh
 
   # ─── Daemon image ───────────────────────────────────────────────────────────
   # Build the shipping daemon image from the tracked lockfile with no layer
@@ -357,6 +360,8 @@ jobs:
         working-directory: vtorrent-ui
         run: pnpm build
       - name: Check the bundled frontend is current
+        # windows-latest defaults to pwsh; this is a bash script.
+        shell: bash
         run: ./scripts/check-frontend-dist.sh
 
       - name: Use release lockfile
