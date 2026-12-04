@@ -27,7 +27,7 @@ Decisions already taken — do not re-litigate without cause:
 |---|---|
 | `main` | `d052238`, clean, 1,438 workspace lib tests green |
 | Work branch | `pq-migration`, at `d052238` (no commits yet) |
-| Work in progress | **`git stash@{0}`** — "pq-stage1-wip: auth field, 10 failing node tests, needs design rework" |
+| Work in progress | branch **`pq-migration`** at `e6c8437` — "wip(pq): transaction auth field, parked mid-design" (pushed; previously a stash) |
 | Design doc | `docs/post-quantum-migration.md` (committed, plus edits in the stash) |
 | Primitives crate | `vtorrent-pq` (committed, 10 tests, clippy clean) |
 
@@ -36,11 +36,13 @@ To resume:
 ```bash
 cd /home/pnoch/Development/vtorrent-ng
 git checkout pq-migration
-git stash pop            # 29 files, +396/-15
+git log --oneline -1     # e6c8437
 ```
 
-The stash contains the `auth` field, the scheme registry, doc edits, and the
-`auth: Vec::new()` additions across every `Transaction` literal.
+That commit carries the `auth` field, the scheme registry, doc edits, and the
+`auth: Vec::new()` additions across every `Transaction` literal: 29 files,
++396/-15. It is deliberately **not merged**: 10 tests fail, and the message says
+why. Because it lives in history, it cannot be lost the way a stash can.
 
 ## 3. What is already done and safe
 
