@@ -2,10 +2,10 @@
 
 **Status: in progress. Launch moved until this ships.**
 Decision taken 2026-12-04: v2.0.0 will launch with native post-quantum
-authorisation rather than shipping ECDSA and migrating later. Stage 1 is
-underway on branch `pq-migration`; the wire format below is the frozen target
-for that stage, and the `review-rc23` window is retained as ECDSA-baseline
-evidence but no longer covers the release.
+authorisation rather than shipping ECDSA and migrating later. The stage-1 wire
+format and `OP_CHECKSIG_PQ` are implemented on branch `pq-migration`; wallet
+key storage and signing are next. The `review-rc23` window is retained as
+ECDSA-baseline evidence but no longer covers the release.
 
 vTorrent is **not** post-quantum ready. Every value-bearing authorisation is
 secp256k1 ECDSA, which Shor's algorithm breaks. This document records the
@@ -197,6 +197,20 @@ The format change is one deliberate commit, not a sequence of test fixes.
    `--all-features`, then clippy.
 8. Rebuild the daemon image no-cache and record the digest. The `review-rc23`
    window is ECDSA-baseline evidence only.
+
+## Build evidence (stage 1)
+
+Two independent `docker build --no-cache` runs from a `git archive` of
+`cdebe82` (2026-12-04, rust 1.92.0, pinned base images) produced the same
+daemon binary:
+
+- Daemon SHA-256:
+  `ac19b55dcd3c981c780bbe4f7ff2e2ab4a4d35e49821336fc0a1ffc100fe9c9f`
+- Image IDs: `sha256:0acaca854ab4…` and `sha256:466219adac19…`. The image
+  config timestamp differs; the daemon binary does not.
+
+The ECDSA baseline was `888ea142d9e3…`. A PQ soak must run on
+`ac19b55dcd3c…`; the `review-rc23` window does not cover it.
 
 ## Proposed architecture
 

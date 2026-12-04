@@ -5,7 +5,7 @@ Scope: `vtorrent-p2p` (version signaling, min-version), `vtorrent-node`
 (activation heights), release/ops.
 Motivation: every consensus change we have designed (P2CS cold staking,
 OP_RETURN exclusion, governance) needs a **coordinated activation** mechanism.
-Today there is a P2P version handshake (`PROTOCOL_VERSION = 3`,
+Today there is a P2P version handshake (`PROTOCOL_VERSION = 4`,
 `is_v2_peer`, `encode_for_peer`) but **no activation height, no min-version
 enforcement, and no documented fork policy**. This is the backbone those changes
 depend on.
@@ -13,7 +13,7 @@ depend on.
 ## 1. What exists
 
 - Version handshake: `VersionMsg` carries `version` + `user_agent`
-  (`message.rs:53,65`); `PROTOCOL_VERSION = 3` (`:102`); `is_v2_peer` (`:131`);
+  (`message.rs:53,65`); `PROTOCOL_VERSION = 4` (`:102`); `is_v2_peer` (`:131`);
   `encode_for_peer` version-gates wire encoding (`:142`).
 - Per-network magic (`network.rs:18,43,72`): mainnet `VTRX`, testnet `VTRT`,
   legacy.
