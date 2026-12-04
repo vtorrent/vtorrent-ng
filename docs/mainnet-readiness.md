@@ -610,6 +610,16 @@ actions, operator approval.
       drafts (`docs/memory-observability-design.md`,
       `docs/parallel-fetch-design.md`); deploy only after sign-off.
 
+### Post-quantum exposure (recorded 2026-12-04)
+
+All value-bearing authorisation is secp256k1 ECDSA, which Shor's algorithm
+breaks; the overlay key exchange is X25519. This is the same posture as Bitcoin
+and Ethereum, and nothing in the release claims otherwise. The primitives for a
+replacement (ML-DSA-65) and a `Q…` address format exist in `vtorrent-pq`, which
+nothing depends on, and the measured migration cost is in
+`docs/post-quantum-migration.md`. **Decision needed:** ship 2.0.0 on ECDSA with
+this recorded, or delay for the 4-6 week migration.
+
 ## Known Blockers
 
 | Blocker | Owner | Notes |

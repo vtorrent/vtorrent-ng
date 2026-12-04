@@ -19,6 +19,7 @@ members = [
     "vtorrent-cli",
     "vtorrent-store",
     "vtorrent-btc",
+    "vtorrent-pq",
 ]
 exclude = ["fuzz"]
 

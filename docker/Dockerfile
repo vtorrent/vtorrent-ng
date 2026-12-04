@@ -23,6 +23,7 @@ COPY vtorrent-wallet ./vtorrent-wallet
 COPY vtorrent-migrate ./vtorrent-migrate
 COPY vtorrent-snapshot ./vtorrent-snapshot
 COPY vtorrent-node ./vtorrent-node
+COPY vtorrent-pq ./vtorrent-pq
 COPY vtorrent-p2p ./vtorrent-p2p
 COPY vtorrent-torrent ./vtorrent-torrent
 COPY vtorrent-rpc ./vtorrent-rpc
