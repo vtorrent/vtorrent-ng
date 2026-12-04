@@ -11,6 +11,7 @@ Start here. Each entry says what the document is for and whether it is current.
 | `mainnet-launch-runbook.md` | Launch-day procedure for the network itself. |
 | `release-signing.md` | Checksums and minisign signing; currently unsigned. |
 | `post-quantum-migration.md` | Quantum exposure, measured ML-DSA costs, and the staged migration plan. |
+| `pq-handover-2026-12-04.md` | Start here for the PQ work: branch, stash, blocker, failing tests, environment traps. |
 | `mainnet-readiness.md` | Checklist of every gate, with evidence. |
 | `release-notes-v2.0.0.md` | User-facing notes for 2.0.0, including known limitations. |
 | `soak-log.md` | Every soak window and its sign-off. |
