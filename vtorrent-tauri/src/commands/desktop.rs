@@ -125,11 +125,12 @@ pub async fn create_payment_request(
     amount_sats: Option<u64>,
     label: Option<String>,
     message: Option<String>,
+    address: Option<String>,
 ) -> Result<vtorrent_rpc::handlers::wallet::PaymentRequestResp> {
     let guard = state.node.lock().await;
     let rpc = rpc_state(guard.as_ref())?;
     let request = vtorrent_rpc::handlers::wallet::PaymentRequestReq {
-        address: None,
+        address,
         amount_sats,
         label,
         message,

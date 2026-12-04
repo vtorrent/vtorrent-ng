@@ -1,3 +1,4 @@
+use vtorrent_pq::PqKeypair;
 use vtorrent_wallet::tx_builder::{TxBuilder, MIN_ABSOLUTE_FEE_SATS};
 
 pub fn build_payment(
@@ -36,6 +37,33 @@ pub fn build_payment_with_keys(
         .min_absolute_fee(MIN_ABSOLUTE_FEE_SATS);
     for wif in wifs {
         builder = builder.sign_with_wif(wif);
+    }
+    builder.build(utxos)
+}
+
+/// Build a payment that may spend both P2PKH and P2PQH outputs.
+///
+/// `pq_keys` are the wallet's ML-DSA keys; V… keys stay in `wifs`. The builder
+/// chooses a Q change output when the recipient is Q or when only PQ keys sign.
+pub fn build_payment_with_keys_and_pq(
+    utxos: &[vtorrent_node::chain::Utxo],
+    recipient: &str,
+    change_address: &str,
+    amount_satoshis: u64,
+    fee_rate: u64,
+    wifs: &[&str],
+    pq_keys: Vec<PqKeypair>,
+) -> Result<vtorrent_node::block::Transaction, vtorrent_wallet::error::WalletError> {
+    let mut builder = TxBuilder::new()
+        .recipient(recipient, amount_satoshis)
+        .change_address(change_address)
+        .fee_rate(fee_rate)
+        .min_absolute_fee(MIN_ABSOLUTE_FEE_SATS);
+    for wif in wifs {
+        builder = builder.sign_with_wif(wif);
+    }
+    for key in pq_keys {
+        builder = builder.sign_with_pq_key(key);
     }
     builder.build(utxos)
 }

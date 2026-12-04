@@ -142,6 +142,7 @@ pub struct WalletInfo {
     pub has_2fa: bool,
     pub address_count: usize,
     pub default_address: Option<String>,
+    pub default_pq_address: Option<String>,
     pub wallet_version: u32,
 }
 
@@ -151,6 +152,8 @@ pub struct AddressInfo {
     pub label: String,
     pub balance: u64,
     pub is_legacy_import: bool,
+    /// `"p2pkh"` for V… keys, `"p2pqh"` for Q… ML-DSA keys.
+    pub kind: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -297,8 +300,10 @@ pub fn create_wallet(
     wallet.save(&path).map_err(TauriError::from)?;
 
     let default_address = wallet.default_address().map(|a| a.to_string());
+    let default_pq_address = wallet.default_pq_address().map(|a| a.to_string());
     let address_count = wallet.address_count();
     let has_2fa = wallet.has_2fa();
+    let wallet_version = wallet.format_version();
 
     *state.wallet.lock().unwrap() = Some(wallet);
     *state.wallet_path.lock().unwrap() = Some(path);
@@ -308,7 +313,8 @@ pub fn create_wallet(
         has_2fa,
         address_count,
         default_address,
-        wallet_version: 2,
+        default_pq_address,
+        wallet_version,
     })
 }
 
@@ -348,8 +354,10 @@ pub async fn open_wallet(
     .map_err(TauriError::from)?;
 
     let default_address = wallet.default_address().map(|a| a.to_string());
+    let default_pq_address = wallet.default_pq_address().map(|a| a.to_string());
     let address_count = wallet.address_count();
     let has_2fa = wallet.has_2fa();
+    let wallet_version = wallet.format_version();
 
     *state.wallet.lock().unwrap() = Some(wallet);
     *state.wallet_path.lock().unwrap() = Some(path);
@@ -370,7 +378,8 @@ pub async fn open_wallet(
         has_2fa,
         address_count,
         default_address,
-        wallet_version: 2,
+        default_pq_address,
+        wallet_version,
     })
 }
 
@@ -402,13 +411,15 @@ pub fn get_wallet_info(state: State<AppState>) -> Result<WalletInfo> {
             has_2fa: wallet.has_2fa(),
             address_count: wallet.address_count(),
             default_address: wallet.default_address().map(|a| a.to_string()),
-            wallet_version: 2,
+            default_pq_address: wallet.default_pq_address().map(|a| a.to_string()),
+            wallet_version: wallet.format_version(),
         }),
         None => Ok(WalletInfo {
             is_unlocked: false,
             has_2fa: false,
             address_count: 0,
             default_address: None,
+            default_pq_address: None,
             wallet_version: 0,
         }),
     }
@@ -624,15 +635,36 @@ pub fn generate_address(state: State<AppState>, label: Option<String>) -> Result
         label: label.unwrap_or_else(|| "New Address".into()),
         balance: 0,
         is_legacy_import: false,
+        kind: "p2pkh".into(),
     })
 }
 
 #[tauri::command]
 pub async fn get_addresses(state: tauri::State<'_, AppState>) -> Result<Vec<AddressInfo>> {
-    let wallet_addrs: Vec<(String, String, u64, bool)> = {
+    // (address, label, cached balance, legacy import, pq script, kind)
+    type Entry = (String, String, u64, bool, Option<Vec<u8>>, String);
+    let wallet_addrs: Vec<Entry> = {
         let guard = state.wallet.lock().unwrap();
         let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
-        wallet.list_addresses()
+        let mut entries: Vec<Entry> = wallet
+            .list_addresses()
+            .into_iter()
+            .map(|(address, label, balance, is_legacy_import)| {
+                (
+                    address,
+                    label,
+                    balance,
+                    is_legacy_import,
+                    None,
+                    "p2pkh".to_string(),
+                )
+            })
+            .collect();
+        for (address, label, balance) in wallet.list_pq_addresses() {
+            let script = wallet.pq_script_pubkey_for_address(&address);
+            entries.push((address, label, balance, false, script, "p2pqh".to_string()));
+        }
+        entries
     };
 
     let chain_guard = state.node.lock().await;
@@ -643,27 +675,39 @@ pub async fn get_addresses(state: tauri::State<'_, AppState>) -> Result<Vec<Addr
         let chain = chain.lock().await;
         wallet_addrs
             .iter()
-            .map(|(addr, _, _, _)| {
-                chain
-                    .get_utxos_for_address(addr)
-                    .iter()
-                    .map(|u| u.value)
-                    .sum()
+            .map(|(address, _, _, _, pq_script, _)| {
+                if let Some(script) = pq_script {
+                    chain
+                        .get_utxos_for_script(script)
+                        .iter()
+                        .map(|utxo| utxo.value)
+                        .sum()
+                } else {
+                    chain
+                        .get_utxos_for_address(address)
+                        .iter()
+                        .map(|utxo| utxo.value)
+                        .sum()
+                }
             })
             .collect()
     } else {
-        wallet_addrs.iter().map(|(_, _, bal, _)| *bal).collect()
+        wallet_addrs
+            .iter()
+            .map(|(_, _, bal, _, _, _)| *bal)
+            .collect()
     };
 
     Ok(wallet_addrs
         .into_iter()
         .zip(balances)
         .map(
-            |((address, label, _, is_legacy_import), balance)| AddressInfo {
+            |((address, label, _, is_legacy_import, _, kind), balance)| AddressInfo {
                 address,
                 label,
                 balance,
                 is_legacy_import,
+                kind,
             },
         )
         .collect())
@@ -809,20 +853,31 @@ pub async fn quote_vtr(
     if amount_satoshis == 0 {
         return Err(TauriError::InvalidInput("Amount must be non-zero".into()));
     }
-    let (wifs, addresses, from_address) = {
+    let (wifs, addresses, pq_scripts, pq_keys, from_address) = {
         let guard = state.wallet.lock().unwrap();
         let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
-        let from = wallet
-            .default_address()
-            .ok_or(TauriError::WalletNotInitialized)?
-            .to_string();
+        let from = if to_address.starts_with('Q') {
+            wallet
+                .default_pq_address()
+                .or_else(|| wallet.default_address())
+        } else {
+            wallet.default_address()
+        }
+        .ok_or(TauriError::WalletNotInitialized)?
+        .to_string();
         let addresses: Vec<String> = wallet.addresses().iter().map(|a| a.to_string()).collect();
+        let pq_scripts: Vec<Vec<u8>> = wallet
+            .pq_addresses()
+            .iter()
+            .filter_map(|address| wallet.pq_script_pubkey_for_address(address))
+            .collect();
+        let pq_keys = wallet.pq_keypairs();
         let wifs: Vec<zeroize::Zeroizing<String>> = wallet
             .all_wifs()
             .into_iter()
             .map(|w| zeroize::Zeroizing::new(w.to_string()))
             .collect();
-        (wifs, addresses, from)
+        (wifs, addresses, pq_scripts, pq_keys, from)
     };
 
     let guard = state.node.lock().await;
@@ -844,6 +899,15 @@ pub async fn quote_vtr(
                     .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)),
             );
         }
+        for script in &pq_scripts {
+            utxos.extend(
+                chain
+                    .get_utxos_for_script(script)
+                    .into_iter()
+                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
+                    .cloned(),
+            );
+        }
         utxos
     };
     let fee_rate = {
@@ -862,13 +926,14 @@ pub async fn quote_vtr(
     };
     let (tx, _used_stake) =
         vtorrent_wallet_service::build_with_reserve(&utxos, &structural, |candidates| {
-            vtorrent_wallet_service::build_payment_with_keys(
+            vtorrent_wallet_service::build_payment_with_keys_and_pq(
                 candidates,
                 &to_address,
                 &from_address,
                 amount_satoshis,
                 fee_rate,
                 &wif_refs,
+                pq_keys.clone(),
             )
             .map_err(vtorrent_wallet_service::IncentivePaymentError::from)
         })
@@ -886,7 +951,7 @@ pub async fn quote_vtr(
         .sum();
     let output_total: u64 = tx.outputs.iter().map(|output| output.value).sum();
     let fee_satoshis = input_total.saturating_sub(output_total);
-    let change_script = vtorrent_wallet::tx_builder::p2pkh_script_pubkey(&from_address)
+    let change_script = vtorrent_wallet::tx_builder::output_script_for_address(&from_address)
         .map_err(|e| TauriError::NodeError(e.to_string()))?;
     let change_satoshis = tx
         .outputs
@@ -949,7 +1014,7 @@ pub async fn send_vtr(
     }
     let passphrase = zeroize::Zeroizing::new(passphrase);
     let wallet_path = state.wallet_path.lock().unwrap().clone();
-    let (wifs, addresses, from_address) = {
+    let (wifs, addresses, pq_scripts, pq_keys, from_address) = {
         let mut guard = state.wallet.lock().unwrap();
         let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
         if !wallet.verify_passphrase(&passphrase) {
@@ -967,17 +1032,28 @@ pub async fn send_vtr(
                 return Err(TauriError::TwoFAFailed);
             }
         }
-        let from = wallet
-            .default_address()
-            .ok_or(TauriError::WalletNotInitialized)?
-            .to_string();
+        let from = if to_address.starts_with('Q') {
+            wallet
+                .default_pq_address()
+                .or_else(|| wallet.default_address())
+        } else {
+            wallet.default_address()
+        }
+        .ok_or(TauriError::WalletNotInitialized)?
+        .to_string();
         let addresses: Vec<String> = wallet.addresses().iter().map(|a| a.to_string()).collect();
+        let pq_scripts: Vec<Vec<u8>> = wallet
+            .pq_addresses()
+            .iter()
+            .filter_map(|address| wallet.pq_script_pubkey_for_address(address))
+            .collect();
+        let pq_keys = wallet.pq_keypairs();
         let wifs: Vec<zeroize::Zeroizing<String>> = wallet
             .all_wifs()
             .into_iter()
             .map(|w| zeroize::Zeroizing::new(w.to_string()))
             .collect();
-        (wifs, addresses, from)
+        (wifs, addresses, pq_scripts, pq_keys, from)
     };
 
     let guard = state.node.lock().await;
@@ -998,6 +1074,15 @@ pub async fn send_vtr(
                     .get_utxos_for_address(address)
                     .into_iter()
                     .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)),
+            );
+        }
+        for script in &pq_scripts {
+            utxos.extend(
+                chain
+                    .get_utxos_for_script(script)
+                    .into_iter()
+                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
+                    .cloned(),
             );
         }
         utxos
@@ -1044,13 +1129,14 @@ pub async fn send_vtr(
             vtorrent_wallet_service::structural_stakeable(&chain, staking_address.as_deref(), now)
         };
         vtorrent_wallet_service::build_with_reserve(&utxos, &structural, |candidates| {
-            vtorrent_wallet_service::build_payment_with_keys(
+            vtorrent_wallet_service::build_payment_with_keys_and_pq(
                 candidates,
                 &to_address,
                 &from_address,
                 amount_satoshis,
                 fee_rate,
                 &wif_refs,
+                pq_keys.clone(),
             )
             .map_err(vtorrent_wallet_service::IncentivePaymentError::from)
         })
@@ -1062,7 +1148,7 @@ pub async fn send_vtr(
         .0
     };
 
-    let recipient_script = vtorrent_wallet::tx_builder::p2pkh_script_pubkey(&to_address)
+    let recipient_script = vtorrent_wallet::tx_builder::output_script_for_address(&to_address)
         .map_err(|e| TauriError::NodeError(e.to_string()))?;
     if !tx
         .outputs

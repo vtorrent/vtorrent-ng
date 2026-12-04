@@ -621,11 +621,13 @@ authorisation instead. ML-DSA-65 primitives and a `Q…` address format are in
 `vtorrent-pq`; `Transaction` now carries an `auth` witness list that is always
 encoded (the empty list still costs its length prefix), so every txid and the
 genesis hash were regenerated before launch, and `OP_CHECKSIG_PQ` verifies
-witnesses from that list. The wallet still builds ECDSA P2PKH transactions, so
-no user can receive or spend a `Q…` address yet. Stage 1 is complete on branch
-`pq-migration`; plan and measured costs are in
-`docs/post-quantum-migration.md`. The `review-rc23` window remains
-ECDSA-baseline evidence and no longer covers the release image.
+witnesses from that list. The desktop wallet now stores ML-DSA keys (format
+v3), lists `Q…` addresses, and can receive and spend P2PQH outputs; the daemon
+RPC hot wallet remains WIF/ECDSA, and staking, governance, cold-stake, and swap
+legs are still stage 3. Stage 2 is complete for the desktop wallet; plan and
+measured costs are in `docs/post-quantum-migration.md` and
+`docs/pq-wallet-design.md`. The `review-rc23` window remains ECDSA-baseline
+evidence and no longer covers the release image.
 
 ## Known Blockers
 

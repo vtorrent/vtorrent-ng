@@ -125,6 +125,28 @@ pub fn validate_p2pkh(s: &str) -> Result<Address> {
     Ok(addr)
 }
 
+/// Address version byte for a post-quantum address.
+///
+/// Version 58 yields a stable `Q...` prefix; 70 yields `V...`. Distinct from
+/// 70 so a PQ address can never be mistaken for a secp256k1 one.
+pub const PQ_ADDRESS_VERSION: u8 = 58;
+
+/// Parse a Base58Check address and require it to be a spendable VTR address:
+/// P2PKH (version 70) or P2PQH (version 58).
+pub fn validate_vtr_address(s: &str) -> Result<Address> {
+    let addr = Address::parse(s)?;
+    if addr.version == crate::network::legacy::PUBKEY_ADDRESS_PREFIX
+        || addr.version == PQ_ADDRESS_VERSION
+    {
+        Ok(addr)
+    } else {
+        Err(crate::error::CoreError::InvalidAddress(format!(
+            "unsupported address version {}",
+            addr.version
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1053,8 +1053,12 @@ impl Chain {
     }
 
     /// Convert a vTorrent address to a P2PKH scriptPubKey for UTXO matching.
+    ///
+    /// Only version-70 P2PKH addresses are accepted. A `Q…` address must use
+    /// `get_utxos_for_script` with its P2PQH script; building a P2PKH script
+    /// from its hash would silently look for the wrong output.
     pub fn address_to_p2pkh_script(&self, address: &str) -> Vec<u8> {
-        vtorrent_core::address::Address::parse(address)
+        vtorrent_core::address::validate_p2pkh(address)
             .map(|addr| addr.p2pkh_script_pubkey())
             .unwrap_or_default()
     }

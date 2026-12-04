@@ -6094,6 +6094,7 @@ dependencies = [
  "tracing",
  "vtorrent-core",
  "vtorrent-node",
+ "vtorrent-pq",
  "vtorrent-script",
  "zeroize",
 ]
@@ -6111,6 +6112,7 @@ dependencies = [
  "vtorrent-btc",
  "vtorrent-core",
  "vtorrent-node",
+ "vtorrent-pq",
  "vtorrent-wallet",
  "zeroize",
 ]

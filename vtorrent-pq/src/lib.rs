@@ -57,7 +57,7 @@ impl PqScheme {
     /// The address version byte that names this scheme.
     pub const fn version_byte(self) -> u8 {
         match self {
-            PqScheme::MlDsa65 => 58,
+            PqScheme::MlDsa65 => vtorrent_core::address::PQ_ADDRESS_VERSION,
             PqScheme::MlDsa44 => 59,
             PqScheme::Falcon512 => 60,
             PqScheme::SlhDsa => 61,
@@ -82,7 +82,7 @@ impl PqScheme {
 /// hashes); 70 yields `V...`. Distinct from 70 so a PQ address can never be mistaken for a
 /// secp256k1 one, which would send funds to a script the sender cannot spend
 /// from a legacy wallet.
-pub const PQ_ADDRESS_VERSION: u8 = PqScheme::MlDsa65.version_byte();
+pub const PQ_ADDRESS_VERSION: u8 = vtorrent_core::address::PQ_ADDRESS_VERSION;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PqError {
@@ -105,6 +105,7 @@ pub enum PqError {
 /// The seed is the only secret retained; the expanded signing key is
 /// recomputed on demand, so a copy of this struct is 32 bytes plus the public
 /// key rather than the full expanded key.
+#[derive(Clone)]
 pub struct PqKeypair {
     seed: Zeroizing<[u8; SEED_LEN]>,
     public: VerifyingKey<MlDsa65>,

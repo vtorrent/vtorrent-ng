@@ -16,6 +16,7 @@ vi.mock('../hooks/useWallet', () => ({
       address: 'VTestAddress1234567890',
       label: 'Primary',
       isLegacyImport: false,
+      isPq: false,
       balance: 100_000_000,
       createdAt: 0,
     }],
@@ -87,7 +88,7 @@ describe('send review', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Send VTR' }))
-    fireEvent.change(screen.getByPlaceholderText('V…'), {
+    fireEvent.change(screen.getByPlaceholderText('V… or Q…'), {
       target: { value: 'VRecipient1234567890' },
     })
     fireEvent.change(screen.getByPlaceholderText('0.00000000'), {

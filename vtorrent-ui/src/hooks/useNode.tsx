@@ -858,6 +858,7 @@ export async function createPaymentRequest(req: {
   amountSats?: number
   label?: string
   message?: string
+  address?: string
 }): Promise<PaymentRequest> {
   if (isTauri()) {
     return camel(await tauriInvoke<PaymentRequest>('create_payment_request', req)) as PaymentRequest
@@ -867,6 +868,7 @@ export async function createPaymentRequest(req: {
       amount_sats: req.amountSats,
       label: req.label,
       message: req.message,
+      address: req.address,
     })
   ) as PaymentRequest
 }

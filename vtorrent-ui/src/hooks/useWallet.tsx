@@ -47,6 +47,7 @@ export interface WalletKey {
   address: string
   label?: string
   isLegacyImport: boolean
+  isPq: boolean
   legacyAddress?: string
   balance: number  // in VTR satoshis
   createdAt: number
@@ -85,6 +86,7 @@ export interface WalletState {
   has2FA: boolean
   keys: WalletKey[]
   defaultAddress: string | null
+  defaultPqAddress: string | null
   walletVersion: number | null
 }
 
@@ -143,6 +145,7 @@ interface TauriWalletInfo {
   has_2fa: boolean
   address_count: number
   default_address: string | null
+  default_pq_address?: string | null
   wallet_version: number
 }
 
@@ -160,6 +163,7 @@ interface TauriAddressInfo {
   label: string
   balance: number
   is_legacy_import: boolean
+  kind?: string
 }
 
 interface TauriEnable2FAResult {
@@ -186,14 +190,14 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
       const addr = mockAddress()
       return {
         is_unlocked: true, has_2fa: false, address_count: 1,
-        default_address: addr, wallet_version: 2,
+        default_address: addr, wallet_version: 3, default_pq_address: null,
       } as T
     }
     case 'open_wallet': {
       const addr = mockAddress()
       return {
         is_unlocked: true, has_2fa: false, address_count: 1,
-        default_address: addr, wallet_version: 2,
+        default_address: addr, wallet_version: 3, default_pq_address: null,
       } as T
     }
     case 'lock_wallet':
@@ -300,6 +304,7 @@ function mapAddress(a: TauriAddressInfo): WalletKey {
     address: a.address,
     label: a.label,
     isLegacyImport: a.is_legacy_import,
+    isPq: a.kind === 'p2pqh',
     legacyAddress: a.is_legacy_import ? a.address : undefined,
     balance: a.balance,
     createdAt: Date.now(),
@@ -316,6 +321,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     has2FA: false,
     keys: [],
     defaultAddress: null,
+    defaultPqAddress: null,
     walletVersion: null,
   })
 
@@ -325,7 +331,13 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     const refresh = async () => {
       try {
         const keys = (await invoke<TauriAddressInfo[]>('get_addresses')).map(mapAddress)
-        if (!cancelled) setState(prev => ({ ...prev, keys }))
+        if (!cancelled) {
+          setState(prev => ({
+            ...prev,
+            keys,
+            defaultPqAddress: keys.find(k => k.isPq)?.address ?? prev.defaultPqAddress,
+          }))
+        }
       } catch {
         // The node may still be starting; the next refresh will retry.
       }
@@ -357,6 +369,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       isUnlocked: info.is_unlocked,
       has2FA: info.has_2fa,
       defaultAddress: info.default_address,
+      defaultPqAddress: info.default_pq_address ?? null,
       walletVersion: info.wallet_version,
       keys,
     }))
@@ -401,6 +414,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       has2FA: info.has_2fa,
       keys,
       defaultAddress: info.default_address,
+      defaultPqAddress: info.default_pq_address ?? null,
       walletVersion: info.wallet_version,
     })
     try {
@@ -441,7 +455,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       has2FA: false,
       keys,
       defaultAddress: defaultAddr,
-      walletVersion: 2,
+      defaultPqAddress: keys.find(k => k.isPq)?.address ?? null,
+      walletVersion: 3,
     })
 
     // Register the imported WIF with the RPC hot wallet so send_vtr works.
@@ -494,6 +509,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         address: info.address,
         label: info.label,
         isLegacyImport: false,
+        isPq: false,
         balance: 0,
         createdAt: Date.now(),
       }]

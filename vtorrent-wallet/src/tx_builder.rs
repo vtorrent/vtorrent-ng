@@ -28,8 +28,9 @@
 
 use crate::error::{Result, WalletError};
 use secp256k1::{Message, Secp256k1, SecretKey};
+use vtorrent_pq::{PqAddress, PqKeypair, PUBLIC_KEY_LEN, SIGNATURE_LEN};
 
-use vtorrent_node::block::{Transaction, TxInput, TxOutput, TxType};
+use vtorrent_node::block::{AuthWitness, Transaction, TxInput, TxOutput, TxType};
 use vtorrent_node::chain::Utxo;
 
 /// Dust threshold: outputs below this value are not economical to spend.
@@ -38,25 +39,30 @@ pub const DUST_SATOSHIS: u64 = 546;
 /// Default fee rate in satoshis per byte.
 pub const DEFAULT_FEE_RATE: u64 = 10;
 
-/// Maximum serialized P2PKH input size: txid (32) + vout (4) + bincode Vec
-/// length (8) + scriptSig (140 for an uncompressed 65-byte pubkey) +
-/// sequence (4). Uncompressed legacy imports cost 32 bytes more than
-/// compressed ones; the estimate must cover the larger case or those sends
-/// fall below the requested fee rate.
 /// Absolute minimum transaction fee accepted by the node's relay policy.
 /// Must stay in sync with `vtorrent_node::mempool::MIN_RELAY_FEE` (a unit
 /// test in the node crate asserts equality).
 pub const MIN_ABSOLUTE_FEE_SATS: u64 = 1_000;
 
+/// Maximum serialized P2PKH input size: txid (32) + vout (4) + bincode Vec
+/// length (8) + scriptSig (140 for an uncompressed 65-byte pubkey) +
+/// sequence (4). Uncompressed legacy imports cost 32 bytes more than
+/// compressed ones; the estimate must cover the larger case or those sends
+/// fall below the requested fee rate.
 const P2PKH_INPUT_SIZE: usize = 188;
+
+/// Serialized size of one P2PQH input: txid + vout + scriptSig + sequence,
+/// plus the auth witness (encoded public key and signature).
+pub const P2PQH_INPUT_SIZE: usize = 32 + 4 + 8 + 3 + 4 + 8 + PUBLIC_KEY_LEN + 8 + SIGNATURE_LEN;
 
 /// Maximum serialized P2PKH output: value (8) + bincode Vec length (8) +
 /// scriptpubkey (25).
 const P2PKH_OUTPUT_SIZE: usize = 41;
 
-/// Fixed transaction overhead in bytes (version, tx_type, input/output count
-/// varints, locktime, and the two optional claim fields).
-const TX_OVERHEAD: usize = 32;
+/// Fixed transaction overhead: version, tx_type, input/output counts,
+/// locktime, the two optional claim fields, and the always-encoded auth vector
+/// length prefix.
+const TX_OVERHEAD: usize = 40;
 
 // ─── Coin selection ───────────────────────────────────────────────────────────
 
@@ -91,6 +97,30 @@ pub fn select_coins_with_output_size(
     min_absolute_fee: u64,
     output_bytes: usize,
 ) -> Result<(Vec<Utxo>, u64)> {
+    select_coins_with_input_size(
+        utxos,
+        target_sats,
+        fee_rate,
+        min_absolute_fee,
+        output_bytes,
+        |_| P2PKH_INPUT_SIZE,
+    )
+}
+
+/// Like [`select_coins_with_output_size`], but the caller supplies the
+/// serialized input size for each UTXO. A P2PQH input is ~5.3 KB because the
+/// public key and signature travel in `Transaction.auth`.
+pub fn select_coins_with_input_size<F>(
+    utxos: &[Utxo],
+    target_sats: u64,
+    fee_rate: u64,
+    min_absolute_fee: u64,
+    output_bytes: usize,
+    input_size: F,
+) -> Result<(Vec<Utxo>, u64)>
+where
+    F: Fn(&Utxo) -> usize,
+{
     // Filter out dust UTXOs.
     let mut candidates: Vec<&Utxo> = utxos.iter().filter(|u| u.value >= DUST_SATOSHIS).collect();
 
@@ -107,8 +137,8 @@ pub fn select_coins_with_output_size(
             .ok_or_else(|| WalletError::BuildError("UTXO value overflow".into()))?;
 
         // Estimate fee for the current selection.
-        let n_inputs = selected.len();
-        let tx_size = TX_OVERHEAD + n_inputs * P2PKH_INPUT_SIZE + output_bytes;
+        let inputs_bytes: usize = selected.iter().map(&input_size).sum();
+        let tx_size = TX_OVERHEAD + inputs_bytes + output_bytes;
         let fee = ((tx_size as u64).saturating_mul(fee_rate)).max(min_absolute_fee);
 
         let required = target_sats.saturating_add(fee);
@@ -131,6 +161,28 @@ pub fn select_coins_with_output_size(
 pub fn p2pkh_script_pubkey(address: &str) -> Result<Vec<u8>> {
     let hash160 = address_to_hash160(address)?;
     Ok(vtorrent_core::address::p2pkh_script_pubkey(&hash160))
+}
+
+/// Build the output script for either a `V…` P2PKH or a `Q…` P2PQH address.
+pub fn output_script_for_address(address: &str) -> Result<Vec<u8>> {
+    if address.starts_with('Q') {
+        let pq = PqAddress::parse(address)
+            .map_err(|e| WalletError::InvalidAddress(format!("{}: {}", address, e)))?;
+        let script = vtorrent_script::build_p2pqh(&pq.hash)
+            .map_err(|e| WalletError::BuildError(e.to_string()))?;
+        Ok(script.as_bytes().to_vec())
+    } else {
+        p2pkh_script_pubkey(address)
+    }
+}
+
+/// Extract the hash160 from a P2PQH scriptPubKey, or `None`.
+fn p2pqh_hash(script: &[u8]) -> Option<[u8; 20]> {
+    if script.len() == 22 && script[0] == 0x14 && script[21] == 0xb3 {
+        script[1..21].try_into().ok()
+    } else {
+        None
+    }
 }
 
 /// Decode a vTorrent/Bitcoin Base58Check address to its 20-byte Hash160.
@@ -190,6 +242,7 @@ pub struct TxBuilder {
     fee_rate: u64,
     min_absolute_fee: u64,
     wif_keys: Vec<zeroize::Zeroizing<String>>,
+    pq_keys: Vec<PqKeypair>,
     change_address: Option<String>,
     signal_rbf: bool,
     lock_time: u32,
@@ -204,6 +257,7 @@ impl TxBuilder {
             fee_rate: DEFAULT_FEE_RATE,
             min_absolute_fee: 0,
             wif_keys: Vec::new(),
+            pq_keys: Vec::new(),
             change_address: None,
             signal_rbf: false,
             lock_time: 0,
@@ -245,6 +299,12 @@ impl TxBuilder {
         self
     }
 
+    /// Add an ML-DSA key for P2PQH inputs and `Q…` change.
+    pub fn sign_with_pq_key(mut self, key: PqKeypair) -> Self {
+        self.pq_keys.push(key);
+        self
+    }
+
     /// Set the change address. If not set, change goes to the first signing key's address.
     pub fn change_address(mut self, address: &str) -> Self {
         self.change_address = Some(address.to_string());
@@ -270,12 +330,12 @@ impl TxBuilder {
         if self.recipients.is_empty() && self.recipient_scripts.is_empty() {
             return Err(WalletError::BuildError("No recipients specified".into()));
         }
-        if self.wif_keys.is_empty() {
+        if self.wif_keys.is_empty() && self.pq_keys.is_empty() {
             return Err(WalletError::BuildError("No signing keys specified".into()));
         }
 
-        // Decode all signing keys. Secrets are held in Zeroizing buffers so
-        // they are not left in freed heap memory after signing.
+        // Decode all ECDSA signing keys. Secrets are held in Zeroizing buffers
+        // so they are not left in freed heap memory after signing.
         let secp = Secp256k1::new();
         let mut key_pairs: Vec<(zeroize::Zeroizing<[u8; 32]>, Vec<u8>)> = Vec::new();
         for wif in &self.wif_keys {
@@ -292,46 +352,70 @@ impl TxBuilder {
             key_pairs.push((zeroize::Zeroizing::new(*key.as_bytes()), pubkey_bytes));
         }
 
-        // Determine change address.
-        let change_addr = if let Some(ref addr) = self.change_address {
-            addr.clone()
+        // Resolve every recipient to its real script before fee selection, so
+        // a Q… output is charged its 22-byte script and not a P2PKH output.
+        let mut requested_outputs: Vec<(Vec<u8>, u64)> = Vec::new();
+        for (address, amount) in &self.recipients {
+            if *amount < DUST_SATOSHIS {
+                return Err(WalletError::BuildError(format!(
+                    "Recipient amount {} sat is below the dust threshold {} sat",
+                    amount, DUST_SATOSHIS
+                )));
+            }
+            requested_outputs.push((output_script_for_address(address)?, *amount));
+        }
+        for (script, amount) in &self.recipient_scripts {
+            if *amount < DUST_SATOSHIS {
+                return Err(WalletError::BuildError(format!(
+                    "Recipient amount {} sat is below the dust threshold {} sat",
+                    amount, DUST_SATOSHIS
+                )));
+            }
+            requested_outputs.push((script.clone(), *amount));
+        }
+
+        // Change returns to a Q… address when only PQ keys sign, or when the
+        // payment itself is PQ and the wallet has a PQ key. An explicit change
+        // address always wins.
+        let any_pq_recipient = requested_outputs
+            .iter()
+            .any(|(script, _)| p2pqh_hash(script).is_some());
+        let change_script = if let Some(ref address) = self.change_address {
+            output_script_for_address(address)?
+        } else if !self.pq_keys.is_empty() && (self.wif_keys.is_empty() || any_pq_recipient) {
+            output_script_for_address(&self.pq_keys[0].address().encode())?
         } else {
-            // Derive address from first signing key.
             let (_, ref pubkey_bytes) = key_pairs[0];
-            pubkey_to_vtorrent_address(pubkey_bytes)?
+            let address = pubkey_to_vtorrent_address(pubkey_bytes)?;
+            p2pkh_script_pubkey(&address)?
         };
 
-        // Total amount to send.
-        let total_send: u64 = self
-            .recipients
+        let total_send: u64 = requested_outputs.iter().try_fold(0u64, |acc, (_, value)| {
+            acc.checked_add(*value)
+                .ok_or_else(|| WalletError::BuildError("Total send amount overflow".into()))
+        })?;
+        let output_bytes = requested_outputs
             .iter()
-            .map(|(_, v)| *v)
-            .chain(self.recipient_scripts.iter().map(|(_, v)| *v))
-            .try_fold(0u64, |acc, v| {
-                acc.checked_add(v)
-                    .ok_or_else(|| WalletError::BuildError("Total send amount overflow".into()))
-            })?;
-        let output_bytes = self
-            .recipients
-            .iter()
-            .map(|_| 8 + 8 + 25)
-            .chain(
-                self.recipient_scripts
-                    .iter()
-                    .map(|(script, _)| 8 + 8 + script.len()),
-            )
+            .map(|(script, _)| 8 + 8 + script.len())
             .sum::<usize>()
             + 8
             + 8
-            + 25; // change output
+            + change_script.len();
 
-        // Coin selection.
-        let (selected_utxos, fee) = select_coins_with_output_size(
+        // Coin selection, charging each input its actual witness size.
+        let (selected_utxos, fee) = select_coins_with_input_size(
             available_utxos,
             total_send,
             self.fee_rate,
             self.min_absolute_fee,
             output_bytes,
+            |utxo| {
+                if p2pqh_hash(&utxo.script_pubkey).is_some() {
+                    P2PQH_INPUT_SIZE
+                } else {
+                    P2PKH_INPUT_SIZE
+                }
+            },
         )?;
 
         let total_input: u64 = selected_utxos.iter().try_fold(0u64, |acc, u| {
@@ -356,39 +440,19 @@ impl TxBuilder {
             })
             .collect();
 
-        // Build outputs.
-        let mut outputs: Vec<TxOutput> = Vec::new();
-        for (addr, amount) in &self.recipients {
-            // Reject dust recipients: an output below the dust threshold costs
-            // more to spend than it is worth and would linger in the UTXO set.
-            if *amount < DUST_SATOSHIS {
-                return Err(WalletError::BuildError(format!(
-                    "Recipient amount {} sat is below the dust threshold {} sat",
-                    amount, DUST_SATOSHIS
-                )));
-            }
-            outputs.push(TxOutput {
-                value: *amount,
-                script_pubkey: p2pkh_script_pubkey(addr)?,
-            });
-        }
-        for (script, amount) in &self.recipient_scripts {
-            if *amount < DUST_SATOSHIS {
-                return Err(WalletError::BuildError(format!(
-                    "Recipient amount {} sat is below the dust threshold {} sat",
-                    amount, DUST_SATOSHIS
-                )));
-            }
-            outputs.push(TxOutput {
-                value: *amount,
-                script_pubkey: script.clone(),
-            });
-        }
+        // Build outputs from the scripts resolved above.
+        let mut outputs: Vec<TxOutput> = requested_outputs
+            .into_iter()
+            .map(|(script_pubkey, value)| TxOutput {
+                value,
+                script_pubkey,
+            })
+            .collect();
         // Add change output if above dust threshold.
         if change >= DUST_SATOSHIS {
             outputs.push(TxOutput {
                 value: change,
-                script_pubkey: p2pkh_script_pubkey(&change_addr)?,
+                script_pubkey: change_script,
             });
         }
 
@@ -404,18 +468,55 @@ impl TxBuilder {
             auth: Vec::new(),
         };
 
-        // Sign each input, matching each UTXO to the key that owns it.
+        // Attach an auth entry for every P2PQH input. The scriptSig carries
+        // only the witness index, so the ML-DSA key never enters the stack.
+        let mut pq_inputs: Vec<(usize, usize, usize)> = Vec::new();
         for (input_index, utxo) in selected_utxos.iter().enumerate() {
-            // The subscript is the previous output's scriptPubKey.
-            let subscript = utxo.script_pubkey.clone();
+            let Some(hash) = p2pqh_hash(&utxo.script_pubkey) else {
+                continue;
+            };
+            let key_index = self
+                .pq_keys
+                .iter()
+                .position(|key| key.address().hash == hash)
+                .ok_or_else(|| {
+                    WalletError::BuildError(format!(
+                        "No PQ signing key matches UTXO {}",
+                        hex::encode(utxo.txid)
+                    ))
+                })?;
+            let auth_index = tx.auth.len();
+            tx.auth.push(AuthWitness {
+                public_key: self.pq_keys[key_index].public_key_bytes(),
+                signature: Vec::new(),
+            });
+            let mut script_sig = vtorrent_script::Script::new();
+            script_sig.push_int(u8::try_from(auth_index).map_err(|_| {
+                WalletError::BuildError("Too many PQ inputs for one transaction".into())
+            })?);
+            tx.inputs[input_index].script_sig = script_sig.as_bytes().to_vec();
+            pq_inputs.push((input_index, auth_index, key_index));
+        }
+        if !tx.auth.is_empty() {
+            tx.version = 2;
+        }
 
-            // Compute sighash.
-            let sighash = tx.sighash(input_index, &subscript);
+        // Sign each input, matching each UTXO to the key that owns it. The
+        // sighash clears auth signatures, so signing order is irrelevant.
+        for (input_index, utxo) in selected_utxos.iter().enumerate() {
+            let subscript = utxo.script_pubkey.as_slice();
+            let sighash = tx.sighash(input_index, subscript);
 
-            // Match the signing key to this UTXO's P2PKH script. Never fall
-            // back to a lone key: signing a foreign UTXO produces an invalid
-            // transaction instead of a clear error.
-            let (secret_bytes, pubkey_bytes) = match find_key_for_script(&key_pairs, &subscript) {
+            if let Some((_, auth_index, key_index)) =
+                pq_inputs.iter().find(|(index, _, _)| *index == input_index)
+            {
+                tx.auth[*auth_index].signature = self.pq_keys[*key_index].sign_digest(&sighash);
+                continue;
+            }
+
+            // Never fall back to a lone key: signing a foreign UTXO produces an
+            // invalid transaction instead of a clear error.
+            let (secret_bytes, pubkey_bytes) = match find_key_for_script(&key_pairs, subscript) {
                 Some(kp) => kp,
                 None => {
                     return Err(WalletError::BuildError(format!(
@@ -426,9 +527,7 @@ impl TxBuilder {
             };
 
             let sig = sign_input(secret_bytes, &sighash)?;
-            let script_sig = build_script_sig(&sig, pubkey_bytes);
-
-            tx.inputs[input_index].script_sig = script_sig;
+            tx.inputs[input_index].script_sig = build_script_sig(&sig, pubkey_bytes);
         }
 
         Ok(tx)
@@ -698,8 +797,10 @@ fn find_key_for_script<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use vtorrent_core::keys::PrivateKey;
     use vtorrent_node::chain::Utxo;
+    use vtorrent_script::{Engine, Script, ScriptEnv};
 
     fn make_utxo(txid_byte: u8, vout: u32, value: u64, script: Vec<u8>) -> Utxo {
         Utxo {
@@ -726,6 +827,24 @@ mod tests {
                 return (wif, addr);
             }
         }
+    }
+
+    fn pq_utxo(txid_byte: u8, key: &PqKeypair, value: u64) -> Utxo {
+        let script = vtorrent_script::build_p2pqh(&key.address().hash).unwrap();
+        make_utxo(txid_byte, 0, value, script.as_bytes().to_vec())
+    }
+
+    fn verify_input(tx: &Transaction, index: usize, utxo: &Utxo) {
+        let env = ScriptEnv {
+            tx_hash: tx.sighash(index, &utxo.script_pubkey),
+            auth: Arc::new(tx.auth.clone()),
+            ..Default::default()
+        };
+        let script_sig = Script::from_bytes(tx.inputs[index].script_sig.clone()).unwrap();
+        let script_pubkey = Script::from_bytes(utxo.script_pubkey.clone()).unwrap();
+        Engine::new(env)
+            .execute(&script_sig, &script_pubkey)
+            .expect("built input must verify");
     }
 
     #[test]
@@ -1463,5 +1582,108 @@ mod tests {
             engine.execute(&script_sig, &script_pubkey).is_err(),
             "refund before expiry must fail via chain-state CLTV check"
         );
+    }
+
+    #[test]
+    fn q_recipient_creates_a_p2pqh_output() {
+        let (wif, change_address) = random_wif();
+        let recipient = PqKeypair::from_seed([9u8; 32]).address().encode();
+        let utxo = make_utxo(
+            9,
+            0,
+            10_000_000,
+            p2pkh_script_pubkey(&change_address).unwrap(),
+        );
+
+        let tx = TxBuilder::new()
+            .recipient(&recipient, 1_000_000)
+            .change_address(&change_address)
+            .fee_rate(10)
+            .min_absolute_fee(1_000)
+            .sign_with_wif(&wif)
+            .build(&[utxo])
+            .unwrap();
+
+        let output = tx
+            .outputs
+            .iter()
+            .find(|output| output.value == 1_000_000)
+            .expect("recipient output");
+        assert_eq!(output.script_pubkey.len(), 22);
+        assert_eq!(output.script_pubkey[0], 0x14);
+        assert_eq!(output.script_pubkey[21], 0xb3);
+    }
+
+    #[test]
+    fn pq_input_builds_and_verifies() {
+        let key = PqKeypair::from_seed([7u8; 32]);
+        let utxo = pq_utxo(7, &key, 10_000_000);
+        let (_, recipient) = random_wif();
+
+        let tx = TxBuilder::new()
+            .recipient(&recipient, 1_000_000)
+            .change_address(&key.address().encode())
+            .fee_rate(10)
+            .min_absolute_fee(1_000)
+            .sign_with_pq_key(PqKeypair::from_seed([7u8; 32]))
+            .build(std::slice::from_ref(&utxo))
+            .unwrap();
+
+        assert_eq!(tx.version, 2);
+        assert_eq!(tx.auth.len(), 1);
+        assert_eq!(tx.inputs[0].script_sig, vec![0x00]);
+        assert_eq!(tx.auth[0].public_key, key.public_key_bytes());
+        assert!(!tx.auth[0].signature.is_empty());
+        verify_input(&tx, 0, &utxo);
+
+        let fee = utxo.value - tx.outputs.iter().map(|o| o.value).sum::<u64>();
+        assert!(
+            fee >= (tx.serialized_size() as u64) * 10,
+            "fee {fee} below the actual serialized size {}",
+            tx.serialized_size()
+        );
+    }
+
+    #[test]
+    fn pq_input_without_a_matching_key_is_rejected() {
+        let key = PqKeypair::from_seed([7u8; 32]);
+        let utxo = pq_utxo(7, &key, 10_000_000);
+        let (wif, recipient) = random_wif();
+
+        let error = TxBuilder::new()
+            .recipient(&recipient, 1_000_000)
+            .fee_rate(10)
+            .min_absolute_fee(1_000)
+            .sign_with_wif(&wif)
+            .build(&[utxo])
+            .unwrap_err();
+        assert!(error.to_string().contains("No PQ signing key matches"));
+    }
+
+    #[test]
+    fn mixed_ecdsa_and_pq_inputs_verify() {
+        let pq_key = PqKeypair::from_seed([7u8; 32]);
+        let (wif, v_address) = random_wif();
+        let pq_utxo = pq_utxo(7, &pq_key, 20_000_000);
+        let v_utxo = make_utxo(8, 0, 15_000_000, p2pkh_script_pubkey(&v_address).unwrap());
+
+        let tx = TxBuilder::new()
+            .recipient(&v_address, 30_000_000)
+            .change_address(&pq_key.address().encode())
+            .fee_rate(10)
+            .min_absolute_fee(1_000)
+            .sign_with_wif(&wif)
+            .sign_with_pq_key(PqKeypair::from_seed([7u8; 32]))
+            .build(&[pq_utxo.clone(), v_utxo.clone()])
+            .unwrap();
+
+        assert_eq!(tx.auth.len(), 1);
+        for index in 0..tx.inputs.len() {
+            let utxo = [&pq_utxo, &v_utxo]
+                .into_iter()
+                .find(|utxo| utxo.txid == tx.inputs[index].prev_txid)
+                .expect("input utxo");
+            verify_input(&tx, index, utxo);
+        }
     }
 }

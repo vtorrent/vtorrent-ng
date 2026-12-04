@@ -3,8 +3,9 @@
 **Status: in progress. Launch moved until this ships.**
 Decision taken 2026-12-04: v2.0.0 will launch with native post-quantum
 authorisation rather than shipping ECDSA and migrating later. The stage-1 wire
-format and `OP_CHECKSIG_PQ` are implemented on branch `pq-migration`; wallet
-key storage and signing are next. The `review-rc23` window is retained as
+format and `OP_CHECKSIG_PQ` are implemented, and the desktop wallet now stores
+ML-DSA keys and can receive and spend `Q…` outputs. Staking, governance,
+cold-stake, and the swap legs are next. The `review-rc23` window is retained as
 ECDSA-baseline evidence but no longer covers the release.
 
 vTorrent is **not** post-quantum ready. Every value-bearing authorisation is
@@ -198,6 +199,21 @@ The format change is one deliberate commit, not a sequence of test fixes.
 8. Rebuild the daemon image no-cache and record the digest. The `review-rc23`
    window is ECDSA-baseline evidence only.
 
+## Stage 2 wallet (implemented for the desktop app)
+
+The schema, migration rule, and signing flow are in
+`docs/pq-wallet-design.md`. In short: wallet format 3 adds `pq_keys` and
+`default_pq_address`; a v1/v2 wallet derives its first PQ seed from its first
+ECDSA WIF, so a pre-migration backup reproduces the same Q… address. Later PQ
+keys are random and persisted. `TxBuilder` resolves Q outputs, charges P2PQH
+inputs their 5,328-byte witness size, appends auth entries, sets transaction
+version 2, and signs after the auth set is complete. The Tauri wallet merges V
+and Q addresses and passes both key sets to the builder.
+
+The daemon/RPC hot wallet is deliberately out of scope for this stage. It is a
+single-WIF wallet with its own `HotWalletData` format; giving it PQ keys is a
+separate storage/API change.
+
 ## Build evidence (stage 1)
 
 Two independent `docker build --no-cache` runs from a `git archive` of
@@ -210,7 +226,9 @@ daemon binary:
   config timestamp differs; the daemon binary does not.
 
 The ECDSA baseline was `888ea142d9e3…`. A PQ soak must run on
-`ac19b55dcd3c…`; the `review-rc23` window does not cover it.
+`ac19b55dcd3c…`; the `review-rc23` window does not cover it. This digest
+predates stage 2 (wallet crates changed), so rebuild and record a fresh digest
+before the next soak.
 
 ## Proposed architecture
 
@@ -264,7 +282,7 @@ digest after the change.
 | 0 | Primitives + address format | done |
 | 1a | Wire format, `auth` field, unconditional sighash commitment | done |
 | 1b | `OP_CHECKSIG_PQ`, P2PQH script type, node verification path | done |
-| 2 | Wallet keys, storage v3, backup/restore, UI | 1-2 weeks |
+| 2 | Wallet keys, storage v3, backup/restore, desktop Q send/receive | desktop done; RPC hot wallet still ECDSA |
 | 3 | Staking, governance, cold-stake, swap legs | 1-2 weeks |
 | 4 | Consensus params (block size, fees, sigops), vectors, adversarial review | 1-2 weeks |
 | 5 | Soak on the new image | 168 h |
@@ -289,6 +307,8 @@ current release window.
 
 - No source or documentation claims post-quantum security.
 - `RUSTSEC` tracking is unaffected; this is a design horizon, not a CVE.
-- The `auth` field and `OP_CHECKSIG_PQ` are in the node graph, but the wallet
-  still builds ECDSA P2PKH transactions. No user can receive or spend a `Q…`
-  address from the shipped UI yet.
+- The desktop wallet stores ML-DSA keys (format v3), lists `Q…` addresses, and
+  can receive and spend P2PQH outputs, including mixed ECDSA/PQ inputs and Q
+  payment URIs. The design is in `docs/pq-wallet-design.md`.
+- The daemon/RPC hot wallet is still a single-WIF ECDSA wallet. Staking,
+  governance, cold-stake, and the VTR swap legs are stage 3 and still ECDSA.

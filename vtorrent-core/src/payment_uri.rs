@@ -5,7 +5,7 @@
 //! Amounts are parsed and formatted with **exact integer satoshi math** — never
 //! floats. See `docs/payment-requests-design.md`.
 
-use crate::address::validate_p2pkh;
+use crate::address::validate_vtr_address;
 use crate::error::{CoreError, Result};
 
 /// The URI scheme prefix.
@@ -25,9 +25,10 @@ pub struct PaymentUri {
 }
 
 impl PaymentUri {
-    /// Build a URI string. The address is validated.
+    /// Build a URI string. The address is validated as a spendable VTR
+    /// address (P2PKH or P2PQH).
     pub fn build(&self) -> Result<String> {
-        validate_p2pkh(&self.address)?;
+        validate_vtr_address(&self.address)?;
         let mut s = format!("{SCHEME}{}", self.address);
         let mut params: Vec<String> = Vec::new();
         if let Some(a) = self.amount_sats {
@@ -58,7 +59,7 @@ impl PaymentUri {
             Some((a, q)) => (a, Some(q)),
             None => (rest, None),
         };
-        validate_p2pkh(addr)?;
+        validate_vtr_address(addr)?;
         let mut out = PaymentUri {
             address: addr.to_string(),
             amount_sats: None,
@@ -229,6 +230,36 @@ mod tests {
     fn rejects_foreign_scheme_and_bad_address() {
         assert!(PaymentUri::parse("bitcoin:abc").is_err());
         assert!(PaymentUri::parse("vtorrent:not-an-address").is_err());
+    }
+
+    #[test]
+    fn accepts_a_p2pqh_address() {
+        let q = crate::address::Address {
+            hash: [0x11; 20],
+            version: crate::address::PQ_ADDRESS_VERSION,
+        }
+        .to_string();
+        assert!(q.starts_with('Q'));
+        let uri = PaymentUri {
+            address: q.clone(),
+            amount_sats: Some(150_000_000),
+            label: Some("PQ receive".into()),
+            message: None,
+            req: None,
+        };
+        let text = uri.build().unwrap();
+        assert!(text.starts_with(&format!("{SCHEME}{q}")));
+        assert_eq!(PaymentUri::parse(&text).unwrap(), uri);
+    }
+
+    #[test]
+    fn rejects_an_unsupported_address_version() {
+        let other = crate::address::Address {
+            hash: [0x22; 20],
+            version: 59,
+        }
+        .to_string();
+        assert!(PaymentUri::parse(&format!("{SCHEME}{other}")).is_err());
     }
 
     #[test]
