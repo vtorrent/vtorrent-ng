@@ -10,8 +10,6 @@ description = "Post-quantum signature and address primitives for vTorrent (ML-DS
 [dependencies]
 vtorrent-core = { path = "../vtorrent-core" }
 ml-dsa = "0.1"
-sha2 = { workspace = true }
-ripemd = { workspace = true }
 bs58 = { workspace = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
