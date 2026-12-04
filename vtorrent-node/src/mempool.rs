@@ -861,6 +861,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }
     }
 
@@ -1129,6 +1130,7 @@ mod tests {
             lock_time: 0,
             claim_address: Some(address.to_string()),
             claim_signature: Some(vec![0x1B; 65]),
+            auth: Vec::new(),
         }
     }
 
@@ -1287,6 +1289,7 @@ mod tests {
             lock_time: 0,
             claim_address: Some(addr.to_string()),
             claim_signature: Some(vec![sig; 65]),
+            auth: Vec::new(),
         };
 
         mp.add_transaction(claim("VAddrOne", 1_000, 1)).unwrap();

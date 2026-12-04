@@ -54,6 +54,7 @@ fn cold_stake_end_to_end() {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }];
         let mut block = Block {
             header: BlockHeader {
@@ -188,6 +189,7 @@ fn funded_p2cs() -> (
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }];
         let mut block = Block {
             header: BlockHeader {
@@ -324,6 +326,7 @@ fn theft_tx(
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     sign_p2cs(&mut theft, script, sk, selector);
     let _ = chain;
@@ -465,6 +468,7 @@ fn hot_key_cannot_spend_p2sh_wrapped_p2cs() {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }];
         let mut block = Block {
             header: BlockHeader {
@@ -514,6 +518,7 @@ fn hot_key_cannot_spend_p2sh_wrapped_p2cs() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     sign_p2sh(
         &mut theft,

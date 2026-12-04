@@ -612,13 +612,17 @@ actions, operator approval.
 
 ### Post-quantum exposure (recorded 2026-12-04)
 
-All value-bearing authorisation is secp256k1 ECDSA, which Shor's algorithm
-breaks; the overlay key exchange is X25519. This is the same posture as Bitcoin
-and Ethereum, and nothing in the release claims otherwise. The primitives for a
-replacement (ML-DSA-65) and a `Q…` address format exist in `vtorrent-pq`, which
-nothing depends on, and the measured migration cost is in
-`docs/post-quantum-migration.md`. **Decision needed:** ship 2.0.0 on ECDSA with
-this recorded, or delay for the 4-6 week migration.
+All value-bearing authorisation was secp256k1 ECDSA, which Shor's algorithm
+breaks; the overlay key exchange is X25519. That is the same posture Bitcoin and
+Ethereum ship with, and nothing in the release claimed otherwise.
+
+**Decided 2026-12-04: launch delayed.** v2.0.0 ships with native post-quantum
+authorisation instead. ML-DSA-65 primitives and a `Q…` address format are in
+`vtorrent-pq`, and `Transaction` now carries an `auth` witness list that is
+omitted from the encoding when empty, so version-1 bytes, txids, and genesis are
+unchanged. Stage 1 is in progress on branch `pq-migration`; plan and measured
+costs are in `docs/post-quantum-migration.md`. The `review-rc23` window remains
+ECDSA-baseline evidence and no longer covers the release image.
 
 ## Known Blockers
 

@@ -113,6 +113,7 @@ pub fn create_genesis_block() -> Block {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     // TX 1: Legacy distribution — one output per legacy address.
@@ -132,6 +133,7 @@ pub fn create_genesis_block() -> Block {
         lock_time: LEGACY_SNAPSHOT_HEIGHT,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let transactions = vec![coinbase.clone(), legacy_distribution.clone()];

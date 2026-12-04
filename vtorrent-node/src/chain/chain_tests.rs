@@ -24,6 +24,7 @@ fn make_block(prev_hash: [u8; 32], prev_stake_modifier: u64, height: u32) -> Blo
         lock_time: height, // height is encoded in the first tx's lock_time
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }];
     // Build a partial block to compute the merkle root
     let mut block = Block {
@@ -75,6 +76,7 @@ fn sigop_limit_counts_p2sh_outputs_created_in_the_same_block() {
         lock_time: 1,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let coinbase_txid = coinbase.txid();
 
@@ -98,6 +100,7 @@ fn sigop_limit_counts_p2sh_outputs_created_in_the_same_block() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let mut block = Block {
@@ -206,6 +209,7 @@ fn test_rejected_block_does_not_corrupt_utxo_set() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let mut block = make_block(genesis_hash, 0, 2);
     block.transactions.push(spend);
@@ -454,6 +458,7 @@ fn test_invalid_fork_reorg_restores_original_state() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let mut fork = make_block(genesis_hash, 0, 1);
     fork.header.nonce = 991;
@@ -642,6 +647,7 @@ fn make_coinbase_to_script(
         lock_time: height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }];
     let mut block = Block {
         header: BlockHeader {
@@ -862,6 +868,7 @@ fn test_pos_block_with_bad_kernel_rejected() {
         lock_time: 2,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let parent_hash = chain.best_hash().unwrap();
@@ -946,6 +953,7 @@ fn test_coinstake_with_non_stakeable_script_rejected() {
         lock_time: 2,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     // Sign the P2PK input so script verification passes; the stakeability
     // check must still reject the block.
@@ -998,6 +1006,7 @@ fn test_legacy_claim_does_not_double_count_supply() {
         lock_time: 1,
         claim_address: Some("VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".to_string()),
         claim_signature: Some(vec![0u8; 65]),
+        auth: Vec::new(),
     };
     assert_eq!(
         compute_supply_delta(&claim_tx, 0, claim_tx.total_output()),
@@ -1027,6 +1036,7 @@ fn test_legacy_claim_does_not_double_count_supply() {
         lock_time: 1,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     assert_eq!(
         compute_supply_delta(&coinbase, 0, coinbase.total_output()),
@@ -1097,6 +1107,7 @@ fn test_p2pkh_spend_through_chain() {
         lock_time: spend_height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     // 5. Sign the input over the UTXO's scriptPubKey.
@@ -1151,6 +1162,7 @@ fn test_p2pkh_spend_through_chain() {
         lock_time: spend_height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let funded_stake_modifier = chain
@@ -1324,6 +1336,7 @@ fn test_pos_block_includes_mempool_txs() {
         lock_time: 2,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let mut stake_block = None;
@@ -1411,6 +1424,7 @@ fn test_verify_tx_scripts_rejects_bad_signature() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let sighash = tx.sighash(0, &funding_script);
     let msg = secp256k1::Message::from_digest(sighash);
@@ -1473,6 +1487,7 @@ fn test_verify_tx_scripts_accepts_valid_signature() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let sighash = tx.sighash(0, &funding_script);
     let msg = Message::from_digest(sighash);
@@ -1533,6 +1548,7 @@ fn signed_transfer(
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let sighash = tx.sighash(0, &utxo.script_pubkey);
     let msg = secp256k1::Message::from_digest(sighash);
@@ -1578,6 +1594,7 @@ fn block_with_txs_on(
         lock_time: height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     txs.insert(0, coinbase);
     let mut block = Block {
@@ -1922,6 +1939,7 @@ fn make_signed_bootstrap_claim(seed: u8, recipient: &str, amount: u64) -> Transa
         lock_time: 1,
         claim_address: Some(claim_address),
         claim_signature: Some(sig_bytes),
+        auth: Vec::new(),
     }
 }
 

@@ -401,6 +401,7 @@ impl TxBuilder {
             lock_time: self.lock_time,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
 
         // Sign each input, matching each UTXO to the key that owns it.
@@ -640,6 +641,7 @@ pub fn build_p2cs_spend(
         lock_time: tx_lock_time,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let (signature, pubkey) =
@@ -1104,6 +1106,7 @@ mod tests {
             lock_time: 0,
             claim_address: Some(recipient_addr),
             claim_signature: None,
+            auth: Vec::new(),
         };
 
         let signed = sign_custom_transaction(custom, &[utxo], &wif).unwrap();
@@ -1289,6 +1292,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let (sig, pubkey) =
             sign_input_over_subscript(&unsigned, 0, &htlc_script, &taker_wif).unwrap();

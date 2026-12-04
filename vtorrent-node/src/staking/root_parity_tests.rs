@@ -35,6 +35,7 @@ fn fund_chain(address: &str) -> Chain {
         lock_time: 1,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }];
     let mut block = Block {
         header: BlockHeader {
@@ -94,6 +95,7 @@ fn add_coinbase_block(chain: &mut Chain, address: &str, value: u64) {
         lock_time: height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }];
     let mut b = Block {
         header: BlockHeader {
@@ -141,6 +143,7 @@ fn signed_transfer(source: &Utxo, outputs: Vec<TxOutput>, wif: &str) -> Transact
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let sighash = tx.sighash(0, &source.script_pubkey);
     let sig = SECP_CTX.sign_ecdsa(&Message::from_digest(sighash), &secret);

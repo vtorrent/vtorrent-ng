@@ -659,6 +659,7 @@ impl StakingEngine {
             lock_time: height,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
 
         // Sign the coinstake input over the same sighash the chain verifies.
@@ -1068,6 +1069,7 @@ mod proof_tests {
                 lock_time: 1,
                 claim_address: None,
                 claim_signature: None,
+                auth: Vec::new(),
             }];
             let mut block = Block {
                 header: BlockHeader {
@@ -1180,6 +1182,7 @@ mod conflict_tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }
     }
 

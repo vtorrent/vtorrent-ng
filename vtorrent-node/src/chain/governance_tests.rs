@@ -37,6 +37,7 @@ fn transaction(kind: TxType, outputs: Vec<TxOutput>, height: u32) -> Transaction
         lock_time: height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }
 }
 fn spend(u: &Utxo, byte: u8, outputs: Vec<TxOutput>) -> Transaction {
@@ -1164,6 +1165,7 @@ fn legacy_claim(sk: &secp256k1::SecretKey, balance: u64) -> (String, Transaction
         lock_time: 1,
         claim_address: Some(address.clone()),
         claim_signature: Some(signature),
+        auth: Vec::new(),
     };
     (address, claim)
 }

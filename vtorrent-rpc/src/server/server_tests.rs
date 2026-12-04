@@ -175,6 +175,7 @@ async fn test_broadcast_raw_transaction_and_lookup() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     // Sign the input so the mempool's script validation accepts it. The
     // subscript is the funding UTXO's P2PKH scriptPubKey (same script the
@@ -561,6 +562,7 @@ async fn test_staking_rewards_shaped_with_pos_blocks() {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }],
     };
     let mut funding_block = funding_block;

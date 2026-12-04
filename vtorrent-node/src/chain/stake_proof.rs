@@ -215,6 +215,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let timestamp = 1_700_000_001;
         let mut post = chain.utxo_set.clone();
@@ -264,6 +265,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let secret = secp256k1::SecretKey::from_slice(key.as_bytes()).unwrap();
         let mut sig = secp

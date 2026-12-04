@@ -545,6 +545,7 @@ mod tests {
             lock_time: spv_tx.lock_time,
             claim_address: spv_tx.claim_address.clone(),
             claim_signature: spv_tx.claim_signature.clone(),
+            auth: Vec::new(),
         };
 
         assert_eq!(spv_tx.txid(), node_tx.txid());

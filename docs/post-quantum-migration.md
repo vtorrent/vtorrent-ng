@@ -1,7 +1,10 @@
 # Post-quantum migration
 
-**Status: design + primitives. Not activated, not scheduled.**
-Written 2026-12-04.
+**Status: in progress. Launch moved until this ships.**
+Decision taken 2026-12-04: v2.0.0 will launch with native post-quantum
+authorisation rather than shipping ECDSA and migrating later. Stage 1 is
+underway on branch `pq-migration`; the `review-rc23` window is retained as
+ECDSA-baseline evidence but no longer covers the release.
 
 vTorrent is **not** post-quantum ready. Every value-bearing authorisation is
 secp256k1 ECDSA, which Shor's algorithm breaks. This document records the
@@ -48,6 +51,54 @@ Those sizes collide with two hard consensus constants:
   public key), a block holds roughly 190 inputs instead of ~4,400. Fees and
   capacity have to be re-derived, not assumed.
 
+## Wire format (stage 1, implemented)
+
+The transaction gains one optional field:
+
+```rust
+pub struct AuthWitness {
+    pub public_key: Vec<u8>,   // encoded ML-DSA-65 verifying key
+    pub signature: Vec<u8>,    // encoded ML-DSA-65 signature over the sighash
+}
+
+pub struct Transaction {
+    // ... existing fields unchanged ...
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth: Vec<AuthWitness>,
+}
+```
+
+Two guarantees are pinned by tests in `vtorrent-node/src/block.rs`:
+
+- **Version-1 bytes do not move.** A fixture captured before the field existed
+  still serialises to the same hex, and its sighash is unchanged, so no txid,
+  genesis block, or stored chain changes because of this field.
+- **The sighash commits to auth exactly when it is encoded.** Empty auth writes
+  nothing and commits to nothing; a non-empty witness changes both the txid and
+  the sighash. An earlier version gated the commitment on `version >= 2`, which
+  made the sighash cover bytes the wire format did not carry — caught by the
+  bincode-reference test that already existed.
+
+## Script opcode (stage 1b, designed)
+
+`OP_CHECKSIG_PQ` avoids the push limit by reading the witness from the
+transaction, not the stack:
+
+```
+scriptSig:    <witness index>            (small integer push)
+scriptPubKey: <20-byte hash160(pubkey)> OP_CHECKSIG_PQ
+```
+
+Execution pops the index, reads `tx.auth[index]`, requires
+`hash160(auth[index].public_key) == <hash>`, and verifies
+`auth[index].signature` over the input's sighash. The witness itself never
+enters the stack, so `MAX_PUSH_SIZE` stays 520 and ordinary scripts are
+unaffected.
+
+Failure modes that must be tested: index out of range, hash mismatch, wrong
+signature length, valid signature over a different input's sighash, and a
+witness reused across two inputs.
+
 ## Proposed architecture
 
 1. **Authorization moves out of the script push.** Add a transaction field
@@ -58,6 +109,10 @@ Those sizes collide with two hard consensus constants:
    `Q…` prefix (verified over 5,000 random hashes, as 70 yields `V…`). Address
    length and Base58Check encoding are unchanged, so QR codes, the UI, and
    input validation keep working.
+   The version byte is a **scheme registry**, reserved in `vtorrent-pq`:
+   `58` ML-DSA-65 (implemented), `59` ML-DSA-44, `60` Falcon-512, `61`
+   SLH-DSA. Reserving them now means a later scheme needs a new script type and
+   a soft fork, not an address migration that strands balances.
 3. **ECDSA is retained only for `LegacyClaim`.** Old keys cannot be changed, so
    the claim path must keep verifying secp256k1 forever. That is a permanent,
    bounded exposure: the snapshot addresses are hash-only until claimed.
@@ -81,7 +136,8 @@ bindings) — the choice affects every crate in the daemon graph.
 
 | Stage | Work | Estimate |
 |---|---|---|
-| 0 | Primitives + address format (done) | — |
+| 0 | Primitives + address format | done |
+| 1a | `auth` field, encoding compatibility, sighash commitment | done |
 | 1 | `auth` field, sighash commit, script opcode, tx versioning | 1-2 weeks |
 | 2 | Wallet keys, storage v3, backup/restore, UI | 1-2 weeks |
 | 3 | Staking, governance, cold-stake, swap legs | 1-2 weeks |
@@ -95,9 +151,10 @@ current release window.
 
 1. **Ship 2.0.0 on ECDSA and make PQ the 2.1 headline, or delay launch by the
    above?** This is the only decision that blocks the others.
-2. Scheme: ML-DSA-65 (measured here) versus ML-DSA-44 (2,420 B signatures) or
-   Falcon-512 (~666 B, smaller but a harder implementation to get constant-time
-   right).
+2. ~~Scheme choice~~ **Decided 2026-12-04: ML-DSA-65**, NIST category 3, with
+   ML-DSA-44, Falcon-512 and SLH-DSA reserved in the version-byte registry.
+   Pure PQ, not hybrid: a quantum adversary defeats the ECDSA leg anyway, so
+   hybrid would add size without protecting against the threat.
 3. Whether to raise `MAX_BLOCK_SIZE` or adopt a weight model, given the 46x
    signature growth.
 4. Whether staking keys should be rotated periodically as a stopgap, which

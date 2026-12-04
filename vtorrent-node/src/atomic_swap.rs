@@ -307,6 +307,7 @@ impl Htlc {
             lock_time: 0,
             claim_address: Some(self.recipient.clone()),
             claim_signature: None,
+            auth: Vec::new(),
         })
     }
 
@@ -372,6 +373,7 @@ impl Htlc {
             lock_time: 0,
             claim_address: Some(self.recipient.clone()),
             claim_signature: None,
+            auth: Vec::new(),
         })
     }
 
@@ -436,6 +438,7 @@ impl Htlc {
             lock_time: self.expiry,
             claim_address: Some(self.refund_address.clone()),
             claim_signature: None,
+            auth: Vec::new(),
         })
     }
 

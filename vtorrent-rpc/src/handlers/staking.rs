@@ -369,6 +369,7 @@ mod rewards_tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         assert_eq!(coinstake_reward(&chain, &std_tx), None);
     }

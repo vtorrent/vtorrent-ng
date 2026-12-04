@@ -920,6 +920,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }
     }
 
@@ -994,6 +995,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let over = test_block(tx);
         let error = check_block_sigops(&over, |_, _| Some(p2sh.as_bytes().to_vec())).unwrap_err();
@@ -1168,6 +1170,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let result = validate_transaction(&tx);
         assert!(result.is_err());
@@ -1183,6 +1186,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let result = validate_transaction(&tx);
         assert!(result.is_err());
@@ -1216,6 +1220,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         assert!(validate_transaction(&ok).is_ok());
         // Zero or multiple inputs are rejected (T17).
@@ -1244,6 +1249,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         assert!(validate_transaction(&tx).is_err());
     }
@@ -1261,6 +1267,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
         assert!(validate_block(&block, 0, 1_700_000_000, 0x1e0fffff, 0, [0u8; 32]).is_err());
@@ -1285,6 +1292,7 @@ mod tests {
             lock_time: height,
             claim_address: Some("VTest".into()),
             claim_signature: Some(vec![0u8; 65]),
+            auth: Vec::new(),
         }
     }
 
@@ -1380,6 +1388,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let mut block = make_test_block(coinstake, 0x1e0fffff, 0);
         block.header.prev_block_hash = [9u8; 32];
@@ -1457,6 +1466,7 @@ mod tests {
             lock_time: 0,
             claim_address: Some(claim_address.clone()),
             claim_signature: Some(sig_bytes.clone()),
+            auth: Vec::new(),
         };
         assert!(
             validate_legacy_claim(&attacker_tx, 1000 * COIN).is_err(),
@@ -1496,6 +1506,7 @@ mod tests {
             lock_time: 0,
             claim_address: Some(claim_address.clone()),
             claim_signature: Some(sig_bytes),
+            auth: Vec::new(),
         };
 
         // The claim must match the snapshot balance exactly.
@@ -1508,6 +1519,7 @@ mod tests {
 
         let bad_tx = Transaction {
             claim_signature: None,
+            auth: Vec::new(),
             ..tx.clone()
         };
         assert!(validate_legacy_claim(&bad_tx, 500 * COIN).is_err());
@@ -1553,6 +1565,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         // make_test_block derives the modifier from (0, [0;32]).
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
@@ -1580,6 +1593,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
         // Matching parent difficulty passes
@@ -1606,6 +1620,7 @@ mod tests {
             lock_time: 5, // wrong height
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
         assert!(validate_block(&block, 0, 1_700_000_000, 0x1e0fffff, 0, [0u8; 32]).is_err());
@@ -1625,6 +1640,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 0);
         assert!(validate_block(&block, 0, 1_700_000_000, 0x1e0fffff, 0, [0u8; 32]).is_err());
@@ -1643,6 +1659,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
         assert!(validate_block(&block, 0, 1_700_000_000, 0x1e0fffff, 0, [0u8; 32]).is_err());

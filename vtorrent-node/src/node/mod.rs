@@ -1440,6 +1440,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let msg = NetMessage::new("tx", serde_json::to_vec(&bad_tx).unwrap());
         node.handle_message(peer_addr, msg).await.unwrap();

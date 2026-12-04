@@ -130,6 +130,7 @@ mod cold_stake_review_tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }
     }
 
@@ -264,6 +265,7 @@ mod cold_stake_review_tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let input = checked_cold_stake_funding(&funding, funding.txid(), 0, &[1, 2]).unwrap();
         assert_eq!(input.value_satoshis, 50_000);
