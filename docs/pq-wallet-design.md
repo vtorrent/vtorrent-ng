@@ -119,8 +119,10 @@ is not a stage-2 afterthought.
 - Save/load round-trips PQ keys; the seed is absent from `Debug` output.
 - New wallets have one V and one Q address; `list_addresses` still reports the
   V key only.
-- TxBuilder builds a P2PQH recipient output, spends a P2PQH UTXO, and the
-  resulting transaction passes `Chain::verify_tx_scripts`.
+- TxBuilder builds a P2PQH recipient output and spends a P2PQH UTXO; the
+  wallet-built input verifies against the script engine, and the node's
+  `verify_tx_scripts` path is covered by
+  `test_verify_tx_scripts_accepts_pq_witness`.
 - A PQ spend fails when the builder has no matching PQ key.
 - Fee estimation covers the actual serialized size of a PQ transaction.
 - Mixed ECDSA/PQ inputs produce a valid transaction with both scriptSigs and

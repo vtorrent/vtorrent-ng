@@ -230,6 +230,19 @@ The ECDSA baseline was `888ea142d9e3…`. A PQ soak must run on
 predates stage 2 (wallet crates changed), so rebuild and record a fresh digest
 before the next soak.
 
+## Build evidence (stage 2)
+
+Two independent `docker build --no-cache` runs from `45b0162` produced the same
+daemon binary:
+
+- Daemon SHA-256:
+  `86ff5c1cce02b174f0f316d3801a1c7a4a395f82a906ad43a9a328642183dcdc`
+- Image IDs: `sha256:2f0582d80b49…` and `sha256:24385ce59719…`. The image
+  config timestamp differs; the daemon binary does not.
+
+The stage-1 digest `ac19b55dcd3c…` predates the wallet changes and no longer
+covers the tree. A soak on the wallet/desktop slice must use `86ff5c1c…`.
+
 ## Proposed architecture
 
 1. **Authorization moves out of the script push.** Add a transaction field
