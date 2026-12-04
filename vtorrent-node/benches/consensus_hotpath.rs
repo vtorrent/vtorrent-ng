@@ -52,6 +52,7 @@ fn make_pending_txs(count: usize) -> Vec<Transaction> {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         })
         .collect()
 }
@@ -202,6 +203,7 @@ fn bench_merkle_root(c: &mut Criterion) {
                 lock_time: 0,
                 claim_address: None,
                 claim_signature: None,
+                auth: Vec::new(),
             })
             .collect();
 
@@ -259,6 +261,7 @@ fn bench_sighash(c: &mut Criterion) {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
 
         group.bench_with_input(
@@ -325,6 +328,7 @@ fn bench_select_block_transactions(c: &mut Criterion) {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let mut funding = Block {
             header: BlockHeader {
@@ -361,6 +365,7 @@ fn bench_select_block_transactions(c: &mut Criterion) {
                     lock_time: 0,
                     claim_address: None,
                     claim_signature: None,
+                    auth: Vec::new(),
                 };
                 sign(&mut tx, &script);
                 tx
@@ -383,6 +388,7 @@ fn bench_select_block_transactions(c: &mut Criterion) {
             lock_time: 2,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         (chain, prefix, candidates, FUNDING_TIME + 1)
     }

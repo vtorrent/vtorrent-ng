@@ -402,18 +402,23 @@ mod tests {
         for _ in 0..2 {
             let parent = fork.get_header(&fork.best_hash().unwrap()).unwrap();
             let first = (parent.timestamp + MIN_STAKE_AGE as u32 + 1).max(old.header.timestamp + 1);
+            // The first block must lose the equal-work tie-break, or it becomes
+            // the tip immediately and the second block is no longer a reorg.
+            let must_lose_tie = fork.best_height() == 1;
             engine.set_consensus_params(fork.params());
             let (block, proof) = (first..first + 1000)
                 .find_map(|ts| {
-                    engine.build_stake_block_with_proof(
-                        fork.best_hash().unwrap(),
-                        parent.stake_modifier,
-                        fork.best_height() + 1,
-                        ts,
-                        fork.total_staked(),
-                        fork.get_utxo_set().values().cloned().collect(),
-                        vec![],
-                    )
+                    engine
+                        .build_stake_block_with_proof(
+                            fork.best_hash().unwrap(),
+                            parent.stake_modifier,
+                            fork.best_height() + 1,
+                            ts,
+                            fork.total_staked(),
+                            fork.get_utxo_set().values().cloned().collect(),
+                            vec![],
+                        )
+                        .filter(|(block, _)| !must_lose_tie || block.hash() > old.hash())
                 })
                 .unwrap();
             fork.add_block(block.clone()).unwrap();

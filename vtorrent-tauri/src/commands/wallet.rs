@@ -1769,6 +1769,7 @@ pub async fn submit_legacy_claim(
             lock_time: 0,
             claim_address: Some(derived_address.clone()),
             claim_signature: Some(sig_bytes),
+            auth: Vec::new(),
         };
 
         txid = hex::encode(tx.txid());

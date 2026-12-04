@@ -60,6 +60,7 @@ fn block(chain: &Chain, branch: u8, timestamp: u32, extra: Vec<Transaction>) -> 
         lock_time: height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }];
     transactions.extend(extra);
     let mut block = Block {
@@ -102,6 +103,7 @@ fn spend(chain: &Chain, owner: u8, carriers: Vec<TxOutput>) -> Transaction {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let secp = Secp256k1::new();
     let mut sig = secp

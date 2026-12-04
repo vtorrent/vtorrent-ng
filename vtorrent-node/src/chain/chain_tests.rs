@@ -359,15 +359,21 @@ fn test_transaction_index_tracks_main_chain_and_reorgs() {
 
     // Main chain: genesis → A.
     let block_a = make_block(genesis_hash, 0, 1);
+    let hash_a = block_a.hash();
     let txid_a = block_a.transactions[0].txid();
     chain.add_block(block_a).unwrap();
     assert_eq!(chain.get_transaction(&txid_a).unwrap().2, 1);
 
     // Longer fork: genesis → B → C, with B using a distinct coinbase txid.
+    // Keep B above A at equal work; the lower hash wins the tie-break, and the
+    // test is about the longer fork winning, not the tie-break.
     let mut block_b = make_block(genesis_hash, 0, 1);
     block_b.header.nonce = 777;
     block_b.transactions[0].inputs[0].script_sig = vec![1, 42];
     block_b.header.merkle_root = block_b.compute_merkle_root();
+    while block_b.hash() <= hash_a {
+        block_b.header.nonce = block_b.header.nonce.wrapping_add(1);
+    }
     let txid_b = block_b.transactions[0].txid();
     let hash_b = block_b.hash();
     let b_modifier = block_b.header.stake_modifier;

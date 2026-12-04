@@ -13,12 +13,14 @@
 //! and stack semantics. This ensures compatibility with existing tooling and
 //! allows future extension to full Script support.
 
+pub mod auth;
 pub mod engine;
 pub mod error;
 pub mod opcode;
 pub mod script;
 pub mod standard;
 
+pub use auth::AuthWitness;
 pub use engine::{Engine, ScriptEnv};
 pub use error::ScriptError;
 pub use opcode::Opcode;

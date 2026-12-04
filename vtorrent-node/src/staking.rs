@@ -866,6 +866,7 @@ pub(crate) fn spv_transaction_mirror(tx: &Transaction) -> SpvTransaction {
         lock_time: tx.lock_time,
         claim_address: tx.claim_address.clone(),
         claim_signature: tx.claim_signature.clone(),
+        auth: tx.auth.clone(),
     }
 }
 

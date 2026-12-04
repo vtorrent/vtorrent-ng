@@ -8,7 +8,7 @@ use sha2::{Digest as Sha2Digest, Sha256};
 use vtorrent_core::time::now_timestamp_u32;
 
 use crate::{
-    block::{Block, Transaction, TxType},
+    block::{Block, Transaction, TxType, TX_VERSION_MAX, TX_VERSION_MIN, TX_VERSION_PQ},
     chain::Utxo,
     error::{NodeError, Result},
 };
@@ -559,6 +559,18 @@ pub(crate) fn validate_block_inner(
 
 /// Validate a transaction against the consensus rules.
 pub fn validate_transaction(tx: &Transaction) -> Result<()> {
+    if !(TX_VERSION_MIN..=TX_VERSION_MAX).contains(&tx.version) {
+        return Err(NodeError::InvalidTransaction(format!(
+            "Unsupported transaction version {} (accepted: {TX_VERSION_MIN}..={TX_VERSION_MAX})",
+            tx.version
+        )));
+    }
+    if !tx.auth.is_empty() && tx.version < TX_VERSION_PQ {
+        return Err(NodeError::InvalidTransaction(
+            "Transaction auth witnesses require version 2".into(),
+        ));
+    }
+
     if tx.legacy_sigop_count() > MAX_BLOCK_SIGOPS {
         return Err(NodeError::InvalidTransaction(format!(
             "Transaction exceeds the sigop limit of {MAX_BLOCK_SIGOPS}"
@@ -1234,6 +1246,59 @@ mod tests {
             ..ok
         };
         assert!(validate_transaction(&two).is_err());
+    }
+
+    #[test]
+    fn test_transaction_version_gate() {
+        use crate::block::{AuthWitness, TxInput};
+        let base = Transaction {
+            version: 1,
+            tx_type: TxType::Standard,
+            inputs: vec![TxInput {
+                prev_txid: [1u8; 32],
+                prev_vout: 0,
+                script_sig: vec![],
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOutput {
+                value: COIN,
+                script_pubkey: p2pkh_script(),
+            }],
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        };
+        assert!(validate_transaction(&base).is_ok());
+        assert!(validate_transaction(&Transaction {
+            version: 2,
+            ..base.clone()
+        })
+        .is_ok());
+
+        for version in [0, 3] {
+            assert!(validate_transaction(&Transaction {
+                version,
+                ..base.clone()
+            })
+            .is_err());
+        }
+
+        let witness = AuthWitness {
+            public_key: vec![0xAA; 8],
+            signature: vec![0xBB; 16],
+        };
+        let old_with_auth = Transaction {
+            auth: vec![witness.clone()],
+            ..base.clone()
+        };
+        assert!(validate_transaction(&old_with_auth).is_err());
+        let pq = Transaction {
+            version: 2,
+            auth: vec![witness],
+            ..base
+        };
+        assert!(validate_transaction(&pq).is_ok());
     }
 
     #[test]

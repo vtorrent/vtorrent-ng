@@ -43,18 +43,21 @@ pub enum TxType {
 
 /// A post-quantum authorisation witness.
 ///
-/// ML-DSA-65 public keys and signatures are 1,952 and 3,309 bytes, which is far
-/// beyond the 520-byte limit for a script push. They therefore travel beside the
-/// script rather than inside it, and `OP_CHECKSIG_PQ <index>` selects the entry
-/// that authorises the input. Version-1 transactions carry none of this and
-/// encode exactly as they did before the field existed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthWitness {
-    /// Encoded ML-DSA-65 verifying key.
-    pub public_key: Vec<u8>,
-    /// Encoded ML-DSA-65 signature over the input's sighash.
-    pub signature: Vec<u8>,
-}
+/// Defined in `vtorrent-script` so the node and SPV transaction mirrors share
+/// one wire layout. ML-DSA-65 public keys and signatures are 1,952 and 3,309
+/// bytes, far beyond the 520-byte limit for a script push, so they travel
+/// beside the script and `OP_CHECKSIG_PQ <index>` selects the entry that
+/// authorises the input.
+pub use vtorrent_script::AuthWitness;
+
+/// Oldest transaction version accepted by consensus.
+pub const TX_VERSION_MIN: u32 = 1;
+
+/// Transaction version that permits ML-DSA authorisation witnesses.
+pub const TX_VERSION_PQ: u32 = 2;
+
+/// Highest transaction version accepted by this build.
+pub const TX_VERSION_MAX: u32 = TX_VERSION_PQ;
 
 /// A transaction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,9 +78,10 @@ pub struct Transaction {
     pub claim_signature: Option<Vec<u8>>,
     /// Post-quantum authorisations, referenced by `OP_CHECKSIG_PQ`.
     ///
-    /// Omitted from the encoding when empty, so every version-1 transaction —
-    /// and therefore every txid, genesis block, and stored chain — is byte for
-    /// byte what it was before this field existed.
+    /// Always encoded, including when empty: the bincode length prefix is part
+    /// of every transaction. There is no byte-compatible pre-PQ encoding,
+    /// because the chain has not launched; `version` marks the semantic change
+    /// but does not change the field list.
     #[serde(default)]
     pub auth: Vec<AuthWitness>,
 }
@@ -183,18 +187,17 @@ impl Transaction {
             }
         }
 
-        // Commit to the authorisation witnesses exactly when they are encoded.
-        // `skip_serializing_if = "Vec::is_empty"` omits the field when empty, so
-        // gating this on the version instead made the sighash cover bytes the
-        // wire format did not carry — caught by the bincode-reference test.
-        if !self.auth.is_empty() {
-            h.update((self.auth.len() as u64).to_le_bytes());
-            for witness in &self.auth {
-                h.update((witness.public_key.len() as u64).to_le_bytes());
-                h.update(&witness.public_key);
-                h.update((witness.signature.len() as u64).to_le_bytes());
-                h.update(&witness.signature);
-            }
+        // Commit to the authorisation witness set exactly as bincode encodes
+        // it, with one deliberate exception: every signature is replaced by an
+        // empty vector. A signature cannot cover itself, and hashing the real
+        // signatures would make signing circular. Public keys, their order and
+        // the witness count are signed; the signatures are committed by the
+        // txid instead.
+        h.update((self.auth.len() as u64).to_le_bytes());
+        for witness in &self.auth {
+            h.update((witness.public_key.len() as u64).to_le_bytes());
+            h.update(&witness.public_key);
+            h.update(0u64.to_le_bytes());
         }
         // SIGHASH_ALL suffix
         h.update(1u32.to_le_bytes());
@@ -634,37 +637,7 @@ mod tests {
                 }
             }
             let mut data = bincode::serialize(&tx_copy).unwrap_or_default();
-            // The hand-written sighash writes lock_time and the optional claim
-            // fields itself, then appends the auth commitment, and does not
-            // include the bincode length prefix that the serialised transaction
-            // carries. Reconstruct that tail here so the two can be compared.
-            data.truncate(data.len() - 4);
-            data.extend_from_slice(&tx_copy.lock_time.to_le_bytes());
-            match &tx_copy.claim_address {
-                None => data.push(0),
-                Some(addr) => {
-                    data.push(1);
-                    data.extend_from_slice(&(addr.len() as u64).to_le_bytes());
-                    data.extend_from_slice(addr.as_bytes());
-                }
-            }
-            match &tx_copy.claim_signature {
-                None => data.push(0),
-                Some(sig) => {
-                    data.push(1);
-                    data.extend_from_slice(&(sig.len() as u64).to_le_bytes());
-                    data.extend_from_slice(sig);
-                }
-            }
-            if !tx_copy.auth.is_empty() {
-                data.extend_from_slice(&(tx_copy.auth.len() as u64).to_le_bytes());
-                for w in &tx_copy.auth {
-                    data.extend_from_slice(&(w.public_key.len() as u64).to_le_bytes());
-                    data.extend_from_slice(&w.public_key);
-                    data.extend_from_slice(&(w.signature.len() as u64).to_le_bytes());
-                    data.extend_from_slice(&w.signature);
-                }
-            }
+            data.extend_from_slice(&1u32.to_le_bytes());
             let h1 = Sha256::digest(&data);
             let h2 = Sha256::digest(h1);
             let mut hash = [0u8; 32];
@@ -862,6 +835,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 fn fixture_v1() -> Transaction {
     Transaction {
         version: 1,
@@ -885,7 +859,7 @@ fn fixture_v1() -> Transaction {
 
 #[test]
 fn wire_format_carries_the_auth_field() {
-    // An empty auth list still costs its 4-byte length prefix, so adding the
+    // An empty auth list still costs its 8-byte length prefix, so adding the
     // field moves every txid by construction: no encoding adds a field for
     // free and stays readable. That is acceptable *only* because the chain has
     // not launched — genesis is rebuilt from this format, so no holder data is
@@ -897,14 +871,17 @@ fn wire_format_carries_the_auth_field() {
 }
 
 #[test]
-fn version_one_sighash_is_unchanged() {
-    // Also captured before the field existed.
+fn stage_one_sighash_is_pinned() {
+    // Captured from the stage-one format: the empty auth length prefix is
+    // committed even though there are no witnesses. The pre-PQ value was
+    // f4d68e29b5d91c51c95011b074deecb971f20f6eec2bfdc8d194a5c2497eb421.
     assert_eq!(
         hex::encode(fixture_v1().sighash(0, &[0x76, 0xa9])),
-        "f4d68e29b5d91c51c95011b074deecb971f20f6eec2bfdc8d194a5c2497eb421"
+        "0170068158ec23ee101550f1cc462fc50ee9f798e104cbcad6c29dabf1224375"
     );
 }
 
+#[cfg(test)]
 fn fixture_v2() -> Transaction {
     let mut tx = fixture_v1();
     tx.version = 2;
@@ -940,6 +917,52 @@ fn version_two_sighash_commits_to_auth() {
     assert_ne!(
         tx.sighash(0, &[0x76, 0xa9]),
         other.sighash(0, &[0x76, 0xa9])
+    );
+}
+
+#[test]
+fn auth_signatures_do_not_change_the_sighash() {
+    let tx = fixture_v2();
+    let mut other = tx.clone();
+    other.auth[0].signature[0] ^= 0xff;
+    assert_ne!(tx.txid(), other.txid());
+    assert_eq!(
+        tx.sighash(0, &[0x76, 0xa9]),
+        other.sighash(0, &[0x76, 0xa9])
+    );
+}
+
+#[test]
+fn auth_sighash_matches_the_cleared_signature_reference() {
+    use sha2::Digest;
+
+    let tx = fixture_v2();
+    let subscript = [0x76u8, 0xa9];
+    let mut copy = tx.clone();
+    for input in &mut copy.inputs {
+        input.script_sig.clear();
+    }
+    copy.inputs[0].script_sig = subscript.to_vec();
+    for witness in &mut copy.auth {
+        witness.signature.clear();
+    }
+    let mut data = bincode::serialize(&copy).unwrap();
+    data.extend_from_slice(&1u32.to_le_bytes());
+    let expected = Sha256::digest(Sha256::digest(&data));
+    let mut expected_arr = [0u8; 32];
+    expected_arr.copy_from_slice(&expected);
+    assert_eq!(tx.sighash(0, &subscript), expected_arr);
+}
+
+#[test]
+fn auth_changes_txid_and_sighash() {
+    let with_auth = fixture_v2();
+    let mut without_auth = with_auth.clone();
+    without_auth.auth.clear();
+    assert_ne!(with_auth.txid(), without_auth.txid());
+    assert_ne!(
+        with_auth.sighash(0, &[0x76, 0xa9]),
+        without_auth.sighash(0, &[0x76, 0xa9])
     );
 }
 

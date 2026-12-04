@@ -871,7 +871,8 @@ fn activation_cannot_remove_every_eligible_stake() {
 fn successful_reorg_keeps_common_proposal_and_removes_abandoned_vote() {
     let (mut chain, owner, id, blocks) = voted_fixture();
     let parent = blocks[1].hash();
-    let fork3 = block(
+    let current_tip = chain.best_hash().unwrap();
+    let mut fork3 = block(
         &chain,
         parent,
         3,
@@ -879,6 +880,11 @@ fn successful_reorg_keeps_common_proposal_and_removes_abandoned_vote() {
         30,
         vec![],
     );
+    // Keep the equal-work fork above the current tip: the lower hash wins the
+    // tie-break, so this keeps fork3 a fork until fork4 makes it longer.
+    while fork3.hash() <= current_tip {
+        fork3.header.nonce = fork3.header.nonce.wrapping_add(1);
+    }
     let fork_hash = fork3.hash();
     chain.add_block(fork3).unwrap();
     let fork4 = block(
