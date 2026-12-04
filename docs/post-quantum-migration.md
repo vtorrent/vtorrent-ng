@@ -3,8 +3,9 @@
 **Status: in progress. Launch moved until this ships.**
 Decision taken 2026-12-04: v2.0.0 will launch with native post-quantum
 authorisation rather than shipping ECDSA and migrating later. Stage 1 is
-underway on branch `pq-migration`; the `review-rc23` window is retained as
-ECDSA-baseline evidence but no longer covers the release.
+underway on branch `pq-migration`; the wire format below is the frozen target
+for that stage, and the `review-rc23` window is retained as ECDSA-baseline
+evidence but no longer covers the release.
 
 vTorrent is **not** post-quantum ready. Every value-bearing authorisation is
 secp256k1 ECDSA, which Shor's algorithm breaks. This document records the
@@ -51,53 +52,143 @@ Those sizes collide with two hard consensus constants:
   public key), a block holds roughly 190 inputs instead of ~4,400. Fees and
   capacity have to be re-derived, not assumed.
 
-## Wire format (stage 1, implemented)
+## Wire format (stage 1, frozen)
 
-The transaction gains one optional field:
+The consensus encoding is bincode 1.3 with the defaults used by
+`bincode::serialize`: little-endian fixed-width integers, `u64` length prefixes,
+a one-byte `Option` tag, and enum variants as `u32`. Struct fields are written
+in declaration order with no names, framing, or version-dependent branches.
 
-```rust
-pub struct AuthWitness {
-    pub public_key: Vec<u8>,   // encoded ML-DSA-65 verifying key
-    pub signature: Vec<u8>,    // encoded ML-DSA-65 signature over the sighash
-}
+`Transaction` is encoded as:
 
-pub struct Transaction {
-    // ... existing fields unchanged ...
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub auth: Vec<AuthWitness>,
-}
-```
+| # | Field | Encoding |
+|---|---|---|
+| 1 | `version: u32` | 4 bytes LE |
+| 2 | `tx_type: TxType` | 4 bytes LE |
+| 3 | `inputs: Vec<TxInput>` | `u64` count, then each input |
+| 4 | `outputs: Vec<TxOutput>` | `u64` count, then each output |
+| 5 | `lock_time: u32` | 4 bytes LE |
+| 6 | `claim_address: Option<String>` | 1-byte tag; if 1, `u64` length + UTF-8 bytes |
+| 7 | `claim_signature: Option<Vec<u8>>` | 1-byte tag; if 1, `u64` length + bytes |
+| 8 | `auth: Vec<AuthWitness>` | `u64` count, then each witness |
 
-Two guarantees are pinned by tests in `vtorrent-node/src/block.rs`:
+`TxInput`: `prev_txid: [u8; 32]`, `prev_vout: u32`, `script_sig: Vec<u8>`,
+`sequence: u32`.
 
-- **Version-1 bytes do not move.** A fixture captured before the field existed
-  still serialises to the same hex, and its sighash is unchanged, so no txid,
-  genesis block, or stored chain changes because of this field.
-- **The sighash commits to auth exactly when it is encoded.** Empty auth writes
-  nothing and commits to nothing; a non-empty witness changes both the txid and
-  the sighash. An earlier version gated the commitment on `version >= 2`, which
-  made the sighash cover bytes the wire format did not carry — caught by the
-  bincode-reference test that already existed.
+`TxOutput`: `value: u64`, `script_pubkey: Vec<u8>`.
+
+`AuthWitness`: `public_key: Vec<u8>`, `signature: Vec<u8>`. It is defined once in
+`vtorrent-script` and re-exported by the node and SPV transaction mirrors;
+duplicating the struct in another crate is a format drift waiting to happen.
+
+The `auth` field is **always encoded**, including when empty: every transaction
+carries its 8-byte zero length prefix. `#[serde(default)]` is kept only for
+non-consensus serde formats and does not make the bincode encoding
+backward-compatible. `skip_serializing_if` must never be used on a consensus
+field: bincode emits no bytes for it, and the decoder then reads the following
+bytes (or fails) instead of reconstructing the field.
+
+Signing is not circular. The sighash commits to the witness set with every
+`signature` replaced by an empty `Vec`, while the txid commits to the real
+signatures. Public keys, their order, and the witness count are signed; the
+signatures are not. This mirrors how `scriptSig` is cleared for ECDSA and lets
+every input be signed independently of the others.
+
+Consequences, accepted because the chain has not launched:
+
+- every txid changes;
+- the genesis hash and every merkle root containing a transaction change;
+- every fixture that hardcodes a txid, merkle root or sighash changes;
+- pre-PQ chain data cannot be decoded by this build, and no migration path is
+  owed because no chain has launched.
+
+The transaction mirror in `vtorrent-spv/src/stake.rs` is part of this format: it
+must carry the same `auth` field and append the same bytes in `sighash`, or SPV
+stake proofs compute a different txid than the node that produced them.
+
+## Invariants
+
+Retained:
+
+- `txid = SHA256d(bincode(tx))`.
+- `sighash(i, subscript) = SHA256d(bincode(tx') || SIGHASH_ALL)`, where `tx'` is
+  `tx` with every `script_sig` cleared except input `i`, which is set to
+  `subscript`, and every `auth[j].signature` replaced by an empty `Vec`.
+  Public keys and the witness count remain. The incremental implementation must
+  be byte-identical to that bincode reference, including the empty `auth`
+  length prefix when there are no witnesses. The reference test stays; the
+  pinned golden value changes because the format changed, not because the
+  invariant was retired.
+- `serialized_size == bincode::serialized_size`.
+- Block framing is unchanged.
+
+Not retained:
+
+- byte compatibility with the pre-PQ encoding;
+- decoding a pre-PQ transaction from an old stream;
+- silent forward compatibility. `bincode::deserialize` allows trailing bytes, so
+  a field appended by a newer encoder would be ignored by an older decoder,
+  which would then compute a different txid. A future field must bump `version`
+  and be rejected by validation when the version is unknown.
+
+### Versioning rule
+
+`Transaction.version` is committed in the txid and sighash, but it is a
+semantic marker, not a self-describing envelope: the decoder always expects the
+current field list and validation checks the version after decoding. This build
+accepts versions `1` (no PQ authorisation) and `2` (ML-DSA authorisation
+permitted); a non-empty `auth` requires version 2. A future field is added by
+appending it, bumping the version, updating the accepted set, and either
+rebuilding genesis (pre-launch) or scheduling a hard fork. `serde` attributes
+are not part of that scheme.
 
 ## Script opcode (stage 1b, designed)
 
-`OP_CHECKSIG_PQ` avoids the push limit by reading the witness from the
-transaction, not the stack:
+`OP_CHECKSIG_PQ` is byte `0xb3`, the first unused opcode after
+`OP_CHECKSEQUENCEVERIFY`. It avoids the push limit by reading the witness from
+the transaction, not the stack:
 
 ```
 scriptSig:    <witness index>            (small integer push)
 scriptPubKey: <20-byte hash160(pubkey)> OP_CHECKSIG_PQ
 ```
 
-Execution pops the index, reads `tx.auth[index]`, requires
-`hash160(auth[index].public_key) == <hash>`, and verifies
-`auth[index].signature` over the input's sighash. The witness itself never
-enters the stack, so `MAX_PUSH_SIZE` stays 520 and ordinary scripts are
-unaffected.
+Execution pops the expected hash, pops the index, reads `tx.auth[index]`, and
+requires `hash160(public_key) == expected hash` before verifying `signature`
+over the input's sighash with ML-DSA-65. The sighash has all auth signatures
+cleared, as defined above. Both encodings must be exactly `PUBLIC_KEY_LEN` and
+`SIGNATURE_LEN`; any other length is rejected before the parser runs. The
+witness never enters the stack, so `MAX_PUSH_SIZE` stays 520 and ordinary
+scripts are unaffected. `ScriptEnv` gains `auth: Arc<Vec<AuthWitness>>`; it
+derives `Default`, so constructors built from `ScriptEnv::default()` remain
+source-compatible, while explicit struct literals gain the field.
 
 Failure modes that must be tested: index out of range, hash mismatch, wrong
 signature length, valid signature over a different input's sighash, and a
-witness reused across two inputs.
+witness reused across two inputs. Reuse needs no separate used-index flag: the
+signature is bound to one input's sighash, so it cannot authorise a second
+input unless the two sighashes collide.
+
+## Format-change checklist
+
+The format change is one deliberate commit, not a sequence of test fixes.
+
+1. Freeze the field list and encoding (this document).
+2. Make the incremental sighash byte-identical to the bincode reference, with
+   scriptSigs and auth signatures cleared as specified, and restore
+   `test_sighash_matches_bincode_reference` to its pre-PQ form.
+3. Update every transaction mirror (`vtorrent-spv/src/stake.rs`) in the same
+   change.
+4. Recompute `GENESIS_HASH` from `create_genesis_block().hash()` and replace the
+   constant, recording the old value.
+5. Recompute every hardcoded txid, merkle root, stake-proof fixture, and
+   governance/chain expectation from the new format. Relaxing an assertion is
+   not a fix.
+6. Recompute pinned txid/sighash hex fixtures and record the old values.
+7. Run `cargo test -p vtorrent-node --lib`, then the workspace with
+   `--all-features`, then clippy.
+8. Rebuild the daemon image no-cache and record the digest. The `review-rc23`
+   window is ECDSA-baseline evidence only.
 
 ## Proposed architecture
 
@@ -124,21 +215,33 @@ witness reused across two inputs.
 Because the chain has **not launched**, genesis can define PQ as native: no
 migration window for existing holders, only the legacy-claim path stays ECDSA.
 
-## Dependency caveat
+## Dependency choice
 
-`ml-dsa` 0.1 pulls `digest` 0.11 alongside the workspace's 0.10, and a second
-`cpufeatures`. In the current inert crate that noise stays out of the daemon
-binary (verified: a no-cache rebuild is byte-identical). Before integration,
-compare `fips204` (pure Rust, lighter graph) and `pqcrypto-mldsa` (PQClean C
-bindings) — the choice affects every crate in the daemon graph.
+`vtorrent-pq` uses `ml-dsa` 0.1.2 (RustCrypto), pinned exactly. The alternatives
+were compared on 2026-12-04:
+
+- `fips204` 0.5 is pure Rust and lighter, but it is a smaller, newer
+  implementation; switching would require revalidating the primitives.
+- `pqcrypto-mldsa` 0.1 binds the PQClean C implementation. That adds a C
+  toolchain and a cross-compilation surface to consensus code and to the
+  desktop bundles.
+
+The RustCrypto implementation stays: pure Rust, maintained in the same crypto
+family as the rest of the workspace, and already measured. The extra `digest`
+0.11 and `cpufeatures` copies are build noise, not a behavioural risk. The pin
+matters: a 0.1.x update must not change consensus silently.
+
+Integrating the crate into `vtorrent-script` brings that graph into the daemon
+binary, so the "inert crate" property ends with this stage. Verify the daemon
+digest after the change.
 
 ## Effort
 
 | Stage | Work | Estimate |
 |---|---|---|
 | 0 | Primitives + address format | done |
-| 1a | `auth` field, encoding compatibility, sighash commitment | done |
-| 1 | `auth` field, sighash commit, script opcode, tx versioning | 1-2 weeks |
+| 1a | Wire format, `auth` field, unconditional sighash commitment | in progress |
+| 1 | Script opcode, version validation, wallet vectors | 1-2 weeks |
 | 2 | Wallet keys, storage v3, backup/restore, UI | 1-2 weeks |
 | 3 | Staking, governance, cold-stake, swap legs | 1-2 weeks |
 | 4 | Consensus params (block size, fees, sigops), vectors, adversarial review | 1-2 weeks |
@@ -149,8 +252,8 @@ current release window.
 
 ## Open decisions
 
-1. **Ship 2.0.0 on ECDSA and make PQ the 2.1 headline, or delay launch by the
-   above?** This is the only decision that blocks the others.
+1. ~~Ship 2.0.0 on ECDSA or delay~~ **Decided 2026-12-04: delay launch**; v2.0.0
+   ships with native PQ authorisation.
 2. ~~Scheme choice~~ **Decided 2026-12-04: ML-DSA-65**, NIST category 3, with
    ML-DSA-44, Falcon-512 and SLH-DSA reserved in the version-byte registry.
    Pure PQ, not hybrid: a quantum adversary defeats the ECDSA leg anyway, so
