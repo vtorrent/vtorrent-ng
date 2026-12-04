@@ -1141,6 +1141,7 @@ fn test_p2pkh_spend_through_chain() {
         input_sequence: 0xffff_fffe,
         utxo_height: 0,
         utxo_timestamp: 0,
+        ..Default::default()
     };
     let mut engine = vtorrent_script::Engine::new(env);
     let sig_script = vtorrent_script::Script::from_bytes(tx.inputs[0].script_sig.clone()).unwrap();
@@ -1448,6 +1449,63 @@ fn test_verify_tx_scripts_rejects_bad_signature() {
         chain.verify_tx_scripts(&tx, height, timestamp).is_err(),
         "bad signature must fail script verification"
     );
+}
+
+/// A valid ML-DSA witness passes verify_tx_scripts through a P2PQH output.
+#[test]
+fn test_verify_tx_scripts_accepts_pq_witness() {
+    use crate::block::AuthWitness;
+    use vtorrent_pq::PqKeypair;
+
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let public_key = key.public_key_bytes();
+    let script =
+        vtorrent_script::build_p2pqh(&vtorrent_core::crypto::hash160(&public_key)).unwrap();
+    let utxo = Utxo {
+        txid: [0x42u8; 32],
+        vout: 0,
+        value: 100_000,
+        script_pubkey: script.as_bytes().to_vec(),
+        height: 1,
+        timestamp: 1_700_000_000,
+    };
+
+    let mut chain = Chain::new_regtest().expect("Chain init failed");
+    chain.utxo_set.insert((utxo.txid, utxo.vout), utxo.clone());
+
+    let mut script_sig = vtorrent_script::Script::new();
+    script_sig.push_int(0);
+    let mut tx = Transaction {
+        version: 2,
+        tx_type: TxType::Standard,
+        inputs: vec![TxInput {
+            prev_txid: utxo.txid,
+            prev_vout: utxo.vout,
+            script_sig: script_sig.as_bytes().to_vec(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOutput {
+            value: 90_000,
+            script_pubkey: vec![0x51],
+        }],
+        lock_time: 0,
+        claim_address: None,
+        claim_signature: None,
+        auth: vec![AuthWitness {
+            public_key,
+            signature: Vec::new(),
+        }],
+    };
+    let sighash = tx.sighash(0, &utxo.script_pubkey);
+    tx.auth[0].signature = key.sign_digest(&sighash);
+
+    crate::consensus::validate_transaction(&tx).expect("version 2 with auth is valid");
+    chain
+        .verify_tx_scripts(&tx, 1, 1_700_000_001)
+        .expect("a valid ML-DSA witness must verify");
+
+    tx.auth[0].signature[0] ^= 0xff;
+    assert!(chain.verify_tx_scripts(&tx, 1, 1_700_000_001).is_err());
 }
 
 /// A valid P2PKH spend passes verify_tx_scripts.

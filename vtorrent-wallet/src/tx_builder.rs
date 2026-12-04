@@ -1167,6 +1167,7 @@ mod tests {
             input_sequence: 0xffff_fffe,
             utxo_height: 0,
             utxo_timestamp: 0,
+            ..Default::default()
         };
         let mut engine = Engine::new(env);
         let script_sig = Script::from_bytes(input.script_sig.clone()).unwrap();
@@ -1233,6 +1234,7 @@ mod tests {
             input_sequence: 0xffff_ffff,
             utxo_height: 0,
             utxo_timestamp: 0,
+            ..Default::default()
         };
         let mut engine = Engine::new(env);
         let script_sig = Script::from_bytes(claim_tx.inputs[0].script_sig.clone()).unwrap();
@@ -1318,6 +1320,7 @@ mod tests {
             input_sequence: 0xffff_ffff,
             utxo_height: 0,
             utxo_timestamp: 0,
+            ..Default::default()
         };
         let mut engine = Engine::new(env);
         let script_sig = Script::from_bytes(claim_tx.inputs[0].script_sig.clone()).unwrap();
@@ -1385,6 +1388,7 @@ mod tests {
             input_sequence: 0xffff_fffe,
             utxo_height: 0,
             utxo_timestamp: 0,
+            ..Default::default()
         };
         let mut engine = Engine::new(env);
         let script_sig = Script::from_bytes(refund_tx.inputs[0].script_sig.clone()).unwrap();
@@ -1450,6 +1454,7 @@ mod tests {
             input_sequence: 0xffff_fffe,
             utxo_height: 0,
             utxo_timestamp: 0,
+            ..Default::default()
         };
         let mut engine = Engine::new(env);
         let script_sig = Script::from_bytes(refund_tx.inputs[0].script_sig.clone()).unwrap();

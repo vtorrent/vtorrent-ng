@@ -5,9 +5,10 @@
 //! migration can be built and reviewed without touching consensus: ML-DSA
 //! (FIPS 204) keys and signatures, and a PQ address format.
 //!
-//! It is deliberately **not** a dependency of `vtorrent-node` yet. Adding it to
-//! the consensus graph is what activates a block-height-gated rule change and
-//! needs its own design review; until then this crate is inert.
+//! `vtorrent-script` depends on this crate for `OP_CHECKSIG_PQ`. The script
+//! opcode reads keys and signatures from `Transaction.auth`, so these
+//! primitives are part of the consensus graph; they are not yet used by the
+//! wallet, staking producer, or address UI.
 //!
 //! # Sizes, measured on this workspace
 //!

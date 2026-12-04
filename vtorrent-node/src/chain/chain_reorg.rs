@@ -560,6 +560,7 @@ fn apply_transaction_journaled(
 
     let mut total_input: u64 = 0;
     let mut stake_input: Option<Utxo> = None;
+    let auth = std::sync::Arc::new(tx.auth.clone());
     if !tx.is_coinbase() {
         for (input_index, input) in tx.inputs.iter().enumerate() {
             let key = (input.prev_txid, input.prev_vout);
@@ -606,6 +607,7 @@ fn apply_transaction_journaled(
                         input_sequence: input.sequence,
                         utxo_height: utxo.height,
                         utxo_timestamp: utxo.timestamp,
+                        auth: std::sync::Arc::clone(&auth),
                     };
                     let mut engine = Engine::new(env);
                     let script_sig = Script::from_bytes(input.script_sig.clone()).map_err(|e| {

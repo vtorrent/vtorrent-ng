@@ -31,6 +31,10 @@ pub enum ScriptType {
         spending_hash: [u8; 20],
         locktime: u32,
     },
+    /// Pay-to-Post-Quantum-Hash: `<20-byte hash160(pubkey)> OP_CHECKSIG_PQ`.
+    /// The key and signature travel in `Transaction.auth`, because ML-DSA
+    /// signatures exceed `MAX_PUSH_SIZE`.
+    P2PQH,
     /// OP_RETURN data carrier (unspendable)
     OpReturn,
     /// Unknown or non-standard script
@@ -62,6 +66,11 @@ pub fn classify_script(script: &Script) -> ScriptType {
         || (b.len() == 67 && b[0] == 65 && b[66] == 0xac)
     {
         return ScriptType::P2PK;
+    }
+
+    // P2PQH: <20-byte hash> OP_CHECKSIG_PQ
+    if b.len() == 22 && b[0] == 0x14 && b[21] == 0xb3 {
+        return ScriptType::P2PQH;
     }
 
     // OP_RETURN
@@ -204,6 +213,18 @@ pub fn build_p2pkh(pubkey_hash: &[u8; 20]) -> Result<Script> {
         .map_err(|e| ScriptError::Serialization(e.to_string()))?;
     s.push_opcode(0x88); // OP_EQUALVERIFY
     s.push_opcode(0xac); // OP_CHECKSIG
+    Ok(s)
+}
+
+/// Build a P2PQH scriptPubKey from a 20-byte public key hash.
+///
+/// Output: `<hash> OP_CHECKSIG_PQ`. The ML-DSA public key and signature are
+/// carried by `Transaction.auth`, so the script stays within the push limit.
+pub fn build_p2pqh(pubkey_hash: &[u8; 20]) -> Result<Script> {
+    let mut s = Script::new();
+    s.push_data(pubkey_hash)
+        .map_err(|e| ScriptError::Serialization(e.to_string()))?;
+    s.push_opcode(0xb3);
     Ok(s)
 }
 
@@ -437,7 +458,7 @@ pub fn count_sigops_raw(script: &[u8], accurate: bool) -> usize {
             continue;
         }
         match opcode {
-            0xac | 0xad => count += 1,
+            0xac | 0xad | 0xb3 => count += 1,
             0xae | 0xaf => {
                 if accurate {
                     if let Some(op @ 0x51..=0x60) = last_opcode {
@@ -594,6 +615,17 @@ mod tests {
             }
             other => panic!("expected P2CS, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_p2pqh_roundtrip_and_sigop_count() {
+        let hash = [0x11u8; 20];
+        let script = build_p2pqh(&hash).unwrap();
+        assert_eq!(script.len(), 22);
+        assert_eq!(classify_script(&script), ScriptType::P2PQH);
+        assert_eq!(script.as_bytes()[0], 0x14);
+        assert_eq!(script.as_bytes()[21], 0xb3);
+        assert_eq!(count_sigops(&script, true), 1);
     }
 
     #[test]

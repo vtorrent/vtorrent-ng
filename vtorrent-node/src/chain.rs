@@ -965,6 +965,7 @@ impl Chain {
         if tx.is_coinbase() || tx.is_coinstake() {
             return Ok(());
         }
+        let auth = std::sync::Arc::new(tx.auth.clone());
         for (input_index, input) in tx.inputs.iter().enumerate() {
             let utxo = self
                 .utxo_set
@@ -985,6 +986,7 @@ impl Chain {
                 input_sequence: input.sequence,
                 utxo_height: utxo.height,
                 utxo_timestamp: utxo.timestamp,
+                auth: std::sync::Arc::clone(&auth),
             };
             let mut engine = Engine::new(env);
             let script_sig = Script::from_bytes(input.script_sig.clone())

@@ -78,7 +78,7 @@ in declaration order with no names, framing, or version-dependent branches.
 `TxOutput`: `value: u64`, `script_pubkey: Vec<u8>`.
 
 `AuthWitness`: `public_key: Vec<u8>`, `signature: Vec<u8>`. It is defined once in
-`vtorrent-script` and re-exported by the node and SPV transaction mirrors;
+`vtorrent-script` and shared by the node and SPV transaction mirrors;
 duplicating the struct in another crate is a format drift waiting to happen.
 
 The `auth` field is **always encoded**, including when empty: every transaction
@@ -105,6 +105,11 @@ Consequences, accepted because the chain has not launched:
 The transaction mirror in `vtorrent-spv/src/stake.rs` is part of this format: it
 must carry the same `auth` field and append the same bytes in `sighash`, or SPV
 stake proofs compute a different txid than the node that produced them.
+
+The live P2P handshake moves from protocol 3 to 4. An old peer would decode the
+known prefix, ignore the trailing auth bytes, and compute a different txid;
+the exact-version handshake is what stops mixed-format peers from exchanging
+blocks at all.
 
 ## Invariants
 
@@ -142,7 +147,7 @@ appending it, bumping the version, updating the accepted set, and either
 rebuilding genesis (pre-launch) or scheduling a hard fork. `serde` attributes
 are not part of that scheme.
 
-## Script opcode (stage 1b, designed)
+## Script opcode (stage 1b, implemented)
 
 `OP_CHECKSIG_PQ` is byte `0xb3`, the first unused opcode after
 `OP_CHECKSEQUENCEVERIFY`. It avoids the push limit by reading the witness from
@@ -167,7 +172,10 @@ Failure modes that must be tested: index out of range, hash mismatch, wrong
 signature length, valid signature over a different input's sighash, and a
 witness reused across two inputs. Reuse needs no separate used-index flag: the
 signature is bound to one input's sighash, so it cannot authorise a second
-input unless the two sighashes collide.
+input unless the two sighashes collide. The opcode tests live in
+`vtorrent-script/src/engine/tests.rs`; the node's apply and mempool paths pass
+the auth vector into `ScriptEnv`, and
+`test_verify_tx_scripts_accepts_pq_witness` exercises that path.
 
 ## Format-change checklist
 
@@ -240,8 +248,8 @@ digest after the change.
 | Stage | Work | Estimate |
 |---|---|---|
 | 0 | Primitives + address format | done |
-| 1a | Wire format, `auth` field, unconditional sighash commitment | in progress |
-| 1 | Script opcode, version validation, wallet vectors | 1-2 weeks |
+| 1a | Wire format, `auth` field, unconditional sighash commitment | done |
+| 1b | `OP_CHECKSIG_PQ`, P2PQH script type, node verification path | done |
 | 2 | Wallet keys, storage v3, backup/restore, UI | 1-2 weeks |
 | 3 | Staking, governance, cold-stake, swap legs | 1-2 weeks |
 | 4 | Consensus params (block size, fees, sigops), vectors, adversarial review | 1-2 weeks |
@@ -267,4 +275,6 @@ current release window.
 
 - No source or documentation claims post-quantum security.
 - `RUSTSEC` tracking is unaffected; this is a design horizon, not a CVE.
-- The only shipped code is `vtorrent-pq`, which nothing depends on.
+- The `auth` field and `OP_CHECKSIG_PQ` are in the node graph, but the wallet
+  still builds ECDSA P2PKH transactions. No user can receive or spend a `Q…`
+  address from the shipped UI yet.

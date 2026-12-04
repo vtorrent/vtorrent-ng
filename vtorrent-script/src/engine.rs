@@ -4,13 +4,14 @@
 //! script evaluates to true (i.e., the spending is valid).
 
 use crate::{
+    auth::AuthWitness,
     error::{Result, ScriptError},
     script::{Script, ScriptItem},
 };
 use ripemd::Ripemd160;
 use secp256k1::{ecdsa::Signature, Message, PublicKey, Secp256k1};
 use sha2::{Digest, Sha256};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 /// Maximum stack depth.
 const MAX_STACK_DEPTH: usize = 1000;
@@ -53,6 +54,8 @@ pub struct ScriptEnv {
     pub utxo_height: u32,
     /// Timestamp at which the UTXO being spent was created (for OP_CHECKSEQUENCEVERIFY).
     pub utxo_timestamp: u32,
+    /// Post-quantum authorisations referenced by `OP_CHECKSIG_PQ`.
+    pub auth: Arc<Vec<AuthWitness>>,
 }
 
 /// The script execution engine.
@@ -490,6 +493,36 @@ impl Engine {
                             // OP_CHECKMULTISIGVERIFY
                             if executing {
                                 self.exec_checkmultisig(true)?;
+                            }
+                        }
+                        0xb3 => {
+                            // OP_CHECKSIG_PQ: <witness index> <hash160(pubkey)>
+                            if executing {
+                                let expected_hash =
+                                    self.stack.pop().ok_or(ScriptError::EmptyStack)?;
+                                let index_bytes =
+                                    self.stack.pop().ok_or(ScriptError::EmptyStack)?;
+                                let index = decode_script_num(&index_bytes, MAX_ARITH_NUM_LEN)?;
+                                let verified = if index < 0 {
+                                    false
+                                } else {
+                                    usize::try_from(index)
+                                        .ok()
+                                        .and_then(|index| self.env.auth.get(index))
+                                        .is_some_and(|witness| {
+                                            let sha = Sha256::digest(&witness.public_key);
+                                            let hash = Ripemd160::digest(sha);
+                                            expected_hash.len() == 20
+                                                && hash.as_slice() == expected_hash.as_slice()
+                                                && vtorrent_pq::verify_digest(
+                                                    &witness.public_key,
+                                                    &self.env.tx_hash,
+                                                    &witness.signature,
+                                                )
+                                                .is_ok()
+                                        })
+                                };
+                                self.stack.push(bool_to_bytes(verified));
                             }
                         }
 

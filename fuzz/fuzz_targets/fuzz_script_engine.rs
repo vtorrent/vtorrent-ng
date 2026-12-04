@@ -19,6 +19,7 @@ fuzz_target!(|data: &[u8]| {
         input_sequence: 0xFFFFFFFF,
         utxo_height: 100,
         utxo_timestamp: 1_700_000_000,
+        auth: Default::default(),
     };
     let mut engine = Engine::new(env);
     let _ = engine.execute(&script_sig, &script_pubkey);
