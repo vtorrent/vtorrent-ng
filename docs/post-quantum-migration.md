@@ -242,6 +242,19 @@ daemon binary:
 The stage-1 digest `ac19b55dcd3c…` predates the wallet changes and no longer
 covers the tree. A soak on the wallet/desktop slice must use `86ff5c1c…`.
 
+## Build evidence (stage 3)
+
+Two independent `docker build --no-cache` runs from `4760762` produced the same
+daemon binary:
+
+- Daemon SHA-256:
+  `71ef8567e81f5359ba3b3d5c8cd3ad9a2423da0b6b950448e81698b705eeb0f1`
+- Image IDs: `sha256:4b6dffe2f4b0…` and `sha256:584423df906f…`. The image
+  config timestamp differs; the daemon binary does not.
+
+The stage-2 digest `86ff5c1cce02…` predates PQ staking and no longer covers
+the tree. A soak on the staking slice must use `71ef8567e81f…`.
+
 ## Proposed architecture
 
 1. **Authorization moves out of the script push.** Add a transaction field
