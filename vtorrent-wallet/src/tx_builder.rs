@@ -853,6 +853,27 @@ fn p2pqcs_spend_parts(input: &P2pqcsSpendInput) -> Result<([u8; 20], u32)> {
     }
 }
 
+/// Wrap a P2PQCS redeem script in a P2SH scriptPubKey.
+///
+/// The redeem script must classify as P2PQCS; this prevents a caller from
+/// wrapping an arbitrary script and calling the result a cold-stake output.
+pub fn p2sh_p2pqcs_script_pubkey(redeem_script: &[u8]) -> Result<Vec<u8>> {
+    let script = vtorrent_script::Script::from_bytes(redeem_script.to_vec())
+        .map_err(|error| WalletError::BuildError(format!("invalid P2PQCS script: {error}")))?;
+    if !matches!(
+        vtorrent_script::classify_script(&script),
+        vtorrent_script::ScriptType::P2PQCS { .. }
+    ) {
+        return Err(WalletError::BuildError(
+            "redeem script is not a P2PQCS script".into(),
+        ));
+    }
+    let hash = vtorrent_core::crypto::hash160(redeem_script);
+    vtorrent_script::build_p2sh(&hash)
+        .map(|p2sh| p2sh.as_bytes().to_vec())
+        .map_err(|error| WalletError::BuildError(format!("P2SH build failed: {error}")))
+}
+
 /// Build and sign a P2PQCS spend with the cold ML-DSA spending key.
 ///
 /// The hot staking key cannot spend; only the key committed in the script's
@@ -950,6 +971,11 @@ pub fn build_p2pqcs_spend(
     let mut script_sig = vtorrent_script::Script::new();
     script_sig.push_int(0);
     script_sig.push_opcode(0x00);
+    if let Some(redeem) = &input.redeem_script {
+        script_sig.push_data(redeem).map_err(|error| {
+            WalletError::BuildError(format!("could not push the redeem script: {error}"))
+        })?;
+    }
     tx.inputs[0].script_sig = script_sig.as_bytes().to_vec();
 
     Ok(tx)
@@ -1992,6 +2018,14 @@ mod tests {
             .expect("the cold spend must verify");
     }
 
+    fn hash160_from_p2sh(script: &[u8]) -> [u8; 20] {
+        // P2SH: OP_HASH160 <20 bytes> OP_EQUAL
+        assert_eq!(script.len(), 23);
+        assert_eq!(script[0], 0xa9);
+        assert_eq!(script[22], 0x87);
+        script[2..22].try_into().unwrap()
+    }
+
     #[test]
     fn p2pqcs_spend_signs_with_the_cold_key_and_verifies() {
         let hot = PqKeypair::from_seed([0x31; 32]);
@@ -2117,5 +2151,78 @@ mod tests {
                 .unwrap()
                 .as_bytes()
         );
+    }
+
+    #[test]
+    fn p2sh_p2pqcs_script_pubkey_wraps_a_p2pqcs_redeem_script() {
+        let hot = PqKeypair::from_seed([0x81; 32]);
+        let cold = PqKeypair::from_seed([0x82; 32]);
+        let redeem = pqcs_script_for(&hot, &cold, 0);
+        let p2sh = p2sh_p2pqcs_script_pubkey(&redeem).unwrap();
+        let script = Script::from_bytes(p2sh.clone()).unwrap();
+        assert_eq!(
+            vtorrent_script::classify_script(&script),
+            vtorrent_script::ScriptType::P2SH
+        );
+        assert_eq!(
+            vtorrent_core::crypto::hash160(&redeem),
+            hash160_from_p2sh(&p2sh)
+        );
+    }
+
+    #[test]
+    fn p2sh_p2pqcs_script_pubkey_rejects_a_non_p2pqcs_redeem_script() {
+        let (_, address) = random_wif();
+        let redeem = p2pkh_script_pubkey(&address).unwrap();
+        assert!(p2sh_p2pqcs_script_pubkey(&redeem).is_err());
+    }
+
+    #[test]
+    fn p2sh_p2pqcs_spend_pushes_the_redeem_and_verifies() {
+        let hot = PqKeypair::from_seed([0x91; 32]);
+        let cold = PqKeypair::from_seed([0x92; 32]);
+        let (_, recipient) = random_wif();
+        let redeem = pqcs_script_for(&hot, &cold, 0);
+        let p2sh = p2sh_p2pqcs_script_pubkey(&redeem).unwrap();
+        let input = P2pqcsSpendInput {
+            txid: [0x66; 32],
+            vout: 0,
+            value_satoshis: 10_000_000,
+            script_pubkey: p2sh.clone(),
+            redeem_script: Some(redeem.clone()),
+        };
+        let tx = build_p2pqcs_spend(&input, &cold, &recipient, 9_990_000, 10_000, None, 0).unwrap();
+        let script_sig = Script::from_bytes(tx.inputs[0].script_sig.clone()).unwrap();
+        let last_push = script_sig
+            .iter()
+            .filter_map(|item| match item {
+                vtorrent_script::script::ScriptItem::PushData(data) => Some(data),
+                _ => None,
+            })
+            .last()
+            .unwrap();
+        assert_eq!(last_push, redeem.as_slice());
+        verify_p2pqcs_input(&tx, &input, 0);
+    }
+
+    #[test]
+    fn p2sh_p2pqcs_spend_rejects_a_redeem_that_does_not_match() {
+        let hot = PqKeypair::from_seed([0xa1; 32]);
+        let cold = PqKeypair::from_seed([0xa2; 32]);
+        let other = PqKeypair::from_seed([0xa3; 32]);
+        let (_, recipient) = random_wif();
+        let redeem = pqcs_script_for(&hot, &cold, 0);
+        let p2sh = p2sh_p2pqcs_script_pubkey(&redeem).unwrap();
+        let wrong_redeem = pqcs_script_for(&hot, &other, 0);
+        let input = P2pqcsSpendInput {
+            txid: [0x77; 32],
+            vout: 0,
+            value_satoshis: 2_000_000,
+            script_pubkey: p2sh,
+            redeem_script: Some(wrong_redeem),
+        };
+        let error = build_p2pqcs_spend(&input, &cold, &recipient, 1_000_000, 10_000, None, 0)
+            .unwrap_err();
+        assert!(error.to_string().contains("redeem"), "{error}");
     }
 }
