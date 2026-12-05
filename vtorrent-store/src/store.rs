@@ -966,6 +966,7 @@ mod tests {
             lock_time: height,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let merkle = coinbase.txid();
         Block {

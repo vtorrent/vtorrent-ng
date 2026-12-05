@@ -1186,6 +1186,7 @@ mod tests {
             lock_time: height,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let mut block = Block {
             header: BlockHeader {
@@ -1241,6 +1242,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         block.transactions.push(large);
         assert!(
@@ -1535,6 +1537,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let survivor = spend(common.transactions[0].txid(), 0, 390_000);
         let restored = spend(common.transactions[0].txid(), 1, 390_000);
@@ -1692,6 +1695,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let payload = bincode::serialize(&tx).unwrap();
         let msg = NetMessage::new("tx", payload);
@@ -1724,6 +1728,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let payload = bincode::serialize(&tx).unwrap();
         let msg = NetMessage::new("tx", payload);

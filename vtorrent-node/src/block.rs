@@ -41,6 +41,24 @@ pub enum TxType {
     TorrentIncentive = 5,
 }
 
+/// A post-quantum authorisation witness.
+///
+/// Defined in `vtorrent-script` so the node and SPV transaction mirrors share
+/// one wire layout. ML-DSA-65 public keys and signatures are 1,952 and 3,309
+/// bytes, far beyond the 520-byte limit for a script push, so they travel
+/// beside the script and `OP_CHECKSIG_PQ <index>` selects the entry that
+/// authorises the input.
+pub use vtorrent_script::AuthWitness;
+
+/// Oldest transaction version accepted by consensus.
+pub const TX_VERSION_MIN: u32 = 1;
+
+/// Transaction version that permits ML-DSA authorisation witnesses.
+pub const TX_VERSION_PQ: u32 = 2;
+
+/// Highest transaction version accepted by this build.
+pub const TX_VERSION_MAX: u32 = TX_VERSION_PQ;
+
 /// A transaction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transaction {
@@ -58,6 +76,14 @@ pub struct Transaction {
     pub claim_address: Option<String>,
     /// For LegacyClaim: the signature proving ownership of the legacy key.
     pub claim_signature: Option<Vec<u8>>,
+    /// Post-quantum authorisations, referenced by `OP_CHECKSIG_PQ`.
+    ///
+    /// Always encoded, including when empty: the bincode length prefix is part
+    /// of every transaction. There is no byte-compatible pre-PQ encoding,
+    /// because the chain has not launched; `version` marks the semantic change
+    /// but does not change the field list.
+    #[serde(default)]
+    pub auth: Vec<AuthWitness>,
 }
 
 impl Transaction {
@@ -159,6 +185,19 @@ impl Transaction {
                 h.update((sig.len() as u64).to_le_bytes());
                 h.update(sig);
             }
+        }
+
+        // Commit to the authorisation witness set exactly as bincode encodes
+        // it, with one deliberate exception: every signature is replaced by an
+        // empty vector. A signature cannot cover itself, and hashing the real
+        // signatures would make signing circular. Public keys, their order and
+        // the witness count are signed; the signatures are committed by the
+        // txid instead.
+        h.update((self.auth.len() as u64).to_le_bytes());
+        for witness in &self.auth {
+            h.update((witness.public_key.len() as u64).to_le_bytes());
+            h.update(&witness.public_key);
+            h.update(0u64.to_le_bytes());
         }
         // SIGHASH_ALL suffix
         h.update(1u32.to_le_bytes());
@@ -381,7 +420,7 @@ pub fn p2cs_redirected_value_with_redeem(
     };
     if !matches!(
         vtorrent_script::classify_script(&script),
-        vtorrent_script::ScriptType::P2CS { .. }
+        vtorrent_script::ScriptType::P2CS { .. } | vtorrent_script::ScriptType::P2PQCS { .. }
     ) {
         return 0;
     }
@@ -485,6 +524,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = Block {
             header: BlockHeader {
@@ -573,6 +613,7 @@ mod tests {
             lock_time: 1700000000,
             claim_address: Some("VTestAddr123".into()),
             claim_signature: Some(vec![0xDE, 0xAD]),
+            auth: Vec::new(),
         };
 
         // Dump bincode format to understand the encoding
@@ -620,6 +661,7 @@ mod tests {
         let tx_no_claim = Transaction {
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
             ..tx
         };
         let old = sighash_reference(&tx_no_claim, 0, &subscript);
@@ -640,6 +682,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let base_size = base.serialized_size();
 
@@ -647,6 +690,7 @@ mod tests {
             tx_type: TxType::LegacyClaim,
             claim_address: Some("VTestAddr123".into()),
             claim_signature: Some(vec![0xDE; 65]),
+            auth: Vec::new(),
             ..base
         };
         let claim_size = claim.serialized_size();
@@ -715,6 +759,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         assert!(
             !is_utxo_eligible(&out, &normal, 5),
@@ -730,6 +775,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         assert!(
             is_utxo_eligible(&out, &claim, 0),
@@ -787,4 +833,146 @@ mod tests {
         let p2pkh = vtorrent_script::standard::build_p2pkh(&[0x11u8; 20]).unwrap();
         assert_eq!(p2cs_redirected_value(p2pkh.as_bytes(), &attack), 0);
     }
+}
+
+#[cfg(test)]
+fn fixture_v1() -> Transaction {
+    Transaction {
+        version: 1,
+        tx_type: TxType::Standard,
+        inputs: vec![TxInput {
+            prev_txid: [0x11; 32],
+            prev_vout: 7,
+            script_sig: vec![0xaa, 0xbb],
+            sequence: u32::MAX,
+        }],
+        outputs: vec![TxOutput {
+            value: 123_456_789,
+            script_pubkey: vec![0x76, 0xa9, 0x14, 0x22, 0x88, 0xac],
+        }],
+        lock_time: 42,
+        claim_address: None,
+        claim_signature: None,
+        auth: Vec::new(),
+    }
+}
+
+#[test]
+fn wire_format_carries_the_auth_field() {
+    // An empty auth list still costs its 8-byte length prefix, so adding the
+    // field moves every txid by construction: no encoding adds a field for
+    // free and stays readable. That is acceptable *only* because the chain has
+    // not launched — genesis is rebuilt from this format, so no holder data is
+    // rehashed. Had this shipped after launch it would have been a hard fork.
+    let encoded = bincode::serialize(&fixture_v1()).unwrap();
+    assert_eq!(encoded.len(), 110, "the pinned length at this revision");
+    let decoded: Transaction = bincode::deserialize(&encoded).unwrap();
+    assert!(decoded.auth.is_empty());
+}
+
+#[test]
+fn stage_one_sighash_is_pinned() {
+    // Captured from the stage-one format: the empty auth length prefix is
+    // committed even though there are no witnesses. The pre-PQ value was
+    // f4d68e29b5d91c51c95011b074deecb971f20f6eec2bfdc8d194a5c2497eb421.
+    assert_eq!(
+        hex::encode(fixture_v1().sighash(0, &[0x76, 0xa9])),
+        "0170068158ec23ee101550f1cc462fc50ee9f798e104cbcad6c29dabf1224375"
+    );
+}
+
+#[cfg(test)]
+fn fixture_v2() -> Transaction {
+    let mut tx = fixture_v1();
+    tx.version = 2;
+    tx.auth = vec![AuthWitness {
+        public_key: vec![0xAA; 8],
+        signature: vec![0xBB; 16],
+    }];
+    tx
+}
+
+#[test]
+fn version_two_round_trips_with_auth() {
+    let tx = fixture_v2();
+    let bytes = bincode::serialize(&tx).unwrap();
+    let decoded: Transaction = bincode::deserialize(&bytes).unwrap();
+    assert_eq!(decoded.auth, tx.auth);
+    assert_eq!(decoded.txid(), tx.txid());
+}
+
+#[test]
+fn version_two_txid_commits_to_auth() {
+    let tx = fixture_v2();
+    let mut other = tx.clone();
+    other.auth[0].signature[0] ^= 0xff;
+    assert_ne!(tx.txid(), other.txid());
+}
+
+#[test]
+fn version_two_sighash_commits_to_auth() {
+    let tx = fixture_v2();
+    let mut other = tx.clone();
+    other.auth[0].public_key[0] ^= 0xff;
+    assert_ne!(
+        tx.sighash(0, &[0x76, 0xa9]),
+        other.sighash(0, &[0x76, 0xa9])
+    );
+}
+
+#[test]
+fn auth_signatures_do_not_change_the_sighash() {
+    let tx = fixture_v2();
+    let mut other = tx.clone();
+    other.auth[0].signature[0] ^= 0xff;
+    assert_ne!(tx.txid(), other.txid());
+    assert_eq!(
+        tx.sighash(0, &[0x76, 0xa9]),
+        other.sighash(0, &[0x76, 0xa9])
+    );
+}
+
+#[test]
+fn auth_sighash_matches_the_cleared_signature_reference() {
+    use sha2::Digest;
+
+    let tx = fixture_v2();
+    let subscript = [0x76u8, 0xa9];
+    let mut copy = tx.clone();
+    for input in &mut copy.inputs {
+        input.script_sig.clear();
+    }
+    copy.inputs[0].script_sig = subscript.to_vec();
+    for witness in &mut copy.auth {
+        witness.signature.clear();
+    }
+    let mut data = bincode::serialize(&copy).unwrap();
+    data.extend_from_slice(&1u32.to_le_bytes());
+    let expected = Sha256::digest(Sha256::digest(&data));
+    let mut expected_arr = [0u8; 32];
+    expected_arr.copy_from_slice(&expected);
+    assert_eq!(tx.sighash(0, &subscript), expected_arr);
+}
+
+#[test]
+fn auth_changes_txid_and_sighash() {
+    let with_auth = fixture_v2();
+    let mut without_auth = with_auth.clone();
+    without_auth.auth.clear();
+    assert_ne!(with_auth.txid(), without_auth.txid());
+    assert_ne!(
+        with_auth.sighash(0, &[0x76, 0xa9]),
+        without_auth.sighash(0, &[0x76, 0xa9])
+    );
+}
+
+#[test]
+fn version_one_and_two_do_not_share_an_encoding() {
+    let v1 = fixture_v1();
+    let v2 = fixture_v2();
+    assert_ne!(
+        bincode::serialize(&v1).unwrap(),
+        bincode::serialize(&v2).unwrap()
+    );
+    assert_ne!(v1.txid(), v2.txid());
 }

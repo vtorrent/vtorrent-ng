@@ -98,6 +98,9 @@ pub enum Opcode {
     OpCheckMultiSig = 0xae,
     OpCheckMultiSigVerify = 0xaf,
 
+    /// Verify an auth witness by index for post-quantum authorisation.
+    OpCheckSigPq = 0xb3,
+
     // Timelock
     OpCheckLockTimeVerify = 0xb1,
     OpCheckSequenceVerify = 0xb2,
@@ -187,6 +190,7 @@ impl Opcode {
             0xad => Some(Self::OpCheckSigVerify),
             0xae => Some(Self::OpCheckMultiSig),
             0xaf => Some(Self::OpCheckMultiSigVerify),
+            0xb3 => Some(Self::OpCheckSigPq),
             0xb1 => Some(Self::OpCheckLockTimeVerify),
             0xb2 => Some(Self::OpCheckSequenceVerify),
             _ => None,

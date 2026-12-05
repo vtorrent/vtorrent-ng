@@ -184,6 +184,7 @@ fn stake(gov: &mut GovernanceState, step: usize) -> Result<()> {
         lock_time: step as u32,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     gov.transfer_stake_lock(&tx, &u, 2)?;
     Ok(())

@@ -10,6 +10,7 @@ zeroize = { workspace = true }
 tracing = { workspace = true }
 vtorrent-wallet = { path = "../vtorrent-wallet" }
 vtorrent-node = { path = "../vtorrent-node" }
+vtorrent-pq = { path = "../vtorrent-pq" }
 vtorrent-btc = { path = "../vtorrent-btc" }
 thiserror = { workspace = true }
 tokio = { version = "1", features = ["sync"] }

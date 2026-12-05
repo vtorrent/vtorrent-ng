@@ -20,6 +20,7 @@ fn make_tx(nonce: u8, value: u64) -> Transaction {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }
 }
 

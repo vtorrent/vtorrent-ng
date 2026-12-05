@@ -612,13 +612,26 @@ actions, operator approval.
 
 ### Post-quantum exposure (recorded 2026-12-04)
 
-All value-bearing authorisation is secp256k1 ECDSA, which Shor's algorithm
-breaks; the overlay key exchange is X25519. This is the same posture as Bitcoin
-and Ethereum, and nothing in the release claims otherwise. The primitives for a
-replacement (ML-DSA-65) and a `Q…` address format exist in `vtorrent-pq`, which
-nothing depends on, and the measured migration cost is in
-`docs/post-quantum-migration.md`. **Decision needed:** ship 2.0.0 on ECDSA with
-this recorded, or delay for the 4-6 week migration.
+All value-bearing authorisation was secp256k1 ECDSA, which Shor's algorithm
+breaks; the overlay key exchange is X25519. That is the same posture Bitcoin and
+Ethereum ship with, and nothing in the release claimed otherwise.
+
+**Decided 2026-12-04: launch delayed.** v2.0.0 ships with native post-quantum
+authorisation instead. ML-DSA-65 primitives and a `Q…` address format are in
+`vtorrent-pq`; `Transaction` now carries an `auth` witness list that is always
+encoded (the empty list still costs its length prefix), so every txid and the
+genesis hash were regenerated before launch, and `OP_CHECKSIG_PQ` verifies
+witnesses from that list. The desktop wallet now stores ML-DSA keys (format
+v3), lists `Q…` addresses, and can receive and spend P2PQH outputs; P2PQH hot
+staking, ML-DSA governance votes, and the P2PQCS cold-stake consensus/producer
+path are also implemented. The daemon RPC hot wallet remains WIF/ECDSA, and
+cold-stake wallet/UI plus swap legs are still pending. The stage-2 wallet,
+key-storage, signing, and desktop send/receive slice is complete; plan and
+measured costs are in `docs/post-quantum-migration.md`,
+`docs/pq-wallet-design.md`, `docs/pq-staking-design.md`,
+`docs/pq-governance-design.md`, and `docs/pq-cold-staking-design.md`. The
+`review-rc23` window remains ECDSA-baseline evidence and no longer covers the
+release image.
 
 ## Known Blockers
 

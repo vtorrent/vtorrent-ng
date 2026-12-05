@@ -5,9 +5,10 @@
 //! migration can be built and reviewed without touching consensus: ML-DSA
 //! (FIPS 204) keys and signatures, and a PQ address format.
 //!
-//! It is deliberately **not** a dependency of `vtorrent-node` yet. Adding it to
-//! the consensus graph is what activates a block-height-gated rule change and
-//! needs its own design review; until then this crate is inert.
+//! `vtorrent-script` depends on this crate for `OP_CHECKSIG_PQ`. The script
+//! opcode reads keys and signatures from `Transaction.auth`, so these
+//! primitives are part of the consensus graph; they are not yet used by the
+//! wallet, staking producer, or address UI.
 //!
 //! # Sizes, measured on this workspace
 //!
@@ -35,13 +36,53 @@ pub const PUBLIC_KEY_LEN: usize = 1952;
 pub const SIGNATURE_LEN: usize = 3309;
 /// Seed length for deterministic key generation.
 pub const SEED_LEN: usize = 32;
+/// Signature schemes the address format can name.
+///
+/// The version byte is a *registry*, not a constant: reserving numbers now
+/// means a future scheme can be added with a new script type and a soft fork,
+/// instead of an address-format migration that would strand balances.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PqScheme {
+    /// ML-DSA-65 (FIPS 204), NIST category 3. The only scheme implemented.
+    MlDsa65,
+    /// ML-DSA-44, reserved for a smaller-signature variant.
+    MlDsa44,
+    /// Falcon-512, reserved if a mature constant-time implementation lands.
+    Falcon512,
+    /// SLH-DSA (SPHINCS+), reserved as a hash-based fallback.
+    SlhDsa,
+}
+
+impl PqScheme {
+    /// The address version byte that names this scheme.
+    pub const fn version_byte(self) -> u8 {
+        match self {
+            PqScheme::MlDsa65 => vtorrent_core::address::PQ_ADDRESS_VERSION,
+            PqScheme::MlDsa44 => 59,
+            PqScheme::Falcon512 => 60,
+            PqScheme::SlhDsa => 61,
+        }
+    }
+
+    /// The scheme a version byte names, if it is a reserved PQ one.
+    pub const fn from_version_byte(version: u8) -> Option<Self> {
+        match version {
+            58 => Some(PqScheme::MlDsa65),
+            59 => Some(PqScheme::MlDsa44),
+            60 => Some(PqScheme::Falcon512),
+            61 => Some(PqScheme::SlhDsa),
+            _ => None,
+        }
+    }
+}
+
 /// Address version byte for a post-quantum address.
 ///
 /// Version 58 yields a stable `Q...` prefix (verified over 5,000 random
 /// hashes); 70 yields `V...`. Distinct from 70 so a PQ address can never be mistaken for a
 /// secp256k1 one, which would send funds to a script the sender cannot spend
 /// from a legacy wallet.
-pub const PQ_ADDRESS_VERSION: u8 = 58;
+pub const PQ_ADDRESS_VERSION: u8 = vtorrent_core::address::PQ_ADDRESS_VERSION;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PqError {
@@ -64,6 +105,7 @@ pub enum PqError {
 /// The seed is the only secret retained; the expanded signing key is
 /// recomputed on demand, so a copy of this struct is 32 bytes plus the public
 /// key rather than the full expanded key.
+#[derive(Clone)]
 pub struct PqKeypair {
     seed: Zeroizing<[u8; SEED_LEN]>,
     public: VerifyingKey<MlDsa65>,
@@ -178,6 +220,11 @@ impl PqAddress {
         })
     }
 
+    /// The signature scheme this address names.
+    pub fn scheme(&self) -> Option<PqScheme> {
+        PqScheme::from_version_byte(self.version)
+    }
+
     pub fn encode(&self) -> String {
         let mut payload = Vec::with_capacity(21);
         payload.push(self.version);
@@ -266,6 +313,34 @@ mod tests {
         assert_eq!(address.version, PQ_ADDRESS_VERSION);
         // A legacy address must not parse as a PQ one.
         assert!(PqAddress::parse("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k").is_err());
+    }
+
+    #[test]
+    fn version_byte_is_a_scheme_registry() {
+        assert_eq!(PqScheme::MlDsa65.version_byte(), 58);
+        assert_eq!(PqScheme::from_version_byte(58), Some(PqScheme::MlDsa65));
+        // Reserved, distinct, and never the legacy 70.
+        let reserved = [
+            PqScheme::MlDsa65,
+            PqScheme::MlDsa44,
+            PqScheme::Falcon512,
+            PqScheme::SlhDsa,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for scheme in reserved {
+            let byte = scheme.version_byte();
+            assert_ne!(byte, 70, "reserved byte collides with legacy addresses");
+            assert!(seen.insert(byte), "duplicate reserved byte {byte}");
+            assert_eq!(PqScheme::from_version_byte(byte), Some(scheme));
+        }
+        assert_eq!(PqScheme::from_version_byte(70), None);
+        assert_eq!(PqScheme::from_version_byte(0), None);
+    }
+
+    #[test]
+    fn address_reports_its_scheme() {
+        let key = PqKeypair::generate();
+        assert_eq!(key.address().scheme(), Some(PqScheme::MlDsa65));
     }
 
     #[test]

@@ -27,6 +27,7 @@ vtorrent-wallet  = { path = "../vtorrent-wallet" }
 vtorrent-wallet-service = { path = "../vtorrent-wallet-service" }
 vtorrent-script  = { path = "../vtorrent-script" }
 vtorrent-node    = { path = "../vtorrent-node" }
+vtorrent-pq      = { path = "../vtorrent-pq" }
 vtorrent-rpc     = { path = "../vtorrent-rpc" }
 vtorrent-store = { path = "../vtorrent-store" }
 vtorrent-torrent = { path = "../vtorrent-torrent" }

@@ -87,19 +87,212 @@ pub async fn submit_governance_vote(
     passphrase: String,
     otp_code: Option<String>,
 ) -> Result<vtorrent_rpc::handlers::governance::SubmitVoteResponse> {
+    use vtorrent_node::block::AuthWitness;
+    use vtorrent_node::governance::{PqSignedVote, Vote, VoteChoice};
+    use vtorrent_pq::PqKeypair;
+
+    let id: [u8; 8] = hex::decode(&proposal_id)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| TauriError::InvalidInput("proposal_id must be 16 hex characters".into()))?;
+    let vote_choice = match choice.to_ascii_lowercase().as_str() {
+        "yes" => VoteChoice::Yes,
+        "no" => VoteChoice::No,
+        "abstain" => VoteChoice::Abstain,
+        other => {
+            return Err(TauriError::InvalidInput(format!(
+                "choice must be yes, no, or abstain (got {other})"
+            )))
+        }
+    };
+    let passphrase = zeroize::Zeroizing::new(passphrase);
+    let wallet_path = state.wallet_path.lock().unwrap().clone();
+
     let guard = state.node.lock().await;
-    let rpc = rpc_state(guard.as_ref())?;
-    let response = vtorrent_rpc::handlers::governance::submit_vote(
-        axum::extract::State(rpc),
-        axum::Json(vtorrent_rpc::handlers::governance::SubmitVoteRequest {
-            proposal_id,
-            choice,
-            passphrase: zeroize::Zeroizing::new(passphrase),
-            otp_code,
-        }),
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+
+    // Read only the public Q… scripts first; no passphrase or 2FA is consumed
+    // unless a mature P2PQH stake actually exists.
+    let pq_scripts: Vec<(String, Vec<u8>)> = {
+        let wallet_guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
+        let wallet = wallet_guard
+            .as_ref()
+            .ok_or(TauriError::WalletNotInitialized)?;
+        wallet
+            .pq_addresses()
+            .iter()
+            .filter_map(|address| {
+                wallet
+                    .pq_script_pubkey_for_address(address)
+                    .map(|script| (address.to_string(), script))
+            })
+            .collect()
+    };
+
+    let found: Option<(String, vtorrent_node::chain::Utxo, [u8; 32])> = {
+        let chain = handle.rpc_state.chain.lock().await;
+        let now = vtorrent_core::time::now_secs() as u32;
+        let params = chain.params();
+        let height = chain.best_height().saturating_add(1);
+        let Some(record) = chain.governance.proposals.get(&id) else {
+            return Err(TauriError::InvalidInput(
+                "Unknown governance proposal".into(),
+            ));
+        };
+        if height <= record.created_height || height >= record.proposal.voting_end {
+            return Err(TauriError::InvalidInput(
+                "Governance voting window is closed".into(),
+            ));
+        }
+        let created_height = record.created_height;
+        let mut found: Option<(String, vtorrent_node::chain::Utxo)> = None;
+        for (address, script) in &pq_scripts {
+            for utxo in chain.get_utxos_for_script(script) {
+                let age = u64::from(now.saturating_sub(utxo.timestamp));
+                if utxo.value < params.min_stake_amount
+                    || age < params.min_stake_age
+                    || age > params.max_stake_age
+                    || utxo.height >= created_height
+                {
+                    continue;
+                }
+                if found
+                    .as_ref()
+                    .is_none_or(|(_, best)| utxo.value > best.value)
+                {
+                    found = Some((address.clone(), (*utxo).clone()));
+                }
+            }
+        }
+        found.map(|(address, utxo)| (address, utxo, chain.genesis_hash()))
+    };
+
+    let Some((q_address, voter_utxo, genesis)) = found else {
+        // No PQ stake: keep the existing ECDSA hot-wallet vote path.
+        let rpc = rpc_state(Some(handle))?;
+        let response = vtorrent_rpc::handlers::governance::submit_vote(
+            axum::extract::State(rpc),
+            axum::Json(vtorrent_rpc::handlers::governance::SubmitVoteRequest {
+                proposal_id,
+                choice,
+                passphrase,
+                otp_code,
+            }),
+        )
+        .await?;
+        return Ok(response.0);
+    };
+
+    let (key, v_addresses, v_wifs, change_address) = {
+        let mut wallet_guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
+        let wallet = wallet_guard
+            .as_mut()
+            .ok_or(TauriError::WalletNotInitialized)?;
+        if !wallet.verify_passphrase(&passphrase) {
+            return Err(TauriError::Unauthorized(
+                "Incorrect wallet passphrase".into(),
+            ));
+        }
+        if wallet.has_2fa() {
+            let code = otp_code.as_deref().ok_or(TauriError::TwoFAFailed)?;
+            let path = wallet_path.as_ref().ok_or(TauriError::WalletLocked)?;
+            let valid = wallet
+                .verify_2fa_once(code, path)
+                .map_err(|error| TauriError::Unauthorized(error.to_string()))?;
+            if !valid {
+                return Err(TauriError::TwoFAFailed);
+            }
+        }
+        let key: PqKeypair = wallet.pq_keypair_for_address(&q_address).ok_or_else(|| {
+            TauriError::InvalidInput("PQ voting key is no longer in the wallet".into())
+        })?;
+        let v_addresses: Vec<String> = wallet.addresses().iter().map(|a| a.to_string()).collect();
+        let v_wifs: Vec<zeroize::Zeroizing<String>> = wallet
+            .all_wifs()
+            .into_iter()
+            .map(|wif| zeroize::Zeroizing::new(wif.to_string()))
+            .collect();
+        let change_address = wallet
+            .default_address()
+            .map(str::to_string)
+            .ok_or(TauriError::WalletNotInitialized)?;
+        (key, v_addresses, v_wifs, change_address)
+    };
+
+    let signed = PqSignedVote {
+        vote: Vote {
+            proposal_id: id,
+            choice: vote_choice,
+        },
+        outpoint: (voter_utxo.txid, voter_utxo.vout),
+        auth_index: 0,
+    };
+    let digest = signed.digest(genesis);
+    let witness = AuthWitness {
+        public_key: key.public_key_bytes(),
+        signature: key.sign_digest(&digest),
+    };
+    let vote_script = signed
+        .script()
+        .map_err(|error| TauriError::NodeError(error.to_string()))?;
+
+    let (payer_utxos, fee_rate) = {
+        let chain = handle.rpc_state.chain.lock().await;
+        let mempool = handle.rpc_state.mempool.lock().await;
+        let mut utxos = Vec::new();
+        for address in &v_addresses {
+            utxos.extend(
+                chain
+                    .get_utxos_for_address(address)
+                    .into_iter()
+                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)),
+            );
+        }
+        (utxos, mempool.recommended_fee_rate().max(1))
+    };
+    if payer_utxos.is_empty() {
+        return Err(TauriError::InvalidInput(
+            "No spendable P2PKH output is available to pay the vote transaction".into(),
+        ));
+    }
+    let wif_refs: Vec<&str> = v_wifs.iter().map(|wif| wif.as_str()).collect();
+    let tx = vtorrent_wallet_service::build_governance_payment_with_auth(
+        &payer_utxos,
+        vote_script,
+        &change_address,
+        1,
+        fee_rate,
+        &wif_refs,
+        witness,
     )
-    .await?;
-    Ok(response.0)
+    .map_err(|error| TauriError::NodeError(format!("PQ governance vote build failed: {error}")))?;
+    let txid = hex::encode(tx.txid());
+    {
+        let chain = handle.rpc_state.chain.lock().await;
+        let mut mempool = handle.rpc_state.mempool.lock().await;
+        mempool
+            .admit_with_chain_fee(&chain, tx.clone())
+            .map_err(|error| {
+                TauriError::NodeError(format!(
+                    "Mempool rejected PQ governance vote {txid}: {error}"
+                ))
+            })?;
+    }
+    if let Some(sender) = &handle.rpc_state.tx_submit {
+        let _ = sender.try_send(tx);
+    }
+    tracing::info!(
+        proposal = %proposal_id,
+        voter = %q_address,
+        "PQ governance vote submitted"
+    );
+    Ok(vtorrent_rpc::handlers::governance::SubmitVoteResponse {
+        txid,
+        proposal_id,
+        choice,
+    })
 }
 
 #[tauri::command]
@@ -125,11 +318,12 @@ pub async fn create_payment_request(
     amount_sats: Option<u64>,
     label: Option<String>,
     message: Option<String>,
+    address: Option<String>,
 ) -> Result<vtorrent_rpc::handlers::wallet::PaymentRequestResp> {
     let guard = state.node.lock().await;
     let rpc = rpc_state(guard.as_ref())?;
     let request = vtorrent_rpc::handlers::wallet::PaymentRequestReq {
-        address: None,
+        address,
         amount_sats,
         label,
         message,

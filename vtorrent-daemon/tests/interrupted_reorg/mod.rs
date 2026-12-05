@@ -48,6 +48,7 @@ fn extend(chain: &mut Chain, tag: u8, spend: Option<([u8; 32], u64)>) -> Block {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         });
         let mut child = block.transactions.last().unwrap().clone();
         child.inputs[0].prev_txid = child.txid();

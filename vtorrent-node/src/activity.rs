@@ -150,6 +150,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         assert_eq!(pending_fee(&chain, &tx), COIN);
     }

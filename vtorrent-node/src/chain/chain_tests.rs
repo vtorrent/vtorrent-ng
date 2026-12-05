@@ -24,6 +24,7 @@ fn make_block(prev_hash: [u8; 32], prev_stake_modifier: u64, height: u32) -> Blo
         lock_time: height, // height is encoded in the first tx's lock_time
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }];
     // Build a partial block to compute the merkle root
     let mut block = Block {
@@ -75,6 +76,7 @@ fn sigop_limit_counts_p2sh_outputs_created_in_the_same_block() {
         lock_time: 1,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let coinbase_txid = coinbase.txid();
 
@@ -98,6 +100,7 @@ fn sigop_limit_counts_p2sh_outputs_created_in_the_same_block() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let mut block = Block {
@@ -206,6 +209,7 @@ fn test_rejected_block_does_not_corrupt_utxo_set() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let mut block = make_block(genesis_hash, 0, 2);
     block.transactions.push(spend);
@@ -355,15 +359,21 @@ fn test_transaction_index_tracks_main_chain_and_reorgs() {
 
     // Main chain: genesis → A.
     let block_a = make_block(genesis_hash, 0, 1);
+    let hash_a = block_a.hash();
     let txid_a = block_a.transactions[0].txid();
     chain.add_block(block_a).unwrap();
     assert_eq!(chain.get_transaction(&txid_a).unwrap().2, 1);
 
     // Longer fork: genesis → B → C, with B using a distinct coinbase txid.
+    // Keep B above A at equal work; the lower hash wins the tie-break, and the
+    // test is about the longer fork winning, not the tie-break.
     let mut block_b = make_block(genesis_hash, 0, 1);
     block_b.header.nonce = 777;
     block_b.transactions[0].inputs[0].script_sig = vec![1, 42];
     block_b.header.merkle_root = block_b.compute_merkle_root();
+    while block_b.hash() <= hash_a {
+        block_b.header.nonce = block_b.header.nonce.wrapping_add(1);
+    }
     let txid_b = block_b.transactions[0].txid();
     let hash_b = block_b.hash();
     let b_modifier = block_b.header.stake_modifier;
@@ -454,6 +464,7 @@ fn test_invalid_fork_reorg_restores_original_state() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let mut fork = make_block(genesis_hash, 0, 1);
     fork.header.nonce = 991;
@@ -642,6 +653,7 @@ fn make_coinbase_to_script(
         lock_time: height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }];
     let mut block = Block {
         header: BlockHeader {
@@ -862,6 +874,7 @@ fn test_pos_block_with_bad_kernel_rejected() {
         lock_time: 2,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let parent_hash = chain.best_hash().unwrap();
@@ -946,6 +959,7 @@ fn test_coinstake_with_non_stakeable_script_rejected() {
         lock_time: 2,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     // Sign the P2PK input so script verification passes; the stakeability
     // check must still reject the block.
@@ -998,6 +1012,7 @@ fn test_legacy_claim_does_not_double_count_supply() {
         lock_time: 1,
         claim_address: Some("VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".to_string()),
         claim_signature: Some(vec![0u8; 65]),
+        auth: Vec::new(),
     };
     assert_eq!(
         compute_supply_delta(&claim_tx, 0, claim_tx.total_output()),
@@ -1027,6 +1042,7 @@ fn test_legacy_claim_does_not_double_count_supply() {
         lock_time: 1,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     assert_eq!(
         compute_supply_delta(&coinbase, 0, coinbase.total_output()),
@@ -1097,6 +1113,7 @@ fn test_p2pkh_spend_through_chain() {
         lock_time: spend_height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     // 5. Sign the input over the UTXO's scriptPubKey.
@@ -1124,6 +1141,7 @@ fn test_p2pkh_spend_through_chain() {
         input_sequence: 0xffff_fffe,
         utxo_height: 0,
         utxo_timestamp: 0,
+        ..Default::default()
     };
     let mut engine = vtorrent_script::Engine::new(env);
     let sig_script = vtorrent_script::Script::from_bytes(tx.inputs[0].script_sig.clone()).unwrap();
@@ -1151,6 +1169,7 @@ fn test_p2pkh_spend_through_chain() {
         lock_time: spend_height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let funded_stake_modifier = chain
@@ -1324,6 +1343,7 @@ fn test_pos_block_includes_mempool_txs() {
         lock_time: 2,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let mut stake_block = None;
@@ -1411,6 +1431,7 @@ fn test_verify_tx_scripts_rejects_bad_signature() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let sighash = tx.sighash(0, &funding_script);
     let msg = secp256k1::Message::from_digest(sighash);
@@ -1428,6 +1449,63 @@ fn test_verify_tx_scripts_rejects_bad_signature() {
         chain.verify_tx_scripts(&tx, height, timestamp).is_err(),
         "bad signature must fail script verification"
     );
+}
+
+/// A valid ML-DSA witness passes verify_tx_scripts through a P2PQH output.
+#[test]
+fn test_verify_tx_scripts_accepts_pq_witness() {
+    use crate::block::AuthWitness;
+    use vtorrent_pq::PqKeypair;
+
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let public_key = key.public_key_bytes();
+    let script =
+        vtorrent_script::build_p2pqh(&vtorrent_core::crypto::hash160(&public_key)).unwrap();
+    let utxo = Utxo {
+        txid: [0x42u8; 32],
+        vout: 0,
+        value: 100_000,
+        script_pubkey: script.as_bytes().to_vec(),
+        height: 1,
+        timestamp: 1_700_000_000,
+    };
+
+    let mut chain = Chain::new_regtest().expect("Chain init failed");
+    chain.utxo_set.insert((utxo.txid, utxo.vout), utxo.clone());
+
+    let mut script_sig = vtorrent_script::Script::new();
+    script_sig.push_int(0);
+    let mut tx = Transaction {
+        version: 2,
+        tx_type: TxType::Standard,
+        inputs: vec![TxInput {
+            prev_txid: utxo.txid,
+            prev_vout: utxo.vout,
+            script_sig: script_sig.as_bytes().to_vec(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOutput {
+            value: 90_000,
+            script_pubkey: vec![0x51],
+        }],
+        lock_time: 0,
+        claim_address: None,
+        claim_signature: None,
+        auth: vec![AuthWitness {
+            public_key,
+            signature: Vec::new(),
+        }],
+    };
+    let sighash = tx.sighash(0, &utxo.script_pubkey);
+    tx.auth[0].signature = key.sign_digest(&sighash);
+
+    crate::consensus::validate_transaction(&tx).expect("version 2 with auth is valid");
+    chain
+        .verify_tx_scripts(&tx, 1, 1_700_000_001)
+        .expect("a valid ML-DSA witness must verify");
+
+    tx.auth[0].signature[0] ^= 0xff;
+    assert!(chain.verify_tx_scripts(&tx, 1, 1_700_000_001).is_err());
 }
 
 /// A valid P2PKH spend passes verify_tx_scripts.
@@ -1473,6 +1551,7 @@ fn test_verify_tx_scripts_accepts_valid_signature() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let sighash = tx.sighash(0, &funding_script);
     let msg = Message::from_digest(sighash);
@@ -1533,6 +1612,7 @@ fn signed_transfer(
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let sighash = tx.sighash(0, &utxo.script_pubkey);
     let msg = secp256k1::Message::from_digest(sighash);
@@ -1578,6 +1658,7 @@ fn block_with_txs_on(
         lock_time: height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     txs.insert(0, coinbase);
     let mut block = Block {
@@ -1922,6 +2003,7 @@ fn make_signed_bootstrap_claim(seed: u8, recipient: &str, amount: u64) -> Transa
         lock_time: 1,
         claim_address: Some(claim_address),
         claim_signature: Some(sig_bytes),
+        auth: Vec::new(),
     }
 }
 
@@ -2266,6 +2348,160 @@ fn test_reorg_works_after_pruning() {
     assert!(reorged, "expected a reorg onto the longer fork");
     assert_eq!(chain.best_height(), 33);
     assert_eq!(chain.best_hash(), Some(prev));
+}
+
+#[test]
+fn test_pq_coinstake_block_is_accepted() {
+    use vtorrent_pq::PqKeypair;
+    use vtorrent_script::standard::build_p2pqh;
+
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let q_address = key.address().encode();
+    let script = build_p2pqh(&key.address().hash)
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+
+    let mut chain = Chain::new_regtest().unwrap();
+    let genesis_hash = chain.best_hash().unwrap();
+    let genesis_timestamp = chain.get_block_at_height(0).unwrap().header.timestamp;
+    let min_age = crate::consensus::MIN_STAKE_AGE as u32;
+    let timestamp = genesis_timestamp + 60 + min_age;
+    let utxo = Utxo {
+        txid: [0x42u8; 32],
+        vout: 0,
+        value: 1000 * crate::consensus::COIN,
+        script_pubkey: script.clone(),
+        height: 1,
+        timestamp: timestamp - min_age - 1,
+    };
+    chain.utxo_set.insert((utxo.txid, utxo.vout), utxo.clone());
+    let total_staked =
+        crate::consensus::eligible_stake_value(chain.utxo_set.values(), &chain.params(), timestamp);
+
+    let engine = crate::staking::StakingEngine::with_keys(
+        q_address.clone(),
+        None,
+        Some(PqKeypair::from_seed([7u8; 32])),
+        false,
+    );
+    let mut built = None;
+    for candidate_timestamp in timestamp..timestamp + 1_000 {
+        let Some(kernel) =
+            engine.find_stake_kernel(0, 1, candidate_timestamp, total_staked, [&utxo])
+        else {
+            continue;
+        };
+        if let Some((block, _proof)) = engine.build_from_kernel_with_proof(
+            genesis_hash,
+            0,
+            1,
+            candidate_timestamp,
+            chain.get_utxo_set(),
+            vec![],
+            kernel,
+        ) {
+            built = Some(block);
+            break;
+        }
+    }
+    let block = built.expect("PQ kernel should hit within 1000 timestamps");
+    let coinstake = &block.transactions[0];
+    assert_eq!(coinstake.tx_type, TxType::Coinstake);
+    assert_eq!(coinstake.version, 2);
+    assert_eq!(coinstake.auth.len(), 1);
+    assert_eq!(coinstake.outputs[1].script_pubkey, script);
+
+    assert!(matches!(
+        chain.add_block(block).unwrap(),
+        BlockAcceptance::MainChain { .. }
+    ));
+    assert_eq!(chain.best_height(), 1);
+    let staked = chain.get_utxos_for_staking_address(&q_address);
+    assert_eq!(staked.len(), 1);
+    assert_eq!(staked[0].script_pubkey, script);
+    assert!(staked[0].value > utxo.value);
+}
+
+#[test]
+fn test_p2pqcs_cold_spend_accepts_cold_branch_and_rejects_hot_branch() {
+    use crate::block::AuthWitness;
+    use vtorrent_pq::PqKeypair;
+    use vtorrent_script::standard::{build_p2pkh, build_p2pqcs};
+
+    let hot = PqKeypair::from_seed([7u8; 32]);
+    let cold = PqKeypair::from_seed([8u8; 32]);
+    let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, 0).unwrap();
+    let recipient = build_p2pkh(&[0x11u8; 20]).unwrap();
+
+    let build_spend = |branch: &[u8], signer: &PqKeypair| {
+        let utxo = Utxo {
+            txid: [0x42u8; 32],
+            vout: 0,
+            value: 10_000_000,
+            script_pubkey: script.as_bytes().to_vec(),
+            height: 1,
+            timestamp: 1_700_000_000,
+        };
+        let mut tx = Transaction {
+            version: 2,
+            tx_type: TxType::Standard,
+            inputs: vec![TxInput {
+                prev_txid: utxo.txid,
+                prev_vout: utxo.vout,
+                script_sig: branch.to_vec(),
+                sequence: 0xffff_fffe,
+            }],
+            outputs: vec![TxOutput {
+                value: 9_999_000,
+                script_pubkey: recipient.as_bytes().to_vec(),
+            }],
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: vec![AuthWitness {
+                public_key: signer.public_key_bytes(),
+                signature: Vec::new(),
+            }],
+        };
+        let sighash = tx.sighash(0, &utxo.script_pubkey);
+        tx.auth[0].signature = signer.sign_digest(&sighash);
+        (utxo, tx)
+    };
+
+    let mut cold_chain = Chain::new_regtest().unwrap();
+    let (cold_utxo, cold_tx) = build_spend(&[0x00, 0x00], &cold);
+    cold_chain
+        .utxo_set
+        .insert((cold_utxo.txid, cold_utxo.vout), cold_utxo.clone());
+    assert!(cold_chain
+        .get_utxos_for_staking_address(&hot.address().encode())
+        .iter()
+        .any(|utxo| utxo.script_pubkey == cold_utxo.script_pubkey));
+    let mut cold_block = make_block(cold_chain.best_hash().unwrap(), 0, 1);
+    cold_block.transactions.push(cold_tx);
+    cold_block.header.merkle_root = cold_block.compute_merkle_root();
+    assert!(matches!(
+        cold_chain.add_block(cold_block).unwrap(),
+        BlockAcceptance::MainChain { .. }
+    ));
+    assert!(cold_chain.get_utxos_for_script(recipient.as_bytes()).len() == 1);
+
+    let mut hot_chain = Chain::new_regtest().unwrap();
+    let (hot_utxo, hot_tx) = build_spend(&[0x00, 0x51], &hot);
+    hot_chain
+        .utxo_set
+        .insert((hot_utxo.txid, hot_utxo.vout), hot_utxo.clone());
+    let mut hot_block = make_block(hot_chain.best_hash().unwrap(), 0, 1);
+    hot_block.transactions.push(hot_tx);
+    hot_block.header.merkle_root = hot_block.compute_merkle_root();
+    let error = hot_chain
+        .add_block(hot_block)
+        .expect_err("a non-coinstake P2PQCS spend must not use the hot branch");
+    assert!(
+        error.to_string().contains("cold spending key"),
+        "unexpected error: {error}"
+    );
 }
 
 #[cfg(test)]

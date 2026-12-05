@@ -223,6 +223,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         mempool.add_transaction_with_fee(spend, 1_000_000).unwrap();
         assert_eq!(

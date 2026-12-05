@@ -294,6 +294,7 @@ mod tests {
                     lock_time: 0,
                     claim_address: None,
                     claim_signature: None,
+                    auth: Vec::new(),
                 },
                 1_000,
             )

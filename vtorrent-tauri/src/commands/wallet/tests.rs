@@ -875,6 +875,7 @@ async fn fund_cold_stake_builds_a_p2cs_output() {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }],
     };
     funding.header.merkle_root = funding.compute_merkle_root();
@@ -1052,6 +1053,7 @@ async fn fund_cold_stake_builds_a_p2cs_output() {
                 lock_time: 2,
                 claim_address: None,
                 claim_signature: None,
+                auth: Vec::new(),
             },
             tx,
         ],
@@ -1283,6 +1285,7 @@ async fn quote_vtr_reports_fee_and_change_without_broadcasting() {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }],
     };
     funding.header.merkle_root = funding.compute_merkle_root();
@@ -1324,6 +1327,7 @@ async fn quote_vtr_reports_fee_and_change_without_broadcasting() {
                 lock_time: 2,
                 claim_address: None,
                 claim_signature: None,
+                auth: Vec::new(),
             }],
         };
         block.header.merkle_root = block.compute_merkle_root();

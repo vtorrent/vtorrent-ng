@@ -5850,6 +5850,7 @@ dependencies = [
  "vtorrent-onion",
  "vtorrent-overlay",
  "vtorrent-p2p",
+ "vtorrent-pq",
  "vtorrent-script",
  "vtorrent-spv",
  "zeroize",
@@ -5962,6 +5963,7 @@ dependencies = [
  "sha1",
  "sha2",
  "thiserror 1.0.69",
+ "vtorrent-pq",
 ]
 
 [[package]]
@@ -6039,6 +6041,7 @@ dependencies = [
  "vtorrent-core",
  "vtorrent-migrate",
  "vtorrent-node",
+ "vtorrent-pq",
  "vtorrent-rpc",
  "vtorrent-script",
  "vtorrent-store",
@@ -6092,6 +6095,7 @@ dependencies = [
  "tracing",
  "vtorrent-core",
  "vtorrent-node",
+ "vtorrent-pq",
  "vtorrent-script",
  "zeroize",
 ]
@@ -6109,6 +6113,7 @@ dependencies = [
  "vtorrent-btc",
  "vtorrent-core",
  "vtorrent-node",
+ "vtorrent-pq",
  "vtorrent-wallet",
  "zeroize",
 ]

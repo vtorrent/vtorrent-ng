@@ -1296,6 +1296,7 @@ mod pos_tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         coinstake.inputs[0].script_sig = sign_coinstake(&coinstake, &utxo, &key);
 
@@ -1457,6 +1458,7 @@ mod pos_tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let sign = |tx: &mut Transaction, sk: &SecretKey, pk: &secp256k1::PublicKey| {
             let sighash = tx.sighash(0, &utxo.script_pubkey);

@@ -71,6 +71,7 @@ fn interactive_offline_spend_uses_the_actual_funding_output() {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     let (attestation_path, pinned) = write_attestation(&dir, &funding, funding.outputs[0].value);
     let command = format!(

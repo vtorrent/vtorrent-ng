@@ -233,6 +233,7 @@ pub async fn mine_block(
             lock_time: height,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let txs = mempool.get_transactions();
         let included: Vec<[u8; 32]> = txs.iter().map(|tx| tx.txid()).collect();

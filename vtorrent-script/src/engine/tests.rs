@@ -1,8 +1,11 @@
 use super::*;
+use crate::auth::AuthWitness;
 use crate::standard::{build_p2ms, build_p2pkh};
 use ripemd::Ripemd160;
 use secp256k1::{Message, Secp256k1, SecretKey};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use vtorrent_pq::PqKeypair;
 
 fn make_keypair() -> (SecretKey, secp256k1::PublicKey) {
     let secp = Secp256k1::new();
@@ -367,7 +370,7 @@ fn test_0notequal() {
     let env = ScriptEnv::default();
     let mut engine = Engine::new(env);
     engine.run(&script).unwrap();
-    assert_eq!(engine.stack.last().unwrap(), &vec![]);
+    assert_eq!(engine.stack.last().unwrap(), &Vec::<u8>::new());
 }
 
 #[test]
@@ -1426,4 +1429,122 @@ fn test_p2cs_staking_branch_and_cltv_spend() {
     Engine::new(ok)
         .execute(&spend_sig_script, &script_pubkey)
         .expect("spend branch must verify after the locktime");
+}
+
+fn pq_witness_hash(public_key: &[u8]) -> [u8; 20] {
+    let sha = Sha256::digest(public_key);
+    Ripemd160::digest(sha).into()
+}
+
+fn pq_scripts(public_key: &[u8], index: u8) -> (crate::script::Script, crate::script::Script) {
+    let mut script_sig = crate::script::Script::new();
+    script_sig.push_int(index);
+    let mut script_pubkey = crate::script::Script::new();
+    script_pubkey
+        .push_data(&pq_witness_hash(public_key))
+        .unwrap();
+    script_pubkey.push_opcode(0xb3);
+    (script_sig, script_pubkey)
+}
+
+fn pq_env(tx_hash: [u8; 32], key: &PqKeypair) -> ScriptEnv {
+    ScriptEnv {
+        tx_hash,
+        auth: Arc::new(vec![AuthWitness {
+            public_key: key.public_key_bytes(),
+            signature: key.sign_digest(&tx_hash),
+        }]),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn op_checksig_pq_accepts_a_valid_witness() {
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let tx_hash = [0x42u8; 32];
+    let (script_sig, script_pubkey) = pq_scripts(&key.public_key_bytes(), 0);
+    Engine::new(pq_env(tx_hash, &key))
+        .execute(&script_sig, &script_pubkey)
+        .expect("a valid ML-DSA witness must authorise the input");
+}
+
+#[test]
+fn op_checksig_pq_rejects_an_out_of_range_index() {
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let tx_hash = [0x42u8; 32];
+    let (script_sig, script_pubkey) = pq_scripts(&key.public_key_bytes(), 1);
+    assert!(Engine::new(pq_env(tx_hash, &key))
+        .execute(&script_sig, &script_pubkey)
+        .is_err());
+}
+
+#[test]
+fn op_checksig_pq_rejects_a_hash_mismatch() {
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let other = PqKeypair::from_seed([8u8; 32]);
+    let tx_hash = [0x42u8; 32];
+    let (script_sig, script_pubkey) = pq_scripts(&other.public_key_bytes(), 0);
+    assert!(Engine::new(pq_env(tx_hash, &key))
+        .execute(&script_sig, &script_pubkey)
+        .is_err());
+}
+
+#[test]
+fn op_checksig_pq_rejects_a_wrong_signature_length() {
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let tx_hash = [0x42u8; 32];
+    let (script_sig, script_pubkey) = pq_scripts(&key.public_key_bytes(), 0);
+    let mut witness = pq_env(tx_hash, &key).auth.as_ref()[0].clone();
+    witness.signature.truncate(64);
+    let env = ScriptEnv {
+        tx_hash,
+        auth: Arc::new(vec![witness]),
+        ..Default::default()
+    };
+    assert!(Engine::new(env)
+        .execute(&script_sig, &script_pubkey)
+        .is_err());
+}
+
+#[test]
+fn op_checksig_pq_binds_the_input_sighash() {
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let signed_hash = [0x42u8; 32];
+    let checked_hash = [0x43u8; 32];
+    let (script_sig, script_pubkey) = pq_scripts(&key.public_key_bytes(), 0);
+    let mut env = pq_env(signed_hash, &key);
+    env.tx_hash = checked_hash;
+    assert!(Engine::new(env)
+        .execute(&script_sig, &script_pubkey)
+        .is_err());
+}
+
+#[test]
+fn op_checksig_pq_rejects_a_witness_reused_across_inputs() {
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let first_hash = [0x42u8; 32];
+    let second_hash = [0x43u8; 32];
+    let witness = AuthWitness {
+        public_key: key.public_key_bytes(),
+        signature: key.sign_digest(&first_hash),
+    };
+    let (script_sig, script_pubkey) = pq_scripts(&key.public_key_bytes(), 0);
+
+    let first = ScriptEnv {
+        tx_hash: first_hash,
+        auth: Arc::new(vec![witness.clone()]),
+        ..Default::default()
+    };
+    Engine::new(first)
+        .execute(&script_sig, &script_pubkey)
+        .expect("the witness authorises the first input");
+
+    let second = ScriptEnv {
+        tx_hash: second_hash,
+        auth: Arc::new(vec![witness]),
+        ..Default::default()
+    };
+    assert!(Engine::new(second)
+        .execute(&script_sig, &script_pubkey)
+        .is_err());
 }

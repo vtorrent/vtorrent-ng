@@ -29,7 +29,7 @@ describe('useWallet node-start error handoff', () => {
             has_2fa: false,
             address_count: 1,
             default_address: 'VTestAddress',
-            wallet_version: 2,
+            wallet_version: 3,
           }
         case 'get_addresses':
           return []

@@ -326,6 +326,7 @@ pub fn build_legacy_claim_tx(
         lock_time: 0,
         claim_address: Some(derived_address),
         claim_signature: Some(sig_bytes),
+        auth: Vec::new(),
     };
 
     Ok((tx, claimable))

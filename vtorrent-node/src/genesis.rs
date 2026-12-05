@@ -27,9 +27,12 @@ pub const GENESIS_TIMESTAMP: u32 = 1_700_000_000;
 pub const GENESIS_BITS: u32 = 0x1e0fffff;
 
 /// Deterministic genesis block hash, checked against `create_genesis_block`.
+///
+/// Recomputed for the stage-one `auth` field. The pre-PQ value was
+/// `36ca792aa45ca7850f2789ff2e62ec13e91bd5f2770d6fea8df81bc2da1da8f8`.
 pub const GENESIS_HASH: [u8; 32] = [
-    0x36, 0xca, 0x79, 0x2a, 0xa4, 0x5c, 0xa7, 0x85, 0x0f, 0x27, 0x89, 0xff, 0x2e, 0x62, 0xec, 0x13,
-    0xe9, 0x1b, 0xd5, 0xf2, 0x77, 0x0d, 0x6f, 0xea, 0x8d, 0xf8, 0x1b, 0xc2, 0xda, 0x1d, 0xa8, 0xf8,
+    0x6d, 0xd3, 0xb9, 0xda, 0xba, 0x14, 0xb5, 0x5e, 0xe4, 0xc1, 0xe5, 0x7c, 0x99, 0xa6, 0xd0, 0x13,
+    0xf2, 0x46, 0x00, 0x33, 0x0c, 0xf2, 0xfc, 0xa9, 0x8e, 0x19, 0x32, 0x55, 0xdc, 0x51, 0xec, 0x35,
 ];
 
 /// The legacy chain snapshot height.
@@ -113,6 +116,7 @@ pub fn create_genesis_block() -> Block {
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     // TX 1: Legacy distribution — one output per legacy address.
@@ -132,6 +136,7 @@ pub fn create_genesis_block() -> Block {
         lock_time: LEGACY_SNAPSHOT_HEIGHT,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
 
     let transactions = vec![coinbase.clone(), legacy_distribution.clone()];

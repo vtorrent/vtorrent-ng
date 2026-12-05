@@ -12,11 +12,16 @@ use crate::{
 /// - Import from legacy wallet.dat (via vtorrent-migrate)
 /// - Serialization to/from the new encrypted wallet file format
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use vtorrent_core::{address::Address, keys::PrivateKey, network::mainnet};
+use vtorrent_pq::{PqAddress, PqKeypair};
 use vtorrent_script;
 
 /// The wallet file format version.
-const WALLET_FORMAT_VERSION: u32 = 1;
+const WALLET_FORMAT_VERSION: u32 = 4;
+
+/// Oldest wallet version this build migrates on load.
+const MIN_SUPPORTED_WALLET_VERSION: u32 = 1;
 
 /// A key entry stored in the wallet.
 ///
@@ -55,6 +60,37 @@ impl std::fmt::Debug for WalletKeyEntry {
     }
 }
 
+/// A post-quantum key entry stored in the wallet.
+///
+/// The seed is the only secret retained: the expanded ML-DSA signing key is
+/// rebuilt on demand, as with [`vtorrent_pq::PqKeypair`].
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PqKeyEntry {
+    /// The new-chain `Q…` address (version byte 58).
+    pub address: String,
+    /// Hex-encoded 32-byte ML-DSA seed. The wallet plaintext is encrypted.
+    pub seed: zeroize::Zeroizing<String>,
+    /// User-defined label for this address.
+    pub label: Option<String>,
+    /// Unix timestamp when this key was added.
+    pub created_at: u64,
+    /// Cached balance in satoshis (updated by the node sync layer).
+    pub balance: u64,
+}
+
+impl std::fmt::Debug for PqKeyEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PqKeyEntry")
+            .field("address", &self.address)
+            .field("seed", &"[REDACTED]")
+            .field("label", &self.label)
+            .field("created_at", &self.created_at)
+            .field("balance", &self.balance)
+            .finish()
+    }
+}
+
 /// The plaintext wallet data (serialized to JSON before encryption).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +108,15 @@ pub struct WalletData {
     /// Cold-staking key pairs (P2CS). `#[serde(default)]` keeps old wallets valid.
     #[serde(default)]
     pub cold_stake: Vec<ColdStakeKeys>,
+    /// Post-quantum cold-staking key pairs (P2PQCS).
+    #[serde(default)]
+    pub pq_cold_stake: Vec<PqColdStakeKeys>,
+    /// ML-DSA key entries. `#[serde(default)]` lets v1 wallets deserialize.
+    #[serde(default)]
+    pub pq_keys: Vec<PqKeyEntry>,
+    /// Default `Q…` receive address.
+    #[serde(default)]
+    pub default_pq_address: Option<String>,
     pub created_at: u64,
     pub last_modified: u64,
 }
@@ -110,6 +155,91 @@ impl std::fmt::Debug for ColdStakeKeys {
             .field("created_at", &self.created_at)
             .finish()
     }
+}
+
+/// A post-quantum cold-staking key pair and its raw P2PQCS script.
+///
+/// The hot staking seed is kept in the encrypted wallet so the owner can
+/// start the staking node. The cold spending seed is never serialized here:
+/// it is written only to the encrypted spending-key export.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PqColdStakeKeys {
+    /// The hot staking ML-DSA seed, hex-encoded.
+    pub staking_seed: zeroize::Zeroizing<String>,
+    /// The cold spending ML-DSA seed, hex-encoded.
+    #[serde(default, skip_serializing)]
+    pub spending_seed: zeroize::Zeroizing<String>,
+    /// `Q…` address derived from the staking seed.
+    pub staking_address: String,
+    /// `Q…` address derived from the spending seed.
+    pub spending_address: String,
+    /// The P2PQCS scriptPubKey.
+    pub script_pubkey: Vec<u8>,
+    /// The cold-spend locktime.
+    pub locktime: u32,
+    pub label: Option<String>,
+    pub created_at: u64,
+}
+
+impl std::fmt::Debug for PqColdStakeKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PqColdStakeKeys")
+            .field("staking_seed", &"[REDACTED]")
+            .field("spending_seed", &"[REDACTED]")
+            .field("staking_address", &self.staking_address)
+            .field("spending_address", &self.spending_address)
+            .field("script_pubkey", &self.script_pubkey)
+            .field("locktime", &self.locktime)
+            .field("label", &self.label)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+impl PqColdStakeKeys {
+    /// Rebuild the hot staking keypair, or `None` for a spend-only record.
+    pub fn staking_keypair(&self) -> Option<PqKeypair> {
+        if self.staking_seed.is_empty() {
+            return None;
+        }
+        pq_seed_from_hex(self.staking_seed.as_str())
+            .ok()
+            .map(PqKeypair::from_seed)
+    }
+}
+
+/// Generate a PQ cold-staking key pair and the P2PQCS script/address,
+/// **without** persisting it.
+///
+/// The staking key is hot (for the node); the spending key is cold (keep
+/// offline). See `docs/pq-cold-staking-design.md`.
+pub fn generate_pq_cold_stake_keys(locktime: u32, label: Option<&str>) -> Result<PqColdStakeKeys> {
+    use rand::RngCore;
+    let mut staking_seed = zeroize::Zeroizing::new([0u8; 32]);
+    let mut spending_seed = zeroize::Zeroizing::new([0u8; 32]);
+    rand::thread_rng().fill_bytes(&mut *staking_seed);
+    rand::thread_rng().fill_bytes(&mut *spending_seed);
+
+    let staking = PqKeypair::from_seed(*staking_seed);
+    let spending = PqKeypair::from_seed(*spending_seed);
+    let script = vtorrent_script::standard::build_p2pqcs(
+        &staking.address().hash,
+        &spending.address().hash,
+        locktime,
+    )
+    .map_err(|error| WalletError::KeyGeneration(format!("P2PQCS build failed: {error}")))?;
+
+    Ok(PqColdStakeKeys {
+        staking_seed: hex::encode(*staking_seed).into(),
+        spending_seed: hex::encode(*spending_seed).into(),
+        staking_address: staking.address().encode(),
+        spending_address: spending.address().encode(),
+        script_pubkey: script.as_bytes().to_vec(),
+        locktime,
+        label: label.map(str::to_string),
+        created_at: unix_now(),
+    })
 }
 
 /// Generate a cold-staking key pair and the P2CS script/address, **without**
@@ -202,6 +332,76 @@ pub fn validate_new_passphrase(passphrase: &str) -> Result<()> {
     Ok(())
 }
 
+impl WalletData {
+    /// Upgrade v1/v2 wallet data to the PQ-aware format.
+    ///
+    /// A wallet that never had a PQ key gets one derived from its first ECDSA
+    /// key, so a pre-migration backup reproduces the same PQ key after the
+    /// upgrade. Later PQ keys are random and persisted individually.
+    fn migrate_to_current(&mut self) -> Result<()> {
+        if self.version >= WALLET_FORMAT_VERSION {
+            self.version = WALLET_FORMAT_VERSION;
+            return Ok(());
+        }
+        if self.pq_keys.is_empty() {
+            let seed = initial_pq_seed(self.keys.first());
+            let keypair = PqKeypair::from_seed(seed);
+            let address = keypair.address().encode();
+            self.pq_keys.push(PqKeyEntry {
+                address: address.clone(),
+                seed: hex::encode(seed).into(),
+                label: Some("Primary PQ Address".to_string()),
+                created_at: self.created_at,
+                balance: 0,
+            });
+            if self.default_pq_address.is_none() {
+                self.default_pq_address = Some(address);
+            }
+        }
+        self.version = WALLET_FORMAT_VERSION;
+        Ok(())
+    }
+}
+
+/// Derive the first PQ seed from the wallet's first ECDSA key.
+///
+/// Domain-separated so the PQ key is deterministic from a v1 backup without
+/// reusing the ECDSA scalar. Falls back to OS randomness if the wallet has no
+/// ECDSA key at all.
+fn initial_pq_seed(first_key: Option<&WalletKeyEntry>) -> [u8; 32] {
+    match first_key {
+        Some(key) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"vtorrent-ng-pq-seed-v1");
+            hasher.update(key.wif.as_bytes());
+            hasher.finalize().into()
+        }
+        None => {
+            use rand::RngCore;
+            let mut seed = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut seed);
+            seed
+        }
+    }
+}
+
+fn pq_keypair_from_entry(entry: &PqKeyEntry) -> Option<PqKeypair> {
+    let bytes = hex::decode(entry.seed.as_str()).ok()?;
+    let seed: [u8; 32] = bytes.try_into().ok()?;
+    Some(PqKeypair::from_seed(seed))
+}
+
+fn pq_seed_from_hex(value: &str) -> Result<[u8; 32]> {
+    let bytes = zeroize::Zeroizing::new(
+        hex::decode(value)
+            .map_err(|error| WalletError::Serialization(format!("invalid PQ seed: {error}")))?,
+    );
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| WalletError::Serialization("PQ seed must be 32 bytes".into()))
+}
+
 impl Wallet {
     // ─── Construction ─────────────────────────────────────────────────────────
 
@@ -218,6 +418,9 @@ impl Wallet {
                 last_totp_step: None,
                 hd: None,
                 cold_stake: Vec::new(),
+                pq_cold_stake: Vec::new(),
+                pq_keys: Vec::new(),
+                default_pq_address: None,
                 created_at: now,
                 last_modified: now,
             },
@@ -226,6 +429,7 @@ impl Wallet {
         };
         // Generate the first receiving address
         wallet.generate_key(Some("Primary Address"))?;
+        wallet.ensure_pq_key()?;
         Ok(wallet)
     }
 
@@ -256,7 +460,9 @@ impl Wallet {
         let json = std::fs::read_to_string(path).map_err(|e| WalletError::Io(e.to_string()))?;
         let wallet_file: WalletFile =
             serde_json::from_str(&json).map_err(|e| WalletError::Serialization(e.to_string()))?;
-        if wallet_file.format_version != WALLET_FORMAT_VERSION {
+        if !(MIN_SUPPORTED_WALLET_VERSION..=WALLET_FORMAT_VERSION)
+            .contains(&wallet_file.format_version)
+        {
             return Err(WalletError::UnsupportedWalletVersion(
                 wallet_file.format_version,
                 WALLET_FORMAT_VERSION,
@@ -265,11 +471,15 @@ impl Wallet {
         let plaintext = decrypt_wallet(&wallet_file.encrypted, passphrase)?;
         let mut data: WalletData = serde_json::from_slice(&plaintext)
             .map_err(|e| WalletError::Serialization(e.to_string()))?;
-        if data.version != WALLET_FORMAT_VERSION {
+        if !(MIN_SUPPORTED_WALLET_VERSION..=WALLET_FORMAT_VERSION).contains(&data.version) {
             return Err(WalletError::UnsupportedWalletVersion(
                 data.version,
                 WALLET_FORMAT_VERSION,
             ));
+        }
+        let migrated = data.version < WALLET_FORMAT_VERSION;
+        if migrated {
+            data.migrate_to_current()?;
         }
 
         let mut replay_guard = None;
@@ -322,6 +532,15 @@ impl Wallet {
                     wallet = %path.display(),
                     %error,
                     "Could not persist the consumed TOTP step into the wallet"
+                );
+            }
+        }
+        if migrated && !used_otp {
+            if let Err(error) = wallet.save(path) {
+                tracing::warn!(
+                    wallet = %path.display(),
+                    %error,
+                    "Could not persist the migrated PQ wallet key"
                 );
             }
         }
@@ -441,6 +660,121 @@ impl Wallet {
         Ok(address_str)
     }
 
+    /// Ensure the wallet has at least one PQ key, deriving the first one from
+    /// the wallet's first ECDSA key for v1/v2 migrations.
+    fn ensure_pq_key(&mut self) -> Result<()> {
+        if !self.data.pq_keys.is_empty() {
+            return Ok(());
+        }
+        let seed = initial_pq_seed(self.data.keys.first());
+        self.add_pq_key(seed, Some("Primary PQ Address"))?;
+        Ok(())
+    }
+
+    /// Generate a fresh ML-DSA key and add it to the wallet.
+    ///
+    /// Returns the new `Q…` receiving address.
+    pub fn generate_pq_key(&mut self, label: Option<&str>) -> Result<String> {
+        use rand::RngCore;
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        rand::thread_rng().fill_bytes(&mut *seed);
+        self.add_pq_key(*seed, label)
+    }
+
+    fn add_pq_key(&mut self, seed: [u8; 32], label: Option<&str>) -> Result<String> {
+        let seed = zeroize::Zeroizing::new(seed);
+        let keypair = PqKeypair::from_seed(*seed);
+        let address = keypair.address().encode();
+        if self.data.pq_keys.iter().any(|key| key.address == address) {
+            return Ok(address);
+        }
+
+        self.data.pq_keys.push(PqKeyEntry {
+            address: address.clone(),
+            seed: hex::encode(*seed).into(),
+            label: label.map(str::to_string),
+            created_at: unix_now(),
+            balance: 0,
+        });
+        if self.data.default_pq_address.is_none() {
+            self.data.default_pq_address = Some(address.clone());
+        }
+        self.data.last_modified = unix_now();
+        Ok(address)
+    }
+
+    /// All `Q…` addresses in the wallet.
+    pub fn pq_addresses(&self) -> Vec<&str> {
+        self.data
+            .pq_keys
+            .iter()
+            .map(|key| key.address.as_str())
+            .collect()
+    }
+
+    /// The default `Q…` receive address.
+    pub fn default_pq_address(&self) -> Option<&str> {
+        self.data.default_pq_address.as_deref()
+    }
+
+    /// Set the default `Q…` receive address.
+    pub fn set_default_pq_address(&mut self, address: &str) -> Result<()> {
+        if !self.data.pq_keys.iter().any(|key| key.address == address) {
+            return Err(WalletError::KeyNotFound(address.to_string()));
+        }
+        self.data.default_pq_address = Some(address.to_string());
+        self.data.last_modified = unix_now();
+        Ok(())
+    }
+
+    /// Rebuild the ML-DSA keypair for a `Q…` address.
+    ///
+    /// Returns `None` if the address is not in this wallet or its stored seed
+    /// does not reproduce that address.
+    pub fn pq_keypair_for_address(&self, address: &str) -> Option<PqKeypair> {
+        let entry = self
+            .data
+            .pq_keys
+            .iter()
+            .find(|key| key.address == address)?;
+        let keypair = pq_keypair_from_entry(entry)?;
+        (keypair.address().encode() == address).then_some(keypair)
+    }
+
+    /// Rebuild every ML-DSA keypair in the wallet for coin selection/signing.
+    pub fn pq_keypairs(&self) -> Vec<PqKeypair> {
+        self.data
+            .pq_keys
+            .iter()
+            .filter_map(pq_keypair_from_entry)
+            .collect()
+    }
+
+    /// The P2PQH scriptPubKey for one of this wallet's `Q…` addresses.
+    pub fn pq_script_pubkey_for_address(&self, address: &str) -> Option<Vec<u8>> {
+        let keypair = self.pq_keypair_for_address(address)?;
+        vtorrent_script::build_p2pqh(&keypair.address().hash)
+            .ok()
+            .map(|script| script.as_bytes().to_vec())
+    }
+
+    /// List PQ addresses with their labels and cached balances.
+    pub fn list_pq_addresses(&self) -> Vec<(String, String, u64)> {
+        self.data
+            .pq_keys
+            .iter()
+            .map(|key| {
+                (
+                    key.address.clone(),
+                    key.label
+                        .clone()
+                        .unwrap_or_else(|| "PQ Address".to_string()),
+                    key.balance,
+                )
+            })
+            .collect()
+    }
+
     /// Generate a cold-staking key pair without recording it.
     ///
     /// The caller must export and round-trip the spending key before calling
@@ -510,6 +844,130 @@ impl Wallet {
             self.record_cold_stake(&keys);
         }
         Ok(())
+    }
+
+    /// Generate a PQ cold-staking key pair without recording it.
+    ///
+    /// The caller must export and round-trip the spending seed before calling
+    /// [`Self::record_pq_cold_stake`]. Recording first would leave a fundable
+    /// P2PQCS script whose spending key was never persisted.
+    pub fn generate_pq_cold_stake_keys(
+        &self,
+        locktime: u32,
+        label: Option<&str>,
+    ) -> Result<PqColdStakeKeys> {
+        generate_pq_cold_stake_keys(locktime, label)
+    }
+
+    /// Record a verified PQ cold-staking script.
+    ///
+    /// The spending seed is not retained: the encrypted export is the only
+    /// copy, and persisting it in the wallet would defeat the offline key.
+    pub fn record_pq_cold_stake(&mut self, keys: &PqColdStakeKeys) {
+        let mut stored = keys.clone();
+        stored.spending_seed = zeroize::Zeroizing::new(String::new());
+        self.data.pq_cold_stake.push(stored);
+        self.data.last_modified = unix_now();
+    }
+
+    /// Re-import a PQ cold-stake record from an exported spending seed.
+    ///
+    /// The seed is verified against the record's spending address and its
+    /// rebuilt P2PQCS script, so a wrong or swapped file cannot register a
+    /// script the wallet cannot spend. An empty hot seed is allowed: the
+    /// record is spend-only and cannot stake.
+    pub fn restore_pq_cold_stake(
+        &mut self,
+        keys: PqColdStakeKeys,
+        spending_seed_hex: &str,
+    ) -> Result<()> {
+        let spending_seed = pq_seed_from_hex(spending_seed_hex)?;
+        let spending = PqKeypair::from_seed(spending_seed);
+        if spending.address().encode() != keys.spending_address {
+            return Err(WalletError::Serialization(
+                "spending seed does not match the cold-stake record".into(),
+            ));
+        }
+        let staking = PqAddress::parse(&keys.staking_address)
+            .map_err(|error| WalletError::InvalidAddress(error.to_string()))?;
+        if !keys.staking_seed.is_empty() {
+            let hot_seed = pq_seed_from_hex(keys.staking_seed.as_str())?;
+            let hot = PqKeypair::from_seed(hot_seed);
+            if hot.address().encode() != keys.staking_address {
+                return Err(WalletError::Serialization(
+                    "staking seed does not match the staking address".into(),
+                ));
+            }
+        }
+        let expected = vtorrent_script::standard::build_p2pqcs(
+            &staking.hash,
+            &spending.address().hash,
+            keys.locktime,
+        )
+        .map_err(|error| WalletError::Serialization(format!("P2PQCS build failed: {error}")))?;
+        if expected.as_bytes() != keys.script_pubkey.as_slice() {
+            return Err(WalletError::Serialization(
+                "spending key does not match the cold-stake script".into(),
+            ));
+        }
+        if let Some(existing) = self
+            .data
+            .pq_cold_stake
+            .iter_mut()
+            .find(|existing| existing.script_pubkey == keys.script_pubkey)
+        {
+            if existing.staking_seed.is_empty() && !keys.staking_seed.is_empty() {
+                existing.staking_seed = keys.staking_seed.clone();
+                self.data.last_modified = unix_now();
+            }
+            return Ok(());
+        }
+        self.record_pq_cold_stake(&keys);
+        Ok(())
+    }
+
+    /// Restore a PQ cold-stake record from a spending-key export.
+    ///
+    /// The export carries the two addresses and the locktime, so the caller
+    /// does not have to reassemble the script. The resulting record is
+    /// spend-only: the hot staking seed is not in the export.
+    pub fn restore_pq_cold_stake_from_export(
+        &mut self,
+        export: &crate::pq_cold_stake_export::PqSpendingKeyExport,
+    ) -> Result<()> {
+        let spending = PqAddress::parse(&export.spending_address)
+            .map_err(|error| WalletError::InvalidAddress(error.to_string()))?;
+        let staking = PqAddress::parse(&export.staking_address)
+            .map_err(|error| WalletError::InvalidAddress(error.to_string()))?;
+        let script =
+            vtorrent_script::standard::build_p2pqcs(&staking.hash, &spending.hash, export.locktime)
+                .map_err(|error| {
+                    WalletError::Serialization(format!("P2PQCS build failed: {error}"))
+                })?;
+        let keys = PqColdStakeKeys {
+            staking_seed: zeroize::Zeroizing::new(String::new()),
+            spending_seed: zeroize::Zeroizing::new(String::new()),
+            staking_address: export.staking_address.clone(),
+            spending_address: export.spending_address.clone(),
+            script_pubkey: script.as_bytes().to_vec(),
+            locktime: export.locktime,
+            label: None,
+            created_at: unix_now(),
+        };
+        self.restore_pq_cold_stake(keys, export.seed.as_str())
+    }
+
+    /// Whether a PQ cold-stake script was generated or imported by this wallet.
+    pub fn has_pq_cold_stake_script(&self, script_pubkey: &[u8]) -> bool {
+        self.data
+            .pq_cold_stake
+            .iter()
+            .any(|keys| keys.script_pubkey == script_pubkey)
+    }
+
+    /// The wallet's PQ cold-stake records.
+    pub fn pq_cold_stake_keys(&self) -> &[PqColdStakeKeys] {
+        &self.data.pq_cold_stake
     }
 
     /// Import a WIF-encoded private key (from legacy wallet migration).
@@ -636,6 +1094,11 @@ impl Wallet {
     /// Get the number of keys in the wallet.
     pub fn key_count(&self) -> usize {
         self.data.keys.len()
+    }
+
+    /// The wallet data format version (3 after PQ migration).
+    pub fn format_version(&self) -> u32 {
+        self.data.version
     }
 
     /// Alias for key_count (used by Tauri command layer).
@@ -832,9 +1295,26 @@ impl Wallet {
     pub fn from_json_file(json: &str, passphrase: &str, otp_code: Option<&str>) -> Result<Self> {
         let wallet_file: WalletFile =
             serde_json::from_str(json).map_err(|e| WalletError::Serialization(e.to_string()))?;
+        if !(MIN_SUPPORTED_WALLET_VERSION..=WALLET_FORMAT_VERSION)
+            .contains(&wallet_file.format_version)
+        {
+            return Err(WalletError::UnsupportedWalletVersion(
+                wallet_file.format_version,
+                WALLET_FORMAT_VERSION,
+            ));
+        }
         let plaintext = decrypt_wallet(&wallet_file.encrypted, passphrase)?;
         let mut data: WalletData = serde_json::from_slice(&plaintext)
             .map_err(|e| WalletError::Serialization(e.to_string()))?;
+        if !(MIN_SUPPORTED_WALLET_VERSION..=WALLET_FORMAT_VERSION).contains(&data.version) {
+            return Err(WalletError::UnsupportedWalletVersion(
+                data.version,
+                WALLET_FORMAT_VERSION,
+            ));
+        }
+        if data.version < WALLET_FORMAT_VERSION {
+            data.migrate_to_current()?;
+        }
 
         // If 2FA is enabled, verify the OTP code before returning the wallet
         if let Some(config) = &data.otp_config {
@@ -1227,5 +1707,267 @@ mod tests {
         assert_eq!(w.data.cold_stake[0].script_pubkey, keys.script_pubkey);
         // The wallet never retains the cold spending key.
         assert!(w.data.cold_stake[0].spending_wif.is_empty());
+    }
+
+    #[test]
+    fn new_wallet_has_one_pq_key_and_a_q_address() {
+        let wallet = Wallet::create("test-pass").expect("Create failed");
+        assert_eq!(wallet.key_count(), 1);
+        assert_eq!(wallet.pq_keypairs().len(), 1);
+        let addresses = wallet.pq_addresses();
+        assert_eq!(addresses.len(), 1);
+        assert!(addresses[0].starts_with('Q'), "got {}", addresses[0]);
+        assert_eq!(wallet.default_pq_address(), Some(addresses[0]));
+
+        let script = wallet
+            .pq_script_pubkey_for_address(addresses[0])
+            .expect("P2PQH script");
+        assert_eq!(script.len(), 22);
+        assert_eq!(script[0], 0x14);
+        assert_eq!(script[21], 0xb3);
+    }
+
+    #[test]
+    fn pq_seed_is_redacted_from_debug() {
+        let wallet = Wallet::create("test-pass").expect("Create failed");
+        let entry = &wallet.data.pq_keys[0];
+        let seed = entry.seed.to_string();
+        let debug = format!("{entry:?}");
+        assert!(!debug.contains(&seed));
+        assert!(debug.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn pq_keys_survive_save_and_load() {
+        let wallet = Wallet::create("test-pass").expect("Create failed");
+        let json = wallet.to_json_file("test-pass").expect("save");
+        let loaded = Wallet::from_json_file(&json, "test-pass", None).expect("load");
+        assert_eq!(loaded.pq_addresses(), wallet.pq_addresses());
+        assert_eq!(loaded.default_pq_address(), wallet.default_pq_address());
+        assert_eq!(loaded.pq_keypairs().len(), 1);
+    }
+
+    #[test]
+    fn v1_wallet_migrates_to_a_deterministic_pq_key() {
+        let wallet = Wallet::create("test-pass").expect("Create failed");
+        let first_wif = wallet.get_default_wif().unwrap().to_string();
+
+        let mut old_data = wallet.data.clone();
+        old_data.version = 1;
+        old_data.pq_keys.clear();
+        old_data.default_pq_address = None;
+        let plaintext = serde_json::to_vec(&old_data).expect("serialize v1 data");
+        let encrypted = encrypt_wallet(&plaintext, "test-pass").expect("encrypt");
+        let old_json = serde_json::to_string(&WalletFile {
+            format_version: 1,
+            encrypted,
+        })
+        .expect("serialize v1 wallet");
+
+        let loaded = Wallet::from_json_file(&old_json, "test-pass", None).expect("migrate");
+        assert_eq!(loaded.get_default_wif(), Some(first_wif.as_str()));
+        assert_eq!(loaded.data.version, WALLET_FORMAT_VERSION);
+        assert_eq!(loaded.data.pq_keys.len(), 1);
+
+        // The migrated key is derived from the first ECDSA WIF, so restoring
+        // the same v1 backup reproduces the same Q… address.
+        let expected = PqKeypair::from_seed(initial_pq_seed(loaded.data.keys.first()));
+        let expected_address = expected.address().encode();
+        assert_eq!(loaded.pq_addresses(), vec![expected_address.as_str()]);
+    }
+
+    #[test]
+    fn pq_cold_stake_keys_generate_p2pqcs() {
+        let mut w = Wallet::create("pw").unwrap();
+        let keys = w
+            .generate_pq_cold_stake_keys(1_700_000_000, Some("cold"))
+            .unwrap();
+        let script = vtorrent_script::Script::from_bytes(keys.script_pubkey.clone()).unwrap();
+        match vtorrent_script::classify_script(&script) {
+            vtorrent_script::ScriptType::P2PQCS {
+                staking_hash,
+                spending_hash,
+                locktime,
+            } => {
+                assert_eq!(locktime, 1_700_000_000);
+                assert_eq!(
+                    staking_hash,
+                    PqAddress::parse(&keys.staking_address).unwrap().hash
+                );
+                assert_eq!(
+                    spending_hash,
+                    PqAddress::parse(&keys.spending_address).unwrap().hash
+                );
+            }
+            other => panic!("expected P2PQCS, got {other:?}"),
+        }
+        assert!(keys.staking_address.starts_with('Q'));
+        assert!(keys.spending_address.starts_with('Q'));
+        assert_ne!(keys.staking_address, keys.spending_address);
+        assert!(keys.staking_keypair().is_some());
+        assert_eq!(w.data.pq_cold_stake.len(), 0);
+
+        w.record_pq_cold_stake(&keys);
+        assert_eq!(w.data.pq_cold_stake.len(), 1);
+        assert_eq!(w.data.pq_cold_stake[0].script_pubkey, keys.script_pubkey);
+        assert!(w.data.pq_cold_stake[0].spending_seed.is_empty());
+        assert!(!w.data.pq_cold_stake[0].staking_seed.is_empty());
+    }
+
+    #[test]
+    fn pq_cold_stake_debug_redacts_seeds() {
+        let keys = generate_pq_cold_stake_keys(0, None).unwrap();
+        let text = format!("{keys:?}");
+        assert!(!text.contains(keys.staking_seed.as_str()));
+        assert!(!text.contains(keys.spending_seed.as_str()));
+        assert!(text.contains("REDACTED"));
+    }
+
+    #[test]
+    fn pq_cold_stake_survives_save_and_load() {
+        let mut wallet = Wallet::create("test-pass").unwrap();
+        let keys = wallet.generate_pq_cold_stake_keys(0, Some("cold")).unwrap();
+        wallet.record_pq_cold_stake(&keys);
+        let json = wallet.to_json_file("test-pass").unwrap();
+        let loaded = Wallet::from_json_file(&json, "test-pass", None).unwrap();
+        assert_eq!(loaded.pq_cold_stake_keys().len(), 1);
+        let stored = &loaded.pq_cold_stake_keys()[0];
+        assert_eq!(stored.staking_address, keys.staking_address);
+        assert_eq!(stored.spending_address, keys.spending_address);
+        assert_eq!(stored.script_pubkey, keys.script_pubkey);
+        assert_eq!(stored.locktime, keys.locktime);
+        assert_eq!(stored.staking_seed.as_str(), keys.staking_seed.as_str());
+        assert!(stored.spending_seed.is_empty());
+    }
+
+    #[test]
+    fn v3_wallet_migrates_to_format_4() {
+        let wallet = Wallet::create("test-pass").unwrap();
+        let mut old_data = wallet.data.clone();
+        old_data.version = 3;
+        let plaintext = serde_json::to_vec(&old_data).unwrap();
+        let encrypted = encrypt_wallet(&plaintext, "test-pass").unwrap();
+        let old_json = serde_json::to_string(&WalletFile {
+            format_version: 3,
+            encrypted,
+        })
+        .unwrap();
+        let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
+        assert_eq!(loaded.data.version, WALLET_FORMAT_VERSION);
+        assert_eq!(WALLET_FORMAT_VERSION, 4);
+    }
+
+    #[test]
+    fn restore_pq_cold_stake_accepts_matching_spending_seed() {
+        let mut w = Wallet::create("pw").unwrap();
+        let keys = generate_pq_cold_stake_keys(0, Some("cold")).unwrap();
+        let spending = keys.spending_seed.to_string();
+        w.restore_pq_cold_stake(keys.clone(), &spending).unwrap();
+        assert_eq!(w.data.pq_cold_stake.len(), 1);
+        assert!(w.data.pq_cold_stake[0].spending_seed.is_empty());
+        assert_eq!(
+            w.data.pq_cold_stake[0].staking_seed.as_str(),
+            keys.staking_seed.as_str()
+        );
+    }
+
+    #[test]
+    fn restore_pq_cold_stake_rejects_a_wrong_spending_seed() {
+        let mut w = Wallet::create("pw").unwrap();
+        let keys = generate_pq_cold_stake_keys(0, None).unwrap();
+        let wrong = hex::encode([9u8; 32]);
+        assert!(w.restore_pq_cold_stake(keys, &wrong).is_err());
+        assert_eq!(w.data.pq_cold_stake.len(), 0);
+    }
+
+    #[test]
+    fn restore_pq_cold_stake_accepts_an_empty_hot_seed() {
+        let mut w = Wallet::create("pw").unwrap();
+        let mut keys = generate_pq_cold_stake_keys(0, None).unwrap();
+        let spending = keys.spending_seed.to_string();
+        keys.staking_seed = zeroize::Zeroizing::new(String::new());
+        w.restore_pq_cold_stake(keys, &spending).unwrap();
+        assert_eq!(w.data.pq_cold_stake.len(), 1);
+        assert!(w.data.pq_cold_stake[0].staking_keypair().is_none());
+    }
+
+    #[test]
+    fn restore_pq_cold_stake_rejects_a_mismatched_hot_seed() {
+        let mut w = Wallet::create("pw").unwrap();
+        let mut keys = generate_pq_cold_stake_keys(0, None).unwrap();
+        let spending = keys.spending_seed.to_string();
+        keys.staking_seed = hex::encode([9u8; 32]).into();
+        assert!(w.restore_pq_cold_stake(keys, &spending).is_err());
+        assert_eq!(w.data.pq_cold_stake.len(), 0);
+    }
+
+    #[test]
+    fn restore_pq_cold_stake_rejects_a_mismatched_script() {
+        let mut w = Wallet::create("pw").unwrap();
+        let mut keys = generate_pq_cold_stake_keys(0, None).unwrap();
+        let spending = keys.spending_seed.to_string();
+        keys.script_pubkey[0] ^= 0xff;
+        assert!(w.restore_pq_cold_stake(keys, &spending).is_err());
+        assert_eq!(w.data.pq_cold_stake.len(), 0);
+    }
+
+    #[test]
+    fn restore_pq_cold_stake_is_idempotent() {
+        let mut w = Wallet::create("pw").unwrap();
+        let keys = generate_pq_cold_stake_keys(0, None).unwrap();
+        let spending = keys.spending_seed.to_string();
+        w.restore_pq_cold_stake(keys.clone(), &spending).unwrap();
+        w.restore_pq_cold_stake(keys, &spending).unwrap();
+        assert_eq!(w.data.pq_cold_stake.len(), 1);
+    }
+
+    #[test]
+    fn restore_pq_cold_stake_upgrades_a_spend_only_record_with_the_hot_seed() {
+        let mut w = Wallet::create("pw").unwrap();
+        let keys = generate_pq_cold_stake_keys(0, None).unwrap();
+        let spending = keys.spending_seed.to_string();
+        let mut spend_only = keys.clone();
+        spend_only.staking_seed = zeroize::Zeroizing::new(String::new());
+        w.restore_pq_cold_stake(spend_only, &spending).unwrap();
+        assert!(w.data.pq_cold_stake[0].staking_keypair().is_none());
+
+        w.restore_pq_cold_stake(keys, &spending).unwrap();
+        assert_eq!(w.data.pq_cold_stake.len(), 1);
+        assert!(w.data.pq_cold_stake[0].staking_keypair().is_some());
+    }
+
+    #[test]
+    fn export_load_and_restore_produces_a_spend_only_record() {
+        let dir = std::env::temp_dir().join(format!(
+            "vtr-pq-cold-e2e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("spending-key");
+        let keys = generate_pq_cold_stake_keys(0, Some("cold")).unwrap();
+        crate::pq_cold_stake_export::export_pq_spending_key(
+            &path,
+            keys.spending_seed.as_str(),
+            &keys.spending_address,
+            &keys.staking_address,
+            keys.locktime,
+            "strong-pass",
+        )
+        .unwrap();
+        let export =
+            crate::pq_cold_stake_export::load_pq_spending_key(&path, "strong-pass").unwrap();
+        let mut w = Wallet::create("pw").unwrap();
+        w.restore_pq_cold_stake_from_export(&export).unwrap();
+        assert_eq!(w.data.pq_cold_stake.len(), 1);
+        let stored = &w.data.pq_cold_stake[0];
+        assert_eq!(stored.spending_address, keys.spending_address);
+        assert_eq!(stored.script_pubkey, keys.script_pubkey);
+        assert!(stored.staking_keypair().is_none());
+        assert!(stored.spending_seed.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

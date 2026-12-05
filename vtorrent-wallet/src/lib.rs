@@ -13,5 +13,6 @@ pub mod encryption;
 pub mod error;
 pub mod hd;
 pub mod otp;
+pub mod pq_cold_stake_export;
 pub mod tx_builder;
 pub mod wallet;

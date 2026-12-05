@@ -880,6 +880,7 @@ fn proposal_transaction(
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     sign_p2pkh(&mut tx, sk, &script_pubkey);
     tx
@@ -929,6 +930,7 @@ fn vote_transaction(
         lock_time: 0,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     };
     sign_p2pkh(&mut tx, payer_sk, &script_pubkey);
     tx

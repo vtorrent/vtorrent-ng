@@ -273,7 +273,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
                   type="text"
                   value={toAddress}
                   onChange={e => setToAddress(e.target.value)}
-                  placeholder="V…"
+                  placeholder="V… or Q…"
                   className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-700 focus:outline-none focus:border-vtorrent-600 transition-colors"
                   disabled={quoting}
                 />
@@ -536,6 +536,9 @@ export default function DashboardPage() {
                       {key.isLegacyImport && (
                         <span className="badge-yellow text-xs">Legacy</span>
                       )}
+                      {key.isPq && (
+                        <span className="badge-green text-xs">PQ</span>
+                      )}
                     </div>
                     <p className="font-mono text-xs text-vtorrent-300 truncate">{key.address}</p>
                     {key.label && (
@@ -668,9 +671,11 @@ export default function DashboardPage() {
 // ─── Receive (payment request + QR) ───────────────────────────────────────────
 
 function ReceiveCard() {
+  const { defaultAddress, defaultPqAddress } = useWallet()
   const [amount, setAmount] = useState('')
   const [uri, setUri] = useState('')
   const [address, setAddress] = useState('')
+  const [usePq, setUsePq] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -688,7 +693,11 @@ function ReceiveCard() {
         const frac = (f + '00000000').slice(0, 8)
         amountSats = Number(i || '0') * 100_000_000 + Number(frac)
       }
-      const r = await createPaymentRequest({ amountSats })
+      const receiveAddress = usePq ? defaultPqAddress : defaultAddress
+      const r = await createPaymentRequest({
+        amountSats,
+        address: receiveAddress ?? undefined,
+      })
       setUri(r.uri)
       setAddress(r.address)
     } catch (e) {
@@ -701,6 +710,24 @@ function ReceiveCard() {
   return (
     <div className="card">
       <h2 className="font-semibold text-white text-sm mb-3">Receive</h2>
+      {defaultPqAddress && (
+        <div className="flex gap-1 mb-2" role="group" aria-label="Receive address type">
+          <button
+            type="button"
+            onClick={() => setUsePq(false)}
+            className={`text-xs px-2 py-1 rounded ${!usePq ? 'bg-vtorrent-500/20 text-vtorrent-300' : 'text-gray-400 hover:text-gray-200'}`}
+          >
+            Standard (V…)
+          </button>
+          <button
+            type="button"
+            onClick={() => setUsePq(true)}
+            className={`text-xs px-2 py-1 rounded ${usePq ? 'bg-vtorrent-500/20 text-vtorrent-300' : 'text-gray-400 hover:text-gray-200'}`}
+          >
+            Post-quantum (Q…)
+          </button>
+        </div>
+      )}
       <div className="flex gap-2 items-end">
         <div className="flex-1">
           <label className="label" htmlFor="receive-amount">Amount (VTR, optional)</label>

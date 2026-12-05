@@ -8,7 +8,7 @@ use sha2::{Digest as Sha2Digest, Sha256};
 use vtorrent_core::time::now_timestamp_u32;
 
 use crate::{
-    block::{Block, Transaction, TxType},
+    block::{Block, Transaction, TxType, TX_VERSION_MAX, TX_VERSION_MIN, TX_VERSION_PQ},
     chain::Utxo,
     error::{NodeError, Result},
 };
@@ -299,11 +299,11 @@ pub fn check_stake_kernel(stake_modifier: u64, utxo: &Utxo, timestamp: u32) -> b
 
 /// Whether `utxo` counts toward the staked supply for the v2 kernel rule.
 ///
-/// Only P2PKH outputs at or above the minimum stake amount can ever win a
-/// kernel: the staking engine only stakes a UTXO whose script equals its own
-/// P2PKH script (`staking.rs:242`). Counting P2SH/P2MS/P2PK/HTLC/NonStandard
-/// outputs would let a holder park coins to dilute every honest staker's hit
-/// probability without ever winning a kernel.
+/// Only P2PKH, P2PQH and P2CS outputs at or above the minimum stake amount can
+/// ever win a kernel: the staking engine only stakes a UTXO whose script is its
+/// own staking script or a P2CS delegated output. Counting
+/// P2SH/P2MS/P2PK/HTLC/NonStandard outputs would let a holder park coins to
+/// dilute every honest staker's hit probability without ever winning a kernel.
 pub fn is_stakeable(utxo: &Utxo) -> bool {
     is_stakeable_with(&ConsensusParams::default(), utxo)
 }
@@ -318,7 +318,10 @@ pub fn is_stakeable_with(params: &ConsensusParams, utxo: &Utxo) -> bool {
     };
     matches!(
         vtorrent_script::classify_script(&script),
-        vtorrent_script::ScriptType::P2PKH | vtorrent_script::ScriptType::P2CS { .. }
+        vtorrent_script::ScriptType::P2PKH
+            | vtorrent_script::ScriptType::P2PQH
+            | vtorrent_script::ScriptType::P2CS { .. }
+            | vtorrent_script::ScriptType::P2PQCS { .. }
     )
 }
 
@@ -559,6 +562,18 @@ pub(crate) fn validate_block_inner(
 
 /// Validate a transaction against the consensus rules.
 pub fn validate_transaction(tx: &Transaction) -> Result<()> {
+    if !(TX_VERSION_MIN..=TX_VERSION_MAX).contains(&tx.version) {
+        return Err(NodeError::InvalidTransaction(format!(
+            "Unsupported transaction version {} (accepted: {TX_VERSION_MIN}..={TX_VERSION_MAX})",
+            tx.version
+        )));
+    }
+    if !tx.auth.is_empty() && tx.version < TX_VERSION_PQ {
+        return Err(NodeError::InvalidTransaction(
+            "Transaction auth witnesses require version 2".into(),
+        ));
+    }
+
     if tx.legacy_sigop_count() > MAX_BLOCK_SIGOPS {
         return Err(NodeError::InvalidTransaction(format!(
             "Transaction exceeds the sigop limit of {MAX_BLOCK_SIGOPS}"
@@ -920,6 +935,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }
     }
 
@@ -994,6 +1010,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let over = test_block(tx);
         let error = check_block_sigops(&over, |_, _| Some(p2sh.as_bytes().to_vec())).unwrap_err();
@@ -1075,10 +1092,10 @@ mod tests {
     }
 
     #[test]
-    fn test_is_stakeable_accepts_p2pkh_and_p2cs_only() {
-        // The staking engine stakes a UTXO whose script is P2PKH (its own key)
-        // or P2CS (cold staking); any other class would dilute the denominator
-        // without ever winning a kernel (T4).
+    fn test_is_stakeable_accepts_p2pkh_p2cs_and_p2pqh() {
+        // The staking engine stakes a UTXO whose script is P2PKH/P2PQH (its
+        // own key) or P2CS (cold staking); any other class would dilute the
+        // denominator without ever winning a kernel (T4).
         fn with_script(script: Vec<u8>) -> Utxo {
             let mut u = stake_utxo(MIN_STAKE_AMOUNT);
             u.script_pubkey = script;
@@ -1114,6 +1131,10 @@ mod tests {
             vtorrent_script::standard::build_p2cs(&[0x11u8; 20], &[0x22u8; 20], 1_700_000_000)
                 .unwrap();
         assert!(is_stakeable(&with_script(p2cs.as_bytes().to_vec())));
+
+        // P2PQH (native ML-DSA staking) is stakeable.
+        let p2pqh = vtorrent_script::standard::build_p2pqh(&[0x33u8; 20]).unwrap();
+        assert!(is_stakeable(&with_script(p2pqh.as_bytes().to_vec())));
     }
 
     #[test]
@@ -1168,6 +1189,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let result = validate_transaction(&tx);
         assert!(result.is_err());
@@ -1183,6 +1205,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let result = validate_transaction(&tx);
         assert!(result.is_err());
@@ -1216,6 +1239,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         assert!(validate_transaction(&ok).is_ok());
         // Zero or multiple inputs are rejected (T17).
@@ -1232,6 +1256,59 @@ mod tests {
     }
 
     #[test]
+    fn test_transaction_version_gate() {
+        use crate::block::{AuthWitness, TxInput};
+        let base = Transaction {
+            version: 1,
+            tx_type: TxType::Standard,
+            inputs: vec![TxInput {
+                prev_txid: [1u8; 32],
+                prev_vout: 0,
+                script_sig: vec![],
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOutput {
+                value: COIN,
+                script_pubkey: p2pkh_script(),
+            }],
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        };
+        assert!(validate_transaction(&base).is_ok());
+        assert!(validate_transaction(&Transaction {
+            version: 2,
+            ..base.clone()
+        })
+        .is_ok());
+
+        for version in [0, 3] {
+            assert!(validate_transaction(&Transaction {
+                version,
+                ..base.clone()
+            })
+            .is_err());
+        }
+
+        let witness = AuthWitness {
+            public_key: vec![0xAA; 8],
+            signature: vec![0xBB; 16],
+        };
+        let old_with_auth = Transaction {
+            auth: vec![witness.clone()],
+            ..base.clone()
+        };
+        assert!(validate_transaction(&old_with_auth).is_err());
+        let pq = Transaction {
+            version: 2,
+            auth: vec![witness],
+            ..base
+        };
+        assert!(validate_transaction(&pq).is_ok());
+    }
+
+    #[test]
     fn test_validate_legacy_claim_requires_identity_and_signature() {
         let tx = Transaction {
             version: 1,
@@ -1244,6 +1321,7 @@ mod tests {
             lock_time: 0,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         assert!(validate_transaction(&tx).is_err());
     }
@@ -1261,6 +1339,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
         assert!(validate_block(&block, 0, 1_700_000_000, 0x1e0fffff, 0, [0u8; 32]).is_err());
@@ -1285,6 +1364,7 @@ mod tests {
             lock_time: height,
             claim_address: Some("VTest".into()),
             claim_signature: Some(vec![0u8; 65]),
+            auth: Vec::new(),
         }
     }
 
@@ -1380,6 +1460,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let mut block = make_test_block(coinstake, 0x1e0fffff, 0);
         block.header.prev_block_hash = [9u8; 32];
@@ -1457,6 +1538,7 @@ mod tests {
             lock_time: 0,
             claim_address: Some(claim_address.clone()),
             claim_signature: Some(sig_bytes.clone()),
+            auth: Vec::new(),
         };
         assert!(
             validate_legacy_claim(&attacker_tx, 1000 * COIN).is_err(),
@@ -1496,6 +1578,7 @@ mod tests {
             lock_time: 0,
             claim_address: Some(claim_address.clone()),
             claim_signature: Some(sig_bytes),
+            auth: Vec::new(),
         };
 
         // The claim must match the snapshot balance exactly.
@@ -1508,6 +1591,7 @@ mod tests {
 
         let bad_tx = Transaction {
             claim_signature: None,
+            auth: Vec::new(),
             ..tx.clone()
         };
         assert!(validate_legacy_claim(&bad_tx, 500 * COIN).is_err());
@@ -1553,6 +1637,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         // make_test_block derives the modifier from (0, [0;32]).
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
@@ -1580,6 +1665,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
         // Matching parent difficulty passes
@@ -1606,6 +1692,7 @@ mod tests {
             lock_time: 5, // wrong height
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
         assert!(validate_block(&block, 0, 1_700_000_000, 0x1e0fffff, 0, [0u8; 32]).is_err());
@@ -1625,6 +1712,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 0);
         assert!(validate_block(&block, 0, 1_700_000_000, 0x1e0fffff, 0, [0u8; 32]).is_err());
@@ -1643,6 +1731,7 @@ mod tests {
             lock_time: 1,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let block = make_test_block(coinbase, 0x1e0fffff, 42);
         assert!(validate_block(&block, 0, 1_700_000_000, 0x1e0fffff, 0, [0u8; 32]).is_err());

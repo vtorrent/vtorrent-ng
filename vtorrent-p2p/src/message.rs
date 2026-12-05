@@ -98,8 +98,9 @@ pub const NODE_TORRENT: u64 = 2;
 pub const NODE_DEX: u64 = 4;
 
 /// Current protocol version. V3 is a hard protocol boundary because the UTXO
-/// commitment changes both the header layout and block hash.
-pub const PROTOCOL_VERSION: u32 = 3;
+/// commitment changes both the header layout and block hash. V4 adds the
+/// transaction auth witness field, which changes every txid and block hash.
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Historical JSON protocol identifier, retained for decoding utilities and tests.
 pub const LEGACY_PROTOCOL_VERSION: u32 = 70001;

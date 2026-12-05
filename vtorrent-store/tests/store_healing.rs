@@ -37,6 +37,7 @@ fn make_block_value(
         lock_time: height,
         claim_address: None,
         claim_signature: None,
+        auth: Vec::new(),
     }];
     let mut block = Block {
         header: BlockHeader {

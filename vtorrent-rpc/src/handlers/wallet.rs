@@ -759,19 +759,27 @@ pub async fn resume_staking_if_requested(state: &AppState) {
                 );
             } else if enabled {
                 if let Some(address) = addr {
-                    tracing::info!("Auto-resuming staking for {} after unlock", address);
-                    if let Some(tx) = &state.staking_control {
-                        let _ = tx
-                            .send(vtorrent_node::staking::StakingCommand::Start {
-                                address: address.clone(),
-                                wif: Some(
-                                    state.wallet_wif.read().await.clone().unwrap_or_default(),
-                                ),
-                            })
-                            .await;
+                    if address.starts_with('Q') {
+                        tracing::warn!(
+                            staking_address = %address,
+                            "Q… staking needs the wallet's ML-DSA key; resume it from the desktop wallet after unlock"
+                        );
+                    } else {
+                        tracing::info!("Auto-resuming staking for {} after unlock", address);
+                        if let Some(tx) = &state.staking_control {
+                            let _ = tx
+                                .send(vtorrent_node::staking::StakingCommand::Start {
+                                    address: address.clone(),
+                                    wif: Some(
+                                        state.wallet_wif.read().await.clone().unwrap_or_default(),
+                                    ),
+                                    pq_key: None,
+                                })
+                                .await;
+                        }
+                        *state.staking_enabled.write().await = true;
+                        *state.staking_address.write().await = Some(address);
                     }
-                    *state.staking_enabled.write().await = true;
-                    *state.staking_address.write().await = Some(address);
                 }
             }
         }
@@ -962,7 +970,11 @@ mod auto_unlock_tests {
             Some("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k")
         );
         match rx.try_recv() {
-            Ok(vtorrent_node::staking::StakingCommand::Start { address, wif }) => {
+            Ok(vtorrent_node::staking::StakingCommand::Start {
+                address,
+                wif,
+                pq_key: _,
+            }) => {
                 assert_eq!(address, "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k");
                 assert!(wif.is_some_and(|w| !w.is_empty()), "WIF must be supplied");
             }

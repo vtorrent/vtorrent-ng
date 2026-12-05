@@ -501,6 +501,7 @@ impl Chain {
             lock_time: height,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         };
         let txid = coinbase.txid();
 
@@ -964,6 +965,7 @@ impl Chain {
         if tx.is_coinbase() || tx.is_coinstake() {
             return Ok(());
         }
+        let auth = std::sync::Arc::new(tx.auth.clone());
         for (input_index, input) in tx.inputs.iter().enumerate() {
             let utxo = self
                 .utxo_set
@@ -984,6 +986,7 @@ impl Chain {
                 input_sequence: input.sequence,
                 utxo_height: utxo.height,
                 utxo_timestamp: utxo.timestamp,
+                auth: std::sync::Arc::clone(&auth),
             };
             let mut engine = Engine::new(env);
             let script_sig = Script::from_bytes(input.script_sig.clone())
@@ -1022,25 +1025,49 @@ impl Chain {
     }
 
     /// Get UTXOs that a staking key for `address` can stake: its P2PKH outputs
-    /// plus P2CS outputs whose staking hash matches the address.
+    /// plus P2CS outputs whose staking hash matches the address. A `Q…` address
+    /// matches P2PQH outputs directly; P2CS remains an ECDSA script.
     pub fn get_utxos_for_staking_address(&self, address: &str) -> Vec<Utxo> {
-        let script = self.address_to_p2pkh_script(address);
-        let staking_hash = script.get(3..23);
+        let script = if let Ok(pq) = vtorrent_pq::PqAddress::parse(address) {
+            vtorrent_script::build_p2pqh(&pq.hash)
+                .map(|script| script.as_bytes().to_vec())
+                .unwrap_or_default()
+        } else {
+            self.address_to_p2pkh_script(address)
+        };
+        let staking_hash = if script.len() == 25 {
+            script.get(3..23)
+        } else {
+            None
+        };
+        let pq_staking_hash: Option<[u8; 20]> = if script.len() == 22 {
+            script.get(1..21).and_then(|bytes| bytes.try_into().ok())
+        } else {
+            None
+        };
         self.utxo_set
             .values()
             .filter(|utxo| {
                 if utxo.script_pubkey == script {
                     return true;
                 }
-                let Some(staking_hash) = staking_hash else {
-                    return false;
-                };
-                let Ok(script) = vtorrent_script::Script::from_bytes(utxo.script_pubkey.clone())
+                let Ok(utxo_script) =
+                    vtorrent_script::Script::from_bytes(utxo.script_pubkey.clone())
                 else {
                     return false;
                 };
+                if let Some(pq_hash) = pq_staking_hash {
+                    return matches!(
+                        vtorrent_script::classify_script(&utxo_script),
+                        vtorrent_script::ScriptType::P2PQCS { staking_hash: hash, .. }
+                            if hash == pq_hash
+                    );
+                }
+                let Some(staking_hash) = staking_hash else {
+                    return false;
+                };
                 matches!(
-                    vtorrent_script::classify_script(&script),
+                    vtorrent_script::classify_script(&utxo_script),
                     vtorrent_script::ScriptType::P2CS { staking_hash: hash, .. }
                         if hash == staking_hash
                 )
@@ -1050,8 +1077,12 @@ impl Chain {
     }
 
     /// Convert a vTorrent address to a P2PKH scriptPubKey for UTXO matching.
+    ///
+    /// Only version-70 P2PKH addresses are accepted. A `Q…` address must use
+    /// `get_utxos_for_script` with its P2PQH script; building a P2PKH script
+    /// from its hash would silently look for the wrong output.
     pub fn address_to_p2pkh_script(&self, address: &str) -> Vec<u8> {
-        vtorrent_core::address::Address::parse(address)
+        vtorrent_core::address::validate_p2pkh(address)
             .map(|addr| addr.p2pkh_script_pubkey())
             .unwrap_or_default()
     }

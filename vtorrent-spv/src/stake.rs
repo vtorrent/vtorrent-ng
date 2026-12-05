@@ -8,6 +8,7 @@ use crate::error::{Result, SpvError};
 use crate::merkle::{combine, MerkleProof, ProofNode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use vtorrent_script::AuthWitness;
 
 /// A UTXO as seen by an SPV client.
 ///
@@ -152,6 +153,10 @@ pub struct Transaction {
     pub lock_time: u32,
     pub claim_address: Option<String>,
     pub claim_signature: Option<Vec<u8>>,
+    /// Post-quantum authorisations; the wire layout is defined in
+    /// `vtorrent-script` and shared with the node.
+    #[serde(default)]
+    pub auth: Vec<AuthWitness>,
 }
 
 impl Transaction {
@@ -218,6 +223,14 @@ impl Transaction {
                 h.update((sig.len() as u64).to_le_bytes());
                 h.update(sig);
             }
+        }
+        // Signatures are cleared: a signature cannot cover itself. Public keys,
+        // their order and the witness count remain committed.
+        h.update((self.auth.len() as u64).to_le_bytes());
+        for witness in &self.auth {
+            h.update((witness.public_key.len() as u64).to_le_bytes());
+            h.update(&witness.public_key);
+            h.update(0u64.to_le_bytes());
         }
         h.update(1u32.to_le_bytes());
         let h1 = h.finalize();
@@ -427,6 +440,7 @@ mod tests {
             lock_time: 12345,
             claim_address: None,
             claim_signature: None,
+            auth: Vec::new(),
         }
     }
 
@@ -513,7 +527,12 @@ mod tests {
     #[test]
     fn test_sighash_and_txid_bit_identical_with_node() {
         let utxo = sample_utxo(0x77, 2, 555 * COIN);
-        let spv_tx = sample_coinstake(&utxo);
+        let mut spv_tx = sample_coinstake(&utxo);
+        spv_tx.version = 2;
+        spv_tx.auth = vec![AuthWitness {
+            public_key: vec![0xAB; 8],
+            signature: vec![0xCD; 16],
+        }];
         let node_tx = vtorrent_node::block::Transaction {
             version: spv_tx.version,
             tx_type: match spv_tx.tx_type {
@@ -545,6 +564,7 @@ mod tests {
             lock_time: spv_tx.lock_time,
             claim_address: spv_tx.claim_address.clone(),
             claim_signature: spv_tx.claim_signature.clone(),
+            auth: spv_tx.auth.clone(),
         };
 
         assert_eq!(spv_tx.txid(), node_tx.txid());

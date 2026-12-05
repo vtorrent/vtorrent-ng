@@ -15,6 +15,7 @@ zeroize = { workspace = true }
 vtorrent-core     = { path = "../vtorrent-core" }
 vtorrent-spv      = { path = "../vtorrent-spv" }
 vtorrent-script   = { path = "../vtorrent-script" }
+vtorrent-pq       = { path = "../vtorrent-pq" }
 vtorrent-p2p      = { path = "../vtorrent-p2p" }
 vtorrent-overlay  = { path = "../vtorrent-overlay" }
 vtorrent-onion    = { path = "../vtorrent-onion" }
