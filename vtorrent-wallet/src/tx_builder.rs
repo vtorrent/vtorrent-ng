@@ -651,6 +651,17 @@ pub struct P2csSpendInput {
     pub script_pubkey: Vec<u8>,
 }
 
+/// A P2PQCS output being spent by the cold ML-DSA key.
+pub struct P2pqcsSpendInput {
+    pub txid: [u8; 32],
+    pub vout: u32,
+    pub value_satoshis: u64,
+    /// The scriptPubKey being spent: raw P2PQCS or P2SH.
+    pub script_pubkey: Vec<u8>,
+    /// The P2PQCS redeem script when `script_pubkey` is P2SH.
+    pub redeem_script: Option<Vec<u8>>,
+}
+
 /// Build and sign a P2CS spend with the spending key.
 ///
 /// The staking key cannot spend; only the key committed in the script's
@@ -786,6 +797,160 @@ pub fn build_p2cs_spend(
     script_sig.extend_from_slice(&pubkey);
     script_sig.push(0x00); // OP_FALSE selects the spending branch.
     tx.inputs[0].script_sig = script_sig;
+
+    Ok(tx)
+}
+
+fn p2pqcs_spend_parts(input: &P2pqcsSpendInput) -> Result<([u8; 20], u32)> {
+    let script = vtorrent_script::Script::from_bytes(input.script_pubkey.clone())
+        .map_err(|error| WalletError::BuildError(format!("invalid P2PQCS script: {error}")))?;
+    match vtorrent_script::classify_script(&script) {
+        vtorrent_script::ScriptType::P2PQCS {
+            spending_hash,
+            locktime,
+            ..
+        } => {
+            if input.redeem_script.is_some() {
+                return Err(WalletError::BuildError(
+                    "a raw P2PQCS output does not take a redeem script".into(),
+                ));
+            }
+            Ok((spending_hash, locktime))
+        }
+        vtorrent_script::ScriptType::P2SH => {
+            let redeem = input.redeem_script.as_ref().ok_or_else(|| {
+                WalletError::BuildError(
+                    "a P2SH-wrapped P2PQCS output requires its redeem script".into(),
+                )
+            })?;
+            let expected =
+                vtorrent_script::build_p2sh(&vtorrent_core::crypto::hash160(redeem)).map_err(
+                    |error| WalletError::BuildError(format!("P2SH build failed: {error}")),
+                )?;
+            if expected.as_bytes() != input.script_pubkey.as_slice() {
+                return Err(WalletError::BuildError(
+                    "redeem script does not match the P2SH output".into(),
+                ));
+            }
+            let redeem_script = vtorrent_script::Script::from_bytes(redeem.clone())
+                .map_err(|error| {
+                    WalletError::BuildError(format!("invalid redeem script: {error}"))
+                })?;
+            match vtorrent_script::classify_script(&redeem_script) {
+                vtorrent_script::ScriptType::P2PQCS {
+                    spending_hash,
+                    locktime,
+                    ..
+                } => Ok((spending_hash, locktime)),
+                _ => Err(WalletError::BuildError(
+                    "redeem script is not a P2PQCS script".into(),
+                )),
+            }
+        }
+        _ => Err(WalletError::BuildError(
+            "input script is not a P2PQCS cold-stake script".into(),
+        )),
+    }
+}
+
+/// Build and sign a P2PQCS spend with the cold ML-DSA spending key.
+///
+/// The hot staking key cannot spend; only the key committed in the script's
+/// spending branch can. When `change_address` is omitted, `amount_satoshis +
+/// fee_satoshis` must equal the input value exactly.
+pub fn build_p2pqcs_spend(
+    input: &P2pqcsSpendInput,
+    spending_key: &PqKeypair,
+    recipient: &str,
+    amount_satoshis: u64,
+    fee_satoshis: u64,
+    change_address: Option<&str>,
+    tx_lock_time: u32,
+) -> Result<Transaction> {
+    let (spending_hash, locktime) = p2pqcs_spend_parts(input)?;
+    if vtorrent_core::crypto::hash160(&spending_key.public_key_bytes()) != spending_hash {
+        return Err(WalletError::BuildError(
+            "the supplied spending key does not match the P2PQCS script".into(),
+        ));
+    }
+    if locktime != 0 && tx_lock_time < locktime {
+        return Err(WalletError::BuildError(format!(
+            "transaction locktime {tx_lock_time} is below the P2PQCS script locktime {locktime}"
+        )));
+    }
+    if amount_satoshis < DUST_SATOSHIS {
+        return Err(WalletError::BuildError(format!(
+            "Recipient amount {amount_satoshis} sat is below the dust threshold {DUST_SATOSHIS} sat"
+        )));
+    }
+    if fee_satoshis < MIN_ABSOLUTE_FEE_SATS {
+        return Err(WalletError::BuildError(format!(
+            "Fee {fee_satoshis} sat is below the minimum {MIN_ABSOLUTE_FEE_SATS} sat"
+        )));
+    }
+
+    let mut outputs = vec![TxOutput {
+        value: amount_satoshis,
+        script_pubkey: output_script_for_address(recipient)?,
+    }];
+    match change_address {
+        Some(address) => {
+            let spent = amount_satoshis
+                .checked_add(fee_satoshis)
+                .ok_or_else(|| WalletError::BuildError("amount plus fee overflows".into()))?;
+            let change = input.value_satoshis.checked_sub(spent).ok_or_else(|| {
+                WalletError::BuildError(format!(
+                    "Input value {} sat cannot cover amount {} plus fee {}",
+                    input.value_satoshis, amount_satoshis, fee_satoshis
+                ))
+            })?;
+            if change >= DUST_SATOSHIS {
+                outputs.push(TxOutput {
+                    value: change,
+                    script_pubkey: output_script_for_address(address)?,
+                });
+            } else if change > 0 {
+                return Err(WalletError::BuildError(format!(
+                    "Change {change} sat is below the dust threshold; adjust amount or fee"
+                )));
+            }
+        }
+        None => {
+            if amount_satoshis.checked_add(fee_satoshis) != Some(input.value_satoshis) {
+                return Err(WalletError::BuildError(
+                    "Without a change address, amount plus fee must equal the input value exactly"
+                        .into(),
+                ));
+            }
+        }
+    }
+
+    let mut tx = Transaction {
+        version: 2,
+        tx_type: TxType::Standard,
+        inputs: vec![TxInput {
+            prev_txid: input.txid,
+            prev_vout: input.vout,
+            script_sig: Vec::new(),
+            sequence: 0xffff_fffe,
+        }],
+        outputs,
+        lock_time: tx_lock_time,
+        claim_address: None,
+        claim_signature: None,
+        auth: vec![AuthWitness {
+            public_key: spending_key.public_key_bytes(),
+            signature: Vec::new(),
+        }],
+    };
+
+    let sighash = tx.sighash(0, &input.script_pubkey);
+    tx.auth[0].signature = spending_key.sign_digest(&sighash);
+
+    let mut script_sig = vtorrent_script::Script::new();
+    script_sig.push_int(0);
+    script_sig.push_opcode(0x00);
+    tx.inputs[0].script_sig = script_sig.as_bytes().to_vec();
 
     Ok(tx)
 }
@@ -1797,5 +1962,160 @@ mod tests {
             .outputs
             .iter()
             .any(|output| output.value == 1 && output.script_pubkey[0] == 0x6a));
+    }
+
+    fn pqcs_script_for(staking: &PqKeypair, spending: &PqKeypair, locktime: u32) -> Vec<u8> {
+        vtorrent_script::standard::build_p2pqcs(
+            &staking.address().hash,
+            &spending.address().hash,
+            locktime,
+        )
+        .unwrap()
+        .as_bytes()
+        .to_vec()
+    }
+
+    fn verify_p2pqcs_input(tx: &Transaction, input: &P2pqcsSpendInput, block_time: u32) {
+        let env = ScriptEnv {
+            tx_hash: tx.sighash(0, &input.script_pubkey),
+            tx_lock_time: tx.lock_time,
+            input_sequence: tx.inputs[0].sequence,
+            block_time,
+            auth: Arc::new(tx.auth.clone()),
+            ..Default::default()
+        };
+        Engine::new(env)
+            .execute(
+                &Script::from_bytes(tx.inputs[0].script_sig.clone()).unwrap(),
+                &Script::from_bytes(input.script_pubkey.clone()).unwrap(),
+            )
+            .expect("the cold spend must verify");
+    }
+
+    #[test]
+    fn p2pqcs_spend_signs_with_the_cold_key_and_verifies() {
+        let hot = PqKeypair::from_seed([0x31; 32]);
+        let cold = PqKeypair::from_seed([0x32; 32]);
+        let (_, recipient) = random_wif();
+        let (_, change) = random_wif();
+        let locktime = 1_700_000_000u32;
+        let script = pqcs_script_for(&hot, &cold, locktime);
+        let input = P2pqcsSpendInput {
+            txid: [0x11; 32],
+            vout: 2,
+            value_satoshis: 10_000_000,
+            script_pubkey: script.clone(),
+            redeem_script: None,
+        };
+        let tx = build_p2pqcs_spend(
+            &input,
+            &cold,
+            &recipient,
+            4_000_000,
+            10_000,
+            Some(&change),
+            locktime,
+        )
+        .unwrap();
+        assert_eq!(tx.version, 2);
+        assert_eq!(tx.lock_time, locktime);
+        assert_eq!(tx.inputs[0].sequence, 0xffff_fffe);
+        assert_eq!(tx.auth[0].public_key, cold.public_key_bytes());
+        assert_eq!(tx.outputs[0].value, 4_000_000);
+        assert_eq!(tx.outputs[1].value, 10_000_000 - 4_000_000 - 10_000);
+        assert_eq!(tx.inputs[0].script_sig, vec![0x00, 0x00]);
+        verify_p2pqcs_input(&tx, &input, locktime);
+    }
+
+    #[test]
+    fn p2pqcs_spend_rejects_a_key_that_does_not_match_the_script() {
+        let hot = PqKeypair::from_seed([0x41; 32]);
+        let cold = PqKeypair::from_seed([0x42; 32]);
+        let other = PqKeypair::from_seed([0x43; 32]);
+        let (_, recipient) = random_wif();
+        let input = P2pqcsSpendInput {
+            txid: [0x22; 32],
+            vout: 0,
+            value_satoshis: 2_000_000,
+            script_pubkey: pqcs_script_for(&hot, &cold, 0),
+            redeem_script: None,
+        };
+        let error = build_p2pqcs_spend(&input, &other, &recipient, 1_000_000, 10_000, None, 0)
+            .unwrap_err();
+        assert!(error.to_string().contains("spending key"), "{error}");
+    }
+
+    #[test]
+    fn p2pqcs_spend_rejects_a_transaction_locktime_below_the_script() {
+        let hot = PqKeypair::from_seed([0x51; 32]);
+        let cold = PqKeypair::from_seed([0x52; 32]);
+        let (_, recipient) = random_wif();
+        let input = P2pqcsSpendInput {
+            txid: [0x33; 32],
+            vout: 0,
+            value_satoshis: 2_000_000,
+            script_pubkey: pqcs_script_for(&hot, &cold, 1_700_000_000),
+            redeem_script: None,
+        };
+        let error = build_p2pqcs_spend(&input, &cold, &recipient, 1_000_000, 10_000, None, 0)
+            .unwrap_err();
+        assert!(error.to_string().contains("locktime"), "{error}");
+    }
+
+    #[test]
+    fn p2pqcs_spend_without_change_requires_an_exact_sum() {
+        let hot = PqKeypair::from_seed([0x61; 32]);
+        let cold = PqKeypair::from_seed([0x62; 32]);
+        let (_, recipient) = random_wif();
+        let input = P2pqcsSpendInput {
+            txid: [0x44; 32],
+            vout: 1,
+            value_satoshis: 1_000_000,
+            script_pubkey: pqcs_script_for(&hot, &cold, 0),
+            redeem_script: None,
+        };
+        let exact =
+            build_p2pqcs_spend(&input, &cold, &recipient, 990_000, 10_000, None, 0).unwrap();
+        assert_eq!(exact.outputs.len(), 1);
+        let error =
+            build_p2pqcs_spend(&input, &cold, &recipient, 980_000, 10_000, None, 0).unwrap_err();
+        assert!(error.to_string().contains("exact"), "{error}");
+    }
+
+    #[test]
+    fn p2pqcs_spend_pays_a_q_recipient_and_q_change() {
+        let hot = PqKeypair::from_seed([0x71; 32]);
+        let cold = PqKeypair::from_seed([0x72; 32]);
+        let change_key = PqKeypair::from_seed([0x73; 32]);
+        let recipient_key = PqKeypair::from_seed([0x74; 32]);
+        let input = P2pqcsSpendInput {
+            txid: [0x55; 32],
+            vout: 0,
+            value_satoshis: 10_000_000,
+            script_pubkey: pqcs_script_for(&hot, &cold, 0),
+            redeem_script: None,
+        };
+        let tx = build_p2pqcs_spend(
+            &input,
+            &cold,
+            &recipient_key.address().encode(),
+            4_000_000,
+            10_000,
+            Some(&change_key.address().encode()),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            tx.outputs[0].script_pubkey,
+            vtorrent_script::build_p2pqh(&recipient_key.address().hash)
+                .unwrap()
+                .as_bytes()
+        );
+        assert_eq!(
+            tx.outputs[1].script_pubkey,
+            vtorrent_script::build_p2pqh(&change_key.address().hash)
+                .unwrap()
+                .as_bytes()
+        );
     }
 }
