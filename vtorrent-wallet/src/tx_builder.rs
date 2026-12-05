@@ -243,6 +243,9 @@ pub struct TxBuilder {
     min_absolute_fee: u64,
     wif_keys: Vec<zeroize::Zeroizing<String>>,
     pq_keys: Vec<PqKeypair>,
+    /// Authorisations not tied to a spending input, appended before input
+    /// witnesses so their indices are deterministic.
+    extra_auth: Vec<AuthWitness>,
     change_address: Option<String>,
     signal_rbf: bool,
     lock_time: u32,
@@ -258,6 +261,7 @@ impl TxBuilder {
             min_absolute_fee: 0,
             wif_keys: Vec::new(),
             pq_keys: Vec::new(),
+            extra_auth: Vec::new(),
             change_address: None,
             signal_rbf: false,
             lock_time: 0,
@@ -302,6 +306,16 @@ impl TxBuilder {
     /// Add an ML-DSA key for P2PQH inputs and `Q…` change.
     pub fn sign_with_pq_key(mut self, key: PqKeypair) -> Self {
         self.pq_keys.push(key);
+        self
+    }
+
+    /// Attach an authorisation witness that is not tied to a spending input.
+    ///
+    /// Governance votes use this for the ML-DSA signature over the vote digest.
+    /// Extra witnesses are placed before input witnesses, so an auth index of
+    /// zero is stable even when PQ inputs are selected.
+    pub fn auth_witness(mut self, witness: AuthWitness) -> Self {
+        self.extra_auth.push(witness);
         self
     }
 
@@ -365,7 +379,10 @@ impl TxBuilder {
             requested_outputs.push((output_script_for_address(address)?, *amount));
         }
         for (script, amount) in &self.recipient_scripts {
-            if *amount < DUST_SATOSHIS {
+            // Explicit script recipients may be data carriers (for example a
+            // governance OP_RETURN) whose 1-sat value is intentional. Other
+            // raw scripts still obey the dust floor.
+            if *amount < DUST_SATOSHIS && script.first() != Some(&0x6a) {
                 return Err(WalletError::BuildError(format!(
                     "Recipient amount {} sat is below the dust threshold {} sat",
                     amount, DUST_SATOSHIS
@@ -394,13 +411,19 @@ impl TxBuilder {
             acc.checked_add(*value)
                 .ok_or_else(|| WalletError::BuildError("Total send amount overflow".into()))
         })?;
+        let extra_auth_bytes: usize = self
+            .extra_auth
+            .iter()
+            .map(|witness| 8 + witness.public_key.len() + 8 + witness.signature.len())
+            .sum();
         let output_bytes = requested_outputs
             .iter()
             .map(|(script, _)| 8 + 8 + script.len())
             .sum::<usize>()
             + 8
             + 8
-            + change_script.len();
+            + change_script.len()
+            + extra_auth_bytes;
 
         // Coin selection, charging each input its actual witness size.
         let (selected_utxos, fee) = select_coins_with_input_size(
@@ -467,6 +490,12 @@ impl TxBuilder {
             claim_signature: None,
             auth: Vec::new(),
         };
+
+        // Extra authorisations (for example a governance vote) are appended
+        // first so their index is deterministic even when PQ inputs follow.
+        for witness in &self.extra_auth {
+            tx.auth.push(witness.clone());
+        }
 
         // Attach an auth entry for every P2PQH input. The scriptSig carries
         // only the witness index, so the ML-DSA key never enters the stack.
@@ -1685,5 +1714,88 @@ mod tests {
                 .expect("input utxo");
             verify_input(&tx, index, utxo);
         }
+    }
+
+    #[test]
+    fn extra_auth_is_placed_first_and_sets_version_two() {
+        let (wif, change_address) = random_wif();
+        let utxo = make_utxo(
+            11,
+            0,
+            5_000_000,
+            p2pkh_script_pubkey(&change_address).unwrap(),
+        );
+        let witness = AuthWitness {
+            public_key: vec![0xAA; 8],
+            signature: vec![0xBB; 16],
+        };
+        let tx = TxBuilder::new()
+            .recipient(&change_address, 1_000_000)
+            .change_address(&change_address)
+            .fee_rate(10)
+            .min_absolute_fee(1_000)
+            .sign_with_wif(&wif)
+            .auth_witness(witness.clone())
+            .build(std::slice::from_ref(&utxo))
+            .unwrap();
+
+        assert_eq!(tx.version, 2);
+        assert_eq!(tx.auth.len(), 1);
+        assert_eq!(tx.auth[0], witness);
+        verify_input(&tx, 0, &utxo);
+    }
+
+    #[test]
+    fn extra_auth_fee_covers_the_real_serialized_size() {
+        let (wif, change_address) = random_wif();
+        let utxo = make_utxo(
+            12,
+            0,
+            20_000_000,
+            p2pkh_script_pubkey(&change_address).unwrap(),
+        );
+        let witness = AuthWitness {
+            public_key: vec![0xAA; PUBLIC_KEY_LEN],
+            signature: vec![0xBB; SIGNATURE_LEN],
+        };
+        let tx = TxBuilder::new()
+            .recipient(&change_address, 1_000_000)
+            .change_address(&change_address)
+            .fee_rate(10)
+            .min_absolute_fee(1_000)
+            .sign_with_wif(&wif)
+            .auth_witness(witness)
+            .build(std::slice::from_ref(&utxo))
+            .unwrap();
+
+        let fee = utxo.value - tx.outputs.iter().map(|output| output.value).sum::<u64>();
+        assert!(
+            fee >= (tx.serialized_size() as u64) * 10,
+            "fee {fee} below the actual serialized size {}",
+            tx.serialized_size()
+        );
+    }
+
+    #[test]
+    fn op_return_script_recipient_can_carry_one_satoshi() {
+        let (wif, change_address) = random_wif();
+        let utxo = make_utxo(
+            13,
+            0,
+            5_000_000,
+            p2pkh_script_pubkey(&change_address).unwrap(),
+        );
+        let tx = TxBuilder::new()
+            .recipient_script(vec![0x6a, 0x01, 0x00], 1)
+            .change_address(&change_address)
+            .fee_rate(10)
+            .min_absolute_fee(1_000)
+            .sign_with_wif(&wif)
+            .build(&[utxo])
+            .unwrap();
+        assert!(tx
+            .outputs
+            .iter()
+            .any(|output| output.value == 1 && output.script_pubkey[0] == 0x6a));
     }
 }

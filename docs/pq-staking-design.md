@@ -81,7 +81,9 @@ ECDSA/WIF-only until that config surface is added.
 - SPV verification of P2PQH stake proofs (`vtorrent-spv` still verifies only
   the ECDSA/P2CS coinstake signature path).
 - PQ cold-stake script and spending-key authorisation.
-- Governance vote authorisation.
 - VTR HTLC claim/refund legs for atomic swaps.
 - Daemon CLI startup PQ staking key (`NodeConfig`).
 - RPC hot-wallet PQ storage and staking.
+
+PQ governance votes are implemented separately; see
+`docs/pq-governance-design.md`.

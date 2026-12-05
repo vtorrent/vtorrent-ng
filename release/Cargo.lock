@@ -6041,6 +6041,7 @@ dependencies = [
  "vtorrent-core",
  "vtorrent-migrate",
  "vtorrent-node",
+ "vtorrent-pq",
  "vtorrent-rpc",
  "vtorrent-script",
  "vtorrent-store",

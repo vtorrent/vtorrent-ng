@@ -9,10 +9,12 @@ use crate::{
 use secp256k1::{ecdsa::RecoverableSignature, ecdsa::RecoveryId, Message, Secp256k1, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use vtorrent_pq::{PqAddress, PQ_ADDRESS_VERSION, PUBLIC_KEY_LEN};
 
 pub const PROPOSAL_PREFIX: &[u8; 5] = b"VTRG1";
 pub const VOTE_PREFIX: &[u8; 5] = b"VTRV1";
 pub const SIGNED_VOTE_PREFIX: &[u8; 5] = b"VTRV2";
+pub const PQ_SIGNED_VOTE_PREFIX: &[u8; 5] = b"VTRV3";
 pub const DEFAULT_QUORUM_PCT: u64 = 33;
 pub const DEFAULT_THRESHOLD_PCT: u64 = 66;
 pub const DEFAULT_LOCK_GRACE_BLOCKS: u32 = 6;
@@ -277,6 +279,105 @@ impl SignedVote {
     }
 }
 
+/// A PQ vote whose ML-DSA signature travels in `Transaction.auth`.
+///
+/// The vote payload is an OP_RETURN output of the vote transaction. The
+/// witness at `auth_index` signs the governance digest (proposal, choice,
+/// outpoint, and genesis), not the transaction sighash; the transaction's own
+/// inputs are authorised separately.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PqSignedVote {
+    pub vote: Vote,
+    pub outpoint: OutPoint,
+    pub auth_index: u32,
+}
+
+impl PqSignedVote {
+    fn unsigned_bytes(&self) -> Vec<u8> {
+        let mut bytes = PQ_SIGNED_VOTE_PREFIX.to_vec();
+        bytes.extend_from_slice(&self.vote.proposal_id);
+        bytes.push(self.vote.choice as u8);
+        bytes.extend_from_slice(&self.outpoint.0);
+        bytes.extend_from_slice(&self.outpoint.1.to_le_bytes());
+        bytes.extend_from_slice(&self.auth_index.to_le_bytes());
+        bytes
+    }
+
+    pub fn digest(&self, genesis: [u8; 32]) -> [u8; 32] {
+        let mut bytes = b"vTorrent governance vote v3\0".to_vec();
+        bytes.extend_from_slice(&genesis);
+        bytes.extend_from_slice(&self.unsigned_bytes());
+        vtorrent_core::crypto::sha256d(&bytes)
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        self.unsigned_bytes()
+    }
+
+    pub fn decode(data: &[u8]) -> Option<Self> {
+        if data.len() != 54 || !data.starts_with(PQ_SIGNED_VOTE_PREFIX) {
+            return None;
+        }
+        Some(Self {
+            vote: Vote {
+                proposal_id: data[5..13].try_into().ok()?,
+                choice: match data[13] {
+                    1 => VoteChoice::Yes,
+                    2 => VoteChoice::No,
+                    3 => VoteChoice::Abstain,
+                    _ => return None,
+                },
+            },
+            outpoint: (
+                data[14..46].try_into().ok()?,
+                u32::from_le_bytes(data[46..50].try_into().ok()?),
+            ),
+            auth_index: u32::from_le_bytes(data[50..54].try_into().ok()?),
+        })
+    }
+
+    pub fn script(&self) -> Result<Vec<u8>> {
+        let mut s = vtorrent_script::Script::new();
+        s.push_opcode(0x6a);
+        s.push_data(&self.encode())
+            .map_err(|_| invalid("invalid PQ governance vote payload"))?;
+        Ok(s.as_bytes().to_vec())
+    }
+
+    fn owner(&self, tx: &Transaction, utxo: &Utxo, genesis: [u8; 32]) -> Result<String> {
+        let witness = tx
+            .auth
+            .get(self.auth_index as usize)
+            .ok_or_else(|| invalid("PQ vote auth index is out of range"))?;
+        if witness.public_key.len() != PUBLIC_KEY_LEN
+            || utxo.script_pubkey.len() != 22
+            || utxo.script_pubkey[0] != 0x14
+            || utxo.script_pubkey[21] != 0xb3
+        {
+            return Err(invalid(
+                "PQ vote requires an ML-DSA witness and a P2PQH stake output",
+            ));
+        }
+        let owner_hash: [u8; 20] = utxo.script_pubkey[1..21].try_into().unwrap();
+        if vtorrent_core::crypto::hash160(&witness.public_key) != owner_hash {
+            return Err(invalid(
+                "PQ vote public key does not match the staking script",
+            ));
+        }
+        vtorrent_pq::verify_digest(
+            &witness.public_key,
+            &self.digest(genesis),
+            &witness.signature,
+        )
+        .map_err(|_| invalid("PQ vote signature does not authorize the vote"))?;
+        Ok(PqAddress {
+            hash: owner_hash,
+            version: PQ_ADDRESS_VERSION,
+        }
+        .encode())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProposalOutcome {
     Open,
@@ -474,6 +575,31 @@ impl GovernanceState {
         }
     }
 
+    fn note_vote_undo(
+        &self,
+        proposals: &mut BTreeMap<[u8; 8], BTreeSet<OutPoint>>,
+        locks: &mut BTreeMap<OutPoint, Option<VoteLock>>,
+        vote: Vote,
+        outpoint: OutPoint,
+    ) {
+        let origin = self
+            .locked_utxos
+            .get(&outpoint)
+            .map(|lock| lock.voting_origin)
+            .unwrap_or(outpoint);
+        let votes = proposals.entry(vote.proposal_id).or_default();
+        if self
+            .proposals
+            .get(&vote.proposal_id)
+            .is_some_and(|record| !record.voted_outpoints.contains(&origin))
+        {
+            votes.insert(origin);
+        }
+        locks
+            .entry(outpoint)
+            .or_insert_with(|| self.locked_utxos.get(&outpoint).cloned());
+    }
+
     /// Capture the governance entries a tentative transaction can change.
     pub(crate) fn transaction_undo(&self, tx: &Transaction, height: u32) -> GovernanceUndo {
         let mut proposals: BTreeMap<[u8; 8], BTreeSet<OutPoint>> = BTreeMap::new();
@@ -487,22 +613,9 @@ impl GovernanceState {
                     .entry(proposal_id_of(&proposal, height))
                     .or_default();
             } else if let Some(signed) = SignedVote::decode(data) {
-                let origin = self
-                    .locked_utxos
-                    .get(&signed.outpoint)
-                    .map(|lock| lock.voting_origin)
-                    .unwrap_or(signed.outpoint);
-                let votes = proposals.entry(signed.vote.proposal_id).or_default();
-                if self
-                    .proposals
-                    .get(&signed.vote.proposal_id)
-                    .is_some_and(|record| !record.voted_outpoints.contains(&origin))
-                {
-                    votes.insert(origin);
-                }
-                locks
-                    .entry(signed.outpoint)
-                    .or_insert_with(|| self.locked_utxos.get(&signed.outpoint).cloned());
+                self.note_vote_undo(&mut proposals, &mut locks, signed.vote, signed.outpoint);
+            } else if let Some(signed) = PqSignedVote::decode(data) {
+                self.note_vote_undo(&mut proposals, &mut locks, signed.vote, signed.outpoint);
             }
         }
         GovernanceUndo {
@@ -634,67 +747,92 @@ impl GovernanceState {
                     return Err(invalid("voting outpoint is not mature stake"));
                 }
                 let voter = signed.owner(utxo, genesis)?;
-                let (origin, stake, origin_height) = self
-                    .locked_utxos
+                self.record_vote(signed.vote, signed.outpoint, voter, utxo, height)?;
+            } else if data.starts_with(PQ_SIGNED_VOTE_PREFIX) {
+                let signed = PqSignedVote::decode(data)
+                    .ok_or_else(|| invalid("malformed PQ governance vote"))?;
+                let utxo = utxos
                     .get(&signed.outpoint)
-                    .map(|l| {
-                        (
-                            l.voting_origin,
-                            l.voting_value.min(utxo.value),
-                            l.voting_origin_height,
-                        )
-                    })
-                    .unwrap_or((signed.outpoint, utxo.value, utxo.height));
-                let rec = self
-                    .proposals
-                    .get_mut(&signed.vote.proposal_id)
-                    .ok_or_else(|| invalid("unknown governance proposal"))?;
-                if height <= rec.created_height || height >= rec.proposal.voting_end || rec.decided
+                    .ok_or_else(|| invalid("voting outpoint is not unspent"))?;
+                if !is_stakeable(utxo)
+                    || utxo.value < params.min_stake_amount
+                    || utxo.timestamp > timestamp
+                    || ((timestamp - utxo.timestamp) as u64) < params.min_stake_age
                 {
-                    return Err(invalid("governance voting window is closed"));
+                    return Err(invalid("voting outpoint is not mature stake"));
                 }
-                if origin_height >= rec.created_height {
-                    return Err(invalid("voting stake did not exist at proposal creation"));
-                }
-                if !rec.voted_outpoints.insert(origin) {
-                    return Err(invalid("voting outpoint already counted for this proposal"));
-                }
-                let tally = match signed.vote.choice {
-                    VoteChoice::Yes => &mut rec.yes,
-                    VoteChoice::No => &mut rec.no,
-                    VoteChoice::Abstain => &mut rec.abstain,
-                };
-                *tally = tally
-                    .checked_add(stake)
-                    .ok_or_else(|| invalid("vote tally overflow"))?;
-                let unlock = rec
-                    .proposal
-                    .voting_end
-                    .checked_add(DEFAULT_LOCK_GRACE_BLOCKS)
-                    .ok_or_else(|| invalid("vote unlock overflow"))?;
-                let lock = self
-                    .locked_utxos
-                    .entry(signed.outpoint)
-                    .or_insert(VoteLock {
-                        txid: utxo.txid,
-                        vout: utxo.vout,
-                        unlock_height: unlock,
-                        voter,
-                        proposal_id: signed.vote.proposal_id,
-                        voting_origin: origin,
-                        voting_value: stake,
-                        voting_origin_height: origin_height,
-                    });
-                if unlock > lock.unlock_height {
-                    lock.unlock_height = unlock;
-                    lock.proposal_id = signed.vote.proposal_id;
-                }
+                let voter = signed.owner(tx, utxo, genesis)?;
+                self.record_vote(signed.vote, signed.outpoint, voter, utxo, height)?;
             } else if data.starts_with(VOTE_PREFIX) {
                 return Err(invalid("unsigned governance votes are not authorized"));
             }
         }
         Ok(())
     }
+    /// Record a vote once its signer has been verified. Shared by the ECDSA
+    /// and ML-DSA vote formats.
+    fn record_vote(
+        &mut self,
+        vote: Vote,
+        outpoint: OutPoint,
+        voter: String,
+        utxo: &Utxo,
+        height: u32,
+    ) -> Result<()> {
+        let (origin, stake, origin_height) = self
+            .locked_utxos
+            .get(&outpoint)
+            .map(|l| {
+                (
+                    l.voting_origin,
+                    l.voting_value.min(utxo.value),
+                    l.voting_origin_height,
+                )
+            })
+            .unwrap_or((outpoint, utxo.value, utxo.height));
+        let rec = self
+            .proposals
+            .get_mut(&vote.proposal_id)
+            .ok_or_else(|| invalid("unknown governance proposal"))?;
+        if height <= rec.created_height || height >= rec.proposal.voting_end || rec.decided {
+            return Err(invalid("governance voting window is closed"));
+        }
+        if origin_height >= rec.created_height {
+            return Err(invalid("voting stake did not exist at proposal creation"));
+        }
+        if !rec.voted_outpoints.insert(origin) {
+            return Err(invalid("voting outpoint already counted for this proposal"));
+        }
+        let tally = match vote.choice {
+            VoteChoice::Yes => &mut rec.yes,
+            VoteChoice::No => &mut rec.no,
+            VoteChoice::Abstain => &mut rec.abstain,
+        };
+        *tally = tally
+            .checked_add(stake)
+            .ok_or_else(|| invalid("vote tally overflow"))?;
+        let unlock = rec
+            .proposal
+            .voting_end
+            .checked_add(DEFAULT_LOCK_GRACE_BLOCKS)
+            .ok_or_else(|| invalid("vote unlock overflow"))?;
+        let lock = self.locked_utxos.entry(outpoint).or_insert(VoteLock {
+            txid: utxo.txid,
+            vout: utxo.vout,
+            unlock_height: unlock,
+            voter,
+            proposal_id: vote.proposal_id,
+            voting_origin: origin,
+            voting_value: stake,
+            voting_origin_height: origin_height,
+        });
+        if unlock > lock.unlock_height {
+            lock.unlock_height = unlock;
+            lock.proposal_id = vote.proposal_id;
+        }
+        Ok(())
+    }
+
     /// Move a locked stake to its sole value-bearing output without changing voting identity.
     pub fn transfer_stake_lock(
         &mut self,
@@ -754,4 +892,133 @@ fn op_return_data(script: &[u8]) -> Option<&[u8]> {
 
 fn invalid(message: &str) -> NodeError {
     NodeError::InvalidTransaction(message.into())
+}
+
+#[cfg(test)]
+mod pq_vote_tests {
+    use super::*;
+    use crate::block::{AuthWitness, Transaction, TxOutput, TxType};
+    use std::collections::BTreeMap;
+    use vtorrent_pq::PqKeypair;
+
+    fn fixture() -> (
+        PqKeypair,
+        Utxo,
+        BTreeMap<OutPoint, Utxo>,
+        Vote,
+        PqSignedVote,
+        Transaction,
+        GovernanceState,
+        ConsensusParams,
+    ) {
+        let key = PqKeypair::from_seed([7u8; 32]);
+        let script = vtorrent_script::build_p2pqh(&key.address().hash).unwrap();
+        let params = ConsensusParams::default();
+        let timestamp = 1_700_000_000u32;
+        let utxo = Utxo {
+            txid: [0x42u8; 32],
+            vout: 0,
+            value: 1000 * COIN,
+            script_pubkey: script.as_bytes().to_vec(),
+            height: 1,
+            timestamp: timestamp - params.min_stake_age as u32 - 1,
+        };
+        let mut utxos = BTreeMap::new();
+        utxos.insert((utxo.txid, utxo.vout), utxo.clone());
+
+        let proposal_id = [9u8; 8];
+        let vote = Vote {
+            proposal_id,
+            choice: VoteChoice::Yes,
+        };
+        let signed = PqSignedVote {
+            vote,
+            outpoint: (utxo.txid, utxo.vout),
+            auth_index: 0,
+        };
+        let digest = signed.digest([0u8; 32]);
+        let tx = Transaction {
+            version: 2,
+            tx_type: TxType::Standard,
+            inputs: vec![],
+            outputs: vec![TxOutput {
+                value: 1,
+                script_pubkey: signed.script().unwrap(),
+            }],
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: vec![AuthWitness {
+                public_key: key.public_key_bytes(),
+                signature: key.sign_digest(&digest),
+            }],
+        };
+
+        let mut state = GovernanceState::default();
+        state.proposals.insert(
+            proposal_id,
+            ProposalRecord {
+                proposal: Proposal {
+                    param: ParamId::TargetBlockTime,
+                    new_value: 30,
+                    activation_height: 100,
+                    voting_end: 50,
+                    deposit: 100 * COIN,
+                },
+                created_height: 2,
+                yes: 0,
+                no: 0,
+                abstain: 0,
+                decided: false,
+                passed: false,
+                applied: false,
+                activation_failed: false,
+                quorum_supply: utxo.value,
+                voted_outpoints: BTreeSet::new(),
+            },
+        );
+        (key, utxo, utxos, vote, signed, tx, state, params)
+    }
+
+    #[test]
+    fn pq_vote_records_a_p2pqh_stake() {
+        let (key, utxo, utxos, vote, signed, tx, mut state, params) = fixture();
+        let timestamp = 1_700_000_000u32;
+        state
+            .process_transaction(&tx, 3, timestamp, &utxos, params, utxo.value, [0u8; 32])
+            .expect("PQ vote must be accepted");
+
+        let record = &state.proposals[&vote.proposal_id];
+        assert_eq!(record.yes, utxo.value);
+        assert!(record.voted_outpoints.contains(&(utxo.txid, utxo.vout)));
+        let lock = &state.locked_utxos[&(utxo.txid, utxo.vout)];
+        assert_eq!(lock.voter, key.address().encode());
+        assert_eq!(lock.voting_origin, (utxo.txid, utxo.vout));
+        assert_eq!(signed.encode().len(), 54);
+    }
+
+    #[test]
+    fn tampered_pq_vote_signature_is_rejected() {
+        let (_, utxo, utxos, _, _, mut tx, mut state, params) = fixture();
+        tx.auth[0].signature[0] ^= 0xff;
+        let err = state
+            .process_transaction(&tx, 3, 1_700_000_000, &utxos, params, utxo.value, [0u8; 32])
+            .expect_err("a tampered PQ vote must fail");
+        assert!(err.to_string().contains("signature"));
+    }
+
+    #[test]
+    fn pq_vote_against_a_non_p2pqh_stake_is_rejected() {
+        let (_, mut utxo, _, _, _, tx, mut state, params) = fixture();
+        utxo.script_pubkey = vtorrent_script::standard::build_p2pkh(&[0x11u8; 20])
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let mut utxos = BTreeMap::new();
+        utxos.insert((utxo.txid, utxo.vout), utxo.clone());
+        let err = state
+            .process_transaction(&tx, 3, 1_700_000_000, &utxos, params, utxo.value, [0u8; 32])
+            .expect_err("a PQ vote must reference a P2PQH stake");
+        assert!(err.to_string().contains("P2PQH"));
+    }
 }

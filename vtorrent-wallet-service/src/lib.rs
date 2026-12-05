@@ -131,6 +131,32 @@ pub fn build_governance_payment(
     builder.build(utxos)
 }
 
+/// Build a governance vote transaction carrying an ML-DSA vote witness.
+///
+/// The witness signs the governance vote digest, not the transaction sighash;
+/// the builder places it at auth index 0. The payer inputs are ordinary
+/// P2PKH/tx-authorised inputs and are signed normally.
+pub fn build_governance_payment_with_auth(
+    utxos: &[vtorrent_node::chain::Utxo],
+    script_pubkey: Vec<u8>,
+    change_address: &str,
+    deposit_satoshis: u64,
+    fee_rate: u64,
+    wifs: &[&str],
+    vote_auth: vtorrent_node::block::AuthWitness,
+) -> Result<vtorrent_node::block::Transaction, vtorrent_wallet::error::WalletError> {
+    let mut builder = TxBuilder::new()
+        .recipient_script(script_pubkey, deposit_satoshis)
+        .change_address(change_address)
+        .fee_rate(fee_rate)
+        .min_absolute_fee(MIN_ABSOLUTE_FEE_SATS)
+        .auth_witness(vote_auth);
+    for wif in wifs {
+        builder = builder.sign_with_wif(wif);
+    }
+    builder.build(utxos)
+}
+
 /// Inputs for an incentive settlement payment.
 ///
 /// A plain struct (rather than `vtorrent_torrent::payment::PaymentDue`) so

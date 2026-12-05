@@ -623,12 +623,13 @@ encoded (the empty list still costs its length prefix), so every txid and the
 genesis hash were regenerated before launch, and `OP_CHECKSIG_PQ` verifies
 witnesses from that list. The desktop wallet now stores ML-DSA keys (format
 v3), lists `Q…` addresses, and can receive and spend P2PQH outputs; P2PQH hot
-staking is also implemented. The daemon RPC hot wallet remains WIF/ECDSA, and
-governance, cold-stake, and swap legs are still pending. The stage-2 wallet,
-key-storage, signing, and desktop send/receive slice is complete; plan and
-measured costs are in `docs/post-quantum-migration.md`,
-`docs/pq-wallet-design.md`, and `docs/pq-staking-design.md`. The `review-rc23`
-window remains ECDSA-baseline evidence and no longer covers the release image.
+staking and ML-DSA governance votes are also implemented. The daemon RPC hot
+wallet remains WIF/ECDSA, and cold-stake and swap legs are still pending. The
+stage-2 wallet, key-storage, signing, and desktop send/receive slice is
+complete; plan and measured costs are in `docs/post-quantum-migration.md`,
+`docs/pq-wallet-design.md`, `docs/pq-staking-design.md`, and
+`docs/pq-governance-design.md`. The `review-rc23` window remains ECDSA-baseline
+evidence and no longer covers the release image.
 
 ## Known Blockers
 
