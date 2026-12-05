@@ -255,6 +255,18 @@ daemon binary:
 The stage-2 digest `86ff5c1cce02…` predates PQ staking and no longer covers
 the tree. A soak on the staking slice must use `71ef8567e81f…`.
 
+## Build evidence (stage 3 governance)
+
+A no-cache build from `9dd5cf4` produced:
+
+- Daemon SHA-256:
+  `0c3d222be18e8c820102bd3a366f428fe21ca278196e772e1be54d76d41691b9`
+- Image ID: `sha256:a7d7cc68d11c…`.
+
+The `71ef8567e81f…` digest predates the governance changes. Reproducibility
+was established by the two-build checks in the preceding sections; this image
+is the current tree checkpoint before cold-stake and swap work.
+
 ## Proposed architecture
 
 1. **Authorization moves out of the script push.** Add a transaction field
