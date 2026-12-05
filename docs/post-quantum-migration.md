@@ -356,7 +356,7 @@ current release window.
 
 - No source or documentation claims post-quantum security.
 - `RUSTSEC` tracking is unaffected; this is a design horizon, not a CVE.
-- The desktop wallet stores ML-DSA keys (format v3), lists `Q…` addresses, and
+- The desktop wallet stores ML-DSA keys (format v4), lists `Q…` addresses, and
   can receive and spend P2PQH outputs, including mixed ECDSA/PQ inputs and Q
   payment URIs. The design is in `docs/pq-wallet-design.md`.
 - P2PQH hot staking is implemented: a Q… UTXO produces a version-2 coinstake
@@ -367,7 +367,9 @@ current release window.
   paid by ordinary V… inputs. The design is in `docs/pq-governance-design.md`.
 - P2PQCS consensus and producer support is implemented: ML-DSA hot staking and
   cold spending branches with a timelock, coinstake re-locking, and the
-  non-coinstake cold-branch rule. Wallet export/import and UI are still pending;
-  the script design is in `docs/pq-cold-staking-design.md`.
+  non-coinstake cold-branch rule. Wallet generation/storage, encrypted
+  spending-seed export/restore, and offline raw/P2SH cold spends are implemented;
+  Tauri/UI, governance vote ownership, and SPV stake-proof verification remain.
+  The script design is in `docs/pq-cold-staking-design.md`.
 - The daemon/RPC hot wallet is still a single-WIF ECDSA wallet. Cold-stake
-  wallet/UI and the VTR swap legs are still pending.
+  Tauri/UI and the VTR swap legs are still pending.

@@ -13,16 +13,19 @@ able to receive and spend `Q…` (P2PQH) outputs. It does not change staking,
 governance, cold-stake, swaps, or the desktop UI beyond exposing the new
 address and send path. Those are stage 3 and the UI slice of stage 2.
 
-## Wallet format v3
+## Wallet format v4
 
-`WalletData.version` and `WalletFile.format_version` become `3`. Load accepts
-versions `1..=3`:
+`WalletData.version` and `WalletFile.format_version` become `4`. Load accepts
+versions `1..=4`:
 
-- v1 and any v2 data are migrated on load: if no PQ key exists, one is derived
+- v1, v2, and v3 data are migrated on load: if no PQ key exists, one is derived
   from the wallet's first key and persisted on the next save.
-- v0 and versions above 3 are rejected.
+- v0 and versions above 4 are rejected.
 - `WalletData` keeps `#[serde(deny_unknown_fields)]`; new fields use
   `#[serde(default)]` so a v1 plaintext still deserializes.
+- Format 4 adds `pq_cold_stake: Vec<PqColdStakeKeys>`. The hot staking seed
+  lives there, not in `pq_keys`; the cold spending seed is written only to the
+  encrypted spending-key export.
 
 New fields:
 
@@ -114,7 +117,7 @@ is not a stage-2 afterthought.
 
 ## Test plan
 
-- v1 wallet JSON migrates to v3, preserves every V key, and derives a
+- v1 wallet JSON migrates to v4, preserves every V key, and derives a
   deterministic PQ key from the first WIF.
 - Save/load round-trips PQ keys; the seed is absent from `Debug` output.
 - New wallets have one V and one Q address; `list_addresses` still reports the
@@ -130,9 +133,13 @@ is not a stage-2 afterthought.
 
 ## Implementation notes
 
-- `WALLET_FORMAT_VERSION = 3`; v1/v2 migrate on load. `Wallet::create`
+- `WALLET_FORMAT_VERSION = 4`; v1/v2/v3 migrate on load. `Wallet::create`
   generates the first PQ key from the first ECDSA WIF; later keys are random
   and persisted in `WalletData`.
+- `PqColdStakeKeys` stores the hot staking seed and P2PQCS script; the cold
+  spending seed is only in the encrypted export from
+  `pq_cold_stake_export`. `build_p2pqcs_spend` signs raw and P2SH-wrapped
+  P2PQCS outputs; a spend-only restored record has an empty hot seed.
 - `TxBuilder` resolves Q recipients, charges P2PQH inputs their 5,328-byte
   witness size, appends auth entries, sets version 2, and signs after the auth
   set is complete.
@@ -141,8 +148,9 @@ is not a stage-2 afterthought.
   when sending to Q. The receive card can build a Q payment URI; `PaymentUri`
   now accepts version 58.
 - Still ECDSA: the RPC hot wallet (`HotWalletData` v1), P2PKH/P2CS staking,
-  cold-stake wallet/UI (the P2PQCS consensus path is ML-DSA), HTLC/swap VTR
-  legs, legacy claims (permanent), DEX/torrent address validation, and message
-  signing/receipts. P2PQH staking and governance votes are ML-DSA; see
+  the cold-stake Tauri/UI surface (the P2PQCS wallet, consensus, and producer
+  paths are ML-DSA), HTLC/swap VTR legs, legacy claims (permanent), DEX/torrent
+  address validation, and message signing/receipts. P2PQH staking, PQ
+  governance votes, and PQ cold-stake wallet/spend are ML-DSA; see
   `docs/pq-staking-design.md`, `docs/pq-governance-design.md`, and
   `docs/pq-cold-staking-design.md`.
