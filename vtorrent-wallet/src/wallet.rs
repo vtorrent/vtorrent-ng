@@ -214,10 +214,7 @@ impl PqColdStakeKeys {
 ///
 /// The staking key is hot (for the node); the spending key is cold (keep
 /// offline). See `docs/pq-cold-staking-design.md`.
-pub fn generate_pq_cold_stake_keys(
-    locktime: u32,
-    label: Option<&str>,
-) -> Result<PqColdStakeKeys> {
+pub fn generate_pq_cold_stake_keys(locktime: u32, label: Option<&str>) -> Result<PqColdStakeKeys> {
     use rand::RngCore;
     let mut staking_seed = zeroize::Zeroizing::new([0u8; 32]);
     let mut spending_seed = zeroize::Zeroizing::new([0u8; 32]);

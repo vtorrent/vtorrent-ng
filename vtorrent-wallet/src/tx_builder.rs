@@ -823,17 +823,15 @@ fn p2pqcs_spend_parts(input: &P2pqcsSpendInput) -> Result<([u8; 20], u32)> {
                     "a P2SH-wrapped P2PQCS output requires its redeem script".into(),
                 )
             })?;
-            let expected =
-                vtorrent_script::build_p2sh(&vtorrent_core::crypto::hash160(redeem)).map_err(
-                    |error| WalletError::BuildError(format!("P2SH build failed: {error}")),
-                )?;
+            let expected = vtorrent_script::build_p2sh(&vtorrent_core::crypto::hash160(redeem))
+                .map_err(|error| WalletError::BuildError(format!("P2SH build failed: {error}")))?;
             if expected.as_bytes() != input.script_pubkey.as_slice() {
                 return Err(WalletError::BuildError(
                     "redeem script does not match the P2SH output".into(),
                 ));
             }
-            let redeem_script = vtorrent_script::Script::from_bytes(redeem.clone())
-                .map_err(|error| {
+            let redeem_script =
+                vtorrent_script::Script::from_bytes(redeem.clone()).map_err(|error| {
                     WalletError::BuildError(format!("invalid redeem script: {error}"))
                 })?;
             match vtorrent_script::classify_script(&redeem_script) {
@@ -2074,8 +2072,8 @@ mod tests {
             script_pubkey: pqcs_script_for(&hot, &cold, 0),
             redeem_script: None,
         };
-        let error = build_p2pqcs_spend(&input, &other, &recipient, 1_000_000, 10_000, None, 0)
-            .unwrap_err();
+        let error =
+            build_p2pqcs_spend(&input, &other, &recipient, 1_000_000, 10_000, None, 0).unwrap_err();
         assert!(error.to_string().contains("spending key"), "{error}");
     }
 
@@ -2091,8 +2089,8 @@ mod tests {
             script_pubkey: pqcs_script_for(&hot, &cold, 1_700_000_000),
             redeem_script: None,
         };
-        let error = build_p2pqcs_spend(&input, &cold, &recipient, 1_000_000, 10_000, None, 0)
-            .unwrap_err();
+        let error =
+            build_p2pqcs_spend(&input, &cold, &recipient, 1_000_000, 10_000, None, 0).unwrap_err();
         assert!(error.to_string().contains("locktime"), "{error}");
     }
 
@@ -2221,8 +2219,8 @@ mod tests {
             script_pubkey: p2sh,
             redeem_script: Some(wrong_redeem),
         };
-        let error = build_p2pqcs_spend(&input, &cold, &recipient, 1_000_000, 10_000, None, 0)
-            .unwrap_err();
+        let error =
+            build_p2pqcs_spend(&input, &cold, &recipient, 1_000_000, 10_000, None, 0).unwrap_err();
         assert!(error.to_string().contains("redeem"), "{error}");
     }
 }

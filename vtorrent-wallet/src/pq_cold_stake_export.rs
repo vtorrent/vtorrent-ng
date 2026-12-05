@@ -167,15 +167,10 @@ mod tests {
         let path = temp_path("collision");
         export_pq_spending_key(&path, &hex::encode([1u8; 32]), "a", "s", 0, "strong-pass").unwrap();
         let original = std::fs::read(&path).unwrap();
-        assert!(export_pq_spending_key(
-            &path,
-            &hex::encode([2u8; 32]),
-            "b",
-            "s",
-            0,
-            "strong-pass"
-        )
-        .is_err());
+        assert!(
+            export_pq_spending_key(&path, &hex::encode([2u8; 32]), "b", "s", 0, "strong-pass")
+                .is_err()
+        );
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -183,15 +178,9 @@ mod tests {
     #[test]
     fn pq_export_rejects_a_short_export_passphrase() {
         let path = temp_path("short");
-        assert!(export_pq_spending_key(
-            &path,
-            &hex::encode([3u8; 32]),
-            "a",
-            "s",
-            0,
-            "short"
-        )
-        .is_err());
+        assert!(
+            export_pq_spending_key(&path, &hex::encode([3u8; 32]), "a", "s", 0, "short").is_err()
+        );
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
