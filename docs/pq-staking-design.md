@@ -78,9 +78,10 @@ ECDSA/WIF-only until that config surface is added.
 
 ## Remaining
 
-- SPV verification of P2PQH stake proofs (`vtorrent-spv` still verifies only
-  the ECDSA/P2CS coinstake signature path).
-- PQ cold-stake script and spending-key authorisation.
+- SPV verification of P2PQH/P2PQCS stake proofs (`vtorrent-spv` still verifies
+  only the ECDSA/P2CS coinstake signature path).
+- P2PQCS cold-stake wallet export/import and UI (consensus + producer are in
+  `docs/pq-cold-staking-design.md`).
 - VTR HTLC claim/refund legs for atomic swaps.
 - Daemon CLI startup PQ staking key (`NodeConfig`).
 - RPC hot-wallet PQ storage and staking.

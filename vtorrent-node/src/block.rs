@@ -420,7 +420,7 @@ pub fn p2cs_redirected_value_with_redeem(
     };
     if !matches!(
         vtorrent_script::classify_script(&script),
-        vtorrent_script::ScriptType::P2CS { .. }
+        vtorrent_script::ScriptType::P2CS { .. } | vtorrent_script::ScriptType::P2PQCS { .. }
     ) {
         return 0;
     }

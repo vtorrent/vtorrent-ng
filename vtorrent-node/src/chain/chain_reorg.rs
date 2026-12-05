@@ -18,7 +18,9 @@ use super::{compute_supply_delta, AppliedForkBlock, Chain, RolledBackBlock, Utxo
 pub(crate) fn p2cs_redeem_script(utxo_script: &[u8], script_sig: &[u8]) -> Option<Vec<u8>> {
     let script = Script::from_bytes(utxo_script.to_vec()).ok()?;
     match vtorrent_script::classify_script(&script) {
-        vtorrent_script::ScriptType::P2CS { .. } => Some(utxo_script.to_vec()),
+        vtorrent_script::ScriptType::P2CS { .. } | vtorrent_script::ScriptType::P2PQCS { .. } => {
+            Some(utxo_script.to_vec())
+        }
         vtorrent_script::ScriptType::P2SH => {
             let sig = Script::from_bytes(script_sig.to_vec()).ok()?;
             let redeem = sig
@@ -32,6 +34,7 @@ pub(crate) fn p2cs_redeem_script(utxo_script: &[u8], script_sig: &[u8]) -> Optio
             matches!(
                 vtorrent_script::classify_script(&redeem_script),
                 vtorrent_script::ScriptType::P2CS { .. }
+                    | vtorrent_script::ScriptType::P2PQCS { .. }
             )
             .then(|| redeem.to_vec())
         }
@@ -60,66 +63,115 @@ pub(crate) fn p2cs_cold_spend_authorized(
     let Ok(script) = Script::from_bytes(p2cs_script) else {
         return false;
     };
-    let vtorrent_script::ScriptType::P2CS {
-        spending_hash,
-        locktime,
-        ..
-    } = vtorrent_script::classify_script(&script)
-    else {
-        return false;
-    };
-    if tx.lock_time < locktime {
-        return false;
+    match vtorrent_script::classify_script(&script) {
+        vtorrent_script::ScriptType::P2PQCS { locktime, .. } => {
+            if tx.lock_time < locktime {
+                return false;
+            }
+            let Ok(script_sig) = Script::from_bytes(tx.inputs[input_index].script_sig.clone())
+            else {
+                return false;
+            };
+            let is_p2sh = Script::from_bytes(utxo.script_pubkey.clone())
+                .ok()
+                .map(|s| {
+                    matches!(
+                        vtorrent_script::classify_script(&s),
+                        vtorrent_script::ScriptType::P2SH
+                    )
+                })
+                .unwrap_or(false);
+            let items: Vec<_> = script_sig.iter().collect();
+            let selector = if is_p2sh {
+                items.len().checked_sub(2).and_then(|i| items.get(i))
+            } else {
+                items.last()
+            };
+            // The hot branch is valid for any transaction; a non-coinstake
+            // spend must select the cold branch. The script engine has already
+            // verified the cold witness itself.
+            match selector {
+                Some(vtorrent_script::script::ScriptItem::Opcode(0x00)) => true,
+                Some(vtorrent_script::script::ScriptItem::PushData(data)) => !push_is_true(data),
+                _ => false,
+            }
+        }
+        vtorrent_script::ScriptType::P2CS {
+            spending_hash,
+            locktime,
+            ..
+        } => {
+            if tx.lock_time < locktime {
+                return false;
+            }
+            let Ok(script_sig) = Script::from_bytes(tx.inputs[input_index].script_sig.clone())
+            else {
+                return false;
+            };
+            let mut pushes: Vec<&[u8]> = script_sig
+                .iter()
+                .filter_map(|item| match item {
+                    vtorrent_script::script::ScriptItem::PushData(data) => Some(data),
+                    _ => None,
+                })
+                .collect();
+            let is_p2sh = Script::from_bytes(utxo.script_pubkey.clone())
+                .ok()
+                .map(|s| {
+                    matches!(
+                        vtorrent_script::classify_script(&s),
+                        vtorrent_script::ScriptType::P2SH
+                    )
+                })
+                .unwrap_or(false);
+            if is_p2sh {
+                // The last push is the redeem script, not part of the signature stack.
+                pushes.pop();
+            }
+            if pushes.len() < 3 {
+                return false;
+            }
+            let sig = pushes[pushes.len() - 3];
+            let pubkey = pushes[pushes.len() - 2];
+            if vtorrent_core::crypto::hash160(pubkey) != spending_hash {
+                return false;
+            }
+            let Some((sighash_type, der)) = sig.split_last() else {
+                return false;
+            };
+            if *sighash_type != 0x01 {
+                return false;
+            }
+            let Ok(sig) = secp256k1::ecdsa::Signature::from_der(der) else {
+                return false;
+            };
+            let Ok(pubkey) = secp256k1::PublicKey::from_slice(pubkey) else {
+                return false;
+            };
+            let msg = secp256k1::Message::from_digest(tx.sighash(input_index, &utxo.script_pubkey));
+            secp256k1::Secp256k1::verification_only()
+                .verify_ecdsa(&msg, &sig, &pubkey)
+                .is_ok()
+        }
+        _ => false,
     }
-    let Ok(script_sig) = Script::from_bytes(tx.inputs[input_index].script_sig.clone()) else {
-        return false;
-    };
-    let mut pushes: Vec<&[u8]> = script_sig
-        .iter()
-        .filter_map(|item| match item {
-            vtorrent_script::script::ScriptItem::PushData(data) => Some(data),
-            _ => None,
-        })
-        .collect();
-    let is_p2sh = Script::from_bytes(utxo.script_pubkey.clone())
-        .ok()
-        .map(|s| {
-            matches!(
-                vtorrent_script::classify_script(&s),
-                vtorrent_script::ScriptType::P2SH
-            )
-        })
-        .unwrap_or(false);
-    if is_p2sh {
-        // The last push is the redeem script, not part of the signature stack.
-        pushes.pop();
-    }
-    if pushes.len() < 3 {
-        return false;
-    }
-    let sig = pushes[pushes.len() - 3];
-    let pubkey = pushes[pushes.len() - 2];
-    if vtorrent_core::crypto::hash160(pubkey) != spending_hash {
-        return false;
-    }
-    let Some((sighash_type, der)) = sig.split_last() else {
-        return false;
-    };
-    if *sighash_type != 0x01 {
-        return false;
-    }
-    let Ok(sig) = secp256k1::ecdsa::Signature::from_der(der) else {
-        return false;
-    };
-    let Ok(pubkey) = secp256k1::PublicKey::from_slice(pubkey) else {
-        return false;
-    };
-    let msg = secp256k1::Message::from_digest(tx.sighash(input_index, &utxo.script_pubkey));
-    secp256k1::Secp256k1::verification_only()
-        .verify_ecdsa(&msg, &sig, &pubkey)
-        .is_ok()
 }
 
+fn push_is_true(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        if i == bytes.len() - 1 {
+            if b & 0x7f != 0 {
+                return true;
+            }
+        } else if b != 0 {
+            return true;
+        }
+    }
+    false
+}
 #[derive(Debug, Clone)]
 pub(crate) enum UtxoChange {
     Added { key: ([u8; 32], u32) },

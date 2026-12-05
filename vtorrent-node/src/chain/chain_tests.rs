@@ -2423,6 +2423,87 @@ fn test_pq_coinstake_block_is_accepted() {
     assert!(staked[0].value > utxo.value);
 }
 
+#[test]
+fn test_p2pqcs_cold_spend_accepts_cold_branch_and_rejects_hot_branch() {
+    use crate::block::AuthWitness;
+    use vtorrent_pq::PqKeypair;
+    use vtorrent_script::standard::{build_p2pkh, build_p2pqcs};
+
+    let hot = PqKeypair::from_seed([7u8; 32]);
+    let cold = PqKeypair::from_seed([8u8; 32]);
+    let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, 0).unwrap();
+    let recipient = build_p2pkh(&[0x11u8; 20]).unwrap();
+
+    let build_spend = |branch: &[u8], signer: &PqKeypair| {
+        let utxo = Utxo {
+            txid: [0x42u8; 32],
+            vout: 0,
+            value: 10_000_000,
+            script_pubkey: script.as_bytes().to_vec(),
+            height: 1,
+            timestamp: 1_700_000_000,
+        };
+        let mut tx = Transaction {
+            version: 2,
+            tx_type: TxType::Standard,
+            inputs: vec![TxInput {
+                prev_txid: utxo.txid,
+                prev_vout: utxo.vout,
+                script_sig: branch.to_vec(),
+                sequence: 0xffff_fffe,
+            }],
+            outputs: vec![TxOutput {
+                value: 9_999_000,
+                script_pubkey: recipient.as_bytes().to_vec(),
+            }],
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: vec![AuthWitness {
+                public_key: signer.public_key_bytes(),
+                signature: Vec::new(),
+            }],
+        };
+        let sighash = tx.sighash(0, &utxo.script_pubkey);
+        tx.auth[0].signature = signer.sign_digest(&sighash);
+        (utxo, tx)
+    };
+
+    let mut cold_chain = Chain::new_regtest().unwrap();
+    let (cold_utxo, cold_tx) = build_spend(&[0x00, 0x00], &cold);
+    cold_chain
+        .utxo_set
+        .insert((cold_utxo.txid, cold_utxo.vout), cold_utxo.clone());
+    assert!(cold_chain
+        .get_utxos_for_staking_address(&hot.address().encode())
+        .iter()
+        .any(|utxo| utxo.script_pubkey == cold_utxo.script_pubkey));
+    let mut cold_block = make_block(cold_chain.best_hash().unwrap(), 0, 1);
+    cold_block.transactions.push(cold_tx);
+    cold_block.header.merkle_root = cold_block.compute_merkle_root();
+    assert!(matches!(
+        cold_chain.add_block(cold_block).unwrap(),
+        BlockAcceptance::MainChain { .. }
+    ));
+    assert!(cold_chain.get_utxos_for_script(recipient.as_bytes()).len() == 1);
+
+    let mut hot_chain = Chain::new_regtest().unwrap();
+    let (hot_utxo, hot_tx) = build_spend(&[0x00, 0x51], &hot);
+    hot_chain
+        .utxo_set
+        .insert((hot_utxo.txid, hot_utxo.vout), hot_utxo.clone());
+    let mut hot_block = make_block(hot_chain.best_hash().unwrap(), 0, 1);
+    hot_block.transactions.push(hot_tx);
+    hot_block.header.merkle_root = hot_block.compute_merkle_root();
+    let error = hot_chain
+        .add_block(hot_block)
+        .expect_err("a non-coinstake P2PQCS spend must not use the hot branch");
+    assert!(
+        error.to_string().contains("cold spending key"),
+        "unexpected error: {error}"
+    );
+}
+
 #[cfg(test)]
 mod state_rent_tests {
     use super::*;

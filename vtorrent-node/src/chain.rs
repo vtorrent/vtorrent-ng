@@ -1040,21 +1040,34 @@ impl Chain {
         } else {
             None
         };
+        let pq_staking_hash: Option<[u8; 20]> = if script.len() == 22 {
+            script.get(1..21).and_then(|bytes| bytes.try_into().ok())
+        } else {
+            None
+        };
         self.utxo_set
             .values()
             .filter(|utxo| {
                 if utxo.script_pubkey == script {
                     return true;
                 }
-                let Some(staking_hash) = staking_hash else {
-                    return false;
-                };
-                let Ok(script) = vtorrent_script::Script::from_bytes(utxo.script_pubkey.clone())
+                let Ok(utxo_script) =
+                    vtorrent_script::Script::from_bytes(utxo.script_pubkey.clone())
                 else {
                     return false;
                 };
+                if let Some(pq_hash) = pq_staking_hash {
+                    return matches!(
+                        vtorrent_script::classify_script(&utxo_script),
+                        vtorrent_script::ScriptType::P2PQCS { staking_hash: hash, .. }
+                            if hash == pq_hash
+                    );
+                }
+                let Some(staking_hash) = staking_hash else {
+                    return false;
+                };
                 matches!(
-                    vtorrent_script::classify_script(&script),
+                    vtorrent_script::classify_script(&utxo_script),
                     vtorrent_script::ScriptType::P2CS { staking_hash: hash, .. }
                         if hash == staking_hash
                 )

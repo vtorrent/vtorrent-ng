@@ -141,7 +141,8 @@ is not a stage-2 afterthought.
   when sending to Q. The receive card can build a Q payment URI; `PaymentUri`
   now accepts version 58.
 - Still ECDSA: the RPC hot wallet (`HotWalletData` v1), P2PKH/P2CS staking,
-  cold-stake, HTLC/swap VTR legs, legacy claims (permanent), DEX/torrent
-  address validation, and message signing/receipts. P2PQH staking and
-  governance votes are ML-DSA; see `docs/pq-staking-design.md` and
-  `docs/pq-governance-design.md`.
+  cold-stake wallet/UI (the P2PQCS consensus path is ML-DSA), HTLC/swap VTR
+  legs, legacy claims (permanent), DEX/torrent address validation, and message
+  signing/receipts. P2PQH staking and governance votes are ML-DSA; see
+  `docs/pq-staking-design.md`, `docs/pq-governance-design.md`, and
+  `docs/pq-cold-staking-design.md`.

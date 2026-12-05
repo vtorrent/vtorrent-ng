@@ -31,6 +31,14 @@ pub enum ScriptType {
         spending_hash: [u8; 20],
         locktime: u32,
     },
+    /// Pay-to-Post-Quantum-Cold-Stake: an ML-DSA hot staking key can produce a
+    /// coinstake (re-locking to the same script), and an ML-DSA cold key can
+    /// spend after `locktime`.
+    P2PQCS {
+        staking_hash: [u8; 20],
+        spending_hash: [u8; 20],
+        locktime: u32,
+    },
     /// Pay-to-Post-Quantum-Hash: `<20-byte hash160(pubkey)> OP_CHECKSIG_PQ`.
     /// The key and signature travel in `Transaction.auth`, because ML-DSA
     /// signatures exceed `MAX_PUSH_SIZE`.
@@ -92,6 +100,17 @@ pub fn classify_script(script: &Script) -> ScriptType {
                 }
             }
         }
+    }
+
+    // P2PQCS: OP_IF <push20 staking> OP_CHECKSIG_PQ OP_ELSE <locktime>
+    //         OP_CHECKLOCKTIMEVERIFY OP_DROP <push20 spending>
+    //         OP_CHECKSIG_PQ OP_ENDIF
+    if let Some((staking_hash, spending_hash, locktime)) = parse_p2pqcs(b) {
+        return ScriptType::P2PQCS {
+            staking_hash,
+            spending_hash,
+            locktime,
+        };
     }
 
     // P2CS: OP_IF <push20 staking> OP_CHECKSIGVERIFY OP_ELSE <push4 locktime>
@@ -170,6 +189,46 @@ fn parse_p2cs(b: &[u8]) -> Option<([u8; 20], [u8; 20], u32)> {
         || !expect(&mut cursor, 0x68)
         || cursor != b.len()
     {
+        return None;
+    }
+    Some((staking, spending, locktime))
+}
+
+/// Parse the exact P2PQCS script shape, returning `(staking_hash,
+/// spending_hash, locktime)` if it matches.
+fn parse_p2pqcs(b: &[u8]) -> Option<([u8; 20], [u8; 20], u32)> {
+    let mut cursor = 0usize;
+    let expect = |cursor: &mut usize, opcode: u8| -> bool {
+        if b.get(*cursor) == Some(&opcode) {
+            *cursor += 1;
+            true
+        } else {
+            false
+        }
+    };
+    let push20 = |cursor: &mut usize| -> Option<[u8; 20]> {
+        if b.get(*cursor) != Some(&0x14) {
+            return None;
+        }
+        let bytes = b.get(*cursor + 1..*cursor + 21)?;
+        *cursor += 21;
+        bytes.try_into().ok()
+    };
+
+    if !expect(&mut cursor, 0x63) {
+        return None;
+    }
+    let staking = push20(&mut cursor)?;
+    if !expect(&mut cursor, 0xb3) || !expect(&mut cursor, 0x67) {
+        return None;
+    }
+    let (locktime, consumed) = read_script_num(&b[cursor..])?;
+    cursor += consumed;
+    if !expect(&mut cursor, 0xb1) || !expect(&mut cursor, 0x75) {
+        return None;
+    }
+    let spending = push20(&mut cursor)?;
+    if !expect(&mut cursor, 0xb3) || !expect(&mut cursor, 0x68) || cursor != b.len() {
         return None;
     }
     Some((staking, spending, locktime))
@@ -386,6 +445,42 @@ pub fn build_p2cs(
         .map_err(|e| ScriptError::Serialization(e.to_string()))?;
     s.push_opcode(0x88); // OP_EQUALVERIFY
     s.push_opcode(0xac); // OP_CHECKSIG (leaves true)
+    s.push_opcode(0x68); // OP_ENDIF
+    Ok(s)
+}
+
+/// Build a Pay-to-Post-Quantum-Cold-Stake (P2PQCS) scriptPubKey.
+///
+/// ```text
+/// OP_IF
+///   <staking_hash> OP_CHECKSIG_PQ
+/// OP_ELSE
+///   <locktime> OP_CHECKLOCKTIMEVERIFY OP_DROP
+///   <spending_hash> OP_CHECKSIG_PQ
+/// OP_ENDIF
+/// ```
+///
+/// The hot staking key can only take the `OP_IF` branch, which the coinstake
+/// rules force to re-lock to the same script; the cold spending key takes the
+/// `OP_ELSE` branch after `locktime`. Both keys are ML-DSA keys whose
+/// witnesses travel in `Transaction.auth`.
+pub fn build_p2pqcs(
+    staking_pubkey_hash: &[u8; 20],
+    spending_pubkey_hash: &[u8; 20],
+    locktime: u32,
+) -> Result<Script> {
+    let mut s = Script::new();
+    s.push_opcode(0x63); // OP_IF
+    s.push_data(staking_pubkey_hash)
+        .map_err(|e| ScriptError::Serialization(e.to_string()))?;
+    s.push_opcode(0xb3); // OP_CHECKSIG_PQ
+    s.push_opcode(0x67); // OP_ELSE
+    push_script_num(&mut s, locktime)?;
+    s.push_opcode(0xb1); // OP_CHECKLOCKTIMEVERIFY
+    s.push_opcode(0x75); // OP_DROP
+    s.push_data(spending_pubkey_hash)
+        .map_err(|e| ScriptError::Serialization(e.to_string()))?;
+    s.push_opcode(0xb3); // OP_CHECKSIG_PQ
     s.push_opcode(0x68); // OP_ENDIF
     Ok(s)
 }
@@ -626,6 +721,26 @@ mod tests {
         assert_eq!(script.as_bytes()[0], 0x14);
         assert_eq!(script.as_bytes()[21], 0xb3);
         assert_eq!(count_sigops(&script, true), 1);
+    }
+
+    #[test]
+    fn test_p2pqcs_roundtrip_and_sigops() {
+        let staking = [0x11u8; 20];
+        let spending = [0x22u8; 20];
+        let script = build_p2pqcs(&staking, &spending, 1_700_000_000).unwrap();
+        match classify_script(&script) {
+            ScriptType::P2PQCS {
+                staking_hash,
+                spending_hash,
+                locktime,
+            } => {
+                assert_eq!(staking_hash, staking);
+                assert_eq!(spending_hash, spending);
+                assert_eq!(locktime, 1_700_000_000);
+            }
+            other => panic!("expected P2PQCS, got {other:?}"),
+        }
+        assert_eq!(count_sigops(&script, true), 2);
     }
 
     #[test]

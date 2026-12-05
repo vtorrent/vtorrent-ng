@@ -321,6 +321,7 @@ pub fn is_stakeable_with(params: &ConsensusParams, utxo: &Utxo) -> bool {
         vtorrent_script::ScriptType::P2PKH
             | vtorrent_script::ScriptType::P2PQH
             | vtorrent_script::ScriptType::P2CS { .. }
+            | vtorrent_script::ScriptType::P2PQCS { .. }
     )
 }
 

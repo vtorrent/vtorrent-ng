@@ -429,12 +429,18 @@ impl StakingEngine {
         let mut any_eligible = false;
         let kernel = utxos.into_iter().find_map(|candidate| {
             // A candidate is ours if it pays our staking script (P2PKH or
-            // P2PQH), or if it is a P2CS (cold-staking) output. A P2PQH input
-            // additionally needs an ML-DSA key; without one the coinstake
-            // would have no valid auth witness.
+            // P2PQH), is a P2CS (cold-staking) output, or is a P2PQCS output
+            // whose hot staking key is ours. A P2PQH input additionally needs
+            // an ML-DSA key; without one the coinstake would have no valid
+            // auth witness.
             let is_ours = (candidate.script_pubkey == staking_script
                 && (!is_p2pqh_script(candidate) || self.pq_key.is_some()))
-                || is_p2cs_script(candidate);
+                || is_p2cs_script(candidate)
+                || p2pqcs_parts(candidate).is_some_and(|(staking_hash, _, _)| {
+                    self.pq_key
+                        .as_ref()
+                        .is_some_and(|key| key.address().hash == staking_hash)
+                });
             if is_ours && self.is_eligible(candidate, timestamp) && is_spendable(candidate) {
                 any_eligible = true;
                 self.try_stake_kernel(
@@ -667,7 +673,8 @@ impl StakingEngine {
         // pay the engine's own P2PKH address.
         let is_p2cs = is_p2cs_script(utxo);
         let is_p2pqh = is_p2pqh_script(utxo);
-        let stake_script = if is_p2cs || is_p2pqh {
+        let is_p2pqcs = p2pqcs_parts(utxo).is_some();
+        let stake_script = if is_p2cs || is_p2pqh || is_p2pqcs {
             utxo.script_pubkey.clone()
         } else {
             self.address_to_script(&self.address)?
@@ -700,6 +707,19 @@ impl StakingEngine {
             });
             let mut script_sig = Script::new();
             script_sig.push_int(0);
+            coinstake.inputs[0].script_sig = script_sig.as_bytes().to_vec();
+            let sighash = coinstake.sighash(0, &utxo.script_pubkey);
+            coinstake.auth[0].signature = key.sign_digest(&sighash);
+        } else if is_p2pqcs {
+            let key = self.pq_key.as_ref()?;
+            coinstake.version = 2;
+            coinstake.auth.push(AuthWitness {
+                public_key: key.public_key_bytes(),
+                signature: Vec::new(),
+            });
+            let mut script_sig = Script::new();
+            script_sig.push_int(0);
+            script_sig.push_opcode(0x51); // OP_TRUE: hot staking branch
             coinstake.inputs[0].script_sig = script_sig.as_bytes().to_vec();
             let sighash = coinstake.sighash(0, &utxo.script_pubkey);
             coinstake.auth[0].signature = key.sign_digest(&sighash);
@@ -876,6 +896,19 @@ fn is_p2pqh_script(utxo: &Utxo) -> bool {
     utxo.script_pubkey.len() == 22
         && utxo.script_pubkey[0] == 0x14
         && utxo.script_pubkey[21] == 0xb3
+}
+
+/// The staking/spending hashes and locktime of a P2PQCS output.
+fn p2pqcs_parts(utxo: &Utxo) -> Option<([u8; 20], [u8; 20], u32)> {
+    let script = Script::from_bytes(utxo.script_pubkey.clone()).ok()?;
+    match classify_script(&script) {
+        ScriptType::P2PQCS {
+            staking_hash,
+            spending_hash,
+            locktime,
+        } => Some((staking_hash, spending_hash, locktime)),
+        _ => None,
+    }
 }
 
 fn is_spendable(utxo: &Utxo) -> bool {
@@ -1064,6 +1097,76 @@ mod tests {
         utxo.script_pubkey = script.as_bytes().to_vec();
 
         let engine = StakingEngine::with_keys(key.address().encode(), None, None, false);
+        assert!(engine
+            .find_stake_kernel(0xdead_beef, 2, 1_700_000_000, utxo.value, [&utxo])
+            .is_none());
+    }
+
+    #[test]
+    fn test_pq_cold_stake_signs_a_p2pqcs_coinstake() {
+        use std::sync::Arc;
+        use vtorrent_script::{Engine, Script, ScriptEnv};
+
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let script =
+            vtorrent_script::build_p2pqcs(&hot.address().hash, &cold.address().hash, 0).unwrap();
+        let mut utxo = make_utxo(100 * COIN, (MIN_STAKE_AGE as u32).saturating_add(3600));
+        utxo.script_pubkey = script.as_bytes().to_vec();
+
+        let engine = StakingEngine::with_keys(
+            hot.address().encode(),
+            None,
+            Some(PqKeypair::from_seed([7u8; 32])),
+            false,
+        );
+        let mut built = None;
+        for timestamp in 1_700_000_000..1_700_100_000 {
+            built = engine.build_stake_block(
+                [2u8; 32],
+                0xdead_beef,
+                2,
+                timestamp,
+                utxo.value,
+                vec![utxo.clone()],
+                vec![],
+            );
+            if built.is_some() {
+                break;
+            }
+        }
+        let block = built.expect("a P2PQCS kernel should hit within 100k timestamps");
+        let coinstake = &block.transactions[0];
+
+        assert_eq!(coinstake.version, 2);
+        assert_eq!(coinstake.auth.len(), 1);
+        assert_eq!(coinstake.auth[0].public_key, hot.public_key_bytes());
+        assert!(!coinstake.auth[0].signature.is_empty());
+        assert_eq!(coinstake.inputs[0].script_sig, vec![0x00, 0x51]);
+        assert_eq!(coinstake.outputs[1].script_pubkey, utxo.script_pubkey);
+
+        let env = ScriptEnv {
+            tx_hash: coinstake.sighash(0, &utxo.script_pubkey),
+            auth: Arc::new(coinstake.auth.clone()),
+            ..Default::default()
+        };
+        let script_sig = Script::from_bytes(coinstake.inputs[0].script_sig.clone()).unwrap();
+        let script_pubkey = Script::from_bytes(utxo.script_pubkey.clone()).unwrap();
+        Engine::new(env)
+            .execute(&script_sig, &script_pubkey)
+            .expect("the P2PQCS hot branch must verify");
+    }
+
+    #[test]
+    fn test_p2pqcs_without_the_hot_key_is_not_selected() {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let script =
+            vtorrent_script::build_p2pqcs(&hot.address().hash, &cold.address().hash, 0).unwrap();
+        let mut utxo = make_utxo(100 * COIN, (MIN_STAKE_AGE as u32).saturating_add(3600));
+        utxo.script_pubkey = script.as_bytes().to_vec();
+
+        let engine = StakingEngine::with_keys(hot.address().encode(), None, None, false);
         assert!(engine
             .find_stake_kernel(0xdead_beef, 2, 1_700_000_000, utxo.value, [&utxo])
             .is_none());
