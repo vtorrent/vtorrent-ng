@@ -268,6 +268,17 @@ The `71ef8567e81f…` digest predates the governance changes. Reproducibility
 was established by the two-build checks in the preceding sections; this image
 is the current tree checkpoint before cold-stake and swap work.
 
+## Build evidence (P2PQCS)
+
+A no-cache build from `1760702` produced:
+
+- Daemon SHA-256:
+  `419c3f8e65de45e2f571a7038882a1efc8c82ed8e2f328c82805aaea21e81921`
+- Image ID: `sha256:fe4f1b68f2d6…`.
+
+The `0c3d222b…` governance digest predates the P2PQCS consensus/producer
+changes.
+
 ## Proposed architecture
 
 1. **Authorization moves out of the script push.** Add a transaction field
