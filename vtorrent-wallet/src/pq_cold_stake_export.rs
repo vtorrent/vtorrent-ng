@@ -24,10 +24,18 @@ struct PqSpendingKeyFile {
     encrypted: EncryptedWallet,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize)]
+struct PqSpendingKeyPlaintextRef<'a> {
+    seed: &'a str,
+    address: &'a str,
+    staking_address: &'a str,
+    locktime: u32,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PqSpendingKeyPlaintext {
-    seed: String,
+    seed: Zeroizing<String>,
     address: String,
     staking_address: String,
     locktime: u32,
@@ -59,10 +67,10 @@ pub fn export_pq_spending_key(
 ) -> Result<()> {
     validate_new_passphrase(passphrase)?;
     let plaintext = Zeroizing::new(
-        serde_json::to_vec(&PqSpendingKeyPlaintext {
-            seed: spending_seed_hex.to_string(),
-            address: spending_address.to_string(),
-            staking_address: staking_address.to_string(),
+        serde_json::to_vec(&PqSpendingKeyPlaintextRef {
+            seed: spending_seed_hex,
+            address: spending_address,
+            staking_address,
             locktime,
         })
         .map_err(|error| WalletError::Serialization(error.to_string()))?,
@@ -120,10 +128,10 @@ pub fn load_pq_spending_key(path: &Path, passphrase: &str) -> Result<PqSpendingK
         ));
     }
     let plaintext = decrypt_wallet(&file.encrypted, passphrase)?;
-    let mut key: PqSpendingKeyPlaintext = serde_json::from_slice(&plaintext)
+    let key: PqSpendingKeyPlaintext = serde_json::from_slice(&plaintext)
         .map_err(|error| WalletError::Serialization(error.to_string()))?;
     Ok(PqSpendingKeyExport {
-        seed: Zeroizing::new(std::mem::take(&mut key.seed)),
+        seed: key.seed,
         spending_address: key.address,
         staking_address: key.staking_address,
         locktime: key.locktime,
@@ -133,6 +141,36 @@ pub fn load_pq_spending_key(path: &Path, passphrase: &str) -> Result<PqSpendingK
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct DebugProbe<T>(std::marker::PhantomData<T>);
+    trait NotDebug {
+        const IS_DEBUG: bool = false;
+    }
+    impl<T> NotDebug for DebugProbe<T> {}
+    impl<T: std::fmt::Debug> DebugProbe<T> {
+        const IS_DEBUG: bool = true;
+    }
+
+    macro_rules! probe_is_debug {
+        ($ty:ty) => {
+            DebugProbe::<$ty>::IS_DEBUG
+        };
+    }
+
+    #[test]
+    fn plaintext_does_not_implement_debug() {
+        #[derive(Debug)]
+        struct DebugType;
+        struct PlainType;
+        assert!(std::hint::black_box(probe_is_debug!(DebugType)));
+        assert!(!std::hint::black_box(probe_is_debug!(PlainType)));
+        assert!(!std::hint::black_box(probe_is_debug!(
+            PqSpendingKeyPlaintext
+        )));
+        assert!(!std::hint::black_box(probe_is_debug!(
+            PqSpendingKeyPlaintextRef<'_>
+        )));
+    }
 
     fn temp_path(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(

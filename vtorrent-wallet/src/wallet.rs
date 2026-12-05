@@ -392,9 +392,12 @@ fn pq_keypair_from_entry(entry: &PqKeyEntry) -> Option<PqKeypair> {
 }
 
 fn pq_seed_from_hex(value: &str) -> Result<[u8; 32]> {
-    let bytes = hex::decode(value)
-        .map_err(|error| WalletError::Serialization(format!("invalid PQ seed: {error}")))?;
+    let bytes = zeroize::Zeroizing::new(
+        hex::decode(value)
+            .map_err(|error| WalletError::Serialization(format!("invalid PQ seed: {error}")))?,
+    );
     bytes
+        .as_slice()
         .try_into()
         .map_err(|_| WalletError::Serialization("PQ seed must be 32 bytes".into()))
 }
@@ -907,15 +910,51 @@ impl Wallet {
                 "spending key does not match the cold-stake script".into(),
             ));
         }
-        if !self
+        if let Some(existing) = self
             .data
             .pq_cold_stake
-            .iter()
-            .any(|existing| existing.script_pubkey == keys.script_pubkey)
+            .iter_mut()
+            .find(|existing| existing.script_pubkey == keys.script_pubkey)
         {
-            self.record_pq_cold_stake(&keys);
+            if existing.staking_seed.is_empty() && !keys.staking_seed.is_empty() {
+                existing.staking_seed = keys.staking_seed.clone();
+                self.data.last_modified = unix_now();
+            }
+            return Ok(());
         }
+        self.record_pq_cold_stake(&keys);
         Ok(())
+    }
+
+    /// Restore a PQ cold-stake record from a spending-key export.
+    ///
+    /// The export carries the two addresses and the locktime, so the caller
+    /// does not have to reassemble the script. The resulting record is
+    /// spend-only: the hot staking seed is not in the export.
+    pub fn restore_pq_cold_stake_from_export(
+        &mut self,
+        export: &crate::pq_cold_stake_export::PqSpendingKeyExport,
+    ) -> Result<()> {
+        let spending = PqAddress::parse(&export.spending_address)
+            .map_err(|error| WalletError::InvalidAddress(error.to_string()))?;
+        let staking = PqAddress::parse(&export.staking_address)
+            .map_err(|error| WalletError::InvalidAddress(error.to_string()))?;
+        let script =
+            vtorrent_script::standard::build_p2pqcs(&staking.hash, &spending.hash, export.locktime)
+                .map_err(|error| {
+                    WalletError::Serialization(format!("P2PQCS build failed: {error}"))
+                })?;
+        let keys = PqColdStakeKeys {
+            staking_seed: zeroize::Zeroizing::new(String::new()),
+            spending_seed: zeroize::Zeroizing::new(String::new()),
+            staking_address: export.staking_address.clone(),
+            spending_address: export.spending_address.clone(),
+            script_pubkey: script.as_bytes().to_vec(),
+            locktime: export.locktime,
+            label: None,
+            created_at: unix_now(),
+        };
+        self.restore_pq_cold_stake(keys, export.seed.as_str())
     }
 
     /// Whether a PQ cold-stake script was generated or imported by this wallet.
@@ -1880,5 +1919,55 @@ mod tests {
         w.restore_pq_cold_stake(keys.clone(), &spending).unwrap();
         w.restore_pq_cold_stake(keys, &spending).unwrap();
         assert_eq!(w.data.pq_cold_stake.len(), 1);
+    }
+
+    #[test]
+    fn restore_pq_cold_stake_upgrades_a_spend_only_record_with_the_hot_seed() {
+        let mut w = Wallet::create("pw").unwrap();
+        let keys = generate_pq_cold_stake_keys(0, None).unwrap();
+        let spending = keys.spending_seed.to_string();
+        let mut spend_only = keys.clone();
+        spend_only.staking_seed = zeroize::Zeroizing::new(String::new());
+        w.restore_pq_cold_stake(spend_only, &spending).unwrap();
+        assert!(w.data.pq_cold_stake[0].staking_keypair().is_none());
+
+        w.restore_pq_cold_stake(keys, &spending).unwrap();
+        assert_eq!(w.data.pq_cold_stake.len(), 1);
+        assert!(w.data.pq_cold_stake[0].staking_keypair().is_some());
+    }
+
+    #[test]
+    fn export_load_and_restore_produces_a_spend_only_record() {
+        let dir = std::env::temp_dir().join(format!(
+            "vtr-pq-cold-e2e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("spending-key");
+        let keys = generate_pq_cold_stake_keys(0, Some("cold")).unwrap();
+        crate::pq_cold_stake_export::export_pq_spending_key(
+            &path,
+            keys.spending_seed.as_str(),
+            &keys.spending_address,
+            &keys.staking_address,
+            keys.locktime,
+            "strong-pass",
+        )
+        .unwrap();
+        let export =
+            crate::pq_cold_stake_export::load_pq_spending_key(&path, "strong-pass").unwrap();
+        let mut w = Wallet::create("pw").unwrap();
+        w.restore_pq_cold_stake_from_export(&export).unwrap();
+        assert_eq!(w.data.pq_cold_stake.len(), 1);
+        let stored = &w.data.pq_cold_stake[0];
+        assert_eq!(stored.spending_address, keys.spending_address);
+        assert_eq!(stored.script_pubkey, keys.script_pubkey);
+        assert!(stored.staking_keypair().is_none());
+        assert!(stored.spending_seed.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
