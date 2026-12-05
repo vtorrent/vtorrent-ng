@@ -1,6 +1,7 @@
 pub mod atomic_file;
 pub mod cold_stake_export;
 pub mod cold_stake_registry;
+pub mod pq_cold_stake_export;
 pub mod encryption;
 /// vtorrent-wallet: Wallet management, 2FA/TOTP, and key encryption for vTorrent 2.0.
 ///
