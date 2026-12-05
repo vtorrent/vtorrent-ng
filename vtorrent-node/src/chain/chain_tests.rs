@@ -2350,6 +2350,79 @@ fn test_reorg_works_after_pruning() {
     assert_eq!(chain.best_hash(), Some(prev));
 }
 
+#[test]
+fn test_pq_coinstake_block_is_accepted() {
+    use vtorrent_pq::PqKeypair;
+    use vtorrent_script::standard::build_p2pqh;
+
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let q_address = key.address().encode();
+    let script = build_p2pqh(&key.address().hash)
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+
+    let mut chain = Chain::new_regtest().unwrap();
+    let genesis_hash = chain.best_hash().unwrap();
+    let genesis_timestamp = chain.get_block_at_height(0).unwrap().header.timestamp;
+    let min_age = crate::consensus::MIN_STAKE_AGE as u32;
+    let timestamp = genesis_timestamp + 60 + min_age;
+    let utxo = Utxo {
+        txid: [0x42u8; 32],
+        vout: 0,
+        value: 1000 * crate::consensus::COIN,
+        script_pubkey: script.clone(),
+        height: 1,
+        timestamp: timestamp - min_age - 1,
+    };
+    chain.utxo_set.insert((utxo.txid, utxo.vout), utxo.clone());
+    let total_staked =
+        crate::consensus::eligible_stake_value(chain.utxo_set.values(), &chain.params(), timestamp);
+
+    let engine = crate::staking::StakingEngine::with_keys(
+        q_address.clone(),
+        None,
+        Some(PqKeypair::from_seed([7u8; 32])),
+        false,
+    );
+    let mut built = None;
+    for candidate_timestamp in timestamp..timestamp + 1_000 {
+        let Some(kernel) =
+            engine.find_stake_kernel(0, 1, candidate_timestamp, total_staked, [&utxo])
+        else {
+            continue;
+        };
+        if let Some((block, _proof)) = engine.build_from_kernel_with_proof(
+            genesis_hash,
+            0,
+            1,
+            candidate_timestamp,
+            chain.get_utxo_set(),
+            vec![],
+            kernel,
+        ) {
+            built = Some(block);
+            break;
+        }
+    }
+    let block = built.expect("PQ kernel should hit within 1000 timestamps");
+    let coinstake = &block.transactions[0];
+    assert_eq!(coinstake.tx_type, TxType::Coinstake);
+    assert_eq!(coinstake.version, 2);
+    assert_eq!(coinstake.auth.len(), 1);
+    assert_eq!(coinstake.outputs[1].script_pubkey, script);
+
+    assert!(matches!(
+        chain.add_block(block).unwrap(),
+        BlockAcceptance::MainChain { .. }
+    ));
+    assert_eq!(chain.best_height(), 1);
+    let staked = chain.get_utxos_for_staking_address(&q_address);
+    assert_eq!(staked.len(), 1);
+    assert_eq!(staked[0].script_pubkey, script);
+    assert!(staked[0].value > utxo.value);
+}
+
 #[cfg(test)]
 mod state_rent_tests {
     use super::*;

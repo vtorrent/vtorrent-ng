@@ -61,7 +61,7 @@ export default function StakingPage() {
 
   // Prefer the backend default (the imported key after a legacy import), not
   // the first generated key.
-  const addressOptions = keys.filter(k => !k.isPq).map(k => k.address)
+  const addressOptions = keys.map(k => k.address)
   const effectiveAddress =
     selectedAddress || defaultAddress || addressOptions[0] || ''
 

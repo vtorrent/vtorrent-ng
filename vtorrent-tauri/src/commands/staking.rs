@@ -47,19 +47,37 @@ pub async fn start_staking(
     }
     let imported = staking_wif.is_some();
     let mut selected_owned = imported;
-    let wif = match staking_wif {
-        Some(wif) => Some(zeroize::Zeroizing::new(wif)),
-        None => {
-            let guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
-            let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
-            let wif = wallet.wif_for_address(&address).ok_or_else(|| {
-                TauriError::InvalidInput(
-                    "staking address is not owned by this wallet; select a wallet address or provide a staking key"
-                        .into(),
-                )
-            })?;
-            selected_owned = true;
-            Some(zeroize::Zeroizing::new(wif.to_string()))
+    let mut pq_key = None;
+    let wif = if address.starts_with('Q') {
+        if staking_wif.is_some() {
+            return Err(TauriError::InvalidInput(
+                "PQ staking uses the wallet's ML-DSA key; do not provide a WIF".into(),
+            ));
+        }
+        let guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
+        let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
+        pq_key = Some(wallet.pq_keypair_for_address(&address).ok_or_else(|| {
+            TauriError::InvalidInput(
+                "PQ staking address is not owned by this wallet; select a wallet address".into(),
+            )
+        })?);
+        selected_owned = true;
+        None
+    } else {
+        match staking_wif {
+            Some(wif) => Some(zeroize::Zeroizing::new(wif)),
+            None => {
+                let guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
+                let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
+                let wif = wallet.wif_for_address(&address).ok_or_else(|| {
+                    TauriError::InvalidInput(
+                        "staking address is not owned by this wallet; select a wallet address or provide a staking key"
+                            .into(),
+                    )
+                })?;
+                selected_owned = true;
+                Some(zeroize::Zeroizing::new(wif.to_string()))
+            }
         }
     };
 
@@ -69,6 +87,7 @@ pub async fn start_staking(
         tx.send(vtorrent_node::staking::StakingCommand::Start {
             address: address.clone(),
             wif,
+            pq_key,
         })
         .await
         .map_err(|_| TauriError::NodeError("Staking loop is not accepting commands".into()))?;

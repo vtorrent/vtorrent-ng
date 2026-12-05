@@ -1025,10 +1025,21 @@ impl Chain {
     }
 
     /// Get UTXOs that a staking key for `address` can stake: its P2PKH outputs
-    /// plus P2CS outputs whose staking hash matches the address.
+    /// plus P2CS outputs whose staking hash matches the address. A `Q…` address
+    /// matches P2PQH outputs directly; P2CS remains an ECDSA script.
     pub fn get_utxos_for_staking_address(&self, address: &str) -> Vec<Utxo> {
-        let script = self.address_to_p2pkh_script(address);
-        let staking_hash = script.get(3..23);
+        let script = if let Ok(pq) = vtorrent_pq::PqAddress::parse(address) {
+            vtorrent_script::build_p2pqh(&pq.hash)
+                .map(|script| script.as_bytes().to_vec())
+                .unwrap_or_default()
+        } else {
+            self.address_to_p2pkh_script(address)
+        };
+        let staking_hash = if script.len() == 25 {
+            script.get(3..23)
+        } else {
+            None
+        };
         self.utxo_set
             .values()
             .filter(|utxo| {

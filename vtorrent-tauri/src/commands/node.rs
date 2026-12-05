@@ -231,6 +231,66 @@ pub(crate) fn load_btc_wallet_for_node(
     }
 }
 
+/// Resume a persisted `Q…` staking intent after the desktop wallet unlocks.
+///
+/// The RPC auto-resume path only has the hot wallet WIF, so it deliberately
+/// skips Q addresses. The desktop process still holds the full wallet and can
+/// rebuild the ML-DSA key from the encrypted seed.
+async fn resume_pq_staking(state: &AppState, rpc_state: &vtorrent_rpc::state::AppState) {
+    let Some(path) = &rpc_state.staking_state_path else {
+        return;
+    };
+    let Ok(blob) = tokio::fs::read_to_string(path).await else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&blob) else {
+        return;
+    };
+    let enabled = value
+        .get("enabled")
+        .and_then(|entry| entry.as_bool())
+        .unwrap_or_else(|| value.get("address").is_some());
+    let Some(address) = value
+        .get("address")
+        .and_then(|entry| entry.as_str())
+        .map(str::to_string)
+    else {
+        return;
+    };
+    if !enabled || !address.starts_with('Q') {
+        return;
+    }
+
+    let key = state.wallet.lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .and_then(|wallet| wallet.pq_keypair_for_address(&address))
+    });
+    let Some(key) = key else {
+        tracing::warn!(
+            staking_address = %address,
+            "PQ staking intent has no matching key in the unlocked wallet"
+        );
+        return;
+    };
+
+    if let Some(tx) = &rpc_state.staking_control {
+        if tx
+            .send(vtorrent_node::staking::StakingCommand::Start {
+                address: address.clone(),
+                wif: None,
+                pq_key: Some(key),
+            })
+            .await
+            .is_ok()
+        {
+            *rpc_state.staking_enabled.write().await = true;
+            *rpc_state.staking_address.write().await = Some(address.clone());
+            tracing::info!(staking_address = %address, "Auto-resumed PQ staking after unlock");
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn start_node(
     state: tauri::State<'_, AppState>,
@@ -410,6 +470,7 @@ pub async fn start_node(
     rpc_state.ban_manager = Some(node.ban_manager_handle());
     if has_wallet {
         vtorrent_rpc::handlers::wallet::resume_staking_if_requested(&rpc_state).await;
+        resume_pq_staking(state.inner(), &rpc_state).await;
     }
 
     let handle = NodeHandle {

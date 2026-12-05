@@ -2,10 +2,9 @@
 
 **Status: in progress. Launch moved until this ships.**
 Decision taken 2026-12-04: v2.0.0 will launch with native post-quantum
-authorisation rather than shipping ECDSA and migrating later. The stage-1 wire
-format and `OP_CHECKSIG_PQ` are implemented, and the desktop wallet now stores
-ML-DSA keys and can receive and spend `Q…` outputs. Staking, governance,
-cold-stake, and the swap legs are next. The `review-rc23` window is retained as
+authorisation rather than shipping ECDSA and migrating later. Stage 1, the
+desktop wallet, and P2PQH hot staking are implemented. Governance, cold-stake,
+and the VTR swap legs are next. The `review-rc23` window is retained as
 ECDSA-baseline evidence but no longer covers the release.
 
 vTorrent is **not** post-quantum ready. Every value-bearing authorisation is
@@ -296,7 +295,7 @@ digest after the change.
 | 1a | Wire format, `auth` field, unconditional sighash commitment | done |
 | 1b | `OP_CHECKSIG_PQ`, P2PQH script type, node verification path | done |
 | 2 | Wallet keys, storage v3, backup/restore, desktop Q send/receive | desktop done; RPC hot wallet still ECDSA |
-| 3 | Staking, governance, cold-stake, swap legs | 1-2 weeks |
+| 3 | Staking, governance, cold-stake, swap legs | P2PQH hot staking done; rest pending |
 | 4 | Consensus params (block size, fees, sigops), vectors, adversarial review | 1-2 weeks |
 | 5 | Soak on the new image | 168 h |
 
@@ -323,5 +322,8 @@ current release window.
 - The desktop wallet stores ML-DSA keys (format v3), lists `Q…` addresses, and
   can receive and spend P2PQH outputs, including mixed ECDSA/PQ inputs and Q
   payment URIs. The design is in `docs/pq-wallet-design.md`.
-- The daemon/RPC hot wallet is still a single-WIF ECDSA wallet. Staking,
-  governance, cold-stake, and the VTR swap legs are stage 3 and still ECDSA.
+- P2PQH hot staking is implemented: a Q… UTXO produces a version-2 coinstake
+  with an ML-DSA auth witness and re-locks to the same P2PQH script. The
+  design is in `docs/pq-staking-design.md`.
+- The daemon/RPC hot wallet is still a single-WIF ECDSA wallet. Governance,
+  cold-stake, and the VTR swap legs are still ECDSA.

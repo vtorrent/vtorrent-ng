@@ -15,6 +15,7 @@ zeroize = { workspace = true }
 vtorrent-core     = { path = "../vtorrent-core" }
 vtorrent-spv      = { path = "../vtorrent-spv" }
 vtorrent-script   = { path = "../vtorrent-script" }
+vtorrent-pq       = { path = "../vtorrent-pq" }
 vtorrent-p2p      = { path = "../vtorrent-p2p" }
 vtorrent-overlay  = { path = "../vtorrent-overlay" }
 vtorrent-onion    = { path = "../vtorrent-onion" }
@@ -48,7 +49,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 criterion = { workspace = true }
 tempfile = { workspace = true }
 reqwest = { workspace = true }
-vtorrent-pq = { path = "../vtorrent-pq" }
 
 [features]
 # Exposes test-only seams (e.g. synthetic legacy balances) to dependent crates'

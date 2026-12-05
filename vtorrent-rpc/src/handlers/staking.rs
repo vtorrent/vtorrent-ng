@@ -94,7 +94,10 @@ pub async fn get_staking_status(
     let owned = staking_address
         .as_deref()
         .is_some_and(|address| wallet_address.as_deref() == Some(address))
-        || imported;
+        || imported
+        // The RPC hot wallet cannot hold ML-DSA keys, so an enabled Q… address
+        // can only have been started by the desktop wallet with its PQ key.
+        || (enabled && staking_address.as_deref().is_some_and(|a| a.starts_with('Q')));
     let warning = if enabled && !owned {
         Some(
             "Staking address is not owned by the hot wallet — kernels it cannot sign will be rejected by the chain"
@@ -158,6 +161,12 @@ pub async fn start_staking(
     if req.address.is_empty() {
         return Err(RpcError::BadRequest("Staking address is required".into()));
     }
+    if req.address.starts_with('Q') {
+        return Err(RpcError::BadRequest(
+            "Q… staking requires the desktop wallet's ML-DSA key; start it from the desktop app"
+                .into(),
+        ));
+    }
 
     // The hot wallet holds a single key. Staking to a foreign address is
     // allowed (delegate-style flows and the integration suite rely on it),
@@ -183,6 +192,7 @@ pub async fn start_staking(
         tx.send(vtorrent_node::staking::StakingCommand::Start {
             address: req.address.clone(),
             wif,
+            pq_key: None,
         })
         .await
         .map_err(|_| RpcError::Internal("Staking engine unavailable — restart the node".into()))?;

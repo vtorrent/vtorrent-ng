@@ -1111,14 +1111,11 @@ impl Node {
                 // Runtime staking control from RPC/tauri
                 Some(cmd) = self.staking_rx.recv() => {
                     match cmd {
-                        StakingCommand::Start { address, wif } => {
+                        StakingCommand::Start { address, wif, pq_key } => {
                             let fast = self.config.regtest && self.config.regtest_fast_stake;
-                            self.staking = Some(match (wif, fast) {
-                                (Some(w), true) => StakingEngine::with_wif_fast(address, w),
-                                (Some(w), false) => StakingEngine::with_wif(address, w),
-                                (None, true) => StakingEngine::new_fast(address),
-                                (None, false) => StakingEngine::new(address),
-                            });
+                            self.staking = Some(StakingEngine::with_keys(
+                                address, wif, pq_key, fast,
+                            ));
                             tracing::info!("Staking enabled via runtime control");
                         }
                         StakingCommand::Stop => {

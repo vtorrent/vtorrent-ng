@@ -299,11 +299,11 @@ pub fn check_stake_kernel(stake_modifier: u64, utxo: &Utxo, timestamp: u32) -> b
 
 /// Whether `utxo` counts toward the staked supply for the v2 kernel rule.
 ///
-/// Only P2PKH outputs at or above the minimum stake amount can ever win a
-/// kernel: the staking engine only stakes a UTXO whose script equals its own
-/// P2PKH script (`staking.rs:242`). Counting P2SH/P2MS/P2PK/HTLC/NonStandard
-/// outputs would let a holder park coins to dilute every honest staker's hit
-/// probability without ever winning a kernel.
+/// Only P2PKH, P2PQH and P2CS outputs at or above the minimum stake amount can
+/// ever win a kernel: the staking engine only stakes a UTXO whose script is its
+/// own staking script or a P2CS delegated output. Counting
+/// P2SH/P2MS/P2PK/HTLC/NonStandard outputs would let a holder park coins to
+/// dilute every honest staker's hit probability without ever winning a kernel.
 pub fn is_stakeable(utxo: &Utxo) -> bool {
     is_stakeable_with(&ConsensusParams::default(), utxo)
 }
@@ -318,7 +318,9 @@ pub fn is_stakeable_with(params: &ConsensusParams, utxo: &Utxo) -> bool {
     };
     matches!(
         vtorrent_script::classify_script(&script),
-        vtorrent_script::ScriptType::P2PKH | vtorrent_script::ScriptType::P2CS { .. }
+        vtorrent_script::ScriptType::P2PKH
+            | vtorrent_script::ScriptType::P2PQH
+            | vtorrent_script::ScriptType::P2CS { .. }
     )
 }
 
@@ -1089,10 +1091,10 @@ mod tests {
     }
 
     #[test]
-    fn test_is_stakeable_accepts_p2pkh_and_p2cs_only() {
-        // The staking engine stakes a UTXO whose script is P2PKH (its own key)
-        // or P2CS (cold staking); any other class would dilute the denominator
-        // without ever winning a kernel (T4).
+    fn test_is_stakeable_accepts_p2pkh_p2cs_and_p2pqh() {
+        // The staking engine stakes a UTXO whose script is P2PKH/P2PQH (its
+        // own key) or P2CS (cold staking); any other class would dilute the
+        // denominator without ever winning a kernel (T4).
         fn with_script(script: Vec<u8>) -> Utxo {
             let mut u = stake_utxo(MIN_STAKE_AMOUNT);
             u.script_pubkey = script;
@@ -1128,6 +1130,10 @@ mod tests {
             vtorrent_script::standard::build_p2cs(&[0x11u8; 20], &[0x22u8; 20], 1_700_000_000)
                 .unwrap();
         assert!(is_stakeable(&with_script(p2cs.as_bytes().to_vec())));
+
+        // P2PQH (native ML-DSA staking) is stakeable.
+        let p2pqh = vtorrent_script::standard::build_p2pqh(&[0x33u8; 20]).unwrap();
+        assert!(is_stakeable(&with_script(p2pqh.as_bytes().to_vec())));
     }
 
     #[test]
