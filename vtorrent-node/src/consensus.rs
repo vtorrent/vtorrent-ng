@@ -1135,6 +1135,16 @@ mod tests {
         // P2PQH (native ML-DSA staking) is stakeable.
         let p2pqh = vtorrent_script::standard::build_p2pqh(&[0x33u8; 20]).unwrap();
         assert!(is_stakeable(&with_script(p2pqh.as_bytes().to_vec())));
+
+        // A PQ HTLC is value-bearing but never stakeable.
+        let pq_htlc = vtorrent_script::standard::build_pq_htlc(
+            &[0x44u8; 32],
+            &[0x55u8; 20],
+            &[0x66u8; 20],
+            1_700_000_000,
+        )
+        .unwrap();
+        assert!(!is_stakeable(&with_script(pq_htlc.as_bytes().to_vec())));
     }
 
     #[test]

@@ -24,6 +24,14 @@ pub enum ScriptType {
     P2MS { m: u8, n: u8 },
     /// Hash Time-Locked Contract (HTLC) for atomic swaps
     Htlc,
+    /// Post-quantum HTLC: a SHA-256 claim branch and a CLTV refund branch,
+    /// both authorised by ML-DSA witnesses carried in `Transaction.auth`.
+    PqHtlc {
+        payment_hash: [u8; 32],
+        claim_hash: [u8; 20],
+        refund_hash: [u8; 20],
+        expiry: u32,
+    },
     /// Pay-to-Cold-Stake: a hot staking key can produce blocks (re-locking the
     /// stake to the same script); a cold spending key can spend after a delay.
     P2CS {
@@ -122,6 +130,18 @@ pub fn classify_script(script: &Script) -> ScriptType {
             staking_hash,
             spending_hash,
             locktime,
+        };
+    }
+
+    // PqHtlc: OP_IF OP_SIZE <32> OP_EQUALVERIFY OP_SHA256 <32> OP_EQUALVERIFY
+    //         <claim20> OP_CHECKSIG_PQ OP_ELSE <expiry> CLTV DROP
+    //         <refund20> OP_CHECKSIG_PQ OP_ENDIF
+    if let Some((payment_hash, claim_hash, refund_hash, expiry)) = parse_pq_htlc(b) {
+        return ScriptType::PqHtlc {
+            payment_hash,
+            claim_hash,
+            refund_hash,
+            expiry,
         };
     }
 
@@ -232,6 +252,50 @@ fn parse_p2pqcs(b: &[u8]) -> Option<([u8; 20], [u8; 20], u32)> {
         return None;
     }
     Some((staking, spending, locktime))
+}
+
+/// Parse the exact PqHtlc shape.
+fn parse_pq_htlc(b: &[u8]) -> Option<([u8; 32], [u8; 20], [u8; 20], u32)> {
+    let mut cursor = 0usize;
+    let expect = |cursor: &mut usize, opcode: u8| -> bool {
+        if b.get(*cursor) == Some(&opcode) {
+            *cursor += 1;
+            true
+        } else {
+            false
+        }
+    };
+    if !expect(&mut cursor, 0x63)
+        || !expect(&mut cursor, 0x82)
+        || !expect(&mut cursor, 0x01)
+        || !expect(&mut cursor, 0x20)
+        || !expect(&mut cursor, 0x88)
+        || !expect(&mut cursor, 0xa8)
+        || !expect(&mut cursor, 0x20)
+    {
+        return None;
+    }
+    let payment_hash: [u8; 32] = b.get(cursor..cursor + 32)?.try_into().ok()?;
+    cursor += 32;
+    if !expect(&mut cursor, 0x88) || !expect(&mut cursor, 0x14) {
+        return None;
+    }
+    let claim_hash: [u8; 20] = b.get(cursor..cursor + 20)?.try_into().ok()?;
+    cursor += 20;
+    if !expect(&mut cursor, 0xb3) || !expect(&mut cursor, 0x67) {
+        return None;
+    }
+    let (expiry, consumed) = read_script_num(&b[cursor..])?;
+    cursor += consumed;
+    if !expect(&mut cursor, 0xb1) || !expect(&mut cursor, 0x75) || !expect(&mut cursor, 0x14) {
+        return None;
+    }
+    let refund_hash: [u8; 20] = b.get(cursor..cursor + 20)?.try_into().ok()?;
+    cursor += 20;
+    if !expect(&mut cursor, 0xb3) || !expect(&mut cursor, 0x68) || cursor != b.len() {
+        return None;
+    }
+    Some((payment_hash, claim_hash, refund_hash, expiry))
 }
 
 /// Read a non-negative script number and return `(value, bytes consumed)`.
@@ -403,6 +467,49 @@ pub fn build_htlc(
     s.push_opcode(0x88); // OP_EQUALVERIFY
     s.push_opcode(0xac); // OP_CHECKSIG
 
+    s.push_opcode(0x68); // OP_ENDIF
+    Ok(s)
+}
+
+/// Build a Pay-to-Post-Quantum HTLC (PqHtlc) scriptPubKey.
+///
+/// ```text
+/// OP_IF
+///   OP_SIZE <32> OP_EQUALVERIFY
+///   OP_SHA256 <payment_hash> OP_EQUALVERIFY
+///   <claim_hash> OP_CHECKSIG_PQ
+/// OP_ELSE
+///   <expiry> OP_CHECKLOCKTIMEVERIFY OP_DROP
+///   <refund_hash> OP_CHECKSIG_PQ
+/// OP_ENDIF
+/// ```
+pub fn build_pq_htlc(
+    payment_hash: &[u8; 32],
+    claim_pubkey_hash: &[u8; 20],
+    refund_pubkey_hash: &[u8; 20],
+    expiry: u32,
+) -> Result<Script> {
+    let mut s = Script::new();
+    s.push_opcode(0x63); // OP_IF
+    s.push_opcode(0x82); // OP_SIZE
+    s.push_opcode(0x01); // push 1 byte
+    s.push_opcode(0x20); // 32
+    s.push_opcode(0x88); // OP_EQUALVERIFY
+    s.push_opcode(0xa8); // OP_SHA256
+    s.push_data(payment_hash)
+        .map_err(|e| ScriptError::Serialization(e.to_string()))?;
+    s.push_opcode(0x88); // OP_EQUALVERIFY
+    s.push_data(claim_pubkey_hash)
+        .map_err(|e| ScriptError::Serialization(e.to_string()))?;
+    s.push_opcode(0xb3); // OP_CHECKSIG_PQ
+
+    s.push_opcode(0x67); // OP_ELSE
+    push_script_num(&mut s, expiry)?;
+    s.push_opcode(0xb1); // OP_CHECKLOCKTIMEVERIFY
+    s.push_opcode(0x75); // OP_DROP
+    s.push_data(refund_pubkey_hash)
+        .map_err(|e| ScriptError::Serialization(e.to_string()))?;
+    s.push_opcode(0xb3); // OP_CHECKSIG_PQ
     s.push_opcode(0x68); // OP_ENDIF
     Ok(s)
 }
@@ -797,5 +904,158 @@ mod tests {
         let mut non_push = Script::new();
         non_push.push_opcode(0x76);
         assert_eq!(p2sh_sigops(&p2sh, &non_push), 0);
+    }
+}
+
+#[cfg(test)]
+mod pq_htlc_tests {
+    use super::*;
+    use crate::{AuthWitness, Engine, ScriptEnv};
+    use std::sync::Arc;
+    use sha2::{Digest, Sha256};
+    use vtorrent_pq::PqKeypair;
+
+    fn sha256(data: &[u8]) -> [u8; 32] {
+        Sha256::digest(data).into()
+    }
+
+    const EXPIRY: u32 = 1_700_000_000;
+
+    fn fixture() -> (Script, PqKeypair, PqKeypair, [u8; 32]) {
+        let claim = PqKeypair::from_seed([7u8; 32]);
+        let refund = PqKeypair::from_seed([8u8; 32]);
+        let preimage = [9u8; 32];
+        let payment_hash = sha256(&preimage);
+        let script = build_pq_htlc(
+            &payment_hash,
+            &claim.address().hash,
+            &refund.address().hash,
+            EXPIRY,
+        )
+        .unwrap();
+        (script, claim, refund, preimage)
+    }
+
+    fn witness(key: &PqKeypair, digest: [u8; 32]) -> AuthWitness {
+        AuthWitness {
+            public_key: key.public_key_bytes(),
+            signature: key.sign_digest(&digest),
+        }
+    }
+
+    #[test]
+    fn classifies_pq_htlc_and_is_not_the_ecdsa_htlc() {
+        let (script, claim, refund, preimage) = fixture();
+        match classify_script(&script) {
+            ScriptType::PqHtlc {
+                payment_hash,
+                claim_hash,
+                refund_hash,
+                expiry,
+            } => {
+                assert_eq!(payment_hash, sha256(&preimage));
+                assert_eq!(claim_hash, claim.address().hash);
+                assert_eq!(refund_hash, refund.address().hash);
+                assert_eq!(expiry, EXPIRY);
+            }
+            other => panic!("expected PqHtlc, got {other:?}"),
+        }
+        assert_ne!(classify_script(&script), ScriptType::Htlc);
+    }
+
+    #[test]
+    fn verifies_claim_and_refund_branches() {
+        let (script, claim, refund, preimage) = fixture();
+        let digest = [3u8; 32];
+
+        let mut claim_sig = Script::new();
+        claim_sig.push_int(0);
+        claim_sig.push_data(&preimage).unwrap();
+        claim_sig.push_opcode(0x51);
+        let claim_env = ScriptEnv {
+            tx_hash: digest,
+            auth: Arc::new(vec![witness(&claim, digest)]),
+            tx_lock_time: 0,
+            input_sequence: 0xffff_fffe,
+            ..Default::default()
+        };
+        Engine::new(claim_env)
+            .execute(&claim_sig, &script)
+            .expect("valid claim");
+
+        let mut refund_sig = Script::new();
+        refund_sig.push_int(0);
+        refund_sig.push_opcode(0x00);
+        let refund_env = ScriptEnv {
+            tx_hash: digest,
+            auth: Arc::new(vec![witness(&refund, digest)]),
+            tx_lock_time: EXPIRY,
+            block_time: EXPIRY,
+            input_sequence: 0xffff_fffe,
+            ..Default::default()
+        };
+        Engine::new(refund_env)
+            .execute(&refund_sig, &script)
+            .expect("valid refund");
+    }
+
+    #[test]
+    fn rejects_wrong_preimage_key_and_premature_refund() {
+        let (script, claim, refund, preimage) = fixture();
+        let digest = [3u8; 32];
+
+        let mut wrong_preimage = Script::new();
+        wrong_preimage.push_int(0);
+        wrong_preimage.push_data(&[0u8; 32]).unwrap();
+        wrong_preimage.push_opcode(0x51);
+        let claim_env = ScriptEnv {
+            tx_hash: digest,
+            auth: Arc::new(vec![witness(&claim, digest)]),
+            input_sequence: 0xffff_fffe,
+            ..Default::default()
+        };
+        assert!(Engine::new(claim_env)
+            .execute(&wrong_preimage, &script)
+            .is_err());
+
+        let mut claim_sig = Script::new();
+        claim_sig.push_int(0);
+        claim_sig.push_data(&preimage).unwrap();
+        claim_sig.push_opcode(0x51);
+        let wrong_key_env = ScriptEnv {
+            tx_hash: digest,
+            auth: Arc::new(vec![witness(&refund, digest)]),
+            input_sequence: 0xffff_fffe,
+            ..Default::default()
+        };
+        assert!(Engine::new(wrong_key_env)
+            .execute(&claim_sig, &script)
+            .is_err());
+
+        let mut missing_auth = ScriptEnv {
+            tx_hash: digest,
+            auth: Arc::new(Vec::new()),
+            input_sequence: 0xffff_fffe,
+            ..Default::default()
+        };
+        missing_auth.tx_lock_time = 0;
+        assert!(Engine::new(missing_auth)
+            .execute(&claim_sig, &script)
+            .is_err());
+
+        let mut refund_sig = Script::new();
+        refund_sig.push_int(0);
+        refund_sig.push_opcode(0x00);
+        let premature = ScriptEnv {
+            tx_hash: digest,
+            auth: Arc::new(vec![witness(&refund, digest)]),
+            tx_lock_time: 0,
+            block_time: 0,
+            input_sequence: 0xffff_fffe,
+            ..Default::default()
+        };
+        assert!(Engine::new(premature)
+            .execute(&refund_sig, &script)
+            .is_err());
     }
 }

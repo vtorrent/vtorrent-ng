@@ -31,5 +31,6 @@ pub use opcode::Opcode;
 pub use script::Script;
 pub use standard::{
     build_htlc, build_op_return, build_p2ms, build_p2pkh, build_p2pqcs, build_p2pqh, build_p2sh,
+    build_pq_htlc,
     classify_script, ScriptType,
 };
