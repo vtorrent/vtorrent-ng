@@ -873,6 +873,83 @@ impl GovernanceState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct PqcsVoteSelection {
+    pub utxo: Utxo,
+    pub voting_origin: OutPoint,
+    pub voting_value: u64,
+    pub voting_origin_height: u32,
+}
+
+/// Select the P2PQCS UTXO a cold-spending-key vote should reference.
+///
+/// A vote-locked coinstake successor keeps the origin used for the proposal;
+/// selecting by the successor's current height would wrongly reject an
+/// actively staking contract.
+pub fn select_pqcs_vote_utxo(
+    utxos: &[Utxo],
+    governance: &GovernanceState,
+    proposal_id: [u8; 8],
+    created_height: u32,
+    min_value: u64,
+    min_age: u64,
+    max_age: u64,
+    timestamp: u32,
+) -> Result<PqcsVoteSelection> {
+    let record = governance
+        .proposals
+        .get(&proposal_id)
+        .ok_or_else(|| invalid("unknown governance proposal"))?;
+    let mut best: Option<PqcsVoteSelection> = None;
+    let mut already_voted = false;
+    for utxo in utxos {
+        if utxo.value < min_value {
+            continue;
+        }
+        let age = u64::from(timestamp.saturating_sub(utxo.timestamp));
+        if age < min_age || age > max_age {
+            continue;
+        }
+        let (voting_origin, voting_value, voting_origin_height) =
+            match governance.locked_utxos.get(&(utxo.txid, utxo.vout)) {
+                Some(lock) => (
+                    lock.voting_origin,
+                    lock.voting_value.min(utxo.value),
+                    lock.voting_origin_height,
+                ),
+                None => ((utxo.txid, utxo.vout), utxo.value, utxo.height),
+            };
+        if voting_origin_height >= created_height {
+            continue;
+        }
+        if record.voted_outpoints.contains(&voting_origin) {
+            already_voted = true;
+            continue;
+        }
+        let candidate = PqcsVoteSelection {
+            utxo: utxo.clone(),
+            voting_origin,
+            voting_value,
+            voting_origin_height,
+        };
+        if best
+            .as_ref()
+            .is_none_or(|current| candidate.voting_value > current.voting_value)
+        {
+            best = Some(candidate);
+        }
+    }
+    if let Some(best) = best {
+        return Ok(best);
+    }
+    if already_voted {
+        return Err(invalid(
+            "voting outpoint already voted for this proposal",
+        ));
+    }
+    Err(invalid("no matching P2PQCS contract for this spending key"))
+}
+
 pub fn proposal_id_of(p: &Proposal, height: u32) -> [u8; 8] {
     let mut bytes = p.encode();
     bytes.extend_from_slice(&height.to_le_bytes());
@@ -1099,5 +1176,171 @@ mod pq_vote_tests {
             .process_transaction(&tx, 3, 1_700_000_000, &utxos, params, utxo.value, [0u8; 32])
             .expect_err("a tampered cold P2PQCS vote must fail");
         assert!(err.to_string().contains("signature"));
+    }
+}
+
+#[cfg(test)]
+mod pqcs_vote_selection_tests {
+    use super::*;
+    use crate::consensus::COIN;
+    use vtorrent_script::standard::build_p2pqcs;
+
+    const PID: [u8; 8] = [9u8; 8];
+    const NOW: u32 = 1_700_000_000;
+    const MIN_AGE: u64 = 6 * 3600;
+    const MAX_AGE: u64 = 6 * 24 * 3600;
+
+    fn script() -> Vec<u8> {
+        build_p2pqcs(&[1u8; 20], &[2u8; 20], 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec()
+    }
+
+    fn utxo(txid: u8, height: u32, value: u64) -> Utxo {
+        Utxo {
+            txid: [txid; 32],
+            vout: 0,
+            value,
+            script_pubkey: script(),
+            height,
+            timestamp: NOW - 100_000,
+        }
+    }
+
+    fn proposal(created_height: u32) -> ProposalRecord {
+        ProposalRecord {
+            proposal: Proposal {
+                param: ParamId::TargetBlockTime,
+                new_value: 30,
+                activation_height: 100,
+                voting_end: 50,
+                deposit: 100 * COIN,
+            },
+            created_height,
+            yes: 0,
+            no: 0,
+            abstain: 0,
+            decided: false,
+            passed: false,
+            applied: false,
+            activation_failed: false,
+            quorum_supply: 2_000 * COIN,
+            voted_outpoints: BTreeSet::new(),
+        }
+    }
+
+    fn state(record: ProposalRecord) -> GovernanceState {
+        let mut state = GovernanceState::default();
+        state.proposals.insert(PID, record);
+        state
+    }
+
+    #[test]
+    fn selects_a_plain_p2pqcs_utxo() {
+        let utxo = utxo(1, 5, 1_000 * COIN);
+        let selected = select_pqcs_vote_utxo(
+            &[utxo.clone()],
+            &state(proposal(10)),
+            PID,
+            10,
+            COIN,
+            MIN_AGE,
+            MAX_AGE,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(selected.utxo, utxo);
+        assert_eq!(selected.voting_origin, (utxo.txid, utxo.vout));
+        assert_eq!(selected.voting_value, utxo.value);
+        assert_eq!(selected.voting_origin_height, 5);
+    }
+
+    #[test]
+    fn locked_successor_uses_the_preserved_origin() {
+        let utxo = utxo(2, 12, 1_000 * COIN);
+        let origin = ([0x44u8; 32], 3);
+        let mut state = state(proposal(10));
+        state.locked_utxos.insert(
+            (utxo.txid, utxo.vout),
+            VoteLock {
+                txid: utxo.txid,
+                vout: utxo.vout,
+                unlock_height: 100,
+                voter: "Qvoter".into(),
+                proposal_id: PID,
+                voting_origin: origin,
+                voting_value: 900 * COIN,
+                voting_origin_height: 5,
+            },
+        );
+        let selected = select_pqcs_vote_utxo(
+            &[utxo.clone()],
+            &state,
+            PID,
+            10,
+            COIN,
+            MIN_AGE,
+            MAX_AGE,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(selected.utxo, utxo);
+        assert_eq!(selected.voting_origin, origin);
+        assert_eq!(selected.voting_value, 900 * COIN);
+        assert_eq!(selected.voting_origin_height, 5);
+    }
+
+    #[test]
+    fn rejects_an_already_voted_origin() {
+        let utxo = utxo(3, 5, 1_000 * COIN);
+        let mut record = proposal(10);
+        record.voted_outpoints.insert((utxo.txid, utxo.vout));
+        let err = select_pqcs_vote_utxo(
+            &[utxo],
+            &state(record),
+            PID,
+            10,
+            COIN,
+            MIN_AGE,
+            MAX_AGE,
+            NOW,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("already voted"), "{err}");
+    }
+
+    #[test]
+    fn no_candidate_is_a_clear_error() {
+        let err = select_pqcs_vote_utxo(
+            &[],
+            &state(proposal(10)),
+            PID,
+            10,
+            COIN,
+            MIN_AGE,
+            MAX_AGE,
+            NOW,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no matching"), "{err}");
+    }
+
+    #[test]
+    fn largest_voting_value_wins() {
+        let small = utxo(4, 5, 1_000 * COIN);
+        let large = utxo(5, 6, 2_000 * COIN);
+        let selected = select_pqcs_vote_utxo(
+            &[small, large.clone()],
+            &state(proposal(10)),
+            PID,
+            10,
+            COIN,
+            MIN_AGE,
+            MAX_AGE,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(selected.utxo, large);
     }
 }
