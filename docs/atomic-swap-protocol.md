@@ -9,6 +9,39 @@ recovery and adversarial multi-node testing remain open in
 deliberately not fee-replaceable (see "BTC refunds are not fee-replaceable"
 below).
 
+## Post-quantum VTR leg
+
+The VTR HTLC is authorised by ML-DSA-65 keys carried in `Transaction.auth`:
+
+```text
+OP_IF
+  OP_SIZE <32> OP_EQUALVERIFY
+  OP_SHA256 <payment_hash> OP_EQUALVERIFY
+  <taker_claim_hash20> OP_CHECKSIG_PQ
+OP_ELSE
+  <expiry> OP_CHECKLOCKTIMEVERIFY OP_DROP
+  <maker_refund_hash20> OP_CHECKSIG_PQ
+OP_ENDIF
+```
+
+- `maker_pq_address` and `taker_pq_address` are `Q…` addresses recorded in the
+  order/match/recovery terms. They authorise the refund and claim branches.
+- The existing `maker_address`/`taker_address` remain `V…` payout addresses:
+  funding change, the claim payout, and the refund payout stay on V, so the
+  daemon/RPC hot wallet keeps its V UTXO/send/balance model.
+- Claim scriptSig is `<auth_index> <preimage> OP_TRUE`; refund is
+  `<auth_index> OP_FALSE`.
+- The VTR HTLC fee is `VTR_PQ_HTLC_FEE_SATOSHIS` (100,000 sat), shared by
+  funding/claim/refund and provisional until the stage-4 fee model.
+- The RPC hot wallet derives a deterministic ML-DSA authorisation key from its
+  WIF; the desktop syncs its default `Q…` key into the same state. External and
+  regtest claims/refunds carry both `Q…` addresses; a supplied `taker_wif`
+  derives the matching PQ key, otherwise the node uses its wallet key and fails
+  closed when the address does not match.
+- The BTC HTLC remains Bitcoin's ECDSA contract. Order announcements are still
+  signed with the maker's ECDSA `V…` key; that is order authenticity, not a
+  value transfer.
+
 ## Funding and claim sequence
 
 1. The maker creates an order through `POST /api/v1/dex/order`. The node

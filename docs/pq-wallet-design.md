@@ -147,9 +147,11 @@ is not a stage-2 afterthought.
   Q-script UTXOs, pass all WIFs and PQ keypairs, and use a Q change address
   when sending to Q. The receive card can build a Q payment URI; `PaymentUri`
   now accepts version 58.
-- Still ECDSA: the RPC hot wallet (`HotWalletData` v1), P2PKH/P2CS staking,
-  HTLC/swap VTR legs, legacy claims (permanent), DEX/torrent address
-  validation, and message signing/receipts. P2PQH staking, PQ governance
-  votes, and the PQ cold-stake wallet/desktop flow are ML-DSA; see
-  `docs/pq-staking-design.md`, `docs/pq-governance-design.md`, and
-  `docs/pq-cold-staking-design.md`.
+- Still ECDSA: RPC hot-wallet spending/balance (`HotWalletData` v2 stores a
+  PQ authorisation key but keeps V coin selection/send), P2PKH/P2CS staking,
+  the BTC swap leg, order-announcement signatures, legacy claims (permanent),
+  DEX/torrent address validation, and message signing/receipts. P2PQH staking,
+  PQ governance votes, the PQ cold-stake wallet/desktop flow, and VTR HTLC
+  claims/refunds are ML-DSA; see `docs/pq-staking-design.md`,
+  `docs/pq-governance-design.md`, `docs/pq-cold-staking-design.md`, and
+  `docs/atomic-swap-protocol.md`.

@@ -627,10 +627,13 @@ staking, ML-DSA governance votes, and the P2PQCS cold-stake consensus/producer
 path are also implemented. The desktop cold-stake create/import/list/fund/
 delegate flow is implemented with PQ as the default and P2CS as a legacy
 toggle. P2PQCS cold-spending-key governance votes and SPV verification of
-P2PQCS stake proofs are implemented. The daemon RPC hot wallet remains
-WIF/ECDSA; the VTR swap legs are still pending. The stage-2 wallet,
-key-storage, signing, and desktop send/receive slice is complete; plan and
-measured costs are in `docs/post-quantum-migration.md`,
+P2PQCS stake proofs are implemented. The VTR swap legs are ML-DSA authorised
+(the BTC leg remains ECDSA), and the daemon RPC hot wallet holds a PQ
+authorisation key for those swaps while keeping its V UTXO/send model. Legacy
+P2PKH/P2CS spending, the BTC swap leg, order-announcement signatures, and the
+overlay X25519 key exchange remain Shor-broken. The stage-2
+wallet, key-storage, signing, and desktop send/receive slice is complete; plan
+and measured costs are in `docs/post-quantum-migration.md`,
 `docs/pq-wallet-design.md`, `docs/pq-staking-design.md`,
 `docs/pq-governance-design.md`, and `docs/pq-cold-staking-design.md`. The
 `review-rc23` window remains ECDSA-baseline evidence and no longer covers the

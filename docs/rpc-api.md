@@ -400,7 +400,9 @@ script, preimage, taker address, and signing key before broadcasting.
   "order_id": "optional; defaults to the funding txid",
   "hash_lock": "<64 hex chars>",
   "taker_address": "V...",
+  "taker_pq_address": "Q...",
   "maker_address": "V...",
+  "maker_pq_address": "Q...",
   "expiry": 1800000000,
   "vtr_amount": 100000000,
   "funding_txid": "<64 hex chars>",
@@ -409,8 +411,10 @@ script, preimage, taker address, and signing key before broadcasting.
 }
 ```
 
-Use `passphrase` and optional `otp_code` instead of `taker_wif` when the
-daemon's imported wallet should sign.
+`taker_pq_address` and `maker_pq_address` are required ML-DSA `Q…` keys; the
+`V…` addresses remain the claim/refund payout addresses. Use `passphrase` and
+optional `otp_code` instead of `taker_wif` when the daemon's imported wallet
+should sign.
 
 ### GET /api/v1/swap/{order_id}/status
 

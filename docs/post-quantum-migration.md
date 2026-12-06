@@ -5,25 +5,30 @@ Decision taken 2026-12-04: v2.0.0 will launch with native post-quantum
 authorisation rather than shipping ECDSA and migrating later. Stage 1, the
 desktop wallet, P2PQH hot staking, ML-DSA governance votes, the P2PQCS
 cold-stake consensus/producer path, the cold-stake desktop flow, cold-key
-governance votes, and SPV P2PQCS verification are implemented. The VTR swap
-legs are next. The `review-rc23` window is retained as
+governance votes, SPV P2PQCS verification, the PQ VTR swap legs, and the RPC
+hot-wallet PQ authorisation key are implemented. Legacy P2PKH/P2CS spending, the
+BTC swap leg, order-announcement signatures, and the overlay X25519 exchange
+remain Shor-broken. The `review-rc23` window is retained as
 ECDSA-baseline evidence but no longer covers the release.
 
-vTorrent is **not** post-quantum ready. Every value-bearing authorisation is
-secp256k1 ECDSA, which Shor's algorithm breaks. This document records the
-exposure, the measured cost of replacing it, and a staged plan — so the decision
-is made with numbers rather than optimism.
+vTorrent is **not** post-quantum ready. Shor-broken paths remain: P2PKH/P2CS
+spending, the BTC swap leg, order-announcement signatures, and the overlay
+X25519 exchange. P2PQH wallet/staking, PQ governance, P2PQCS cold staking, and
+the VTR HTLC legs are ML-DSA. This document records the exposure, the measured
+cost of replacing it, and a staged plan — so the decision is made with numbers
+rather than optimism.
 
 ## What is exposed
 
 | Function | Primitive | Where | Quantum status |
 |---|---|---|---|
-| Transaction authorization | ECDSA | `vtorrent-script` `OP_CHECKSIG` | Broken by Shor |
+| Transaction authorization (legacy) | ECDSA | `vtorrent-script` `OP_CHECKSIG` | Broken by Shor |
+| Transaction authorization (PQ) | ML-DSA-65 | `vtorrent-script` `OP_CHECKSIG_PQ` | PQ-safe |
 | Addresses | P2PKH, `hash160(pubkey)` | `vtorrent-core/address.rs` | Hides the key only until first spend |
-| Staking | ECDSA over the coinstake | `vtorrent-node/chain` | Broken; keys are long-lived and published on-chain |
-| Governance votes | recoverable ECDSA | `vtorrent-node/governance.rs` | Broken |
+| Staking | P2CS ECDSA; P2PQH/P2PQCS ML-DSA | `vtorrent-node/chain` | Legacy P2CS broken; PQ paths PQ-safe |
+| Governance votes | recoverable ECDSA (legacy); ML-DSA PQ votes | `vtorrent-node/governance.rs` | Legacy broken; PQ votes PQ-safe |
 | Cold stake (P2CS) | ECDSA scripts | `vtorrent-script` | Broken |
-| Atomic swap HTLCs | ECDSA scripts | `vtorrent-script` | Broken (VTR leg only; the BTC leg inherits Bitcoin's exposure) |
+| Atomic swap HTLCs | ECDSA (BTC) / ML-DSA (VTR) | `vtorrent-script` | BTC inherits Bitcoin's exposure; VTR leg PQ-safe |
 | Overlay key exchange | X25519 | `vtorrent-overlay/crypto.rs` | Broken by Shor |
 | Overlay payload | ChaCha20-Poly1305 | `vtorrent-overlay` | Fine; Grover halves the margin |
 | Block/tx/merkle hashing | SHA-256 | `vtorrent-node` | Fine (~128-bit effective) |
@@ -332,8 +337,8 @@ digest after the change.
 | 0 | Primitives + address format | done |
 | 1a | Wire format, `auth` field, unconditional sighash commitment | done |
 | 1b | `OP_CHECKSIG_PQ`, P2PQH script type, node verification path | done |
-| 2 | Wallet keys, storage v4, backup/restore, desktop Q send/receive | desktop done; RPC hot wallet still ECDSA |
-| 3 | Staking, governance, cold-stake, swap legs | P2PQH staking + PQ governance + P2PQCS consensus/producer + cold-stake desktop/governance/SPV done; swap pending |
+| 2 | Wallet keys, storage v4, backup/restore, desktop Q send/receive | desktop done; RPC hot wallet has a PQ authorisation key but V spending remains ECDSA |
+| 3 | Staking, governance, cold-stake, swap legs | P2PQH staking + PQ governance + P2PQCS cold-stake + desktop flow + cold-key governance + SPV + PQ VTR swap legs done; overlay hybrid and RPC hot-wallet PQ spending remain |
 | 4 | Consensus params (block size, fees, sigops), vectors, adversarial review | 1-2 weeks |
 | 5 | Soak on the new image | 168 h |
 
@@ -373,5 +378,7 @@ current release window.
   create/import/list/fund/delegate flow, cold-spending-key governance votes, and
   SPV verification of P2PQCS stake proofs are implemented. The script design is
   in `docs/pq-cold-staking-design.md`.
-- The daemon/RPC hot wallet is still a single-WIF ECDSA wallet. The VTR swap
-  legs remain pending.
+- The daemon/RPC hot wallet stores an ML-DSA authorisation key derived from its
+  WIF and uses it for VTR swap claims/refunds. Its balance, coin selection,
+  send, and change paths remain single-WIF/V; the BTC leg and order-announcement
+  signatures remain ECDSA. The overlay key exchange is still X25519.
