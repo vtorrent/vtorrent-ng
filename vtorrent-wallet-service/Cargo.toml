@@ -20,3 +20,4 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 vtorrent-core = { path = "../vtorrent-core" }
+vtorrent-script = { path = "../vtorrent-script" }

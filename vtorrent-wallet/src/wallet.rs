@@ -934,6 +934,7 @@ impl Wallet {
     pub fn restore_pq_cold_stake_from_export(
         &mut self,
         export: &crate::pq_cold_stake_export::PqSpendingKeyExport,
+        label: Option<&str>,
     ) -> Result<()> {
         let spending = PqAddress::parse(&export.spending_address)
             .map_err(|error| WalletError::InvalidAddress(error.to_string()))?;
@@ -951,7 +952,7 @@ impl Wallet {
             spending_address: export.spending_address.clone(),
             script_pubkey: script.as_bytes().to_vec(),
             locktime: export.locktime,
-            label: None,
+            label: label.map(str::to_string),
             created_at: unix_now(),
         };
         self.restore_pq_cold_stake(keys, export.seed.as_str())
@@ -968,6 +969,20 @@ impl Wallet {
     /// The wallet's PQ cold-stake records.
     pub fn pq_cold_stake_keys(&self) -> &[PqColdStakeKeys] {
         &self.data.pq_cold_stake
+    }
+
+    /// Rebuild the hot staking key for a `Q…` address.
+    ///
+    /// Checks the general PQ receive keys first, then a cold-stake record's hot
+    /// seed. A spend-only cold-stake record returns `None`.
+    pub fn pq_staking_keypair_for_address(&self, address: &str) -> Option<PqKeypair> {
+        self.pq_keypair_for_address(address).or_else(|| {
+            self.data
+                .pq_cold_stake
+                .iter()
+                .find(|keys| keys.staking_address == address)
+                .and_then(PqColdStakeKeys::staking_keypair)
+        })
     }
 
     /// Import a WIF-encoded private key (from legacy wallet migration).
@@ -1961,7 +1976,8 @@ mod tests {
         let export =
             crate::pq_cold_stake_export::load_pq_spending_key(&path, "strong-pass").unwrap();
         let mut w = Wallet::create("pw").unwrap();
-        w.restore_pq_cold_stake_from_export(&export).unwrap();
+        w.restore_pq_cold_stake_from_export(&export, None)
+            .unwrap();
         assert_eq!(w.data.pq_cold_stake.len(), 1);
         let stored = &w.data.pq_cold_stake[0];
         assert_eq!(stored.spending_address, keys.spending_address);
@@ -1969,5 +1985,49 @@ mod tests {
         assert!(stored.staking_keypair().is_none());
         assert!(stored.spending_seed.is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pq_staking_keypair_for_address_prefers_pq_keys_then_cold_stake() {
+        let mut w = Wallet::create("pw").unwrap();
+        let own = w.pq_addresses()[0].to_string();
+        assert!(w.pq_staking_keypair_for_address(&own).is_some());
+
+        let cold = w.generate_pq_cold_stake_keys(0, Some("cold")).unwrap();
+        w.record_pq_cold_stake(&cold);
+        assert!(w
+            .pq_staking_keypair_for_address(&cold.staking_address)
+            .is_some());
+        assert!(w
+            .pq_staking_keypair_for_address("Qnot-a-wallet-address")
+            .is_none());
+    }
+
+    #[test]
+    fn pq_staking_keypair_for_address_returns_none_for_a_spend_only_record() {
+        let mut w = Wallet::create("pw").unwrap();
+        let mut keys = w.generate_pq_cold_stake_keys(0, None).unwrap();
+        let spending = keys.spending_seed.to_string();
+        keys.staking_seed = zeroize::Zeroizing::new(String::new());
+        w.restore_pq_cold_stake(keys, &spending).unwrap();
+        let stored = &w.data.pq_cold_stake[0];
+        assert!(w
+            .pq_staking_keypair_for_address(&stored.staking_address)
+            .is_none());
+    }
+
+    #[test]
+    fn restore_pq_cold_stake_from_export_preserves_the_label() {
+        let keys = generate_pq_cold_stake_keys(0, None).unwrap();
+        let export = crate::pq_cold_stake_export::PqSpendingKeyExport {
+            seed: keys.spending_seed.clone(),
+            spending_address: keys.spending_address.clone(),
+            staking_address: keys.staking_address.clone(),
+            locktime: keys.locktime,
+        };
+        let mut w = Wallet::create("pw").unwrap();
+        w.restore_pq_cold_stake_from_export(&export, Some("Delegated"))
+            .unwrap();
+        assert_eq!(w.data.pq_cold_stake[0].label.as_deref(), Some("Delegated"));
     }
 }

@@ -108,6 +108,33 @@ pub fn build_payment_to_script_with_keys(
     builder.build(utxos)
 }
 
+/// Build a script-recipient payment that may spend both P2PKH and P2PQH outputs.
+///
+/// `pq_keys` are the wallet's ML-DSA keys; V… keys stay in `wifs`. Change goes
+/// to `change_address`; pass a Q address if the caller wants PQ change.
+pub fn build_payment_to_script_with_keys_and_pq(
+    utxos: &[vtorrent_node::chain::Utxo],
+    script_pubkey: Vec<u8>,
+    change_address: &str,
+    amount_satoshis: u64,
+    fee_rate: u64,
+    wifs: &[&str],
+    pq_keys: Vec<PqKeypair>,
+) -> Result<vtorrent_node::block::Transaction, vtorrent_wallet::error::WalletError> {
+    let mut builder = TxBuilder::new()
+        .recipient_script(script_pubkey, amount_satoshis)
+        .change_address(change_address)
+        .fee_rate(fee_rate)
+        .min_absolute_fee(MIN_ABSOLUTE_FEE_SATS);
+    for wif in wifs {
+        builder = builder.sign_with_wif(wif);
+    }
+    for key in pq_keys {
+        builder = builder.sign_with_pq_key(key);
+    }
+    builder.build(utxos)
+}
+
 /// Build a transaction that burns `deposit` into a governance OP_RETURN and
 /// returns the remainder to `change_address`.
 ///
@@ -673,6 +700,49 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, IncentivePaymentError::NoUtxos));
+    }
+
+    #[test]
+    fn build_payment_to_script_with_keys_and_pq_spends_a_q_utxo() {
+        use vtorrent_pq::PqKeypair;
+
+        let key = PqKeypair::from_seed([0x21; 32]);
+        let other = PqKeypair::from_seed([0x22; 32]);
+        let change = "VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh";
+        let recipient = vtorrent_script::standard::build_p2pqcs(
+            &key.address().hash,
+            &other.address().hash,
+            0,
+        )
+        .unwrap();
+        let utxo = Utxo {
+            txid: [0x31; 32],
+            vout: 0,
+            value: 10_000_000,
+            script_pubkey: vtorrent_script::build_p2pqh(&key.address().hash)
+                .unwrap()
+                .as_bytes()
+                .to_vec(),
+            height: 1,
+            timestamp: 0,
+        };
+        let tx = build_payment_to_script_with_keys_and_pq(
+            &[utxo],
+            recipient.as_bytes().to_vec(),
+            change,
+            4_000_000,
+            10,
+            &[],
+            vec![key.clone()],
+        )
+        .unwrap();
+        assert_eq!(tx.inputs.len(), 1);
+        assert_eq!(tx.auth[0].public_key, key.public_key_bytes());
+        assert!(tx
+            .outputs
+            .iter()
+            .any(|output| output.value == 4_000_000
+                && output.script_pubkey == recipient.as_bytes()));
     }
 }
 
