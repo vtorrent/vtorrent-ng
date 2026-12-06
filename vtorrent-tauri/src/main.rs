@@ -102,6 +102,7 @@ fn main() {
             commands::get_wallet_utxos,
             commands::submit_governance_proposal,
             commands::submit_governance_vote,
+            commands::submit_pqcs_governance_vote,
             commands::get_earnings_summary,
             commands::create_payment_request,
             commands::get_swap_deadlines,
