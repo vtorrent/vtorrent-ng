@@ -1,11 +1,16 @@
-import { useState } from 'react'
-import { describeError } from '../api'
+import { useEffect, useState } from 'react'
+import { describeError, isTauri } from '../api'
 import {
   Zap, ZapOff, RefreshCw, TrendingUp, Coins, Snowflake,
   CheckCircle, AlertCircle, Info,
 } from 'lucide-react'
 import { formatVTR, useWallet } from '../hooks/useWallet'
-import { useStakingStatus, startStaking, stopStaking, useNodeInfo, createColdStake, fundColdStake, getTransaction, type ColdStakeKeys } from '../hooks/useNode'
+import {
+  useStakingStatus, startStaking, stopStaking, useNodeInfo,
+  createColdStake, fundColdStake, getTransaction, type ColdStakeKeys,
+  createPqColdStake, importPqColdStake, getPqColdStakeContracts, fundPqColdStake,
+  type PqColdStakeKeys,
+} from '../hooks/useNode'
 import { stakingStartError } from '../utils/stakingOps'
 import HealthStrip from '../components/staking/HealthStrip'
 import ReadinessCard from '../components/staking/ReadinessCard'
@@ -331,7 +336,15 @@ function DetailRow({ label, value, hint }: DetailRowProps) {
 
 function ColdStakePanel() {
   const [role, setRole] = useState<'owner' | 'delegate'>('owner')
+  const [scheme, setScheme] = useState<'pq' | 'ecdsa'>('pq')
   const [keys, setKeys] = useState<ColdStakeKeys | null>(null)
+  const [pqKeys, setPqKeys] = useState<PqColdStakeKeys | null>(null)
+  const [pqContracts, setPqContracts] = useState<PqColdStakeKeys[]>([])
+  const [pqLabel, setPqLabel] = useState('')
+  const [importPath, setImportPath] = useState('')
+  const [importPassphrase, setImportPassphrase] = useState('')
+  const [importLabel, setImportLabel] = useState('')
+  const [importBusy, setImportBusy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [amount, setAmount] = useState('')
@@ -350,6 +363,41 @@ function ColdStakePanel() {
   const [delegateMsg, setDelegateMsg] = useState<string | null>(null)
   const [delegateError, setDelegateError] = useState<string | null>(null)
 
+  const desktop = isTauri()
+
+  const refreshContracts = async () => {
+    if (!desktop) return
+    try {
+      setPqContracts(await getPqColdStakeContracts())
+    } catch {
+      // The wallet may not be unlocked yet; the panel still works for new keys.
+    }
+  }
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    getPqColdStakeContracts()
+      .then(contracts => {
+        if (!cancelled) setPqContracts(contracts)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const chooseScheme = (next: 'pq' | 'ecdsa') => {
+    setScheme(next)
+    setKeys(null)
+    setPqKeys(null)
+    setError(null)
+    setTxid(null)
+    setVerifyMsg(null)
+    setSavedSpending(false)
+    setFundedSats(0)
+  }
+
   const generate = async () => {
     setBusy(true)
     setError(null)
@@ -358,7 +406,11 @@ function ColdStakePanel() {
     setSavedSpending(false)
     setFundedSats(0)
     try {
-      setKeys(await createColdStake(0, coldStakePassphrase))
+      if (scheme === 'pq') {
+        setPqKeys(await createPqColdStake(0, coldStakePassphrase, pqLabel || undefined))
+      } else {
+        setKeys(await createColdStake(0, coldStakePassphrase))
+      }
     } catch (e) {
       setError(describeError(e, 'Request failed'))
     } finally {
@@ -367,7 +419,8 @@ function ColdStakePanel() {
   }
 
   const fund = async () => {
-    if (!keys) return
+    const active = scheme === 'pq' ? pqKeys : keys
+    if (!active) return
     const sats = Math.round(parseFloat(amount) * 100_000_000)
     if (!Number.isFinite(sats) || sats <= 0) {
       setError('Enter a positive VTR amount')
@@ -382,7 +435,10 @@ function ColdStakePanel() {
     setTxid(null)
     setVerifyMsg(null)
     try {
-      const nextTxid = await fundColdStake(keys.scriptPubkey, sats, passphrase, otpCode || undefined)
+      const nextTxid =
+        scheme === 'pq'
+          ? await fundPqColdStake(active.scriptPubkey, sats, passphrase, otpCode || undefined)
+          : await fundColdStake(active.scriptPubkey, sats, passphrase, otpCode || undefined)
       setTxid(nextTxid)
       setFundedSats(sats)
     } catch (e) {
@@ -395,21 +451,22 @@ function ColdStakePanel() {
   }
 
   const verify = async () => {
-    if (!keys || !txid) return
+    const active = scheme === 'pq' ? pqKeys : keys
+    if (!active || !txid) return
     setVerifying(true)
     setVerifyMsg(null)
     try {
       const tx = await getTransaction(txid)
       const output = tx.outputs.find(
-        item => item.scriptPubkey === keys.scriptPubkey && item.valueSatoshis === fundedSats
+        item => item.scriptPubkey === active.scriptPubkey && item.valueSatoshis === fundedSats
       )
       if (!output) {
-        setVerifyMsg('The transaction does not contain the expected P2CS output yet.')
+        setVerifyMsg('The transaction does not contain the expected cold-stake output yet.')
       } else if (tx.blockHeight === null) {
         setVerifyMsg('Funding is in the mempool. Verify again after confirmation.')
       } else {
         setVerifyMsg(
-          `Verified: ${formatVTR(output.valueSatoshis)} locked to the P2CS script at block ${tx.blockHeight}.`
+          `Verified: ${formatVTR(output.valueSatoshis)} locked to the cold-stake script at block ${tx.blockHeight}.`
         )
       }
     } catch (e) {
@@ -429,7 +486,7 @@ function ColdStakePanel() {
     }
   }
 
-  const stakingPackage = keys
+  const ecdsaPackage = keys
     ? JSON.stringify({
         version: 1,
         kind: 'vtorrent-cold-stake-staking',
@@ -439,6 +496,54 @@ function ColdStakePanel() {
         locktime: keys.locktime,
       }, null, 2)
     : ''
+
+  const pqPackage = pqKeys?.stakingSeed
+    ? JSON.stringify({
+        version: 1,
+        kind: 'vtorrent-cold-stake-pq-staking',
+        staking_address: pqKeys.stakingAddress,
+        script_pubkey: pqKeys.scriptPubkey,
+        staking_seed: pqKeys.stakingSeed,
+        locktime: pqKeys.locktime,
+      }, null, 2)
+    : ''
+
+  const importSpendingKey = async () => {
+    setImportBusy(true)
+    setError(null)
+    try {
+      const imported = await importPqColdStake(importPath, importPassphrase, importLabel || undefined)
+      setPqKeys(imported)
+      setSavedSpending(true)
+      setTxid(null)
+      setVerifyMsg(null)
+      await refreshContracts()
+    } catch (e) {
+      setError(describeError(e, 'Import failed'))
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const selectContract = (contract: PqColdStakeKeys) => {
+    setPqKeys(contract)
+    setSavedSpending(true)
+    setTxid(null)
+    setVerifyMsg(null)
+    setError(null)
+  }
+
+  const startExisting = async (contract: PqColdStakeKeys) => {
+    setError(null)
+    setDelegateMsg(null)
+    try {
+      await startStaking(contract.stakingAddress)
+      setDelegateMsg(`Staking started for ${contract.stakingAddress}.`)
+    } catch (e) {
+      setError(describeError(e, 'Request failed'))
+    }
+  }
+
   const startDelegate = async () => {
     setDelegateBusy(true)
     setDelegateError(null)
@@ -448,22 +553,100 @@ function ColdStakePanel() {
         kind?: string
         staking_address?: string
         staking_wif?: string
+        staking_seed?: string
       }
       if (
-        parsed.kind !== 'vtorrent-cold-stake-staking'
-        || !parsed.staking_address
-        || !parsed.staking_wif
+        parsed.kind === 'vtorrent-cold-stake-pq-staking'
+        && parsed.staking_address
+        && parsed.staking_seed
       ) {
+        await startStaking(parsed.staking_address, undefined, parsed.staking_seed)
+        setDelegateMsg('PQ staking started with the imported hot key.')
+      } else if (
+        parsed.kind === 'vtorrent-cold-stake-staking'
+        && parsed.staking_address
+        && parsed.staking_wif
+      ) {
+        await startStaking(parsed.staking_address, parsed.staking_wif)
+        setDelegateMsg('Staking started with the imported staking key.')
+      } else {
         throw new Error('Paste a valid vTorrent cold-stake staking package')
       }
-      await startStaking(parsed.staking_address, parsed.staking_wif)
-      setDelegateMsg('Staking started with the imported staking key.')
     } catch (e) {
       setDelegateError(describeError(e, 'Request failed'))
     } finally {
       setDelegateBusy(false)
     }
   }
+
+  const fundingControls = () => (
+    <>
+      <label className="flex items-start gap-2 text-gray-400">
+        <input
+          data-testid="cold-stake-saved-spending"
+          type="checkbox"
+          className="mt-0.5"
+          checked={savedSpending}
+          onChange={event => setSavedSpending(event.target.checked)}
+        />
+        I saved the spending key offline and understand it is shown only once.
+      </label>
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <input
+          data-testid="cold-stake-amount"
+          value={amount}
+          onChange={e => setAmount(e.target.value)}
+          placeholder="Amount (VTR)"
+          className="input-field text-xs"
+        />
+        <input
+          data-testid="cold-stake-passphrase"
+          type="password"
+          value={passphrase}
+          onChange={e => setPassphrase(e.target.value)}
+          placeholder="Wallet passphrase"
+          className="input-field text-xs"
+        />
+        <input
+          data-testid="cold-stake-otp"
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          value={otpCode}
+          onChange={e => setOtpCode(e.target.value)}
+          placeholder="2FA code (if enabled)"
+          className="input-field text-xs"
+        />
+        <button
+          data-testid="cold-stake-fund"
+          onClick={fund}
+          disabled={funding || !savedSpending}
+          className="btn-secondary text-xs"
+        >
+          {funding ? 'Funding…' : 'Fund cold stake'}
+        </button>
+      </div>
+      {txid && (
+        <div className="space-y-2">
+          <p data-testid="cold-stake-txid" className="text-emerald-400 break-all">Funding txid: {txid}</p>
+          <button
+            data-testid="cold-stake-verify"
+            onClick={verify}
+            disabled={verifying}
+            className="btn-secondary text-xs"
+          >
+            {verifying ? 'Verifying…' : 'Verify contract'}
+          </button>
+          {verifyMsg && (
+            <p data-testid="cold-stake-verify-msg" className="text-gray-400">{verifyMsg}</p>
+          )}
+        </div>
+      )}
+      <p className="text-gray-400">
+        Fund the raw script above; do not send to a P2SH label with a generic send.
+      </p>
+    </>
+  )
 
   return (
     <div className="card">
@@ -475,12 +658,33 @@ function ColdStakePanel() {
           <button
             data-testid="cold-stake-generate"
             onClick={generate}
-            disabled={busy || coldStakePassphrase.length < 8}
+            disabled={busy || coldStakePassphrase.length < 8 || (scheme === 'pq' && !desktop)}
             className="btn-secondary text-xs"
           >
             {busy ? 'Generating…' : 'Generate key pair'}
           </button>
         )}
+      </div>
+
+      <div className="flex gap-1 bg-navy-800/60 rounded-lg p-1 mb-3">
+        <button
+          data-testid="cold-stake-scheme-pq"
+          onClick={() => chooseScheme('pq')}
+          className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-all ${
+            scheme === 'pq' ? 'bg-vtorrent-500/15 text-vtorrent-300' : 'text-gray-400 hover:text-gray-300'
+          }`}
+        >
+          Post-quantum (recommended)
+        </button>
+        <button
+          data-testid="cold-stake-scheme-ecdsa"
+          onClick={() => chooseScheme('ecdsa')}
+          className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-all ${
+            scheme === 'ecdsa' ? 'bg-vtorrent-500/15 text-vtorrent-300' : 'text-gray-400 hover:text-gray-300'
+          }`}
+        >
+          Legacy ECDSA
+        </button>
       </div>
 
       <div className="flex gap-1 bg-navy-800/60 rounded-lg p-1 mb-3">
@@ -503,140 +707,223 @@ function ColdStakePanel() {
       </div>
 
       {role === 'owner' ? (
-        <>
-          <p className="text-xs text-gray-400 mb-3">
-            Stake from a node that holds only the <strong>staking key</strong>. The
-            <strong> spending key</strong> stays offline and is the only key that can move funds.
-          </p>
-          <label className="label" htmlFor="cold-stake-export-passphrase">
-            Spending-key file passphrase
-          </label>
-          <input
-            id="cold-stake-export-passphrase"
-            type="password"
-            className="input-field mb-3"
-            placeholder="Export passphrase for the spending-key file (min 8 characters)"
-            value={coldStakePassphrase}
-            onChange={event => setColdStakePassphrase(event.target.value)}
-          />
-          {error && <p className="text-xs text-red-400">{error}</p>}
-          {keys && (
-            <div className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <div className="text-gray-400">Staking address (hot)</div>
-                  <div className="font-mono text-amber-300 break-all">{keys.stakingAddress}</div>
-                </div>
-                <div>
-                  <div className="text-gray-400">Spending address (cold)</div>
-                  <div className="font-mono text-red-300 break-all">{keys.spendingAddress}</div>
-                </div>
-              </div>
-              <div>
-                <div className="text-gray-400">P2CS script (fund this)</div>
-                <div data-testid="cold-stake-script" className="font-mono text-vtorrent-300 break-all">{keys.scriptPubkey}</div>
-              </div>
-              <div>
-                <div className="text-gray-400">Script hash</div>
-                <div data-testid="cold-stake-script-hash" className="font-mono text-gray-400 break-all">{keys.scriptHash}</div>
-              </div>
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-gray-400">Staking key package (hot — give to the staking node)</div>
-                  <button
-                    data-testid="cold-stake-copy-staking"
-                    onClick={() => copy(stakingPackage, 'staking')}
-                    className="text-vtorrent-400 hover:text-vtorrent-300"
-                  >
-                    {copied === 'staking' ? 'Copied' : 'Copy package'}
-                  </button>
-                </div>
-                <div data-testid="cold-stake-staking-wif" className="font-mono text-amber-300 break-all">{keys.stakingWif}</div>
-              </div>
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-gray-400">Encrypted spending-key file (keep offline)</div>
-                  <button
-                    data-testid="cold-stake-copy-spending"
-                    onClick={() => copy(keys.spendingKeyFile, 'spending')}
-                    className="text-red-400 hover:text-red-300"
-                  >
-                    {copied === 'spending' ? 'Copied' : 'Copy path'}
-                  </button>
-                </div>
-                <div data-testid="cold-stake-spending-file" className="font-mono text-red-300 break-all">{keys.spendingKeyFile}</div>
-              </div>
-              <p className="text-red-400">
-                The spending key is encrypted in this file and is not stored by the node. Use your file manager to copy the file itself to offline storage; the button copies only its path.
+        scheme === 'pq' ? (
+          <>
+            <p className="text-xs text-gray-400 mb-3">
+              Stake from a node that holds only the <strong>hot ML-DSA key</strong>. The
+              <strong> cold spending key</strong> stays offline and is the only key that can move funds.
+            </p>
+            {!desktop && (
+              <p data-testid="cold-stake-pq-web-warning" className="text-xs text-amber-400 mb-3">
+                PQ cold staking requires the desktop app.
               </p>
-              <label className="flex items-start gap-2 text-gray-400">
-                <input
-                  data-testid="cold-stake-saved-spending"
-                  type="checkbox"
-                  className="mt-0.5"
-                  checked={savedSpending}
-                  onChange={event => setSavedSpending(event.target.checked)}
-                />
-                I saved the spending key offline and understand it is shown only once.
-              </label>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <input
-                  data-testid="cold-stake-amount"
-                  value={amount}
-                  onChange={e => setAmount(e.target.value)}
-                  placeholder="Amount (VTR)"
-                  className="input-field text-xs"
-                />
-                <input
-                    data-testid="cold-stake-passphrase"
-                    type="password"
-                    value={passphrase}
-                    onChange={e => setPassphrase(e.target.value)}
-                    placeholder="Wallet passphrase"
-                    className="input-field text-xs"
-                />
-                <input
-                  data-testid="cold-stake-otp"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={otpCode}
-                  onChange={e => setOtpCode(e.target.value)}
-                  placeholder="2FA code (if enabled)"
-                  className="input-field text-xs"
-                />
-                <button
-                  data-testid="cold-stake-fund"
-                  onClick={fund}
-                  disabled={funding || !savedSpending}
-                  className="btn-secondary text-xs"
-                >
-                  {funding ? 'Funding…' : 'Fund cold stake'}
-                </button>
-              </div>
-              {txid && (
-                <div className="space-y-2">
-                  <p data-testid="cold-stake-txid" className="text-emerald-400 break-all">Funding txid: {txid}</p>
-                  <button
-                    data-testid="cold-stake-verify"
-                    onClick={verify}
-                    disabled={verifying}
-                    className="btn-secondary text-xs"
-                  >
-                    {verifying ? 'Verifying…' : 'Verify contract'}
-                  </button>
-                  {verifyMsg && (
-                    <p data-testid="cold-stake-verify-msg" className="text-gray-400">{verifyMsg}</p>
-                  )}
+            )}
+            <label className="label" htmlFor="pq-cold-stake-label">Contract label (optional)</label>
+            <input
+              id="pq-cold-stake-label"
+              className="input-field mb-3"
+              value={pqLabel}
+              onChange={event => setPqLabel(event.target.value)}
+              placeholder="e.g. Long-term stake"
+            />
+            <label className="label" htmlFor="cold-stake-export-passphrase">
+              Spending-key file passphrase
+            </label>
+            <input
+              id="cold-stake-export-passphrase"
+              type="password"
+              className="input-field mb-3"
+              placeholder="Export passphrase for the spending-key file (min 8 characters)"
+              value={coldStakePassphrase}
+              onChange={event => setColdStakePassphrase(event.target.value)}
+            />
+            {error && <p className="text-xs text-red-400">{error}</p>}
+            {pqKeys && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="text-gray-400">Staking address (hot)</div>
+                    <div className="font-mono text-amber-300 break-all">{pqKeys.stakingAddress}</div>
+                  </div>
+                  <div>
+                    <div className="text-gray-400">Spending address (cold)</div>
+                    <div className="font-mono text-red-300 break-all">{pqKeys.spendingAddress}</div>
+                  </div>
                 </div>
-              )}
-              <p className="text-gray-400">
-                The old P2SH label is not stakeable. Fund the raw script above; do not
-                send to the label with a generic send.
-              </p>
+                <div>
+                  <div className="text-gray-400">P2PQCS script (fund this)</div>
+                  <div data-testid="cold-stake-script" className="font-mono text-vtorrent-300 break-all">{pqKeys.scriptPubkey}</div>
+                </div>
+                <div>
+                  <div className="text-gray-400">Script hash</div>
+                  <div data-testid="cold-stake-script-hash" className="font-mono text-gray-400 break-all">{pqKeys.scriptHash}</div>
+                </div>
+                {pqKeys.stakingSeed && (
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-gray-400">Staking key package (hot — give to the staking node)</div>
+                      <button
+                        data-testid="cold-stake-copy-staking"
+                        onClick={() => copy(pqPackage, 'staking')}
+                        className="text-vtorrent-400 hover:text-vtorrent-300"
+                      >
+                        {copied === 'staking' ? 'Copied' : 'Copy package'}
+                      </button>
+                    </div>
+                    <pre data-testid="cold-stake-pq-package" className="font-mono text-amber-300 whitespace-pre-wrap break-all">{pqPackage}</pre>
+                  </div>
+                )}
+                {pqKeys.spendingKeyFile && (
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-gray-400">Encrypted spending-key file (keep offline)</div>
+                      <button
+                        data-testid="cold-stake-copy-spending"
+                        onClick={() => copy(pqKeys.spendingKeyFile!, 'spending')}
+                        className="text-red-400 hover:text-red-300"
+                      >
+                        {copied === 'spending' ? 'Copied' : 'Copy path'}
+                      </button>
+                    </div>
+                    <div data-testid="cold-stake-spending-file" className="font-mono text-red-300 break-all">{pqKeys.spendingKeyFile}</div>
+                  </div>
+                )}
+                <p className="text-red-400">
+                  The spending seed is encrypted in this file and is not stored by the node. Copy the file itself to offline storage.
+                </p>
+                {fundingControls()}
+              </div>
+            )}
+
+            <div className="mt-4 space-y-2 text-xs">
+              <h3 className="text-white font-semibold">Existing contracts</h3>
+              {pqContracts.length === 0 && <p className="text-gray-400">No PQ cold-stake contracts loaded.</p>}
+              {pqContracts.map(contract => (
+                <div key={contract.scriptPubkey} className="border border-navy-700 rounded-lg p-2 space-y-1">
+                  <div className="text-gray-300">{contract.label ?? 'PQ cold-stake contract'}</div>
+                  <div className="font-mono text-gray-400 break-all">{contract.stakingAddress}</div>
+                  <div className="font-mono text-gray-500 break-all">{contract.scriptPubkey}</div>
+                  <div className="flex flex-wrap gap-2">
+                    <button className="btn-secondary text-xs" onClick={() => startExisting(contract)}>Start staking</button>
+                    <button className="btn-secondary text-xs" onClick={() => selectContract(contract)}>Fund</button>
+                    {contract.stakingSeed && (
+                      <button className="btn-secondary text-xs" onClick={() => selectContract(contract)}>Show package</button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
-          )}
-        </>
+
+            <div className="mt-4 space-y-2 text-xs">
+              <h3 className="text-white font-semibold">Import spending-key file</h3>
+              <label className="label" htmlFor="pq-import-path">Spending-key file</label>
+              <input
+                id="pq-import-path"
+                className="input-field"
+                value={importPath}
+                onChange={event => setImportPath(event.target.value)}
+                placeholder="/path/to/wallet.pq-spending-key"
+              />
+              <label className="label" htmlFor="pq-import-passphrase">File passphrase</label>
+              <input
+                id="pq-import-passphrase"
+                type="password"
+                className="input-field"
+                value={importPassphrase}
+                onChange={event => setImportPassphrase(event.target.value)}
+              />
+              <label className="label" htmlFor="pq-import-label">Contract label (optional)</label>
+              <input
+                id="pq-import-label"
+                className="input-field"
+                value={importLabel}
+                onChange={event => setImportLabel(event.target.value)}
+              />
+              <button
+                className="btn-secondary text-xs"
+                onClick={importSpendingKey}
+                disabled={importBusy || !importPath || importPassphrase.length < 8}
+              >
+                {importBusy ? 'Importing…' : 'Import spending key'}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="text-xs text-gray-400 mb-3">
+              Stake from a node that holds only the <strong>staking key</strong>. The
+              <strong> spending key</strong> stays offline and is the only key that can move funds.
+            </p>
+            <label className="label" htmlFor="cold-stake-export-passphrase">
+              Spending-key file passphrase
+            </label>
+            <input
+              id="cold-stake-export-passphrase"
+              type="password"
+              className="input-field mb-3"
+              placeholder="Export passphrase for the spending-key file (min 8 characters)"
+              value={coldStakePassphrase}
+              onChange={event => setColdStakePassphrase(event.target.value)}
+            />
+            {error && <p className="text-xs text-red-400">{error}</p>}
+            {keys && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="text-gray-400">Staking address (hot)</div>
+                    <div className="font-mono text-amber-300 break-all">{keys.stakingAddress}</div>
+                  </div>
+                  <div>
+                    <div className="text-gray-400">Spending address (cold)</div>
+                    <div className="font-mono text-red-300 break-all">{keys.spendingAddress}</div>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-gray-400">P2CS script (fund this)</div>
+                  <div data-testid="cold-stake-script" className="font-mono text-vtorrent-300 break-all">{keys.scriptPubkey}</div>
+                </div>
+                <div>
+                  <div className="text-gray-400">Script hash</div>
+                  <div data-testid="cold-stake-script-hash" className="font-mono text-gray-400 break-all">{keys.scriptHash}</div>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-gray-400">Staking key package (hot — give to the staking node)</div>
+                    <button
+                      data-testid="cold-stake-copy-staking"
+                      onClick={() => copy(ecdsaPackage, 'staking')}
+                      className="text-vtorrent-400 hover:text-vtorrent-300"
+                    >
+                      {copied === 'staking' ? 'Copied' : 'Copy package'}
+                    </button>
+                  </div>
+                  <div data-testid="cold-stake-staking-wif" className="font-mono text-amber-300 break-all">{keys.stakingWif}</div>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-gray-400">Encrypted spending-key file (keep offline)</div>
+                    <button
+                      data-testid="cold-stake-copy-spending"
+                      onClick={() => copy(keys.spendingKeyFile, 'spending')}
+                      className="text-red-400 hover:text-red-300"
+                    >
+                      {copied === 'spending' ? 'Copied' : 'Copy path'}
+                    </button>
+                  </div>
+                  <div data-testid="cold-stake-spending-file" className="font-mono text-red-300 break-all">{keys.spendingKeyFile}</div>
+                </div>
+                <p className="text-red-400">
+                  The spending key is encrypted in this file and is not stored by the node. Use your file manager to copy the file itself to offline storage; the button copies only its path.
+                </p>
+                {fundingControls()}
+                <p className="text-gray-400">
+                  The old P2SH label is not stakeable. Fund the raw script above; do not
+                  send to the label with a generic send.
+                </p>
+              </div>
+            )}
+          </>
+        )
       ) : (
         <div className="space-y-3 text-xs">
           <p className="text-gray-400">
@@ -647,7 +934,7 @@ function ColdStakePanel() {
             data-testid="cold-stake-delegate-package"
             value={delegatePackage}
             onChange={event => setDelegatePackage(event.target.value)}
-            placeholder='{"kind":"vtorrent-cold-stake-staking", ...}'
+            placeholder='{"kind":"vtorrent-cold-stake-pq-staking", ...}'
             className="input-field font-mono text-xs h-28 resize-none"
           />
           {delegateError && <p className="text-red-400">{delegateError}</p>}
@@ -661,9 +948,8 @@ function ColdStakePanel() {
             {delegateBusy ? 'Starting…' : 'Start staking with this key'}
           </button>
           <p className="text-gray-400">
-            The staking key is hot and session-only. Re-import the package after
-            restarting the app. Keep the spending key offline; it is the only key that
-            can move the delegated funds.
+            The hot key is session-only. Re-import the package after restarting the app.
+            Keep the spending key offline; it is the only key that can move the delegated funds.
           </p>
         </div>
       )}

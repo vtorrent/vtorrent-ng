@@ -2,22 +2,31 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ColdStakeKeys } from '../hooks/useNode'
+import type { ColdStakeKeys, PqColdStakeKeys } from '../hooks/useNode'
 import StakingPage from './StakingPage'
 
 const backend = vi.hoisted(() => ({
-  create: vi.fn<(locktime?: number) => Promise<ColdStakeKeys>>(),
+  create: vi.fn<(locktime?: number, passphrase?: string) => Promise<ColdStakeKeys>>(),
   fund: vi.fn<(script: string, amount: number, passphrase?: string, otp?: string) => Promise<string>>(),
+  createPq: vi.fn<(locktime?: number, passphrase?: string, label?: string) => Promise<PqColdStakeKeys>>(),
+  importPq: vi.fn<(path: string, passphrase: string, label?: string) => Promise<PqColdStakeKeys>>(),
+  contracts: vi.fn<() => Promise<PqColdStakeKeys[]>>(),
+  fundPq: vi.fn<(script: string, amount: number, passphrase?: string, otp?: string) => Promise<string>>(),
+  start: vi.fn<(address: string, wif?: string, seed?: string) => Promise<unknown>>(),
   desktop: vi.fn<() => boolean>(),
 }))
 
 vi.mock('../hooks/useNode', () => ({
   useStakingStatus: () => ({ data: null, loading: false, error: null, refresh: vi.fn() }),
   useNodeInfo: () => ({ data: null, loading: false, error: null }),
-  startStaking: vi.fn(),
+  startStaking: backend.start,
   stopStaking: vi.fn(),
   createColdStake: backend.create,
   fundColdStake: backend.fund,
+  createPqColdStake: backend.createPq,
+  importPqColdStake: backend.importPq,
+  getPqColdStakeContracts: backend.contracts,
+  fundPqColdStake: backend.fundPq,
   getTransaction: vi.fn(),
 }))
 
@@ -41,12 +50,37 @@ const keys: ColdStakeKeys = {
   locktime: 0,
 }
 
+const pqKeys: PqColdStakeKeys = {
+  scriptPubkey: '63' + 'ef'.repeat(59),
+  scriptHash: '12'.repeat(20),
+  stakingSeed: 'ab'.repeat(32),
+  spendingKeyFile: '/tmp/wallet.pq-spending-key',
+  stakingAddress: 'QStakingAddress',
+  spendingAddress: 'QSpendingAddress',
+  locktime: 0,
+  label: 'Delegated',
+  createdAt: 1,
+}
+
+function chooseLegacy() {
+  fireEvent.click(screen.getByTestId('cold-stake-scheme-ecdsa'))
+}
+
 async function generate() {
+  chooseLegacy()
   fireEvent.change(screen.getByPlaceholderText('Export passphrase for the spending-key file (min 8 characters)'), {
     target: { value: 'test-passphrase' },
   })
   fireEvent.click(screen.getByRole('button', { name: 'Generate key pair' }))
   await screen.findByText(keys.scriptPubkey)
+}
+
+async function generatePq() {
+  fireEvent.change(screen.getByPlaceholderText('Export passphrase for the spending-key file (min 8 characters)'), {
+    target: { value: 'test-passphrase' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Generate key pair' }))
+  await screen.findByText(pqKeys.scriptPubkey)
 }
 
 function saveSpendingKey() {
@@ -59,6 +93,11 @@ describe('cold-stake panel', () => {
     backend.desktop.mockReturnValue(false)
     backend.create.mockResolvedValue(keys)
     backend.fund.mockResolvedValue('test-funding-txid')
+    backend.createPq.mockResolvedValue(pqKeys)
+    backend.importPq.mockResolvedValue({ ...pqKeys, stakingSeed: undefined })
+    backend.contracts.mockResolvedValue([])
+    backend.fundPq.mockResolvedValue('test-funding-txid')
+    backend.start.mockResolvedValue({ owned: true })
   })
   afterEach(cleanup)
 
@@ -113,5 +152,84 @@ describe('cold-stake panel', () => {
     expect(screen.getByRole('button', { name: 'Fund cold stake' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Fund cold stake' }))
     expect(await screen.findByText('Funding txid: test-funding-txid')).toBeInTheDocument()
+  })
+
+  it('defaults to post-quantum and shows a package without a spending seed', async () => {
+    backend.desktop.mockReturnValue(true)
+    render(<StakingPage />)
+    await generatePq()
+    expect(backend.createPq).toHaveBeenCalledWith(0, 'test-passphrase', undefined)
+    const packageText = screen.getByTestId('cold-stake-pq-package').textContent ?? ''
+    expect(packageText).toContain(pqKeys.stakingSeed)
+    expect(packageText).not.toContain('spendingSeed')
+    expect(packageText).not.toContain('spending_seed')
+  })
+
+  it('funds a PQ contract only after the spending file is acknowledged', async () => {
+    backend.desktop.mockReturnValue(true)
+    render(<StakingPage />)
+    await generatePq()
+    fireEvent.change(screen.getByPlaceholderText('Amount (VTR)'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Fund cold stake' }))
+    expect(backend.fundPq).not.toHaveBeenCalled()
+    saveSpendingKey()
+    fireEvent.click(screen.getByRole('button', { name: 'Fund cold stake' }))
+    await waitFor(() => expect(backend.fundPq).toHaveBeenCalledWith(pqKeys.scriptPubkey, 100_000_000, '', undefined))
+    expect(await screen.findByText('Funding txid: test-funding-txid')).toBeInTheDocument()
+  })
+
+  it('imports a PQ spending-key file', async () => {
+    backend.desktop.mockReturnValue(true)
+    render(<StakingPage />)
+    fireEvent.change(screen.getByLabelText('Spending-key file'), { target: { value: '/tmp/key' } })
+    fireEvent.change(screen.getByLabelText('File passphrase'), { target: { value: 'file-pass' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Import spending key' }))
+    await waitFor(() => expect(backend.importPq).toHaveBeenCalledWith('/tmp/key', 'file-pass', undefined))
+    expect(await screen.findByText(pqKeys.scriptPubkey)).toBeInTheDocument()
+  })
+
+  it('starts staking from a stored PQ contract without a seed', async () => {
+    backend.desktop.mockReturnValue(true)
+    backend.contracts.mockResolvedValue([pqKeys])
+    render(<StakingPage />)
+    await screen.findByText(pqKeys.scriptPubkey)
+    fireEvent.click(screen.getByRole('button', { name: 'Start staking' }))
+    await waitFor(() => expect(backend.start).toHaveBeenCalledWith(pqKeys.stakingAddress))
+  })
+
+  it('parses a PQ delegate package and passes the seed', async () => {
+    backend.desktop.mockReturnValue(true)
+    render(<StakingPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run a staking node' }))
+    fireEvent.change(screen.getByTestId('cold-stake-delegate-package'), {
+      target: {
+        value: JSON.stringify({
+          kind: 'vtorrent-cold-stake-pq-staking',
+          staking_address: pqKeys.stakingAddress,
+          staking_seed: pqKeys.stakingSeed,
+        }),
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Start staking with this key' }))
+    await waitFor(() => expect(backend.start).toHaveBeenCalledWith(pqKeys.stakingAddress, undefined, pqKeys.stakingSeed))
+  })
+
+  it('tells web users that PQ cold staking needs the desktop app', () => {
+    backend.desktop.mockReturnValue(false)
+    render(<StakingPage />)
+    expect(screen.getByTestId('cold-stake-pq-web-warning')).toBeInTheDocument()
+    expect(screen.getByTestId('cold-stake-generate')).toBeDisabled()
+  })
+
+  it('resets scheme-specific state when switching between PQ and ECDSA', async () => {
+    backend.desktop.mockReturnValue(true)
+    render(<StakingPage />)
+    await generatePq()
+    expect(screen.getByText(pqKeys.scriptPubkey)).toBeInTheDocument()
+    chooseLegacy()
+    expect(screen.queryByText(pqKeys.scriptPubkey)).not.toBeInTheDocument()
+    expect(
+      screen.getByPlaceholderText('Export passphrase for the spending-key file (min 8 characters)'),
+    ).toBeInTheDocument()
   })
 })
