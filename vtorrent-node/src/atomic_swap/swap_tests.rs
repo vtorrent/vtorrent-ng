@@ -356,3 +356,62 @@ fn test_fund_and_match_rejects_expired_order() {
     let order = book.get_order(&order_id).unwrap();
     assert_eq!(order.status, OrderStatus::Cancelled);
 }
+
+#[test]
+fn pq_htlc_uses_the_pq_script_and_v_payouts() {
+    use vtorrent_pq::PqKeypair;
+
+    let claim = PqKeypair::from_seed([7u8; 32]);
+    let refund = PqKeypair::from_seed([8u8; 32]);
+    let preimage = [42u8; 32];
+    let hash_lock = sha256(&preimage);
+    let recipient = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".to_string();
+    let refund_address = "VU3QSqAqM7tP3QXZ8sT7v8sQSdAxUZvqdS".to_string();
+    let htlc = Htlc::with_expiry_pq(
+        hash_lock,
+        recipient.clone(),
+        refund_address.clone(),
+        claim.address().encode(),
+        refund.address().encode(),
+        1_700_000_000,
+        100_000_000,
+    )
+    .unwrap();
+    assert!(htlc.is_pq());
+    let script = htlc.build_script().unwrap();
+    let parsed = vtorrent_script::Script::from_bytes(script.clone()).unwrap();
+    assert!(matches!(
+        vtorrent_script::classify_script(&parsed),
+        vtorrent_script::ScriptType::PqHtlc { .. }
+    ));
+
+    let funding = htlc
+        .build_funding_tx([1u8; 32], 0, 200_000_000, VTR_PQ_HTLC_FEE_SATOSHIS)
+        .unwrap();
+    assert_eq!(funding.outputs[0].script_pubkey, script);
+    assert_eq!(
+        funding.outputs[1].script_pubkey,
+        p2pkh_script(&refund_address).unwrap()
+    );
+
+    let claim_tx = htlc
+        .build_claim_tx_unsigned([1u8; 32], &preimage, VTR_PQ_HTLC_FEE_SATOSHIS)
+        .unwrap();
+    assert_eq!(
+        claim_tx.outputs[0].script_pubkey,
+        p2pkh_script(&recipient).unwrap()
+    );
+    let refund_tx = htlc
+        .build_refund_tx_unsigned([1u8; 32], VTR_PQ_HTLC_FEE_SATOSHIS)
+        .unwrap();
+    assert_eq!(refund_tx.lock_time, 1_700_000_000);
+    assert_eq!(
+        refund_tx.outputs[0].script_pubkey,
+        p2pkh_script(&refund_address).unwrap()
+    );
+
+    // The old ECDSA signed helper must fail closed for a PQ contract.
+    assert!(htlc
+        .build_claim_tx([1u8; 32], &preimage, &[0u8; 33], &[0u8; 71], 1_000)
+        .is_err());
+}

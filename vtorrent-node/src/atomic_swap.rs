@@ -45,6 +45,13 @@ pub const MAX_SCRIPT_LOCKTIME: u32 = 0x7FFF_FFFF;
 /// legs of a swap always agree on the fee.
 pub const VTR_HTLC_FEE_SATOSHIS: u64 = 10_000;
 
+/// Fixed fee for PQ VTR HTLC funding, claims, and refunds.
+///
+/// A PQ HTLC input carries a ~5.3 KB auth witness; 100,000 sat covers that at
+/// 10 sat/B with margin. Shared by both parties and provisional until the
+/// stage-4 fee model lands.
+pub const VTR_PQ_HTLC_FEE_SATOSHIS: u64 = 100_000;
+
 /// Fixed fee floor for BTC-side HTLC transactions (funding, claim, refund).
 ///
 /// A single-input BTC HTLC transaction is roughly 140 vbytes, so 5,000 sats
@@ -80,6 +87,10 @@ pub struct Htlc {
     pub recipient: String,
     /// The refund address (can reclaim after timeout).
     pub refund_address: String,
+    /// ML-DSA claim key (`Q…`) for a PQ HTLC. `None` keeps the ECDSA HTLC.
+    pub claim_pq_address: Option<String>,
+    /// ML-DSA refund key (`Q…`) for a PQ HTLC. `None` keeps the ECDSA HTLC.
+    pub refund_pq_address: Option<String>,
     /// Unix timestamp after which the refund is valid.
     pub expiry: u32,
     /// The amount locked in satoshis.
@@ -143,6 +154,8 @@ impl Htlc {
             hash_lock,
             recipient,
             refund_address,
+            claim_pq_address: None,
+            refund_pq_address: None,
             expiry,
             amount,
             funding_txid: None,
@@ -182,10 +195,38 @@ impl Htlc {
             hash_lock,
             recipient,
             refund_address,
+            claim_pq_address: None,
+            refund_pq_address: None,
             expiry,
             amount,
             funding_txid: None,
         })
+    }
+
+    /// Create a PQ VTR HTLC with explicit V payout addresses and Q
+    /// claim/refund authorisation keys.
+    pub fn with_expiry_pq(
+        hash_lock: [u8; 32],
+        recipient: String,
+        refund_address: String,
+        claim_pq_address: String,
+        refund_pq_address: String,
+        expiry: u32,
+        amount: u64,
+    ) -> Result<Self> {
+        let mut htlc = Self::with_expiry(hash_lock, recipient, refund_address, expiry, amount)?;
+        vtorrent_pq::PqAddress::parse(&claim_pq_address)
+            .map_err(|_| NodeError::AtomicSwap(format!("invalid claim PQ address: {claim_pq_address}")))?;
+        vtorrent_pq::PqAddress::parse(&refund_pq_address)
+            .map_err(|_| NodeError::AtomicSwap(format!("invalid refund PQ address: {refund_pq_address}")))?;
+        htlc.claim_pq_address = Some(claim_pq_address);
+        htlc.refund_pq_address = Some(refund_pq_address);
+        Ok(htlc)
+    }
+
+    /// Whether this is a PQ HTLC rather than the legacy ECDSA shape.
+    pub fn is_pq(&self) -> bool {
+        self.claim_pq_address.is_some() && self.refund_pq_address.is_some()
     }
 
     /// Build the HTLC script (locking script / scriptPubKey).
@@ -206,6 +247,24 @@ impl Htlc {
                 "HTLC expiry {} exceeds the maximum script locktime {MAX_SCRIPT_LOCKTIME}",
                 self.expiry
             )));
+        }
+        if let (Some(claim), Some(refund)) = (&self.claim_pq_address, &self.refund_pq_address) {
+            let claim = vtorrent_pq::PqAddress::parse(claim).map_err(|_| {
+                NodeError::AtomicSwap("invalid claim PQ address".into())
+            })?;
+            let refund = vtorrent_pq::PqAddress::parse(refund).map_err(|_| {
+                NodeError::AtomicSwap("invalid refund PQ address".into())
+            })?;
+            return vtorrent_script::build_pq_htlc(
+                &self.hash_lock,
+                &claim.hash,
+                &refund.hash,
+                self.expiry,
+            )
+            .map(|script| script.as_bytes().to_vec())
+            .map_err(|error| {
+                NodeError::AtomicSwap(format!("unable to build PQ HTLC: {error}"))
+            });
         }
         let recipient_hash = address_to_hash160(&self.recipient).ok_or_else(|| {
             NodeError::AtomicSwap(format!("invalid recipient address: {}", self.recipient))
@@ -320,6 +379,11 @@ impl Htlc {
         recipient_sig: &[u8],
         fee: u64,
     ) -> Result<Transaction> {
+        if self.is_pq() {
+            return Err(NodeError::AtomicSwap(
+                "PQ HTLC transactions must be signed with the wallet-service PQ builder".into(),
+            ));
+        }
         let mut tx = self.build_claim_tx_unsigned(funding_txid, preimage, fee)?;
 
         // Build the scriptSig for claiming:
@@ -385,6 +449,11 @@ impl Htlc {
         refund_sig: &[u8],
         fee: u64,
     ) -> Result<Transaction> {
+        if self.is_pq() {
+            return Err(NodeError::AtomicSwap(
+                "PQ HTLC transactions must be signed with the wallet-service PQ builder".into(),
+            ));
+        }
         let now = now_timestamp_u32();
         if now < self.expiry {
             return Err(NodeError::AtomicSwap(format!(
