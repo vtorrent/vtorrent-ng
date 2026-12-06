@@ -261,47 +261,45 @@ fn verify_pq_signature(
             staking_hash,
             spending_hash,
             locktime,
-        } => {
-            match items.get(1).and_then(branch) {
-                Some(true) => (staking_hash, true),
-                Some(false) => {
-                    if coinstake.lock_time < locktime {
-                        return Err(SpvError::HeaderValidation(format!(
-                            "P2PQCS cold coinstake lock_time {} below {}",
-                            coinstake.lock_time, locktime
-                        )));
-                    }
-                    let locktime_is_time = locktime >= 500_000_000;
-                    let tx_is_time = coinstake.lock_time >= 500_000_000;
-                    if locktime_is_time != tx_is_time {
-                        return Err(SpvError::HeaderValidation(
-                            "P2PQCS cold timelock type mismatch".into(),
-                        ));
-                    }
-                    let reached = if locktime_is_time {
-                        timestamp >= locktime
-                    } else {
-                        height >= locktime
-                    };
-                    if !reached {
-                        return Err(SpvError::HeaderValidation(
-                            "P2PQCS cold timelock not reached".into(),
-                        ));
-                    }
-                    if coinstake.inputs[0].sequence == u32::MAX {
-                        return Err(SpvError::HeaderValidation(
-                            "P2PQCS cold coinstake has a final sequence".into(),
-                        ));
-                    }
-                    (spending_hash, true)
+        } => match items.get(1).and_then(branch) {
+            Some(true) => (staking_hash, true),
+            Some(false) => {
+                if coinstake.lock_time < locktime {
+                    return Err(SpvError::HeaderValidation(format!(
+                        "P2PQCS cold coinstake lock_time {} below {}",
+                        coinstake.lock_time, locktime
+                    )));
                 }
-                None => {
+                let locktime_is_time = locktime >= 500_000_000;
+                let tx_is_time = coinstake.lock_time >= 500_000_000;
+                if locktime_is_time != tx_is_time {
                     return Err(SpvError::HeaderValidation(
-                        "P2PQCS coinstake branch selector missing".into(),
-                    ))
+                        "P2PQCS cold timelock type mismatch".into(),
+                    ));
                 }
+                let reached = if locktime_is_time {
+                    timestamp >= locktime
+                } else {
+                    height >= locktime
+                };
+                if !reached {
+                    return Err(SpvError::HeaderValidation(
+                        "P2PQCS cold timelock not reached".into(),
+                    ));
+                }
+                if coinstake.inputs[0].sequence == u32::MAX {
+                    return Err(SpvError::HeaderValidation(
+                        "P2PQCS cold coinstake has a final sequence".into(),
+                    ));
+                }
+                (spending_hash, true)
             }
-        }
+            None => {
+                return Err(SpvError::HeaderValidation(
+                    "P2PQCS coinstake branch selector missing".into(),
+                ))
+            }
+        },
         _ => {
             return Err(SpvError::HeaderValidation(
                 "utxo script is not a PQ stake script".into(),
@@ -1749,7 +1747,10 @@ mod pq_spv_tests {
     #[test]
     fn verifies_a_p2pqh_coinstake() {
         let key = PqKeypair::from_seed([7u8; 32]);
-        let script = build_p2pqh(&key.address().hash).unwrap().as_bytes().to_vec();
+        let script = build_p2pqh(&key.address().hash)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
         let utxo = utxo(script.clone(), 1_000 * COIN);
         let tx = pq_tx(&script, vec![0x00], &[key], 0, 1_001 * COIN, HEIGHT);
         verify_pq_signature(&tx, &utxo, HEIGHT, TIMESTAMP).unwrap();
@@ -1812,7 +1813,14 @@ mod pq_spv_tests {
             .as_bytes()
             .to_vec();
         let utxo = utxo(script.clone(), 1_000 * COIN);
-        let mut tampered = pq_tx(&script, vec![0x00, 0x51], &[hot.clone()], 0, 1_001 * COIN, HEIGHT);
+        let mut tampered = pq_tx(
+            &script,
+            vec![0x00, 0x51],
+            std::slice::from_ref(&hot),
+            0,
+            1_001 * COIN,
+            HEIGHT,
+        );
         tampered.auth[0].signature[0] ^= 0xff;
         assert!(verify_pq_signature(&tampered, &utxo, HEIGHT, TIMESTAMP).is_err());
         let wrong_hash = pq_tx(&script, vec![0x00, 0x51], &[wrong], 0, 1_001 * COIN, HEIGHT);
@@ -1842,7 +1850,14 @@ mod pq_spv_tests {
             .to_vec();
         let utxo = utxo(script.clone(), 1_000 * COIN);
 
-        let mut redirect = pq_tx(&script, vec![0x00, 0x51], &[hot.clone()], 0, 1_001 * COIN, HEIGHT);
+        let mut redirect = pq_tx(
+            &script,
+            vec![0x00, 0x51],
+            std::slice::from_ref(&hot),
+            0,
+            1_001 * COIN,
+            HEIGHT,
+        );
         redirect.outputs.push(TxOutput {
             value: 1,
             script_pubkey: vec![0x51],
@@ -1850,7 +1865,14 @@ mod pq_spv_tests {
         resign(&mut redirect, &script, 0, &hot);
         assert!(verify_pq_signature(&redirect, &utxo, HEIGHT, TIMESTAMP).is_err());
 
-        let mut marker = pq_tx(&script, vec![0x00, 0x51], &[hot.clone()], 0, 1_001 * COIN, HEIGHT);
+        let mut marker = pq_tx(
+            &script,
+            vec![0x00, 0x51],
+            std::slice::from_ref(&hot),
+            0,
+            1_001 * COIN,
+            HEIGHT,
+        );
         marker.outputs.push(TxOutput {
             value: 0,
             script_pubkey: vec![0x51],
@@ -1868,7 +1890,14 @@ mod pq_spv_tests {
             .as_bytes()
             .to_vec();
         let utxo = utxo(script.clone(), 1_000 * COIN);
-        let mut burn = pq_tx(&script, vec![0x00, 0x51], &[hot.clone()], 0, 1_000 * COIN - 1, HEIGHT);
+        let mut burn = pq_tx(
+            &script,
+            vec![0x00, 0x51],
+            std::slice::from_ref(&hot),
+            0,
+            1_000 * COIN - 1,
+            HEIGHT,
+        );
         resign(&mut burn, &script, 0, &hot);
         assert!(verify_pq_signature(&burn, &utxo, HEIGHT, TIMESTAMP).is_err());
     }

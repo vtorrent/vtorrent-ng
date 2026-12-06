@@ -886,6 +886,7 @@ pub struct PqcsVoteSelection {
 /// A vote-locked coinstake successor keeps the origin used for the proposal;
 /// selecting by the successor's current height would wrongly reject an
 /// actively staking contract.
+#[allow(clippy::too_many_arguments)]
 pub fn select_pqcs_vote_utxo(
     utxos: &[Utxo],
     governance: &GovernanceState,
@@ -943,9 +944,7 @@ pub fn select_pqcs_vote_utxo(
         return Ok(best);
     }
     if already_voted {
-        return Err(invalid(
-            "voting outpoint already voted for this proposal",
-        ));
+        return Err(invalid("voting outpoint already voted for this proposal"));
     }
     Err(invalid("no matching P2PQCS contract for this spending key"))
 }
@@ -1118,18 +1117,15 @@ mod pq_vote_tests {
     ) {
         let hot = PqKeypair::from_seed([7u8; 32]);
         let cold = PqKeypair::from_seed([8u8; 32]);
-        let script = vtorrent_script::standard::build_p2pqcs(
-            &hot.address().hash,
-            &cold.address().hash,
-            0,
-        )
-        .unwrap();
+        let script =
+            vtorrent_script::standard::build_p2pqcs(&hot.address().hash, &cold.address().hash, 0)
+                .unwrap();
         let (_, mut utxo, _, vote, _, mut tx, state, params) = fixture();
         utxo.script_pubkey = script.as_bytes().to_vec();
         let mut utxos = BTreeMap::new();
         utxos.insert((utxo.txid, utxo.vout), utxo.clone());
         let signed = PqSignedVote {
-            vote: vote.clone(),
+            vote,
             outpoint: (utxo.txid, utxo.vout),
             auth_index: 0,
         };
@@ -1240,7 +1236,7 @@ mod pqcs_vote_selection_tests {
     fn selects_a_plain_p2pqcs_utxo() {
         let utxo = utxo(1, 5, 1_000 * COIN);
         let selected = select_pqcs_vote_utxo(
-            &[utxo.clone()],
+            std::slice::from_ref(&utxo),
             &state(proposal(10)),
             PID,
             10,
@@ -1275,7 +1271,7 @@ mod pqcs_vote_selection_tests {
             },
         );
         let selected = select_pqcs_vote_utxo(
-            &[utxo.clone()],
+            std::slice::from_ref(&utxo),
             &state,
             PID,
             10,

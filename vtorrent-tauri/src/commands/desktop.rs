@@ -326,8 +326,9 @@ pub async fn submit_pqcs_governance_vote(
     let passphrase = zeroize::Zeroizing::new(passphrase);
     let file_passphrase = zeroize::Zeroizing::new(spending_key_passphrase);
     let path = std::path::PathBuf::from(spending_key_path);
-    let export = vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key(&path, &file_passphrase)
-        .map_err(|error| TauriError::Wallet(error.to_string()))?;
+    let export =
+        vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key(&path, &file_passphrase)
+            .map_err(|error| TauriError::Wallet(error.to_string()))?;
     let seed_bytes: [u8; 32] = zeroize::Zeroizing::new(
         hex::decode(export.seed.as_str())
             .map_err(|_| TauriError::InvalidInput("spending seed is not valid hex".into()))?,
@@ -346,14 +347,11 @@ pub async fn submit_pqcs_governance_vote(
     }
     let staking = PqAddress::parse(&export.staking_address)
         .map_err(|error| TauriError::InvalidInput(error.to_string()))?;
-    let script = vtorrent_script::standard::build_p2pqcs(
-        &staking.hash,
-        &spending_hash,
-        export.locktime,
-    )
-    .map_err(|error| TauriError::InvalidInput(format!("P2PQCS build failed: {error}")))?
-    .as_bytes()
-    .to_vec();
+    let script =
+        vtorrent_script::standard::build_p2pqcs(&staking.hash, &spending_hash, export.locktime)
+            .map_err(|error| TauriError::InvalidInput(format!("P2PQCS build failed: {error}")))?
+            .as_bytes()
+            .to_vec();
 
     let guard = state.node.lock().await;
     let handle = guard
@@ -363,13 +361,13 @@ pub async fn submit_pqcs_governance_vote(
     let now = vtorrent_core::time::now_secs() as u32;
     let (selected, genesis) = {
         let chain = handle.rpc_state.chain.lock().await;
-        let record = chain.governance.proposals.get(&id).ok_or_else(|| {
-            TauriError::InvalidInput("Unknown governance proposal".into())
-        })?;
+        let record = chain
+            .governance
+            .proposals
+            .get(&id)
+            .ok_or_else(|| TauriError::InvalidInput("Unknown governance proposal".into()))?;
         let height = chain.best_height().saturating_add(1);
-        if height <= record.created_height
-            || height >= record.proposal.voting_end
-            || record.decided
+        if height <= record.created_height || height >= record.proposal.voting_end || record.decided
         {
             return Err(TauriError::InvalidInput(
                 "Governance voting window is closed".into(),
@@ -679,8 +677,7 @@ mod tests {
         let timestamp = now - 100_000;
         let mut chain = Chain::new_regtest().unwrap();
         let genesis = chain.best_hash().unwrap();
-        let v_script =
-            vtorrent_wallet::tx_builder::p2pkh_script_pubkey(&default_address).unwrap();
+        let v_script = vtorrent_wallet::tx_builder::p2pkh_script_pubkey(&default_address).unwrap();
         let funding = block(
             genesis,
             0,
@@ -715,11 +712,7 @@ mod tests {
         chain.add_block(funding).unwrap();
         let pid = [0x33u8; 8];
         let mut prev_hash = chain.best_hash().unwrap();
-        let mut prev_modifier = chain
-            .get_block(&prev_hash)
-            .unwrap()
-            .header
-            .stake_modifier;
+        let mut prev_modifier = chain.get_block(&prev_hash).unwrap().header.stake_modifier;
         for height in 2..=120 {
             let next = block(
                 prev_hash,
@@ -733,7 +726,10 @@ mod tests {
             prev_hash = chain.best_hash().unwrap();
             prev_modifier = chain.get_block(&prev_hash).unwrap().header.stake_modifier;
         }
-        chain.governance.proposals.insert(pid, proposal_record(120, 200));
+        chain
+            .governance
+            .proposals
+            .insert(pid, proposal_record(120, 200));
         let pqcs_utxo = chain
             .get_utxos_for_script(&cold.script_pubkey)
             .into_iter()
@@ -806,8 +802,7 @@ mod tests {
         assert!(tx
             .inputs
             .iter()
-            .all(|input| (input.prev_txid, input.prev_vout)
-                != (pqcs_utxo.txid, pqcs_utxo.vout)));
+            .all(|input| (input.prev_txid, input.prev_vout) != (pqcs_utxo.txid, pqcs_utxo.vout)));
         let signed = tx
             .outputs
             .iter()
