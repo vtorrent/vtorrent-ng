@@ -264,7 +264,7 @@ async fn resume_pq_staking(state: &AppState, rpc_state: &vtorrent_rpc::state::Ap
     let key = state.wallet.lock().ok().and_then(|guard| {
         guard
             .as_ref()
-            .and_then(|wallet| wallet.pq_keypair_for_address(&address))
+            .and_then(|wallet| wallet.pq_staking_keypair_for_address(&address))
     });
     let Some(key) = key else {
         tracing::warn!(

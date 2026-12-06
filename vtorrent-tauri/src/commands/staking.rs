@@ -33,6 +33,7 @@ pub async fn start_staking(
     state: State<'_, AppState>,
     address: String,
     staking_wif: Option<String>,
+    staking_pq_seed: Option<String>,
 ) -> Result<StakingStatusResult> {
     if address.is_empty() {
         return Err(TauriError::NodeError("Staking address is required".into()));
@@ -45,7 +46,7 @@ pub async fn start_staking(
     if !handle.rpc_state.is_wallet_unlocked().await {
         return Err(TauriError::WalletLocked);
     }
-    let imported = staking_wif.is_some();
+    let mut imported = staking_wif.is_some();
     let mut selected_owned = imported;
     let mut pq_key = None;
     let wif = if address.starts_with('Q') {
@@ -56,11 +57,31 @@ pub async fn start_staking(
         }
         let guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
         let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
-        pq_key = Some(wallet.pq_keypair_for_address(&address).ok_or_else(|| {
-            TauriError::InvalidInput(
-                "PQ staking address is not owned by this wallet; select a wallet address".into(),
-            )
-        })?);
+        if let Some(seed_hex) = staking_pq_seed {
+            let seed = zeroize::Zeroizing::new(seed_hex);
+            let bytes = zeroize::Zeroizing::new(hex::decode(seed.as_str()).map_err(|_| {
+                TauriError::InvalidInput("PQ staking seed is not valid hex".into())
+            })?);
+            let seed_bytes: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
+                TauriError::InvalidInput("PQ staking seed must be 32 bytes".into())
+            })?;
+            let key = vtorrent_pq::PqKeypair::from_seed(seed_bytes);
+            if key.address().encode() != address {
+                return Err(TauriError::InvalidInput(
+                    "PQ staking seed does not match the staking address".into(),
+                ));
+            }
+            pq_key = Some(key);
+            imported = true;
+        } else {
+            pq_key = wallet.pq_staking_keypair_for_address(&address);
+            if pq_key.is_none() {
+                return Err(TauriError::InvalidInput(
+                    "PQ staking address is not owned by this wallet; select a wallet address or provide a staking key"
+                        .into(),
+                ));
+            }
+        }
         selected_owned = true;
         None
     } else {
@@ -216,9 +237,23 @@ pub async fn get_staking_status(state: State<'_, AppState>) -> Result<StakingSta
     let blocks_staked = *handle.rpc_state.blocks_staked.read().await;
     let wallet_address = handle.rpc_state.wallet_change_address.read().await.clone();
     let imported = *handle.rpc_state.staking_key_imported.read().await;
-    let owned = staking_address
-        .as_deref()
-        .is_some_and(|address| wallet_address.as_deref() == Some(address))
+    let wallet_owns_pq = staking_address.as_deref().is_some_and(|address| {
+        address.starts_with('Q')
+            && state
+                .wallet
+                .lock()
+                .ok()
+                .and_then(|guard| {
+                    guard
+                        .as_ref()
+                        .and_then(|wallet| wallet.pq_staking_keypair_for_address(address))
+                })
+                .is_some()
+    });
+    let owned = wallet_owns_pq
+        || staking_address
+            .as_deref()
+            .is_some_and(|address| wallet_address.as_deref() == Some(address))
         || imported;
     let warning = if enabled && !owned {
         Some(
@@ -362,4 +397,141 @@ fn p2pkh_to_address(script: &[u8]) -> Option<String> {
     )
     .ok()
     .map(|a| a.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tauri::Manager;
+    use vtorrent_node::chain::Chain;
+    use vtorrent_node::mempool::Mempool;
+    use vtorrent_node::staking::StakingCommand;
+    use vtorrent_rpc::state::AppState as RpcAppState;
+    use vtorrent_wallet::wallet::Wallet;
+
+    async fn attach_node(state: &AppState) -> tokio::sync::mpsc::Receiver<StakingCommand> {
+        let chain = Arc::new(tokio::sync::Mutex::new(Chain::new_regtest().unwrap()));
+        let mempool = Arc::new(tokio::sync::Mutex::new(Mempool::new(1_000)));
+        let mut rpc = RpcAppState::new_with_shared(chain, mempool);
+        let (sender, receiver) = tokio::sync::mpsc::channel(4);
+        rpc.staking_control = Some(sender);
+        *rpc.wallet_unlock_expiry.write().await = Some(0);
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc,
+            network: "vtorrent-regtest".to_string(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+        });
+        receiver
+    }
+
+    fn wallet_with_cold_stake() -> (Wallet, String, String) {
+        let mut wallet = Wallet::create("pw").unwrap();
+        let keys = wallet.generate_pq_cold_stake_keys(0, None).unwrap();
+        let address = keys.staking_address.clone();
+        let seed = keys.staking_seed.to_string();
+        wallet.record_pq_cold_stake(&keys);
+        (wallet, address, seed)
+    }
+
+    fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        app
+    }
+
+    #[tokio::test]
+    async fn start_staking_accepts_a_matching_pq_package_seed() {
+        let app = mock_app();
+        let state = app.state::<AppState>();
+        let (wallet, address, seed) = wallet_with_cold_stake();
+        *state.wallet.lock().unwrap() = Some(wallet);
+        let mut commands = attach_node(state.inner()).await;
+
+        let status = start_staking(state.clone(), address.clone(), None, Some(seed))
+            .await
+            .unwrap();
+        assert!(status.owned);
+
+        match commands.try_recv().unwrap() {
+            StakingCommand::Start {
+                address: command_address,
+                wif,
+                pq_key,
+            } => {
+                assert_eq!(command_address, address);
+                assert!(wif.is_none());
+                assert_eq!(pq_key.unwrap().address().encode(), address);
+            }
+            StakingCommand::Stop => panic!("expected Start"),
+        }
+    }
+
+    #[tokio::test]
+    async fn start_staking_rejects_a_mismatched_pq_package_seed() {
+        let app = mock_app();
+        let state = app.state::<AppState>();
+        let (wallet, address, _) = wallet_with_cold_stake();
+        *state.wallet.lock().unwrap() = Some(wallet);
+        let mut commands = attach_node(state.inner()).await;
+
+        let wrong_seed = hex::encode([9u8; 32]);
+        let error = start_staking(state.clone(), address, None, Some(wrong_seed))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TauriError::InvalidInput(_)));
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn start_staking_resolves_an_owner_record_from_the_wallet() {
+        let app = mock_app();
+        let state = app.state::<AppState>();
+        let (wallet, address, _) = wallet_with_cold_stake();
+        *state.wallet.lock().unwrap() = Some(wallet);
+        let mut commands = attach_node(state.inner()).await;
+
+        let status = start_staking(state.clone(), address.clone(), None, None)
+            .await
+            .unwrap();
+        assert!(status.owned);
+
+        match commands.try_recv().unwrap() {
+            StakingCommand::Start {
+                address: command_address,
+                wif,
+                pq_key,
+            } => {
+                assert_eq!(command_address, address);
+                assert!(wif.is_none());
+                assert_eq!(pq_key.unwrap().address().encode(), address);
+            }
+            StakingCommand::Stop => panic!("expected Start"),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_staking_status_marks_a_wallet_resolved_pq_address_owned() {
+        let app = mock_app();
+        let state = app.state::<AppState>();
+        let (wallet, address, _) = wallet_with_cold_stake();
+        let change_address = wallet.default_address().unwrap().to_string();
+        *state.wallet.lock().unwrap() = Some(wallet);
+        let _commands = attach_node(state.inner()).await;
+        {
+            let node = state.node.lock().await;
+            let handle = node.as_ref().unwrap();
+            *handle.rpc_state.staking_address.write().await = Some(address);
+            *handle.rpc_state.staking_enabled.write().await = true;
+            *handle.rpc_state.wallet_change_address.write().await = Some(change_address);
+        }
+
+        let status = get_staking_status(state.clone()).await.unwrap();
+        assert!(status.owned);
+        assert!(status.warning.is_none());
+    }
 }
