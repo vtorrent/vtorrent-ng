@@ -295,6 +295,46 @@ pub async fn submit_governance_vote(
     })
 }
 
+fn pending_governance_vote_targets(
+    mempool: &vtorrent_node::mempool::Mempool,
+    governance: &vtorrent_node::governance::GovernanceState,
+    target_origin: vtorrent_node::governance::OutPoint,
+) -> bool {
+    use vtorrent_script::script::ScriptItem;
+    for tx in mempool.get_transactions() {
+        for output in &tx.outputs {
+            let Ok(script) = vtorrent_script::Script::from_bytes(output.script_pubkey.clone())
+            else {
+                continue;
+            };
+            for item in script.iter() {
+                let ScriptItem::PushData(data) = item else {
+                    continue;
+                };
+                let outpoint =
+                    if let Some(vote) = vtorrent_node::governance::PqSignedVote::decode(data) {
+                        Some(vote.outpoint)
+                    } else if let Some(vote) = vtorrent_node::governance::SignedVote::decode(data) {
+                        Some(vote.outpoint)
+                    } else {
+                        None
+                    };
+                if let Some(outpoint) = outpoint {
+                    let origin = governance
+                        .locked_utxos
+                        .get(&outpoint)
+                        .map(|lock| lock.voting_origin)
+                        .unwrap_or(outpoint);
+                    if origin == target_origin {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 #[tauri::command]
 pub async fn submit_pqcs_governance_vote(
     state: State<'_, AppState>,
@@ -383,15 +423,24 @@ pub async fn submit_pqcs_governance_vote(
             &utxos,
             &chain.governance,
             id,
-            record.created_height,
+            height,
             params.min_stake_amount,
             params.min_stake_age,
-            params.max_stake_age,
             now,
         )
         .map_err(|error| TauriError::InvalidInput(error.to_string()))?;
         (selected, chain.genesis_hash())
     };
+
+    {
+        let chain = handle.rpc_state.chain.lock().await;
+        let mempool = handle.rpc_state.mempool.lock().await;
+        if pending_governance_vote_targets(&mempool, &chain.governance, selected.voting_origin) {
+            return Err(TauriError::InvalidInput(
+                "voting outpoint already voted in the mempool".into(),
+            ));
+        }
+    }
 
     let (v_addresses, v_wifs, change_address) = {
         let mut wallet_guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
@@ -565,7 +614,7 @@ mod tests {
     use vtorrent_node::chain::Chain;
     use vtorrent_node::consensus::{compute_stake_modifier, COIN};
     use vtorrent_node::genesis::GENESIS_BITS;
-    use vtorrent_node::governance::{ParamId, PqSignedVote, Proposal, ProposalRecord};
+    use vtorrent_node::governance::{ParamId, PqSignedVote, Proposal, ProposalRecord, VoteLock};
     use vtorrent_node::mempool::Mempool;
     use vtorrent_rpc::state::AppState as RpcAppState;
     use vtorrent_wallet::wallet::Wallet;
@@ -653,6 +702,7 @@ mod tests {
         [u8; 8],
         vtorrent_pq::PqKeypair,
         vtorrent_node::chain::Utxo,
+        vtorrent_node::governance::OutPoint,
     ) {
         let dir = wallet_dir("pqcs-vote");
         std::fs::create_dir_all(&dir).unwrap();
@@ -672,12 +722,25 @@ mod tests {
             "file-pass",
         )
         .unwrap();
+        let spending_address = vtorrent_pq::PqAddress::parse(&cold.spending_address).unwrap();
 
         let now = vtorrent_core::time::now_secs() as u32;
         let timestamp = now - 100_000;
         let mut chain = Chain::new_regtest().unwrap();
         let genesis = chain.best_hash().unwrap();
         let v_script = vtorrent_wallet::tx_builder::p2pkh_script_pubkey(&default_address).unwrap();
+        // A second contract with the same cold key but a different hot key and
+        // a larger value. The command must vote with the export's contract, not
+        // the largest contract sharing the spending key.
+        let other_hot = vtorrent_pq::PqKeypair::from_seed([0x55u8; 32]);
+        let other_script = vtorrent_script::standard::build_p2pqcs(
+            &other_hot.address().hash,
+            &spending_address.hash,
+            0,
+        )
+        .unwrap()
+        .as_bytes()
+        .to_vec();
         let funding = block(
             genesis,
             0,
@@ -695,8 +758,8 @@ mod tests {
                 }],
                 outputs: vec![
                     TxOutput {
-                        value: 1_000 * COIN,
-                        script_pubkey: cold.script_pubkey.clone(),
+                        value: 3_000 * COIN,
+                        script_pubkey: other_script,
                     },
                     TxOutput {
                         value: 10 * COIN,
@@ -730,12 +793,37 @@ mod tests {
             .governance
             .proposals
             .insert(pid, proposal_record(120, 200));
+        let locked_origin: vtorrent_node::governance::OutPoint = ([0x77u8; 32], 7);
+        let next_hash = chain.best_hash().unwrap();
+        let next_modifier = chain.get_block(&next_hash).unwrap().header.stake_modifier;
+        let successor_block = block(
+            next_hash,
+            next_modifier,
+            121,
+            timestamp + 121,
+            121,
+            vec![coinbase(cold.script_pubkey.clone(), 2_000 * COIN, 121)],
+        );
+        chain.add_block(successor_block).unwrap();
         let pqcs_utxo = chain
             .get_utxos_for_script(&cold.script_pubkey)
             .into_iter()
-            .next()
+            .find(|utxo| utxo.height == 121)
             .cloned()
-            .unwrap();
+            .expect("locked successor");
+        chain.governance.locked_utxos.insert(
+            (pqcs_utxo.txid, pqcs_utxo.vout),
+            VoteLock {
+                txid: pqcs_utxo.txid,
+                vout: pqcs_utxo.vout,
+                unlock_height: 200,
+                voter: spending_address.encode(),
+                proposal_id: pid,
+                voting_origin: locked_origin,
+                voting_value: pqcs_utxo.value,
+                voting_origin_height: 1,
+            },
+        );
 
         let chain = Arc::new(tokio::sync::Mutex::new(chain));
         let mempool = Arc::new(tokio::sync::Mutex::new(Mempool::new(10_000)));
@@ -760,6 +848,7 @@ mod tests {
                 hex::decode(&spending_seed).unwrap().try_into().unwrap(),
             ),
             pqcs_utxo,
+            locked_origin,
         )
     }
 
@@ -775,7 +864,8 @@ mod tests {
     async fn submit_pqcs_governance_vote_builds_a_cold_key_vote() {
         let app = mock_app();
         let state = app.state::<AppState>();
-        let (path, _seed, pid, cold, pqcs_utxo) = pqcs_vote_setup(state.inner()).await;
+        let (path, _seed, pid, cold, pqcs_utxo, locked_origin) =
+            pqcs_vote_setup(state.inner()).await;
         let response = submit_pqcs_governance_vote(
             state.clone(),
             hex::encode(pid),
@@ -814,7 +904,26 @@ mod tests {
             .expect("vote OP_RETURN");
         assert_eq!(signed.outpoint, (pqcs_utxo.txid, pqcs_utxo.vout));
         drop(mempool);
+        drop(node);
 
+        let pending = submit_pqcs_governance_vote(
+            state.clone(),
+            hex::encode(pid),
+            "yes".into(),
+            "pw".into(),
+            None,
+            path.clone(),
+            "file-pass".into(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            pending.to_string().contains("mempool"),
+            "pending duplicate: {pending}"
+        );
+
+        let node = state.node.lock().await;
+        let handle = node.as_ref().unwrap();
         let mut chain = handle.rpc_state.chain.lock().await;
         let previous = chain.best_hash().unwrap();
         let modifier = chain.get_block(&previous).unwrap().header.stake_modifier;
@@ -838,9 +947,11 @@ mod tests {
             ],
         );
         chain.add_block(vote_block).unwrap();
-        assert!(chain.governance.proposals[&pid].yes > 0);
+        assert_eq!(chain.governance.proposals[&pid].yes, pqcs_utxo.value);
         let lock = &chain.governance.locked_utxos[&(pqcs_utxo.txid, pqcs_utxo.vout)];
         assert_eq!(lock.voter, cold.address().encode());
+        assert_eq!(lock.voting_origin, locked_origin);
+        assert_eq!(lock.voting_origin_height, 1);
         drop(chain);
         drop(node);
 
@@ -862,7 +973,7 @@ mod tests {
     async fn submit_pqcs_governance_vote_rejects_wrong_passphrases_and_closed_window() {
         let app = mock_app();
         let state = app.state::<AppState>();
-        let (path, _seed, pid, _, _) = pqcs_vote_setup(state.inner()).await;
+        let (path, _seed, pid, _, _, _) = pqcs_vote_setup(state.inner()).await;
         assert!(
             std::path::Path::new(&path).exists(),
             "spending-key file missing at {path}"
@@ -914,5 +1025,84 @@ mod tests {
         .await
         .unwrap_err();
         assert!(closed.to_string().contains("closed"), "{closed}");
+    }
+
+    #[tokio::test]
+    async fn submit_pqcs_governance_vote_requires_and_rejects_replayed_2fa() {
+        let app = mock_app();
+        let state = app.state::<AppState>();
+        let (path, _seed, pid, _, _, _) = pqcs_vote_setup(state.inner()).await;
+        let otp = {
+            use vtorrent_wallet::otp::TotpSecret;
+            let mut guard = state.wallet.lock().unwrap();
+            let wallet = guard.as_mut().unwrap();
+            let config = wallet.enable_2fa().unwrap();
+            let secret = TotpSecret::from_base32(&config.secret_base32()).unwrap();
+            assert!(wallet
+                .confirm_pending_2fa(&secret.current_code().unwrap())
+                .unwrap());
+            let totp = totp_rs::TOTP::new(
+                totp_rs::Algorithm::SHA1,
+                6,
+                1,
+                30,
+                secret.as_bytes().to_vec(),
+                Some("vTorrent".into()),
+                "test".into(),
+            )
+            .unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            totp.generate(now + 30)
+        };
+
+        let missing = submit_pqcs_governance_vote(
+            state.clone(),
+            hex::encode(pid),
+            "yes".into(),
+            "pw".into(),
+            None,
+            path.clone(),
+            "file-pass".into(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(missing, TauriError::TwoFAFailed));
+
+        let first = submit_pqcs_governance_vote(
+            state.clone(),
+            hex::encode(pid),
+            "yes".into(),
+            "pw".into(),
+            Some(otp.clone()),
+            path.clone(),
+            "file-pass".into(),
+        )
+        .await
+        .unwrap();
+        let txid: [u8; 32] = hex::decode(&first.txid).unwrap().try_into().unwrap();
+        {
+            let node = state.node.lock().await;
+            let handle = node.as_ref().unwrap();
+            let mut mempool = handle.rpc_state.mempool.lock().await;
+            mempool.remove_transaction(&txid);
+        }
+        let replay = submit_pqcs_governance_vote(
+            state.clone(),
+            hex::encode(pid),
+            "yes".into(),
+            "pw".into(),
+            Some(otp),
+            path,
+            "file-pass".into(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            replay,
+            TauriError::TwoFAFailed | TauriError::Unauthorized(_)
+        ));
     }
 }

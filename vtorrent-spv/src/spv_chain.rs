@@ -207,25 +207,37 @@ fn verify_pq_signature(
     fn auth_index(item: &ScriptItem<'_>) -> Option<usize> {
         match item {
             ScriptItem::Opcode(op @ 0x51..=0x60) => Some(usize::from(op - 0x50)),
-            ScriptItem::PushData(data) => match data {
-                [] => Some(0),
-                [n] => Some(usize::from(*n)),
-                [n, 0] => Some(usize::from(*n)),
-                _ => None,
-            },
+            ScriptItem::PushData(data) if data.len() <= 5 => {
+                if data.is_empty() {
+                    return Some(0);
+                }
+                let mut value: i64 = 0;
+                for (index, byte) in data.iter().enumerate() {
+                    value |= i64::from(*byte) << (8 * index);
+                }
+                let bits = 8 * data.len() as u32;
+                if data[data.len() - 1] & 0x80 != 0 {
+                    value -= 1i64 << bits;
+                }
+                usize::try_from(value).ok()
+            }
             _ => None,
+        }
+    }
+
+    fn push_is_true(data: &[u8]) -> bool {
+        if let Some((last, rest)) = data.split_last() {
+            rest.iter().any(|byte| *byte != 0) || last & 0x7f != 0
+        } else {
+            false
         }
     }
 
     fn branch(item: &ScriptItem<'_>) -> Option<bool> {
         match item {
-            ScriptItem::Opcode(0x51) => Some(true),
             ScriptItem::Opcode(0x00) => Some(false),
-            ScriptItem::PushData(data) => match *data {
-                [] => Some(false),
-                [1] => Some(true),
-                _ => None,
-            },
+            ScriptItem::Opcode(0x51..=0x60) => Some(true),
+            ScriptItem::PushData(data) => Some(push_is_true(data)),
             _ => None,
         }
     }
@@ -235,10 +247,19 @@ fn verify_pq_signature(
     let script_sig = vtorrent_script::Script::from_bytes(coinstake.inputs[0].script_sig.clone())
         .map_err(|_| SpvError::HeaderValidation("bad PQ coinstake scriptSig".into()))?;
     let items: Vec<_> = script_sig.iter().collect();
-    let index = items
-        .first()
-        .and_then(auth_index)
-        .ok_or_else(|| SpvError::HeaderValidation("PQ coinstake auth index".into()))?;
+    let script_type = vtorrent_script::classify_script(&script);
+    // The node's OP_IF pops the top (last) scriptSig item; OP_CHECKSIG_PQ
+    // then pops the expected hash and the next top. Mirror that stack order.
+    let index = match &script_type {
+        vtorrent_script::ScriptType::P2PQH => items.last().and_then(|item| auth_index(item)),
+        vtorrent_script::ScriptType::P2PQCS { .. } => items
+            .len()
+            .checked_sub(2)
+            .and_then(|position| items.get(position))
+            .and_then(|item| auth_index(item)),
+        _ => None,
+    }
+    .ok_or_else(|| SpvError::HeaderValidation("PQ coinstake auth index".into()))?;
     let witness = coinstake
         .auth
         .get(index)
@@ -250,7 +271,7 @@ fn verify_pq_signature(
     }
     let witness_hash = vtorrent_core::crypto::hash160(&witness.public_key);
 
-    let (expected_hash, p2pqcs) = match vtorrent_script::classify_script(&script) {
+    let (expected_hash, p2pqcs) = match script_type {
         vtorrent_script::ScriptType::P2PQH => {
             let hash: [u8; 20] = utxo.script_pubkey[1..21]
                 .try_into()
@@ -261,7 +282,7 @@ fn verify_pq_signature(
             staking_hash,
             spending_hash,
             locktime,
-        } => match items.get(1).and_then(branch) {
+        } => match items.last().and_then(|item| branch(item)) {
             Some(true) => (staking_hash, true),
             Some(false) => {
                 if coinstake.lock_time < locktime {
@@ -1900,5 +1921,52 @@ mod pq_spv_tests {
         );
         resign(&mut burn, &script, 0, &hot);
         assert!(verify_pq_signature(&burn, &utxo, HEIGHT, TIMESTAMP).is_err());
+    }
+
+    #[test]
+    fn reads_branch_and_index_from_the_stack_top() {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let dummy = PqKeypair::from_seed([9u8; 32]);
+        let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let utxo = utxo(script.clone(), 1_000 * COIN);
+
+        // <0> OP_FALSE OP_TRUE: the top is true, so the node takes the hot
+        // branch and uses the second-from-top item as the witness index.
+        let hot_tx = pq_tx(
+            &script,
+            vec![0x00, 0x00, 0x51],
+            std::slice::from_ref(&hot),
+            0,
+            1_001 * COIN,
+            HEIGHT,
+        );
+        verify_pq_signature(&hot_tx, &utxo, HEIGHT, TIMESTAMP).unwrap();
+
+        // <0> OP_TRUE OP_FALSE: the top is false, so the node takes the cold
+        // branch and uses the second-from-top OP_1 as auth[1].
+        let cold_tx = pq_tx(
+            &script,
+            vec![0x00, 0x51, 0x00],
+            &[dummy.clone(), cold],
+            1,
+            1_001 * COIN,
+            HEIGHT,
+        );
+        verify_pq_signature(&cold_tx, &utxo, HEIGHT, TIMESTAMP).unwrap();
+
+        // Same cold branch shape with the hot key at auth[1] must fail.
+        let wrong = pq_tx(
+            &script,
+            vec![0x00, 0x51, 0x00],
+            &[dummy, hot],
+            1,
+            1_001 * COIN,
+            HEIGHT,
+        );
+        assert!(verify_pq_signature(&wrong, &utxo, HEIGHT, TIMESTAMP).is_err());
     }
 }

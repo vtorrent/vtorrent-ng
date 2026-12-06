@@ -885,16 +885,16 @@ pub struct PqcsVoteSelection {
 ///
 /// A vote-locked coinstake successor keeps the origin used for the proposal;
 /// selecting by the successor's current height would wrongly reject an
-/// actively staking contract.
+/// actively staking contract. A lock is ignored at `vote_height` once
+/// `begin_block` would have pruned it, matching `record_vote`.
 #[allow(clippy::too_many_arguments)]
 pub fn select_pqcs_vote_utxo(
     utxos: &[Utxo],
     governance: &GovernanceState,
     proposal_id: [u8; 8],
-    created_height: u32,
+    vote_height: u32,
     min_value: u64,
     min_age: u64,
-    max_age: u64,
     timestamp: u32,
 ) -> Result<PqcsVoteSelection> {
     let record = governance
@@ -904,23 +904,26 @@ pub fn select_pqcs_vote_utxo(
     let mut best: Option<PqcsVoteSelection> = None;
     let mut already_voted = false;
     for utxo in utxos {
-        if utxo.value < min_value {
+        if utxo.value < min_value || !is_stakeable(utxo) {
             continue;
         }
         let age = u64::from(timestamp.saturating_sub(utxo.timestamp));
-        if age < min_age || age > max_age {
+        if age < min_age {
             continue;
         }
-        let (voting_origin, voting_value, voting_origin_height) =
-            match governance.locked_utxos.get(&(utxo.txid, utxo.vout)) {
-                Some(lock) => (
-                    lock.voting_origin,
-                    lock.voting_value.min(utxo.value),
-                    lock.voting_origin_height,
-                ),
-                None => ((utxo.txid, utxo.vout), utxo.value, utxo.height),
-            };
-        if voting_origin_height >= created_height {
+        let lock = governance
+            .locked_utxos
+            .get(&(utxo.txid, utxo.vout))
+            .filter(|lock| vote_height < lock.unlock_height);
+        let (voting_origin, voting_value, voting_origin_height) = match lock {
+            Some(lock) => (
+                lock.voting_origin,
+                lock.voting_value.min(utxo.value),
+                lock.voting_origin_height,
+            ),
+            None => ((utxo.txid, utxo.vout), utxo.value, utxo.height),
+        };
+        if voting_origin_height >= record.created_height {
             continue;
         }
         if record.voted_outpoints.contains(&voting_origin) {
@@ -1184,7 +1187,6 @@ mod pqcs_vote_selection_tests {
     const PID: [u8; 8] = [9u8; 8];
     const NOW: u32 = 1_700_000_000;
     const MIN_AGE: u64 = 6 * 3600;
-    const MAX_AGE: u64 = 6 * 24 * 3600;
 
     fn script() -> Vec<u8> {
         build_p2pqcs(&[1u8; 20], &[2u8; 20], 0)
@@ -1239,10 +1241,9 @@ mod pqcs_vote_selection_tests {
             std::slice::from_ref(&utxo),
             &state(proposal(10)),
             PID,
-            10,
+            11,
             COIN,
             MIN_AGE,
-            MAX_AGE,
             NOW,
         )
         .unwrap();
@@ -1274,10 +1275,9 @@ mod pqcs_vote_selection_tests {
             std::slice::from_ref(&utxo),
             &state,
             PID,
-            10,
+            11,
             COIN,
             MIN_AGE,
-            MAX_AGE,
             NOW,
         )
         .unwrap();
@@ -1292,33 +1292,15 @@ mod pqcs_vote_selection_tests {
         let utxo = utxo(3, 5, 1_000 * COIN);
         let mut record = proposal(10);
         record.voted_outpoints.insert((utxo.txid, utxo.vout));
-        let err = select_pqcs_vote_utxo(
-            &[utxo],
-            &state(record),
-            PID,
-            10,
-            COIN,
-            MIN_AGE,
-            MAX_AGE,
-            NOW,
-        )
-        .unwrap_err();
+        let err = select_pqcs_vote_utxo(&[utxo], &state(record), PID, 11, COIN, MIN_AGE, NOW)
+            .unwrap_err();
         assert!(err.to_string().contains("already voted"), "{err}");
     }
 
     #[test]
     fn no_candidate_is_a_clear_error() {
-        let err = select_pqcs_vote_utxo(
-            &[],
-            &state(proposal(10)),
-            PID,
-            10,
-            COIN,
-            MIN_AGE,
-            MAX_AGE,
-            NOW,
-        )
-        .unwrap_err();
+        let err = select_pqcs_vote_utxo(&[], &state(proposal(10)), PID, 11, COIN, MIN_AGE, NOW)
+            .unwrap_err();
         assert!(err.to_string().contains("no matching"), "{err}");
     }
 
@@ -1330,13 +1312,59 @@ mod pqcs_vote_selection_tests {
             &[small, large.clone()],
             &state(proposal(10)),
             PID,
-            10,
+            11,
             COIN,
             MIN_AGE,
-            MAX_AGE,
             NOW,
         )
         .unwrap();
         assert_eq!(selected.utxo, large);
+    }
+
+    #[test]
+    fn selects_a_contract_beyond_max_stake_age() {
+        let mut utxo = utxo(6, 5, 1_000 * COIN);
+        utxo.timestamp = NOW - 10 * 24 * 3600;
+        let selected = select_pqcs_vote_utxo(
+            std::slice::from_ref(&utxo),
+            &state(proposal(10)),
+            PID,
+            11,
+            COIN,
+            MIN_AGE,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(selected.utxo, utxo);
+    }
+
+    #[test]
+    fn lock_is_pruned_at_the_vote_height() {
+        let utxo = utxo(7, 12, 1_000 * COIN);
+        let mut state = state(proposal(10));
+        state.locked_utxos.insert(
+            (utxo.txid, utxo.vout),
+            VoteLock {
+                txid: utxo.txid,
+                vout: utxo.vout,
+                unlock_height: 10,
+                voter: "Qvoter".into(),
+                proposal_id: PID,
+                voting_origin: ([0x44u8; 32], 3),
+                voting_value: 900 * COIN,
+                voting_origin_height: 5,
+            },
+        );
+        let err = select_pqcs_vote_utxo(
+            std::slice::from_ref(&utxo),
+            &state,
+            PID,
+            10,
+            COIN,
+            MIN_AGE,
+            NOW,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no matching"), "{err}");
     }
 }
