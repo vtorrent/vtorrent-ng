@@ -316,7 +316,11 @@ pub async fn import_wallet(
 
     persist_wallet(&state).await?;
 
-    tracing::info!("Hot wallet imported: {} (PQ authorisation {})", address, pq_address);
+    tracing::info!(
+        "Hot wallet imported: {} (PQ authorisation {})",
+        address,
+        pq_address
+    );
 
     Ok(Json(ImportWalletResponse {
         address,

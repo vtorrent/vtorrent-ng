@@ -980,7 +980,8 @@ pub fn build_vtr_htlc_claim(
 
     let mut script_sig = vtorrent_script::Script::new();
     script_sig.push_int(0);
-    script_sig.push_data(&preimage)
+    script_sig
+        .push_data(&preimage)
         .map_err(|e| format!("Unable to push the preimage: {}", e))?;
     script_sig.push_opcode(0x51); // OP_1
     claim_tx.inputs[0].script_sig = script_sig.as_bytes().to_vec();
@@ -1207,7 +1208,12 @@ mod pq_vtr_htlc_tests {
         (claim, refund, preimage, hash)
     }
 
-    fn verify(tx: &vtorrent_node::block::Transaction, script: &[u8], lock_time: u32, block_time: u32) {
+    fn verify(
+        tx: &vtorrent_node::block::Transaction,
+        script: &[u8],
+        lock_time: u32,
+        block_time: u32,
+    ) {
         let env = ScriptEnv {
             tx_hash: tx.sighash(0, script),
             tx_lock_time: tx.lock_time,
@@ -1262,7 +1268,8 @@ mod pq_vtr_htlc_tests {
         let script = htlc.build_script().unwrap();
         verify(&tx, &script, 0, 0);
         assert!(
-            tx.serialized_size() * 10 <= vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS as usize
+            tx.serialized_size() * 10
+                <= vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS as usize
         );
     }
 

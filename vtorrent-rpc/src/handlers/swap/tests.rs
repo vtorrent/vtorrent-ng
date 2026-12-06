@@ -94,6 +94,24 @@ async fn match_recovery(state: &AppState, id: &str, taker: &str) -> RpcResult<Ma
 }
 
 #[tokio::test]
+async fn match_rejects_a_maker_pq_address_the_wallet_does_not_own() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, id, taker) = recovery_fixture(directory.path()).await;
+    let foreign = vtorrent_pq::PqKeypair::from_seed([99u8; 32])
+        .address()
+        .encode();
+    {
+        let mut book = state.order_book.write().await;
+        let mut order = book.get_order(&id).unwrap().clone();
+        order.maker_pq_address = Some(foreign);
+        book.replace_order(order);
+    }
+    let err = match_recovery(&state, &id, &taker).await.unwrap_err();
+    assert!(matches!(err, RpcError::Unauthorized(_)), "{err:?}");
+    assert!(state.swaps.read().await.get(&id).is_none());
+}
+
+#[tokio::test]
 async fn encrypted_maker_secret_and_signed_funding_survive_restart() {
     let directory = tempfile::tempdir().unwrap();
     let (state, id, taker) = recovery_fixture(directory.path()).await;
@@ -641,12 +659,10 @@ async fn import_match_fixture(
 ) {
     let (taker_wif, taker) = vtr_identity(2);
     let (maker_wif, maker) = vtr_identity(1);
-    let maker_pq = vtorrent_pq::PqKeypair::from_seed(
-        crate::handlers::derive_hot_wallet_pq_seed(&maker_wif),
-    );
-    let taker_pq = vtorrent_pq::PqKeypair::from_seed(
-        crate::handlers::derive_hot_wallet_pq_seed(&taker_wif),
-    );
+    let maker_pq =
+        vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&maker_wif));
+    let taker_pq =
+        vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&taker_wif));
     let maker_btc =
         vtorrent_btc::wallet::BtcWallet::with_network([1; 64], bitcoin::Network::Regtest);
     let secret = AtomicSwap::new();
@@ -2026,6 +2042,33 @@ async fn vtr_claim_uses_preimage_recovered_from_the_observed_btc_claim() {
 }
 
 #[tokio::test]
+async fn vtr_claim_rejects_a_taker_pq_key_the_wallet_does_not_hold() {
+    let (state, id) = claim_fixture().await;
+    let preimage = state
+        .order_book
+        .read()
+        .await
+        .get_order(&id)
+        .unwrap()
+        .preimage
+        .unwrap();
+    let err = vtr_claim_with_state(
+        &state,
+        VtrClaimRequest {
+            order_id: id.clone(),
+            preimage: hex::encode(preimage),
+            passphrase: String::new().into(),
+            otp_code: None,
+            taker_wif: vtr_identity(3).0,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RpcError::Unauthorized(_)), "{err:?}");
+    assert!(state.swaps.read().await[&id].vtr_claim_txid.is_none());
+}
+
+#[tokio::test]
 async fn vtr_claim_without_preimage_or_observation_is_rejected() {
     let directory = tempfile::tempdir().unwrap();
     let (state, id, _preimage) = cross_node_fixture(directory.path()).await;
@@ -2043,10 +2086,7 @@ async fn vtr_claim_without_preimage_or_observation_is_rejected() {
     )
     .await
     .unwrap_err();
-    assert!(
-        err.to_string().contains("no confirmed BTC claim"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("no confirmed BTC claim"), "{err}");
 }
 
 #[tokio::test]

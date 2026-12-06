@@ -1146,10 +1146,14 @@ async fn dex_and_swap_commands_require_desktop_wallet_auth() {
         stop: tokio::sync::watch::channel(false).0,
     });
 
+    let taker_pq = vtorrent_pq::PqKeypair::from_seed([7u8; 32])
+        .address()
+        .encode();
     let error = crate::commands::dex::match_dex_order(
         state.clone(),
         "00".repeat(32),
         address.clone(),
+        taker_pq.clone(),
         "wrong".into(),
         None,
     )
@@ -1202,6 +1206,7 @@ async fn dex_and_swap_commands_require_desktop_wallet_auth() {
         state.clone(),
         "00".repeat(32),
         address.clone(),
+        taker_pq.clone(),
         "pw".into(),
         None,
     )
@@ -1224,6 +1229,7 @@ async fn dex_and_swap_commands_require_desktop_wallet_auth() {
         state.clone(),
         "00".repeat(32),
         address,
+        taker_pq,
         "pw".into(),
         None,
     )

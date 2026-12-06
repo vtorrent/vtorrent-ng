@@ -1211,16 +1211,23 @@ async fn test_dex_funding_preserves_order_expiry_with_offset_clock() {
     *state.wallet_change_address.write().await = Some(maker.into());
 
     let swap = AtomicSwap::new();
+    let maker_pq =
+        vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(wif));
+    let taker_pq = vtorrent_pq::PqKeypair::from_seed([8u8; 32]);
     let mut order = SwapOrder::new(maker.into(), 1_000_000, "BTC".into(), 10_000, 7200);
     order.hash_lock = Some(swap.hash_lock);
     order.preimage = Some(swap.preimage);
+    order.maker_pq_address = Some(maker_pq.address().encode());
+    order.taker_pq_address = Some(taker_pq.address().encode());
     let expiry = order.expiry;
     let order_id = hex::encode(order.order_id);
     *state.mock_time.write().await = Some(order.created_at - 600);
+    *state.wallet_pq_key.write().await = Some(maker_pq.clone());
+    *state.wallet_pq_address.write().await = Some(maker_pq.address().encode());
     state.order_book.write().await.add_order(order);
     let mempool = Arc::clone(&state.mempool);
     let (status, body) = post_json(build_router(state), "/api/v1/dex/match",
-        serde_json::json!({"order_id": order_id, "taker_address": taker, "passphrase": "test-pass"})).await;
+        serde_json::json!({"order_id": order_id, "taker_address": taker, "taker_pq_address": taker_pq.address().encode(), "passphrase": "test-pass"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["expiry"], expiry);
     let txid: [u8; 32] = hex::decode(body["funding_txid"].as_str().unwrap())
@@ -1229,10 +1236,12 @@ async fn test_dex_funding_preserves_order_expiry_with_offset_clock() {
         .unwrap();
     let pool = mempool.lock().await;
     let funding = pool.get_transaction(&txid).unwrap();
-    let reconstructed = Htlc::with_expiry(
+    let reconstructed = Htlc::with_expiry_pq(
         swap.hash_lock,
         taker.into(),
         maker.into(),
+        taker_pq.address().encode(),
+        maker_pq.address().encode(),
         expiry,
         1_000_000,
     )
@@ -1453,7 +1462,9 @@ async fn external_vtr_claim_rejects_a_mismatched_preimage() {
         serde_json::json!({
             "hash_lock": "00".repeat(32),
             "taker_address": "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k",
+            "taker_pq_address": vtorrent_pq::PqKeypair::from_seed([7u8; 32]).address().encode(),
             "maker_address": "VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh",
+            "maker_pq_address": vtorrent_pq::PqKeypair::from_seed([8u8; 32]).address().encode(),
             "expiry": 1_800_000_000u32,
             "vtr_amount": 100_000_000u64,
             "funding_txid": "11".repeat(32),

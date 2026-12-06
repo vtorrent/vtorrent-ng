@@ -16,6 +16,14 @@ fn identity(tag: u8) -> (zeroize::Zeroizing<String>, String) {
     (key.to_wif(198).into(), address)
 }
 
+fn hot_wallet_pq_seed(wif: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"vtorrent-ng-pq-seed-v1");
+    hasher.update(wif.as_bytes());
+    hasher.finalize().into()
+}
+
 async fn historical_funding(maker_dir: &Path, peer_dir: &Path) -> String {
     let (wif, maker) = identity(1);
     let now = vtorrent_core::time::now_secs();
@@ -33,17 +41,24 @@ async fn historical_funding(maker_dir: &Path, peer_dir: &Path) -> String {
     *state.mock_time.write().await = Some(now - 48 * 3600);
     state.swap_recovery_dir = Some(maker_dir.join("swaps"));
     let secret = AtomicSwap::new();
+    let maker_pq = vtorrent_pq::PqKeypair::from_seed(hot_wallet_pq_seed(&wif));
+    let taker_pq = vtorrent_pq::PqKeypair::from_seed(hot_wallet_pq_seed(&identity(2).0));
     let mut order = SwapOrder::new(maker.clone(), 1_000_000, "BTC".into(), 100_000, 48 * 3600);
     order.expiry = u32::try_from(now - 3600).unwrap();
     order.hash_lock = Some(secret.hash_lock);
     order.preimage = Some(secret.preimage);
+    order.maker_pq_address = Some(maker_pq.address().encode());
+    order.taker_pq_address = Some(taker_pq.address().encode());
     let id = hex::encode(order.order_id);
+    *state.wallet_pq_key.write().await = Some(maker_pq.clone());
+    *state.wallet_pq_address.write().await = Some(maker_pq.address().encode());
     state.order_book.write().await.add_order(order);
     vtorrent_rpc::handlers::match_dex_order_with_wif(
         &state,
         MatchOrderRequest {
             order_id: id.clone(),
             taker_address: identity(2).1,
+            taker_pq_address: taker_pq.address().encode(),
             passphrase: PASSPHRASE.to_owned().into(),
             otp_code: None,
         },
@@ -188,7 +203,7 @@ async fn daemon_rpc_refund_bump_survives_restart_and_replaces_peer_mempool() {
     peer.stop(false).await;
     let bump_request = json!({
         "order_id": id, "replaces_txid": original_id,
-        "total_fee_satoshis": 20_000, "approve": true,
+        "total_fee_satoshis": 150_000, "approve": true,
         "passphrase": PASSPHRASE,
     });
     let mut unapproved = bump_request.clone();
@@ -206,12 +221,12 @@ async fn daemon_rpc_refund_bump_survives_restart_and_replaces_peer_mempool() {
     wait_mempool(&maker, replacement_id).await;
     let tx_path = format!("/api/v1/blockchain/tx/{replacement_id}");
     let signed = maker.get(&tx_path).await;
-    assert_eq!(signed["outputs"][0]["value_satoshis"], 980_000);
+    assert_eq!(signed["outputs"][0]["value_satoshis"], 850_000);
     assert!(signed["block_hash"].is_null());
     let history = maker.get(&history_path).await;
     assert_eq!(history["versions"].as_array().unwrap().len(), 2);
     assert_eq!(history["versions"][1]["replaces_txid"], original_id);
-    assert_eq!(history["versions"][1]["total_fee_satoshis"], 20_000);
+    assert_eq!(history["versions"][1]["total_fee_satoshis"], 150_000);
     maker.stop(false).await;
 
     let peer = Daemon::start(&peer_dir, "restored.log", None).await;

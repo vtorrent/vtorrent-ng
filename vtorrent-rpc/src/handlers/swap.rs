@@ -55,9 +55,8 @@ pub async fn match_dex_order_with_wif(
     // P2PKH-capable VTR address.
     vtorrent_wallet::tx_builder::p2pkh_script_pubkey(&req.taker_address)
         .map_err(|e| RpcError::BadRequest(format!("Invalid taker address: {}", e)))?;
-    vtorrent_pq::PqAddress::parse(&req.taker_pq_address).map_err(|e| {
-        RpcError::BadRequest(format!("Invalid taker PQ address: {}", e))
-    })?;
+    vtorrent_pq::PqAddress::parse(&req.taker_pq_address)
+        .map_err(|e| RpcError::BadRequest(format!("Invalid taker PQ address: {}", e)))?;
 
     let wallet_address = state
         .wallet_change_address
@@ -93,6 +92,10 @@ pub async fn match_dex_order_with_wif(
             "Only the maker's imported wallet may fund this order".into(),
         ));
     }
+    // The refund branch is controlled by the maker's PQ key. Refuse to fund an
+    // order whose recorded Q address the wallet cannot sign for; otherwise the
+    // maker could create an HTLC only someone else can refund.
+    pq_key_for_address(state, wif, &maker_pq_address).await?;
 
     {
         let swaps = state.swaps.write().await;
@@ -386,12 +389,10 @@ pub async fn import_match_with_wif(
             "The unlocked wallet does not control the imported taker address".into(),
         ));
     }
-    vtorrent_pq::PqAddress::parse(&req.maker_pq_address).map_err(|error| {
-        RpcError::BadRequest(format!("Invalid maker PQ address: {error}"))
-    })?;
-    vtorrent_pq::PqAddress::parse(&req.taker_pq_address).map_err(|error| {
-        RpcError::BadRequest(format!("Invalid taker PQ address: {error}"))
-    })?;
+    vtorrent_pq::PqAddress::parse(&req.maker_pq_address)
+        .map_err(|error| RpcError::BadRequest(format!("Invalid maker PQ address: {error}")))?;
+    vtorrent_pq::PqAddress::parse(&req.taker_pq_address)
+        .map_err(|error| RpcError::BadRequest(format!("Invalid taker PQ address: {error}")))?;
     let local_pq = state
         .wallet_pq_address
         .read()
@@ -1380,14 +1381,15 @@ async fn refund_with_broadcast(
                 .await
                 .clone()
                 .ok_or(RpcError::WalletLocked)?;
-            let maker_pq_address = order.maker_pq_address.clone().ok_or_else(|| {
-                RpcError::BadRequest("Maker PQ address not recorded".into())
-            })?;
-            let taker_pq_address = order.taker_pq_address.clone().ok_or_else(|| {
-                RpcError::BadRequest("Taker PQ address not recorded".into())
-            })?;
-            let maker_pq_key =
-                pq_key_for_address(state, &maker_wif, &maker_pq_address).await?;
+            let maker_pq_address = order
+                .maker_pq_address
+                .clone()
+                .ok_or_else(|| RpcError::BadRequest("Maker PQ address not recorded".into()))?;
+            let taker_pq_address = order
+                .taker_pq_address
+                .clone()
+                .ok_or_else(|| RpcError::BadRequest("Taker PQ address not recorded".into()))?;
+            let maker_pq_key = pq_key_for_address(state, &maker_wif, &maker_pq_address).await?;
             let funding_txid = swap
                 .vtr_funding_txid
                 .ok_or_else(|| RpcError::BadRequest("VTR funding txid not recorded".into()))?;

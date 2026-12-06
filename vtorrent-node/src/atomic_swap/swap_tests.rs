@@ -430,7 +430,10 @@ fn maker_pq_address_changes_the_order_id() {
     let with = OrderAnnouncement::from_order(&order).compute_order_id();
     assert_ne!(without, with);
     let announcement = OrderAnnouncement::from_order(&order);
-    assert_eq!(announcement.maker_pq_address.as_deref(), Some("QtestAddress"));
+    assert_eq!(
+        announcement.maker_pq_address.as_deref(),
+        Some("QtestAddress")
+    );
     let round = announcement.to_order();
     assert_eq!(round.maker_pq_address.as_deref(), Some("QtestAddress"));
     assert!(round.taker_pq_address.is_none());

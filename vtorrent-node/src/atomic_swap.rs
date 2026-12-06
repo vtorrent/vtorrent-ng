@@ -215,10 +215,12 @@ impl Htlc {
         amount: u64,
     ) -> Result<Self> {
         let mut htlc = Self::with_expiry(hash_lock, recipient, refund_address, expiry, amount)?;
-        vtorrent_pq::PqAddress::parse(&claim_pq_address)
-            .map_err(|_| NodeError::AtomicSwap(format!("invalid claim PQ address: {claim_pq_address}")))?;
-        vtorrent_pq::PqAddress::parse(&refund_pq_address)
-            .map_err(|_| NodeError::AtomicSwap(format!("invalid refund PQ address: {refund_pq_address}")))?;
+        vtorrent_pq::PqAddress::parse(&claim_pq_address).map_err(|_| {
+            NodeError::AtomicSwap(format!("invalid claim PQ address: {claim_pq_address}"))
+        })?;
+        vtorrent_pq::PqAddress::parse(&refund_pq_address).map_err(|_| {
+            NodeError::AtomicSwap(format!("invalid refund PQ address: {refund_pq_address}"))
+        })?;
         htlc.claim_pq_address = Some(claim_pq_address);
         htlc.refund_pq_address = Some(refund_pq_address);
         Ok(htlc)
@@ -249,12 +251,10 @@ impl Htlc {
             )));
         }
         if let (Some(claim), Some(refund)) = (&self.claim_pq_address, &self.refund_pq_address) {
-            let claim = vtorrent_pq::PqAddress::parse(claim).map_err(|_| {
-                NodeError::AtomicSwap("invalid claim PQ address".into())
-            })?;
-            let refund = vtorrent_pq::PqAddress::parse(refund).map_err(|_| {
-                NodeError::AtomicSwap("invalid refund PQ address".into())
-            })?;
+            let claim = vtorrent_pq::PqAddress::parse(claim)
+                .map_err(|_| NodeError::AtomicSwap("invalid claim PQ address".into()))?;
+            let refund = vtorrent_pq::PqAddress::parse(refund)
+                .map_err(|_| NodeError::AtomicSwap("invalid refund PQ address".into()))?;
             return vtorrent_script::build_pq_htlc(
                 &self.hash_lock,
                 &claim.hash,
@@ -262,9 +262,7 @@ impl Htlc {
                 self.expiry,
             )
             .map(|script| script.as_bytes().to_vec())
-            .map_err(|error| {
-                NodeError::AtomicSwap(format!("unable to build PQ HTLC: {error}"))
-            });
+            .map_err(|error| NodeError::AtomicSwap(format!("unable to build PQ HTLC: {error}")));
         }
         let recipient_hash = address_to_hash160(&self.recipient).ok_or_else(|| {
             NodeError::AtomicSwap(format!("invalid recipient address: {}", self.recipient))
@@ -417,7 +415,7 @@ impl Htlc {
         }
 
         Ok(Transaction {
-            version: 1,
+            version: if self.is_pq() { 2 } else { 1 },
             tx_type: TxType::AtomicSwap,
             inputs: vec![TxInput {
                 prev_txid: funding_txid,
@@ -487,7 +485,7 @@ impl Htlc {
         fee: u64,
     ) -> Result<Transaction> {
         Ok(Transaction {
-            version: 1,
+            version: if self.is_pq() { 2 } else { 1 },
             tx_type: TxType::AtomicSwap,
             inputs: vec![TxInput {
                 prev_txid: funding_txid,

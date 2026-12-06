@@ -295,9 +295,8 @@ pub async fn verify_wallet_auth(
     let mut needs_persist = false;
     let seed = match payload.as_ref().and_then(|data| data.pq_seed.as_ref()) {
         Some(seed) if !seed.is_empty() => {
-            let bytes = hex::decode(seed.as_str()).map_err(|_| {
-                RpcError::Internal("Encrypted PQ seed is not valid hex".into())
-            })?;
+            let bytes = hex::decode(seed.as_str())
+                .map_err(|_| RpcError::Internal("Encrypted PQ seed is not valid hex".into()))?;
             let seed: [u8; 32] = bytes
                 .try_into()
                 .map_err(|_| RpcError::Internal("Encrypted PQ seed must be 32 bytes".into()))?;
@@ -385,9 +384,8 @@ async fn persist_hot_wallet_payload(
         serde_json::to_vec(data)
             .map_err(|_| RpcError::Internal("Unable to serialize hot wallet".into()))?,
     );
-    let updated = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, passphrase).map_err(
-        |error| RpcError::Internal(format!("Wallet encryption failed: {error}")),
-    )?;
+    let updated = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, passphrase)
+        .map_err(|error| RpcError::Internal(format!("Wallet encryption failed: {error}")))?;
     {
         let mut current = state.wallet_encrypted.write().await;
         let unchanged = current.as_ref().is_some_and(|wallet| {

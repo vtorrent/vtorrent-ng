@@ -255,6 +255,7 @@ fn parse_p2pqcs(b: &[u8]) -> Option<([u8; 20], [u8; 20], u32)> {
 }
 
 /// Parse the exact PqHtlc shape.
+#[allow(clippy::type_complexity)]
 fn parse_pq_htlc(b: &[u8]) -> Option<([u8; 32], [u8; 20], [u8; 20], u32)> {
     let mut cursor = 0usize;
     let expect = |cursor: &mut usize, opcode: u8| -> bool {
@@ -911,8 +912,8 @@ mod tests {
 mod pq_htlc_tests {
     use super::*;
     use crate::{AuthWitness, Engine, ScriptEnv};
-    use std::sync::Arc;
     use sha2::{Digest, Sha256};
+    use std::sync::Arc;
     use vtorrent_pq::PqKeypair;
 
     fn sha256(data: &[u8]) -> [u8; 32] {
