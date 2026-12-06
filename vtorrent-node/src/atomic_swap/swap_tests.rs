@@ -415,3 +415,23 @@ fn pq_htlc_uses_the_pq_script_and_v_payouts() {
         .build_claim_tx([1u8; 32], &preimage, &[0u8; 33], &[0u8; 71], 1_000)
         .is_err());
 }
+
+#[test]
+fn maker_pq_address_changes_the_order_id() {
+    let mut order = SwapOrder::new(
+        "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".to_string(),
+        1_000_000,
+        "BTC".to_string(),
+        100_000,
+        DEFAULT_HTLC_LOCKTIME,
+    );
+    let without = OrderAnnouncement::from_order(&order).compute_order_id();
+    order.maker_pq_address = Some("QtestAddress".into());
+    let with = OrderAnnouncement::from_order(&order).compute_order_id();
+    assert_ne!(without, with);
+    let announcement = OrderAnnouncement::from_order(&order);
+    assert_eq!(announcement.maker_pq_address.as_deref(), Some("QtestAddress"));
+    let round = announcement.to_order();
+    assert_eq!(round.maker_pq_address.as_deref(), Some("QtestAddress"));
+    assert!(round.taker_pq_address.is_none());
+}

@@ -2657,6 +2657,7 @@ mod ping_liveness_tests {
             order_id: [7; 32],
             signature: None,
             maker_address: "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+            maker_pq_address: None,
             maker_btc_address: Some("bcrt1q50rtrmj2f8vl9tem8qpfw36ylw5jg9j2dkku3w".into()),
             vtr_amount: 1_000_000,
             target_asset: "BTC".into(),

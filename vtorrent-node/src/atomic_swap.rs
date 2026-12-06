@@ -531,6 +531,9 @@ pub struct SwapOrder {
     pub order_id: [u8; 32],
     /// The maker's VTR address.
     pub maker_address: String,
+    /// The maker's ML-DSA refund key (`Q…`) for a PQ VTR HTLC.
+    #[serde(default)]
+    pub maker_pq_address: Option<String>,
     /// The maker's BTC address (where they receive BTC when claiming).
     pub maker_btc_address: Option<String>,
     /// Amount of VTR the maker is offering.
@@ -545,6 +548,9 @@ pub struct SwapOrder {
     pub funding_txid: Option<[u8; 32]>,
     /// The taker's VTR address (the HTLC recipient), set once matched.
     pub taker_address: Option<String>,
+    /// The taker's ML-DSA claim key (`Q…`), set once matched.
+    #[serde(default)]
+    pub taker_pq_address: Option<String>,
     /// Secret preimage retained locally until the swap claim is executed.
     pub preimage: Option<[u8; 32]>,
     /// Order expiry timestamp.
@@ -567,6 +573,9 @@ pub struct OrderAnnouncement {
     #[serde(default)]
     pub signature: Option<String>,
     pub maker_address: String,
+    /// The maker's ML-DSA refund key (`Q…`) for a PQ VTR HTLC.
+    #[serde(default)]
+    pub maker_pq_address: Option<String>,
     pub maker_btc_address: Option<String>,
     pub vtr_amount: u64,
     pub target_asset: String,
@@ -582,6 +591,7 @@ impl OrderAnnouncement {
             order_id: order.order_id,
             signature: None,
             maker_address: order.maker_address.clone(),
+            maker_pq_address: order.maker_pq_address.clone(),
             maker_btc_address: order.maker_btc_address.clone(),
             vtr_amount: order.vtr_amount,
             target_asset: order.target_asset.clone(),
@@ -595,9 +605,10 @@ impl OrderAnnouncement {
     /// is included, so changing any of them invalidates the signature.
     pub fn signing_message(&self) -> String {
         format!(
-            "vTorrent DEX order\nid={}\nmaker={}\nbtc={}\noffer={}\nasset={}\nrequest={}\nhash_lock={}\nexpiry={}",
+            "vTorrent DEX order\nid={}\nmaker={}\nmaker_pq={}\nbtc={}\noffer={}\nasset={}\nrequest={}\nhash_lock={}\nexpiry={}",
             hex::encode(self.order_id),
             self.maker_address,
+            self.maker_pq_address.as_deref().unwrap_or(""),
             self.maker_btc_address.as_deref().unwrap_or(""),
             self.vtr_amount,
             self.target_asset,
@@ -636,6 +647,9 @@ impl OrderAnnouncement {
     pub fn compute_order_id(&self) -> [u8; 32] {
         let mut data = Vec::new();
         data.extend_from_slice(self.maker_address.as_bytes());
+        if let Some(pq) = &self.maker_pq_address {
+            data.extend_from_slice(pq.as_bytes());
+        }
         data.extend_from_slice(&self.vtr_amount.to_le_bytes());
         data.extend_from_slice(self.target_asset.as_bytes());
         data.extend_from_slice(&self.target_amount.to_le_bytes());
@@ -654,6 +668,7 @@ impl OrderAnnouncement {
         SwapOrder {
             order_id: self.order_id,
             maker_address: self.maker_address.clone(),
+            maker_pq_address: self.maker_pq_address.clone(),
             maker_btc_address: self.maker_btc_address.clone(),
             vtr_amount: self.vtr_amount,
             target_asset: self.target_asset.clone(),
@@ -661,6 +676,7 @@ impl OrderAnnouncement {
             hash_lock: self.hash_lock,
             funding_txid: None,
             taker_address: None,
+            taker_pq_address: None,
             preimage: None,
             expiry: self.expiry,
             created_at: SystemTime::now()
@@ -715,6 +731,12 @@ pub struct SwapState {
     pub order_id: [u8; 32],
     /// The hash lock shared by both HTLCs.
     pub hash_lock: [u8; 32],
+    /// The maker's ML-DSA refund key recorded in the order terms.
+    #[serde(default)]
+    pub maker_pq_address: Option<String>,
+    /// The taker's ML-DSA claim key recorded at match.
+    #[serde(default)]
+    pub taker_pq_address: Option<String>,
     /// The secret preimage, revealed by the maker's BTC claim.
     pub preimage: Option<[u8; 32]>,
     /// The maker's VTR HTLC funding txid.
@@ -775,6 +797,8 @@ impl SwapState {
         Self {
             order_id,
             hash_lock,
+            maker_pq_address: None,
+            taker_pq_address: None,
             preimage: None,
             vtr_funding_txid: None,
             btc_funding_txid: None,
@@ -974,6 +998,7 @@ impl SwapOrder {
         Self {
             order_id,
             maker_address,
+            maker_pq_address: None,
             maker_btc_address: None,
             vtr_amount,
             target_asset,
@@ -981,6 +1006,7 @@ impl SwapOrder {
             hash_lock: None,
             funding_txid: None,
             taker_address: None,
+            taker_pq_address: None,
             preimage: None,
             expiry: now.saturating_add(locktime_seconds),
             created_at: now as u64,
