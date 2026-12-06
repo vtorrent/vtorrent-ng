@@ -762,17 +762,20 @@ export async function getSwapStatus(orderId: string): Promise<SwapChainStatus> {
 /** Start staking on the given address. */
 export async function startStaking(
   address: string,
-  stakingWif?: string
+  stakingWif?: string,
+  stakingPqSeed?: string,
 ): Promise<{ owned?: boolean; warning?: string | null } | void> {
   if (isTauri()) {
     return camel(await tauriInvoke<unknown>('start_staking', {
       address,
       stakingWif: stakingWif ?? null,
+      stakingPqSeed: stakingPqSeed ?? null,
     })) as {
       owned?: boolean
       warning?: string | null
     }
   }
+  if (stakingPqSeed) throw new Error('PQ cold staking requires the desktop app')
   return rpcPost<{ owned?: boolean; warning?: string | null }>('/api/v1/staking/start', {
     address,
     passphrase: '',
@@ -885,6 +888,18 @@ export interface ColdStakeKeys {
   locktime: number
 }
 
+export interface PqColdStakeKeys {
+  scriptPubkey: string
+  scriptHash: string
+  stakingSeed?: string
+  spendingKeyFile?: string
+  stakingAddress: string
+  spendingAddress: string
+  locktime: number
+  label?: string
+  createdAt: number
+}
+
 /** Generate a P2CS cold-staking key pair (stateless; spending key not stored). */
 export async function createColdStake(
   locktime = 0,
@@ -926,6 +941,66 @@ export async function fundColdStake(
     otp_code: otpCode || null,
   })
   return result.txid
+}
+
+// ─── PQ cold staking (P2PQCS) ────────────────────────────────────────────────
+
+/** Generate a P2PQCS key pair. Tauri-only: the web RPC wallet is ECDSA. */
+export async function createPqColdStake(
+  locktime = 0,
+  spendingKeyPassphrase = '',
+  label?: string,
+  exportPath?: string,
+): Promise<PqColdStakeKeys> {
+  if (!isTauri()) throw new Error('PQ cold staking requires the desktop app')
+  return camel(
+    await tauriInvoke<PqColdStakeKeys>('create_pq_cold_stake', {
+      locktime,
+      label: label ?? null,
+      spendingKeyPassphrase,
+      exportPath: exportPath ?? null,
+    })
+  ) as PqColdStakeKeys
+}
+
+/** Import a PQ spending-key file. Tauri-only. */
+export async function importPqColdStake(
+  spendingKeyPath: string,
+  spendingKeyPassphrase: string,
+  label?: string,
+): Promise<PqColdStakeKeys> {
+  if (!isTauri()) throw new Error('PQ cold staking requires the desktop app')
+  return camel(
+    await tauriInvoke<PqColdStakeKeys>('import_pq_cold_stake', {
+      spendingKeyPath,
+      spendingKeyPassphrase,
+      label: label ?? null,
+    })
+  ) as PqColdStakeKeys
+}
+
+/** List the wallet's stored PQ cold-stake contracts. Tauri-only. */
+export async function getPqColdStakeContracts(): Promise<PqColdStakeKeys[]> {
+  if (!isTauri()) throw new Error('PQ cold staking requires the desktop app')
+  return camel(
+    await tauriInvoke<PqColdStakeKeys[]>('get_pq_cold_stake_contracts')
+  ) as PqColdStakeKeys[]
+}
+
+/** Fund a P2PQCS script. Tauri-only. */
+export async function fundPqColdStake(
+  scriptPubkey: string,
+  amountSatoshis: number,
+  passphrase = '',
+  otpCode?: string,
+): Promise<string> {
+  if (!isTauri()) throw new Error('PQ cold staking requires the desktop app')
+  return tauriInvoke<string>('fund_pq_cold_stake', {
+    scriptPubkey,
+    amountSatoshis,
+    passphrase,
+    otpCode: otpCode || null,
+  })
 }
 
 // ─── Governance ──────────────────────────────────────────────────────────────
