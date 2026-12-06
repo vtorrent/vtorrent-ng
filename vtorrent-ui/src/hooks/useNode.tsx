@@ -1105,6 +1105,21 @@ export async function submitGovernanceVote(input: {
   return camel(await rpcPost<unknown>('/api/v1/governance/vote', input)) as { txid: string; proposalId: string; choice: string }
 }
 
+/** Vote a P2PQCS contract from its cold spending-key file. Tauri-only. */
+export async function submitPqcsGovernanceVote(input: {
+  proposalId: string
+  choice: 'yes' | 'no' | 'abstain'
+  passphrase: string
+  otpCode?: string
+  spendingKeyPath: string
+  spendingKeyPassphrase: string
+}): Promise<{ txid: string; proposalId: string; choice: string }> {
+  if (!isTauri()) throw new Error('PQ cold-stake voting requires the desktop app')
+  return camel(
+    await tauriInvoke('submit_pqcs_governance_vote', input)
+  ) as { txid: string; proposalId: string; choice: string }
+}
+
 // ─── Swap deadlines ───────────────────────────────────────────────────────────
 
 export interface SwapDeadline {

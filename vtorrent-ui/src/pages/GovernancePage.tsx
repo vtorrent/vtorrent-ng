@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { describeError } from '../api'
+import { describeError, isTauri } from '../api'
 import { Landmark, RefreshCw } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import {
@@ -7,6 +7,7 @@ import {
   getGovernanceProposals,
   submitGovernanceProposal,
   submitGovernanceVote,
+  submitPqcsGovernanceVote,
   type GovernanceParams,
   type GovernanceProposal,
 } from '../hooks/useNode'
@@ -25,6 +26,15 @@ export default function GovernancePage() {
   const [activationDelay, setActivationDelay] = useState('2016')
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionMessage, setActionMessage] = useState<string | null>(null)
+  const [coldProposalId, setColdProposalId] = useState('')
+  const [coldChoice, setColdChoice] = useState<'yes' | 'no' | 'abstain'>('yes')
+  const [spendingKeyPath, setSpendingKeyPath] = useState('')
+  const [spendingKeyPassphrase, setSpendingKeyPassphrase] = useState('')
+  const [coldPassphrase, setColdPassphrase] = useState('')
+  const [coldOtp, setColdOtp] = useState('')
+  const [coldBusy, setColdBusy] = useState(false)
+  const [coldError, setColdError] = useState<string | null>(null)
+  const [coldMessage, setColdMessage] = useState<string | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
   const load = () => setReloadNonce(n => n + 1)
 
@@ -82,6 +92,28 @@ export default function GovernancePage() {
     }
   }
 
+  const handleColdVote = async () => {
+    setColdError(null)
+    setColdMessage(null)
+    setColdBusy(true)
+    try {
+      const result = await submitPqcsGovernanceVote({
+        proposalId: coldProposalId,
+        choice: coldChoice,
+        passphrase: coldPassphrase,
+        otpCode: coldOtp || undefined,
+        spendingKeyPath,
+        spendingKeyPassphrase,
+      })
+      setColdMessage(`Cold-stake vote recorded: ${result.txid}`)
+      load()
+    } catch (e) {
+      setColdError(describeError(e, 'Request failed'))
+    } finally {
+      setColdBusy(false)
+    }
+  }
+
   return (
     <div className="p-6 space-y-6">
       <div className="flex items-center justify-between">
@@ -135,6 +167,88 @@ export default function GovernancePage() {
             onChange={event => setOtpCode(event.target.value.replace(/\D/g, ''))}
           />
         </div>
+      </div>
+
+      <div className="card space-y-3">
+        <h2 className="font-semibold text-white text-sm">Cold-stake vote</h2>
+        <p className="text-xs text-slate-400">
+          Vote a P2PQCS contract with its cold spending-key file. The hot staking
+          key cannot vote for the contract. The spending seed is decrypted only
+          for this vote and is not stored.
+        </p>
+        {!isTauri() && (
+          <p data-testid="cold-vote-web-warning" className="text-xs text-amber-400">
+            PQ cold-stake voting requires the desktop app.
+          </p>
+        )}
+        <div className="grid gap-2 md:grid-cols-2">
+          <input
+            aria-label="Cold proposal ID"
+            className="input-field"
+            placeholder="Proposal ID (16 hex characters)"
+            value={coldProposalId}
+            onChange={event => setColdProposalId(event.target.value)}
+          />
+          <select
+            aria-label="Cold vote choice"
+            className="input-field"
+            value={coldChoice}
+            onChange={event => setColdChoice(event.target.value as 'yes' | 'no' | 'abstain')}
+          >
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+            <option value="abstain">Abstain</option>
+          </select>
+          <input
+            aria-label="Spending-key file"
+            className="input-field"
+            placeholder="/path/to/wallet.pq-spending-key"
+            value={spendingKeyPath}
+            onChange={event => setSpendingKeyPath(event.target.value)}
+          />
+          <input
+            aria-label="File passphrase"
+            type="password"
+            className="input-field"
+            placeholder="Spending-key file passphrase"
+            value={spendingKeyPassphrase}
+            onChange={event => setSpendingKeyPassphrase(event.target.value)}
+          />
+          <input
+            aria-label="Cold wallet passphrase"
+            type="password"
+            className="input-field"
+            placeholder="Wallet passphrase"
+            value={coldPassphrase}
+            onChange={event => setColdPassphrase(event.target.value)}
+          />
+          <input
+            aria-label="Cold 2FA code"
+            type="text"
+            inputMode="numeric"
+            className="input-field"
+            placeholder="2FA code (if enabled)"
+            maxLength={6}
+            value={coldOtp}
+            onChange={event => setColdOtp(event.target.value.replace(/\D/g, ''))}
+          />
+        </div>
+        <button
+          className="btn-primary text-sm"
+          onClick={handleColdVote}
+          disabled={
+            !isTauri()
+            || coldBusy
+            || !coldProposalId
+            || !spendingKeyPath
+            || spendingKeyPassphrase.length < 8
+            || !coldPassphrase
+          }
+        >
+          {coldBusy ? 'Submitting…' : 'Submit cold-stake vote'}
+        </button>
+        {coldError && <p className="text-red-400 text-sm">{coldError}</p>}
+        {coldMessage && <p className="text-emerald-400 text-sm">{coldMessage}</p>}
       </div>
 
       <div className="card space-y-3">
