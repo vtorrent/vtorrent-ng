@@ -4,7 +4,7 @@ import {
   Plus, CheckCircle, XCircle,
   Zap, Info, RefreshCw, AlertCircle, ArrowRightLeft
 } from 'lucide-react'
-import { formatVTR } from '../hooks/useWallet'
+import { formatVTR, useWallet } from '../hooks/useWallet'
 import SwapWorkspace from '../components/SwapWorkspace'
 import {
   useDexOrders, cancelDexOrder, matchDexOrder, btcFund, vtrClaim, btcClaim, swapRefund,
@@ -42,6 +42,7 @@ function orderSide(order: DexOrder): 'buy' | 'sell' {
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export default function TradePage() {
+  const { defaultPqAddress } = useWallet()
   const { data: orders, loading, error, refresh } = useDexOrders(10_000)
   const [tab, setTab] = useState<'orderbook' | 'create' | 'myorders' | 'swap'>('orderbook')
   const [orderType, setOrderType] = useState<'buy' | 'sell'>('buy')
@@ -519,11 +520,12 @@ export default function TradePage() {
 
             <div className="grid grid-cols-2 gap-2">
               <button
-                disabled={swapBusy || !swapOrderId || !takerAddress || !takerPassphrase}
+                disabled={swapBusy || !swapOrderId || !takerAddress || !takerPassphrase || !defaultPqAddress}
                 onClick={() => runSwap(
                   () => matchDexOrder({
                     orderId: swapOrderId,
                     takerAddress,
+                    takerPqAddress: defaultPqAddress ?? '',
                     passphrase: takerPassphrase,
                     otpCode: takerOtp || undefined,
                   }),

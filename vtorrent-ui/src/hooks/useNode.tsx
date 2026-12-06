@@ -524,6 +524,8 @@ export async function cancelDexOrder(id: string): Promise<void> {
 export interface MatchOrderResult {
   orderId: string
   makerAddress: string
+  makerPqAddress?: string
+  takerPqAddress?: string
   vtrAmount: number
   targetAsset: string
   targetAmount: number
@@ -544,6 +546,7 @@ export interface SwapActionResult {
 export async function matchDexOrder(req: {
   orderId: string
   takerAddress: string
+  takerPqAddress: string
   passphrase: string
   otpCode?: string
 }): Promise<MatchOrderResult> {
@@ -554,6 +557,7 @@ export async function matchDexOrder(req: {
     await rpcPost<unknown>('/api/v1/dex/match', {
       order_id: req.orderId,
       taker_address: req.takerAddress,
+      taker_pq_address: req.takerPqAddress,
       passphrase: req.passphrase,
       otp_code: req.otpCode ?? null,
     })
@@ -564,6 +568,8 @@ export interface ImportSwapMatchRequest {
   orderId: string
   makerAddress: string
   takerAddress: string
+  makerPqAddress: string
+  takerPqAddress: string
   vtrAmount: number
   targetAsset: string
   targetAmount: number
@@ -587,6 +593,8 @@ export async function importSwapMatch(req: ImportSwapMatchRequest): Promise<Matc
       order_id: req.orderId,
       maker_address: req.makerAddress,
       taker_address: req.takerAddress,
+      maker_pq_address: req.makerPqAddress,
+      taker_pq_address: req.takerPqAddress,
       vtr_amount: req.vtrAmount,
       target_asset: req.targetAsset,
       target_amount: req.targetAmount,

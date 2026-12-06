@@ -108,7 +108,7 @@ interface SwapWorkspaceProps {
 }
 
 export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps) {
-  const { defaultAddress } = useWallet()
+  const { defaultAddress, defaultPqAddress } = useWallet()
   const { address: btcAddress, generate: generateBtcAddress } = useBtcAddress()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [status, setStatus] = useState<SwapChainStatus | null>(null)
@@ -205,15 +205,22 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
       const fundingTxid = str('funding_txid', 'fundingTxid')
       const makerBtcAddress = str('maker_btc_address', 'makerBtcAddress') || undefined
       const importedTaker = str('taker_address', 'takerAddress')
+      const makerPqAddress = str('maker_pq_address', 'makerPqAddress')
+      const takerPqAddress = str('taker_pq_address', 'takerPqAddress')
       if (!orderId || !makerAddress || !hashLock || !fundingTxid) {
         throw new Error('Match response is missing required fields')
       }
+      if (!makerPqAddress) throw new Error('Match response is missing the maker PQ address')
       if (!defaultAddress) throw new Error('No wallet address is available')
+      const effectiveTakerPq = takerPqAddress || defaultPqAddress
+      if (!effectiveTakerPq) throw new Error('No PQ authorisation address is available')
       if (!passphrase) throw new Error('Wallet passphrase is required')
       await importSwapMatch({
         orderId,
         makerAddress,
         takerAddress: importedTaker || defaultAddress,
+        makerPqAddress,
+        takerPqAddress: effectiveTakerPq,
         vtrAmount: num('vtr_amount', 'vtrAmount'),
         targetAsset: str('target_asset', 'targetAsset') || 'BTC',
         targetAmount: num('target_amount', 'targetAmount'),
@@ -278,11 +285,12 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
           <button
             type="button"
             className="btn-primary w-full"
-            disabled={!passphrase || !defaultAddress || busy}
+            disabled={!passphrase || !defaultAddress || !defaultPqAddress || busy}
             onClick={() => runAction(
               () => matchDexOrder({
                 orderId: selected.id,
                 takerAddress: defaultAddress ?? '',
+                takerPqAddress: defaultPqAddress ?? '',
                 passphrase,
                 otpCode: otpCode || undefined,
               }),

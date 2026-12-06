@@ -18,7 +18,7 @@ const backend = vi.hoisted(() => ({
 }))
 
 vi.mock('../hooks/useWallet', () => ({
-  useWallet: () => ({ defaultAddress: 'VMe' }),
+  useWallet: () => ({ defaultAddress: 'VMe', defaultPqAddress: 'QMe' }),
   formatVTR: (satoshis: number) => `${satoshis / 100_000_000} VTR`,
 }))
 
@@ -113,6 +113,7 @@ describe('swap workspace', () => {
     await waitFor(() => expect(backend.match).toHaveBeenCalledWith({
       orderId: 'order-1',
       takerAddress: 'VMe',
+      takerPqAddress: 'QMe',
       passphrase: 'password',
     }))
   })
@@ -166,6 +167,7 @@ describe('swap workspace', () => {
         value: JSON.stringify({
           orderId: 'order-9',
           makerAddress: 'VOther',
+          makerPqAddress: 'QOther',
           vtrAmount: 100_000_000,
           targetAsset: 'BTC',
           targetAmount: 1_000_000,
@@ -184,6 +186,8 @@ describe('swap workspace', () => {
     expect(backend.importMatch.mock.calls[0][0]).toMatchObject({
       orderId: 'order-9',
       takerAddress: 'VMe',
+      makerPqAddress: 'QOther',
+      takerPqAddress: 'QMe',
       makerBtcAddress: 'bcrt1qmaker',
     })
   })
