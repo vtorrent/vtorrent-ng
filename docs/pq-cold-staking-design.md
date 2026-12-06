@@ -1,9 +1,9 @@
 # PQ cold-stake design (stage 3)
 
-**Status: consensus + producer slice implemented 2026-12-05. Wallet key
-lifecycle, offline raw/P2SH spend builder, and Tauri/UI create/import/list/fund/
-delegate flow implemented 2026-12-06; governance vote ownership and SPV
-stake-proof verification remain.**
+**Status: implemented 2026-12-06.** Consensus, producer, wallet key lifecycle,
+offline raw/P2SH spending, the desktop create/import/list/fund/delegate flow,
+P2PQCS cold-spending-key governance votes, and SPV verification of P2PQCS stake
+proofs are complete.**
 
 The ECDSA P2CS script is in `docs/cold-staking-p2cs-design.md`. This document
 defines its ML-DSA replacement.
@@ -82,7 +82,23 @@ spend both `V…` and `Q…` UTXOs. PQ actions are desktop-only; the web RPC wal
 is ECDSA. A wallet-resolved `Q…` staking address counts as owned in
 `get_staking_status`.
 
+## Governance
+
+A P2PQCS contract's cold spending key owns its governance vote. The desktop
+`submit_pqcs_governance_vote` command loads the encrypted spending-key file,
+rebuilds that export's contract, resolves a locked coinstake successor through
+`voting_origin`/`voting_origin_height`, rejects a duplicate origin, and pays the
+vote transaction from `V…` UTXOs. The hot staking key cannot vote. See
+`docs/pq-governance-design.md`.
+
+## SPV
+
+`vtorrent-spv::verify_pq_signature` verifies P2PQH and P2PQCS coinstakes. It
+parses the auth index from the scriptSig, accepts the hot (`OP_TRUE`) and cold
+(`OP_FALSE`) branches, checks the matching staking/spending hash, verifies the
+ML-DSA signature over the coinstake sighash, enforces the cold timelock, and
+applies the P2PQCS re-lock rule with every zero-value output exempt.
+
 ## Remaining
 
-- Governance vote ownership for a P2PQCS spending key.
-- SPV verification of P2PQCS stake proofs.
+None for this stage. VTR swap legs and the RPC hot wallet remain outside it.

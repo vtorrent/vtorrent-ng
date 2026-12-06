@@ -3,9 +3,10 @@
 **Status: in progress. Launch moved until this ships.**
 Decision taken 2026-12-04: v2.0.0 will launch with native post-quantum
 authorisation rather than shipping ECDSA and migrating later. Stage 1, the
-desktop wallet, P2PQH hot staking, ML-DSA governance votes, and the P2PQCS
-cold-stake consensus/producer path are implemented. Cold-stake wallet/UI and
-the VTR swap legs are next. The `review-rc23` window is retained as
+desktop wallet, P2PQH hot staking, ML-DSA governance votes, the P2PQCS
+cold-stake consensus/producer path, the cold-stake desktop flow, cold-key
+governance votes, and SPV P2PQCS verification are implemented. The VTR swap
+legs are next. The `review-rc23` window is retained as
 ECDSA-baseline evidence but no longer covers the release.
 
 vTorrent is **not** post-quantum ready. Every value-bearing authorisation is
@@ -331,8 +332,8 @@ digest after the change.
 | 0 | Primitives + address format | done |
 | 1a | Wire format, `auth` field, unconditional sighash commitment | done |
 | 1b | `OP_CHECKSIG_PQ`, P2PQH script type, node verification path | done |
-| 2 | Wallet keys, storage v3, backup/restore, desktop Q send/receive | desktop done; RPC hot wallet still ECDSA |
-| 3 | Staking, governance, cold-stake, swap legs | P2PQH staking + PQ governance + P2PQCS consensus/producer done; cold-stake wallet/UI and swap pending |
+| 2 | Wallet keys, storage v4, backup/restore, desktop Q send/receive | desktop done; RPC hot wallet still ECDSA |
+| 3 | Staking, governance, cold-stake, swap legs | P2PQH staking + PQ governance + P2PQCS consensus/producer + cold-stake desktop/governance/SPV done; swap pending |
 | 4 | Consensus params (block size, fees, sigops), vectors, adversarial review | 1-2 weeks |
 | 5 | Soak on the new image | 168 h |
 
@@ -368,9 +369,9 @@ current release window.
 - P2PQCS consensus and producer support is implemented: ML-DSA hot staking and
   cold spending branches with a timelock, coinstake re-locking, and the
   non-coinstake cold-branch rule. Wallet generation/storage, encrypted
-  spending-seed export/restore, offline raw/P2SH cold spends, and the desktop
-  create/import/list/fund/delegate flow are implemented; governance vote
-  ownership and SPV stake-proof verification remain. The script design is in
-  `docs/pq-cold-staking-design.md`.
+  spending-seed export/restore, offline raw/P2SH cold spends, the desktop
+  create/import/list/fund/delegate flow, cold-spending-key governance votes, and
+  SPV verification of P2PQCS stake proofs are implemented. The script design is
+  in `docs/pq-cold-staking-design.md`.
 - The daemon/RPC hot wallet is still a single-WIF ECDSA wallet. The VTR swap
-  legs and P2PQCS governance/SPV work are still pending.
+  legs remain pending.

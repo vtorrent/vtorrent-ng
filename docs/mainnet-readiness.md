@@ -626,8 +626,9 @@ v4), lists `Q…` addresses, and can receive and spend P2PQH outputs; P2PQH hot
 staking, ML-DSA governance votes, and the P2PQCS cold-stake consensus/producer
 path are also implemented. The desktop cold-stake create/import/list/fund/
 delegate flow is implemented with PQ as the default and P2CS as a legacy
-toggle. The daemon RPC hot wallet remains WIF/ECDSA, and the swap legs plus
-governance/SPV cold-stake work are still pending. The stage-2 wallet,
+toggle. P2PQCS cold-spending-key governance votes and SPV verification of
+P2PQCS stake proofs are implemented. The daemon RPC hot wallet remains
+WIF/ECDSA; the VTR swap legs are still pending. The stage-2 wallet,
 key-storage, signing, and desktop send/receive slice is complete; plan and
 measured costs are in `docs/post-quantum-migration.md`,
 `docs/pq-wallet-design.md`, `docs/pq-staking-design.md`,
