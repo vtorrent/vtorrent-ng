@@ -98,7 +98,7 @@ impl AppState {
     }
 
     pub async fn sync_swap_wallet(&self, rpc: &RpcAppState) -> crate::error::Result<()> {
-        let (wif, address) = {
+        let (wif, address, pq_key, pq_address) = {
             let guard = self
                 .wallet
                 .lock()
@@ -116,7 +116,16 @@ impl AppState {
                 .default_address()
                 .ok_or(crate::error::TauriError::WalletLocked)?
                 .to_string();
-            (wif, address)
+            let pq_key = wallet
+                .default_pq_address()
+                .and_then(|q| wallet.pq_keypair_for_address(q))
+                .ok_or_else(|| {
+                    crate::error::TauriError::Wallet(
+                        "Wallet has no PQ authorisation key for swaps".into(),
+                    )
+                })?;
+            let pq_address = pq_key.address().encode();
+            (wif, address, pq_key, pq_address)
         };
         let wallet_path = self
             .wallet_path
@@ -137,6 +146,8 @@ impl AppState {
             .as_ref()
             .is_some_and(|current| current.as_str() == wif.as_str());
         if same_key {
+            *rpc.wallet_pq_key.write().await = Some(pq_key);
+            *rpc.wallet_pq_address.write().await = Some(pq_address);
             *rpc.wallet_unlock_expiry.write().await = Some(0);
             return Ok(());
         }
@@ -146,6 +157,8 @@ impl AppState {
         }
         *rpc.wallet_wif.write().await = Some(wif);
         *rpc.wallet_change_address.write().await = Some(address);
+        *rpc.wallet_pq_key.write().await = Some(pq_key);
+        *rpc.wallet_pq_address.write().await = Some(pq_address);
         *rpc.wallet_unlock_expiry.write().await = Some(0);
         Ok(())
     }

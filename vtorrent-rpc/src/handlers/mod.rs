@@ -231,9 +231,22 @@ pub fn validate_p2pkh(addr: &str) -> RpcResult<()> {
 pub(crate) struct HotWalletData {
     pub version: u8,
     pub wif: zeroize::Zeroizing<String>,
+    /// ML-DSA seed derived from the WIF for swap authorisation. Absent in v1.
+    #[serde(default)]
+    pub pq_seed: Option<zeroize::Zeroizing<String>>,
     pub otp_secret: Option<zeroize::Zeroizing<String>>,
     #[serde(default)]
     pub last_totp_step: Option<u64>,
+}
+
+/// The deterministic first PQ seed for a hot wallet, matching the desktop
+/// wallet's v1 migration.
+pub(crate) fn derive_hot_wallet_pq_seed(wif: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"vtorrent-ng-pq-seed-v1");
+    hasher.update(wif.as_bytes());
+    hasher.finalize().into()
 }
 
 /// Verify the passphrase and encrypted TOTP configuration before returning a signing key.
@@ -258,7 +271,7 @@ pub async fn verify_wallet_auth(
     let (wif, secret, mut payload) = if text.starts_with('{') {
         let data: HotWalletData = serde_json::from_str(text)
             .map_err(|_| RpcError::Internal("Encrypted wallet payload is corrupted".into()))?;
-        if data.version != 1 {
+        if data.version != 1 && data.version != 2 {
             return Err(RpcError::Internal(
                 "Unsupported hot wallet payload version".into(),
             ));
@@ -276,6 +289,34 @@ pub async fn verify_wallet_auth(
         let secret = state.wallet_totp_secret.read().await.clone();
         (zeroize::Zeroizing::new(text.to_owned()), secret, None)
     };
+
+    // Every hot wallet has a deterministic PQ authorisation key derived from
+    // its WIF. v1 payloads are upgraded on the first successful verification.
+    let mut needs_persist = false;
+    let seed = match payload.as_ref().and_then(|data| data.pq_seed.as_ref()) {
+        Some(seed) if !seed.is_empty() => {
+            let bytes = hex::decode(seed.as_str()).map_err(|_| {
+                RpcError::Internal("Encrypted PQ seed is not valid hex".into())
+            })?;
+            let seed: [u8; 32] = bytes
+                .try_into()
+                .map_err(|_| RpcError::Internal("Encrypted PQ seed must be 32 bytes".into()))?;
+            seed
+        }
+        _ => {
+            let seed = derive_hot_wallet_pq_seed(wif.as_str());
+            if let Some(data) = payload.as_mut() {
+                data.version = 2;
+                data.pq_seed = Some(zeroize::Zeroizing::new(hex::encode(seed)));
+                needs_persist = true;
+            }
+            seed
+        }
+    };
+    let pq_key = vtorrent_pq::PqKeypair::from_seed(seed);
+    let pq_address = pq_key.address().encode();
+    *state.wallet_pq_key.write().await = Some(pq_key);
+    *state.wallet_pq_address.write().await = Some(pq_address);
 
     if let Some(secret) = secret {
         let code = otp_code.filter(|c| !c.is_empty()).ok_or_else(|| {
@@ -318,47 +359,63 @@ pub async fn verify_wallet_auth(
             })?;
             if let Some(data) = payload.as_mut() {
                 data.last_totp_step = Some(step);
-                let plaintext =
-                    zeroize::Zeroizing::new(serde_json::to_vec(data).map_err(|_| {
-                        RpcError::Internal("Unable to serialize hot wallet".into())
-                    })?);
-                let updated = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, passphrase)
-                    .map_err(|error| {
-                    RpcError::Internal(format!("Wallet encryption failed: {error}"))
-                })?;
-                {
-                    let mut current = state.wallet_encrypted.write().await;
-                    let unchanged = current.as_ref().is_some_and(|wallet| {
-                        wallet.version == encrypted.version
-                            && wallet.salt == encrypted.salt
-                            && wallet.nonce == encrypted.nonce
-                            && wallet.ciphertext == encrypted.ciphertext
-                    });
-                    if !unchanged {
-                        return Err(RpcError::BadRequest(
-                            "Wallet changed during TOTP verification; retry with a new code".into(),
-                        ));
-                    }
-                    *current = Some(updated.clone());
-                }
-                if let Err(error) = crate::handlers::wallet::persist_wallet(state).await {
-                    let mut current = state.wallet_encrypted.write().await;
-                    if current.as_ref().is_some_and(|wallet| {
-                        wallet.version == updated.version
-                            && wallet.salt == updated.salt
-                            && wallet.nonce == updated.nonce
-                            && wallet.ciphertext == updated.ciphertext
-                    }) {
-                        *current = Some(encrypted);
-                    }
-                    return Err(error);
-                }
+                needs_persist = true;
             }
             *last = Some(step);
         }
     }
 
+    if needs_persist {
+        if let Some(data) = payload.as_ref() {
+            persist_hot_wallet_payload(state, &encrypted, data, passphrase).await?;
+        }
+    }
+
     Ok(wif)
+}
+
+/// Re-encrypt an updated hot-wallet payload and atomically swap it in.
+async fn persist_hot_wallet_payload(
+    state: &AppState,
+    before: &vtorrent_wallet::encryption::EncryptedWallet,
+    data: &HotWalletData,
+    passphrase: &str,
+) -> RpcResult<()> {
+    let plaintext = zeroize::Zeroizing::new(
+        serde_json::to_vec(data)
+            .map_err(|_| RpcError::Internal("Unable to serialize hot wallet".into()))?,
+    );
+    let updated = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, passphrase).map_err(
+        |error| RpcError::Internal(format!("Wallet encryption failed: {error}")),
+    )?;
+    {
+        let mut current = state.wallet_encrypted.write().await;
+        let unchanged = current.as_ref().is_some_and(|wallet| {
+            wallet.version == before.version
+                && wallet.salt == before.salt
+                && wallet.nonce == before.nonce
+                && wallet.ciphertext == before.ciphertext
+        });
+        if !unchanged {
+            return Err(RpcError::BadRequest(
+                "Wallet changed during verification; retry".into(),
+            ));
+        }
+        *current = Some(updated.clone());
+    }
+    if let Err(error) = crate::handlers::wallet::persist_wallet(state).await {
+        let mut current = state.wallet_encrypted.write().await;
+        if current.as_ref().is_some_and(|wallet| {
+            wallet.version == updated.version
+                && wallet.salt == updated.salt
+                && wallet.nonce == updated.nonce
+                && wallet.ciphertext == updated.ciphertext
+        }) {
+            *current = Some(before.clone());
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub async fn get_spv_status(
@@ -591,6 +648,7 @@ mod totp_replay {
         let data = HotWalletData {
             version: 1,
             wif: zeroize::Zeroizing::new(wif.to_string()),
+            pq_seed: None,
             otp_secret: Some(zeroize::Zeroizing::new(secret.to_base32())),
             last_totp_step: None,
         };
@@ -643,5 +701,81 @@ mod totp_replay {
         let (state, _secret) = state_with_totp().await;
         let err = verify_wallet_auth(&state, "pass", None).await.unwrap_err();
         assert!(err.to_string().contains("TOTP code required"));
+    }
+}
+
+#[cfg(test)]
+mod pq_hot_wallet_tests {
+    use super::*;
+    use vtorrent_core::keys::PrivateKey;
+    use vtorrent_pq::PqKeypair;
+
+    #[tokio::test]
+    async fn v1_wallet_upgrades_to_v2_and_derives_pq_key() {
+        let wif = PrivateKey::from_bytes([5u8; 32], true).unwrap().to_wif(198);
+        let data = HotWalletData {
+            version: 1,
+            wif: zeroize::Zeroizing::new(wif.clone()),
+            pq_seed: None,
+            otp_secret: None,
+            last_totp_step: None,
+        };
+        let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
+        let encrypted = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, "pass").unwrap();
+        let state = AppState::new();
+        *state.wallet_encrypted.write().await = Some(encrypted);
+
+        verify_wallet_auth(&state, "pass", None).await.unwrap();
+
+        let key = state.wallet_pq_key.read().await.clone().unwrap();
+        let expected = PqKeypair::from_seed(derive_hot_wallet_pq_seed(&wif));
+        assert_eq!(key.address().encode(), expected.address().encode());
+        assert_eq!(
+            state.wallet_pq_address.read().await.as_deref(),
+            Some(expected.address().encode().as_str())
+        );
+
+        let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
+        let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "pass").unwrap();
+        let upgraded: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(upgraded.version, 2);
+        assert!(upgraded.pq_seed.is_some());
+    }
+
+    #[tokio::test]
+    async fn lock_wallet_clears_pq_authorisation_key() {
+        let state = AppState::new();
+        *state.wallet_pq_key.write().await = Some(PqKeypair::from_seed([7u8; 32]));
+        *state.wallet_pq_address.write().await = Some("Qtest".into());
+        state.lock_wallet().await;
+        assert!(state.wallet_pq_key.read().await.is_none());
+        assert!(state.wallet_pq_address.read().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn import_reports_the_pq_address() {
+        let state = Arc::new(AppState::new());
+        let wif = PrivateKey::from_bytes([6u8; 32], true).unwrap().to_wif(198);
+        let response = crate::handlers::wallet::import_wallet(
+            axum::extract::State(state.clone()),
+            axum::Json(crate::models::ImportWalletRequest {
+                wif: zeroize::Zeroizing::new(wif.clone()),
+                passphrase: zeroize::Zeroizing::new("strong-pass".into()),
+                otp_secret: None,
+                overwrite: false,
+                current_passphrase: zeroize::Zeroizing::new(String::new()),
+                current_otp_code: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let expected = PqKeypair::from_seed(derive_hot_wallet_pq_seed(&wif))
+            .address()
+            .encode();
+        assert_eq!(response.0.pq_address, expected);
+        assert_eq!(
+            state.wallet_pq_address.read().await.as_deref(),
+            Some(expected.as_str())
+        );
     }
 }

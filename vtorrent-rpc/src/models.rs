@@ -466,6 +466,8 @@ pub struct ImportWalletRequest {
 pub struct ImportWalletResponse {
     /// The derived vTorrent address for this key.
     pub address: String,
+    /// The derived ML-DSA authorisation address for VTR swaps.
+    pub pq_address: String,
     pub success: bool,
 }
 

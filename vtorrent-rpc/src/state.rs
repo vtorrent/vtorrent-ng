@@ -139,6 +139,10 @@ pub struct AppState {
     /// if enabled) have been verified against `wallet_encrypted`. Cleared on
     /// wallet lock or daemon restart.
     pub wallet_wif: Arc<RwLock<Option<zeroize::Zeroizing<String>>>>,
+    /// Hot wallet ML-DSA authorisation key for VTR swap HTLC claims/refunds.
+    pub wallet_pq_key: Arc<RwLock<Option<vtorrent_pq::PqKeypair>>>,
+    /// Public Q… address for the hot-wallet PQ authorisation key.
+    pub wallet_pq_address: Arc<RwLock<Option<String>>>,
     /// Signed DEX announcements waiting to be gossiped by the node.
     pub order_submit:
         Option<tokio::sync::mpsc::Sender<vtorrent_node::atomic_swap::OrderAnnouncement>>,
@@ -253,6 +257,8 @@ impl AppState {
             rewards_earned_sats: Arc::new(RwLock::new(0)),
             events: EventBroadcaster::new(1024),
             wallet_wif: Arc::new(RwLock::new(None)),
+            wallet_pq_key: Arc::new(RwLock::new(None)),
+            wallet_pq_address: Arc::new(RwLock::new(None)),
             order_submit: None,
             wallet_encrypted: Arc::new(RwLock::new(None)),
             wallet_totp_secret: Arc::new(RwLock::new(None)),
@@ -324,6 +330,8 @@ impl AppState {
             rewards_earned_sats: Arc::new(RwLock::new(0)),
             events: EventBroadcaster::new(1024),
             wallet_wif: Arc::new(RwLock::new(None)),
+            wallet_pq_key: Arc::new(RwLock::new(None)),
+            wallet_pq_address: Arc::new(RwLock::new(None)),
             order_submit: None,
             wallet_encrypted: Arc::new(RwLock::new(None)),
             wallet_totp_secret: Arc::new(RwLock::new(None)),
@@ -378,6 +386,8 @@ impl AppState {
     /// Lock the wallet, clearing the hot key and change address from memory.
     pub async fn lock_wallet(&self) {
         *self.wallet_wif.write().await = None;
+        *self.wallet_pq_key.write().await = None;
+        *self.wallet_pq_address.write().await = None;
         *self.wallet_change_address.write().await = None;
         *self.wallet_unlock_expiry.write().await = None;
     }

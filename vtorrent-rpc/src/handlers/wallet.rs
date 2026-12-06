@@ -200,6 +200,15 @@ pub async fn get_addresses(
         }
         None => Vec::new(),
     };
+    let mut addresses = addresses;
+    if let Some(pq_address) = state.wallet_pq_address.read().await.clone() {
+        addresses.push(AddressInfo {
+            address: pq_address,
+            label: Some("PQ swap authorisation".into()),
+            balance: 0,
+            is_change: false,
+        });
+    }
 
     Ok(Json(AddressesResponse { addresses }))
 }
@@ -279,9 +288,14 @@ pub async fn import_wallet(
                 e
             ))
         })?;
+    let pq_seed = super::derive_hot_wallet_pq_seed(req.wif.as_str());
+    let pq_address = vtorrent_pq::PqKeypair::from_seed(pq_seed)
+        .address()
+        .encode();
     let data = super::HotWalletData {
-        version: 1,
+        version: 2,
         wif: req.wif,
+        pq_seed: Some(zeroize::Zeroizing::new(hex::encode(pq_seed))),
         otp_secret: req.otp_secret,
         last_totp_step: None,
     };
@@ -294,16 +308,19 @@ pub async fn import_wallet(
     *state.wallet_encrypted.write().await = Some(encrypted);
     *state.wallet_change_address.write().await = Some(address.clone());
     *state.wallet_totp_secret.write().await = totp_secret;
-    // The wallet starts locked; the WIF is only decrypted into memory on unlock.
+    // The wallet starts locked; the WIF/PQ seed are only decrypted on unlock.
     *state.wallet_wif.write().await = None;
+    *state.wallet_pq_key.write().await = None;
+    *state.wallet_pq_address.write().await = Some(pq_address.clone());
     *state.wallet_unlock_expiry.write().await = None;
 
     persist_wallet(&state).await?;
 
-    tracing::info!("Hot wallet imported: {}", address);
+    tracing::info!("Hot wallet imported: {} (PQ authorisation {})", address, pq_address);
 
     Ok(Json(ImportWalletResponse {
         address,
+        pq_address,
         success: true,
     }))
 }
@@ -925,6 +942,7 @@ mod auto_unlock_tests {
         let data = super::super::HotWalletData {
             version: 1,
             wif: zeroize::Zeroizing::new(wif.to_string()),
+            pq_seed: None,
             otp_secret: None,
             last_totp_step: None,
         };

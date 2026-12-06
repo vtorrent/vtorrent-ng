@@ -15,6 +15,7 @@ rand             = { workspace = true }
 vtorrent-node    = { path = "../vtorrent-node" }
 vtorrent-p2p     = { path = "../vtorrent-p2p" }
 vtorrent-wallet  = { path = "../vtorrent-wallet" }
+vtorrent-pq      = { path = "../vtorrent-pq" }
 vtorrent-script  = { path = "../vtorrent-script" }
 vtorrent-wallet-service = { path = "../vtorrent-wallet-service" }
 vtorrent-torrent = { path = "../vtorrent-torrent" }
