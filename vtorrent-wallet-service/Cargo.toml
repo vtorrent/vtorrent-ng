@@ -11,6 +11,7 @@ tracing = { workspace = true }
 vtorrent-wallet = { path = "../vtorrent-wallet" }
 vtorrent-node = { path = "../vtorrent-node" }
 vtorrent-pq = { path = "../vtorrent-pq" }
+vtorrent-script = { path = "../vtorrent-script" }
 vtorrent-btc = { path = "../vtorrent-btc" }
 thiserror = { workspace = true }
 tokio = { version = "1", features = ["sync"] }
@@ -20,4 +21,3 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 vtorrent-core = { path = "../vtorrent-core" }
-vtorrent-script = { path = "../vtorrent-script" }

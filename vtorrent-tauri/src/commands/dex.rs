@@ -314,6 +314,7 @@ pub async fn match_dex_order(
     state: tauri::State<'_, AppState>,
     order_id: String,
     taker_address: String,
+    taker_pq_address: String,
     passphrase: String,
     otp_code: Option<String>,
 ) -> Result<vtorrent_rpc::models::MatchOrderResponse> {
@@ -330,6 +331,7 @@ pub async fn match_dex_order(
         vtorrent_rpc::models::MatchOrderRequest {
             order_id,
             taker_address,
+            taker_pq_address,
             passphrase: passphrase.into(),
             otp_code,
         },
@@ -377,6 +379,8 @@ pub struct ImportSwapMatchArgs {
     pub order_id: String,
     pub maker_address: String,
     pub taker_address: String,
+    pub maker_pq_address: String,
+    pub taker_pq_address: String,
     pub vtr_amount: u64,
     pub target_asset: String,
     pub target_amount: u64,
@@ -417,6 +421,8 @@ pub async fn import_swap_match(
             order_id: args.order_id,
             maker_address: args.maker_address,
             taker_address: args.taker_address,
+            maker_pq_address: args.maker_pq_address,
+            taker_pq_address: args.taker_pq_address,
             vtr_amount: args.vtr_amount,
             target_asset: args.target_asset,
             target_amount: args.target_amount,

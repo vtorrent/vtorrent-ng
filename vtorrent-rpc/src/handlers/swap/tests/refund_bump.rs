@@ -60,7 +60,7 @@ async fn refund_bump_preserves_lineage_and_retries_exact_bytes_after_restart() {
             .unwrap(),
     )
     .unwrap();
-    let first = bump(&state, request(&id, original, 20_000)).await.unwrap();
+    let first = bump(&state, request(&id, original, 150_000)).await.unwrap();
     let first_id = parse_hash32(&first.txid, "txid").unwrap();
     assert_ne!(first_id, original);
     assert!(state
@@ -75,14 +75,14 @@ async fn refund_bump_preserves_lineage_and_retries_exact_bytes_after_restart() {
         .await
         .get_transaction(&first_id)
         .is_some());
-    let retry = bump(&state, request(&id, original, 20_000)).await.unwrap();
+    let retry = bump(&state, request(&id, original, 150_000)).await.unwrap();
     assert_eq!(retry.txid, first.txid);
     assert_eq!(
         state.swaps.read().await[&id].vtr_refund_replacements.len(),
         1
     );
-    let second = bump(&state, request(&id, first_id, 40_000)).await.unwrap();
-    assert!(bump(&state, request(&id, original, 20_000)).await.is_err());
+    let second = bump(&state, request(&id, first_id, 180_000)).await.unwrap();
+    assert!(bump(&state, request(&id, original, 150_000)).await.is_err());
     let signed =
         bincode::serialize(state.swaps.read().await[&id].latest_vtr_refund().unwrap()).unwrap();
     let restored = restart_recovery(&state).await;
@@ -132,7 +132,7 @@ async fn refund_bump_preserves_lineage_and_retries_exact_bytes_after_restart() {
     );
     let view = history(&restored, &id).await.unwrap();
     assert_eq!(view.versions.len(), 3);
-    assert_eq!(view.versions[2].total_fee_satoshis, 40_000);
+    assert_eq!(view.versions[2].total_fee_satoshis, 180_000);
     let order = restored
         .order_book
         .read()
@@ -160,19 +160,20 @@ async fn refund_bump_preserves_lineage_and_retries_exact_bytes_after_restart() {
 async fn refund_bump_requires_approval_and_preserves_state_on_preflight_failures() {
     let directory = tempfile::tempdir().unwrap();
     let (state, id, original) = fixture(directory.path()).await;
-    let mut unapproved = request(&id, original, 20_000);
+    let mut unapproved = request(&id, original, 150_000);
     unapproved.approve = false;
     assert!(bump(&state, unapproved).await.is_err());
     for (parent, fee) in [
         (original, 10_000),
         (original, 1_000_000),
         (original, u64::MAX),
-        ([0; 32], 20_000),
+        ([0; 32], 200_000),
     ] {
         assert!(bump(&state, request(&id, parent, fee)).await.is_err());
     }
     *state.wallet_wif.write().await = Some(vtr_identity(3).0);
-    assert!(bump(&state, request(&id, original, 20_000)).await.is_err());
+    *state.wallet_pq_key.write().await = None;
+    assert!(bump(&state, request(&id, original, 150_000)).await.is_err());
     *state.wallet_wif.write().await = Some(vtr_identity(1).0);
     let mut inconsistent = state
         .order_book
@@ -187,7 +188,7 @@ async fn refund_bump_requires_approval_and_preserves_state_on_preflight_failures
         .write()
         .await
         .replace_order(inconsistent.clone());
-    assert!(bump(&state, request(&id, original, 20_000))
+    assert!(bump(&state, request(&id, original, 150_000))
         .await
         .unwrap_err()
         .to_string()
@@ -215,7 +216,7 @@ async fn refund_bump_requires_approval_and_preserves_state_on_preflight_failures
         .await
         .add_transaction_with_fee(unknown, 60_000)
         .unwrap();
-    assert!(bump(&state, request(&id, original, 20_000)).await.is_err());
+    assert!(bump(&state, request(&id, original, 150_000)).await.is_err());
     assert!(state.swaps.read().await[&id]
         .vtr_refund_replacements
         .is_empty());
@@ -228,7 +229,7 @@ async fn refund_bump_keeps_prepared_transaction_when_relay_fails() {
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     drop(receiver);
     state.tx_submit = Some(sender);
-    let error = bump(&state, request(&id, original, 20_000))
+    let error = bump(&state, request(&id, original, 150_000))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("relay is unavailable"));
@@ -244,7 +245,7 @@ async fn refund_bump_keeps_prepared_transaction_when_relay_fails() {
         .get_transaction(&latest)
         .is_some());
     let restored = restart_recovery(&state).await;
-    let response = bump(&restored, request(&id, original, 20_000))
+    let response = bump(&restored, request(&id, original, 150_000))
         .await
         .unwrap();
     assert_eq!(response.txid, hex::encode(latest));
@@ -263,7 +264,7 @@ async fn refund_bump_cannot_replace_without_durable_recovery() {
     let blocked = directory.path().join("not-a-directory");
     std::fs::write(&blocked, b"blocked").unwrap();
     state.swap_recovery_dir = Some(blocked);
-    assert!(bump(&state, request(&id, original, 20_000)).await.is_err());
+    assert!(bump(&state, request(&id, original, 150_000)).await.is_err());
     assert!(state.swaps.read().await[&id]
         .vtr_refund_replacements
         .is_empty());
@@ -274,7 +275,7 @@ async fn refund_bump_cannot_replace_without_durable_recovery() {
         .get_transaction(&original)
         .is_some());
     state.swap_recovery_dir = None;
-    assert!(bump(&state, request(&id, original, 20_000)).await.is_err());
+    assert!(bump(&state, request(&id, original, 150_000)).await.is_err());
 }
 
 #[tokio::test]
@@ -282,8 +283,8 @@ async fn refund_bump_serializes_concurrent_approvals_and_rejects_descendants() {
     let directory = tempfile::tempdir().unwrap();
     let (state, id, original) = fixture(directory.path()).await;
     let (first, second) = tokio::join!(
-        bump(&state, request(&id, original, 20_000)),
-        bump(&state, request(&id, original, 20_000)),
+        bump(&state, request(&id, original, 150_000)),
+        bump(&state, request(&id, original, 150_000)),
     );
     assert_eq!(first.unwrap().txid, second.unwrap().txid);
     assert_eq!(
@@ -303,7 +304,7 @@ async fn refund_bump_serializes_concurrent_approvals_and_rejects_descendants() {
         .await
         .add_transaction_with_fee(child, 10_000)
         .unwrap();
-    assert!(bump(&state, request(&id, latest.txid(), 40_000))
+    assert!(bump(&state, request(&id, latest.txid(), 180_000))
         .await
         .unwrap_err()
         .to_string()
@@ -329,14 +330,14 @@ async fn refund_bump_api_requires_auth_and_explicit_fee_approval() {
                 .uri("/api/v1/swap/vtr-refund-bump")
                 .header("Content-Type", "application/json")
                 .body(axum::body::Body::from(
-                    serde_json::to_vec(&request(&id, original, 20_000)).unwrap(),
+                    serde_json::to_vec(&request(&id, original, 150_000)).unwrap(),
                 ))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(unauthorized.status(), axum::http::StatusCode::UNAUTHORIZED);
-    let mut body = serde_json::to_value(request(&id, original, 20_000)).unwrap();
+    let mut body = serde_json::to_value(request(&id, original, 150_000)).unwrap();
     body.as_object_mut().unwrap().remove("approve");
     let unapproved = app
         .clone()
@@ -382,7 +383,7 @@ async fn refund_bump_observes_reorgs_and_the_original_winning() {
     use vtorrent_node::atomic_swap::VtrSettlementState::*;
     let directory = tempfile::tempdir().unwrap();
     let (state, id, original) = fixture(directory.path()).await;
-    let response = bump(&state, request(&id, original, 20_000)).await.unwrap();
+    let response = bump(&state, request(&id, original, 150_000)).await.unwrap();
     let latest = state.swaps.read().await[&id]
         .latest_vtr_refund()
         .unwrap()
@@ -409,7 +410,7 @@ async fn refund_bump_observes_reorgs_and_the_original_winning() {
     assert_eq!(reorg.state, RefundPrepared);
     assert_eq!(reorg.reorg_count, 1);
     assert_eq!(
-        bump(&state, request(&id, original, 20_000))
+        bump(&state, request(&id, original, 150_000))
             .await
             .unwrap()
             .txid,
@@ -432,7 +433,7 @@ async fn refund_bump_observes_reorgs_and_the_original_winning() {
     assert_eq!(retry.txid, hex::encode(original));
     assert!(bump(
         &state,
-        request(&id, parse_hash32(&response.txid, "id").unwrap(), 40_000)
+        request(&id, parse_hash32(&response.txid, "id").unwrap(), 400_000)
     )
     .await
     .is_err());

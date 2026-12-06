@@ -32,10 +32,12 @@ pub(crate) fn validate(order: &SwapOrder, swap: &SwapState) -> RpcResult<()> {
     {
         return Err(bad());
     }
-    let htlc = Htlc::with_expiry(
+    let htlc = Htlc::with_expiry_pq(
         swap.hash_lock,
         order.taker_address.clone().ok_or_else(bad)?,
         order.maker_address.clone(),
+        order.taker_pq_address.clone().ok_or_else(bad)?,
+        order.maker_pq_address.clone().ok_or_else(bad)?,
         order.expiry,
         order.vtr_amount,
     )
@@ -64,6 +66,7 @@ pub(crate) fn validate(order: &SwapOrder, swap: &SwapState) -> RpcResult<()> {
             .map_err(|_| bad())?;
         expected.inputs[0].sequence = u32::MAX - 2;
         expected.inputs[0].script_sig = tx.inputs[0].script_sig.clone();
+        expected.auth = tx.auth.clone();
         if expected.txid() != tx.txid() {
             return Err(bad());
         }

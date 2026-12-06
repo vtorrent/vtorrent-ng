@@ -26,6 +26,7 @@ pub async fn get_dex_orders(
         .map(|o| DexOrderResponse {
             id: hex::encode(o.order_id),
             maker_address: o.maker_address.clone(),
+            maker_pq_address: o.maker_pq_address.clone(),
             offer_amount_satoshis: o.vtr_amount,
             offer_asset: "VTR".to_string(),
             request_amount_satoshis: o.target_amount,
@@ -134,9 +135,12 @@ pub async fn place_dex_order_with_state(
     );
     order.hash_lock = Some(swap.hash_lock);
     order.preimage = Some(swap.preimage);
+    order.maker_pq_address = state.wallet_pq_address.read().await.clone();
     if let Some(btc_addr) = req.maker_btc_address.clone() {
         order.maker_btc_address = Some(btc_addr);
     }
+    order.order_id =
+        vtorrent_node::atomic_swap::OrderAnnouncement::from_order(&order).compute_order_id();
     let order_id = hex::encode(order.order_id);
     crate::swap_recovery::persist(state, &order, None).await?;
     state.order_book.write().await.add_order(order.clone());
@@ -156,6 +160,7 @@ pub async fn place_dex_order_with_state(
     Ok(PlaceOrderResponse {
         order_id,
         htlc_address: None,
+        maker_pq_address: order.maker_pq_address.clone(),
         hash_lock,
         funding_txid: None,
         status: "Open".to_string(),

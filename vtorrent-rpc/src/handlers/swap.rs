@@ -7,6 +7,27 @@ use crate::models::*;
 use crate::state::AppState;
 use vtorrent_node::atomic_swap::{SwapState, SwapStatus};
 
+/// Resolve the PQ key that matches a recorded swap Q address.
+pub(crate) async fn pq_key_for_address(
+    state: &AppState,
+    wif: &str,
+    address: &str,
+) -> RpcResult<vtorrent_pq::PqKeypair> {
+    if let Some(key) = state.wallet_pq_key.read().await.clone() {
+        if key.address().encode() == address {
+            return Ok(key);
+        }
+    }
+    let key = vtorrent_pq::PqKeypair::from_seed(super::derive_hot_wallet_pq_seed(wif));
+    if key.address().encode() == address {
+        Ok(key)
+    } else {
+        Err(RpcError::Unauthorized(
+            "The wallet does not hold the PQ key for this swap contract".into(),
+        ))
+    }
+}
+
 pub async fn match_dex_order(
     State(state): State<Arc<AppState>>,
     Json(req): Json<MatchOrderRequest>,
@@ -34,6 +55,9 @@ pub async fn match_dex_order_with_wif(
     // P2PKH-capable VTR address.
     vtorrent_wallet::tx_builder::p2pkh_script_pubkey(&req.taker_address)
         .map_err(|e| RpcError::BadRequest(format!("Invalid taker address: {}", e)))?;
+    vtorrent_pq::PqAddress::parse(&req.taker_pq_address).map_err(|e| {
+        RpcError::BadRequest(format!("Invalid taker PQ address: {}", e))
+    })?;
 
     let wallet_address = state
         .wallet_change_address
@@ -50,6 +74,19 @@ pub async fn match_dex_order_with_wif(
             .ok_or_else(|| {
                 RpcError::NotFound(format!("Order {} not found or not open", req.order_id))
             })?
+    };
+    let maker_pq_address = match order.maker_pq_address.clone() {
+        Some(address) => address,
+        None => state
+            .wallet_pq_address
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| {
+                RpcError::BadRequest(
+                    "Maker PQ address is unavailable; unlock the wallet to derive it".into(),
+                )
+            })?,
     };
     if order.maker_address != wallet_address {
         return Err(RpcError::Unauthorized(
@@ -126,10 +163,12 @@ pub async fn match_dex_order_with_wif(
             (swap.preimage, swap.hash_lock)
         }
     };
-    let htlc = Htlc::with_expiry(
+    let htlc = Htlc::with_expiry_pq(
         hash_lock,
         req.taker_address.clone(),
         order.maker_address.clone(),
+        req.taker_pq_address.clone(),
+        maker_pq_address.clone(),
         order.expiry,
         order.vtr_amount,
     )
@@ -153,7 +192,7 @@ pub async fn match_dex_order_with_wif(
     // Use a verified wallet UTXO large enough to fund this single-input HTLC.
     // A fixed 10,000-satoshi fee is intentionally conservative for the custom
     // script size and is recorded as an authoritative local mempool fee.
-    const FUNDING_FEE_SATOSHIS: u64 = vtorrent_node::atomic_swap::VTR_HTLC_FEE_SATOSHIS;
+    const FUNDING_FEE_SATOSHIS: u64 = vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -236,6 +275,8 @@ pub async fn match_dex_order_with_wif(
     prepared_order.hash_lock = Some(hash_lock);
     prepared_order.funding_txid = Some(funding_txid);
     prepared_order.taker_address = Some(req.taker_address);
+    prepared_order.taker_pq_address = Some(req.taker_pq_address);
+    prepared_order.maker_pq_address = Some(maker_pq_address);
     prepared_order.status = vtorrent_node::atomic_swap::OrderStatus::Matched;
     state
         .order_book
@@ -246,6 +287,8 @@ pub async fn match_dex_order_with_wif(
     let swap = swaps
         .entry(req.order_id.clone())
         .or_insert_with(|| SwapState::new(prepared_order.order_id, hash_lock));
+    swap.maker_pq_address = prepared_order.maker_pq_address.clone();
+    swap.taker_pq_address = prepared_order.taker_pq_address.clone();
     swap.vtr_funding_txid = Some(funding_txid);
     swap.vtr_funding_tx = Some(funding_tx.clone());
     swap.status = SwapStatus::VtrFunded;
@@ -279,6 +322,8 @@ fn match_response(order: &vtorrent_node::atomic_swap::SwapOrder) -> MatchOrderRe
     MatchOrderResponse {
         order_id: hex::encode(order.order_id),
         maker_address: order.maker_address.clone(),
+        maker_pq_address: order.maker_pq_address.clone(),
+        taker_pq_address: order.taker_pq_address.clone(),
         vtr_amount: order.vtr_amount,
         target_asset: order.target_asset.clone(),
         target_amount: order.target_amount,
@@ -339,6 +384,27 @@ pub async fn import_match_with_wif(
     if local_taker != req.taker_address {
         return Err(RpcError::Unauthorized(
             "The unlocked wallet does not control the imported taker address".into(),
+        ));
+    }
+    vtorrent_pq::PqAddress::parse(&req.maker_pq_address).map_err(|error| {
+        RpcError::BadRequest(format!("Invalid maker PQ address: {error}"))
+    })?;
+    vtorrent_pq::PqAddress::parse(&req.taker_pq_address).map_err(|error| {
+        RpcError::BadRequest(format!("Invalid taker PQ address: {error}"))
+    })?;
+    let local_pq = state
+        .wallet_pq_address
+        .read()
+        .await
+        .clone()
+        .unwrap_or_else(|| {
+            vtorrent_pq::PqKeypair::from_seed(super::derive_hot_wallet_pq_seed(wif))
+                .address()
+                .encode()
+        });
+    if local_pq != req.taker_pq_address {
+        return Err(RpcError::Unauthorized(
+            "The unlocked wallet does not control the imported taker PQ address".into(),
         ));
     }
 
@@ -414,6 +480,7 @@ pub async fn import_match_with_wif(
     });
     order.order_id = order_id;
     order.maker_address = req.maker_address.clone();
+    order.maker_pq_address = Some(req.maker_pq_address.clone());
     order.maker_btc_address = Some(maker_btc_address);
     order.vtr_amount = req.vtr_amount;
     order.target_asset = req.target_asset.clone();
@@ -422,6 +489,7 @@ pub async fn import_match_with_wif(
     order.hash_lock = Some(hash_lock);
     order.funding_txid = Some(funding_txid);
     order.taker_address = Some(req.taker_address.clone());
+    order.taker_pq_address = Some(req.taker_pq_address.clone());
     order.status = OrderStatus::Matched;
     order.preimage = None;
 
@@ -447,6 +515,8 @@ pub async fn import_match_with_wif(
         ));
     }
     swap.hash_lock = hash_lock;
+    swap.maker_pq_address = order.maker_pq_address.clone();
+    swap.taker_pq_address = order.taker_pq_address.clone();
     swap.vtr_funding_txid = Some(funding_txid);
     swap.maker_btc_address = order.maker_btc_address.clone();
     swap.btc_amount = order.target_amount;
@@ -683,6 +753,20 @@ pub async fn vtr_claim_with_state(
         .taker_address
         .clone()
         .ok_or_else(|| RpcError::BadRequest("Order has no taker address".into()))?;
+    let taker_pq_address = match order.taker_pq_address.clone() {
+        Some(address) => address,
+        None => state
+            .wallet_pq_address
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| RpcError::BadRequest("Order has no taker PQ address".into()))?,
+    };
+    let maker_pq_address = order
+        .maker_pq_address
+        .clone()
+        .ok_or_else(|| RpcError::BadRequest("Order has no maker PQ address".into()))?;
+    let taker_pq_key = pq_key_for_address(state, &taker_wif, &taker_pq_address).await?;
 
     // The preimage may be supplied directly, or recovered from the taker's own
     // BTC settlement observation of the maker's claim. The latter is what lets
@@ -717,11 +801,11 @@ pub async fn vtr_claim_with_state(
                     .outputs
                     .first()
                     .map(|output| order.vtr_amount.saturating_sub(output.value))
-                    .unwrap_or(vtorrent_node::atomic_swap::VTR_HTLC_FEE_SATOSHIS);
+                    .unwrap_or(vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS);
                 let bumped = previous_fee
                     .saturating_mul(3)
                     .saturating_div(2)
-                    .max(vtorrent_node::atomic_swap::VTR_HTLC_FEE_SATOSHIS.saturating_mul(2))
+                    .max(vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS.saturating_mul(2))
                     .min(order.vtr_amount.saturating_sub(546));
                 if bumped > previous_fee {
                     if let Ok(claim_tx) = vtorrent_wallet_service::build_vtr_htlc_claim(
@@ -729,11 +813,13 @@ pub async fn vtr_claim_with_state(
                             hash_lock,
                             taker_address: &taker_address,
                             maker_address: &order.maker_address,
+                            taker_pq_address: &taker_pq_address,
+                            maker_pq_address: &maker_pq_address,
                             expiry: order.expiry,
                             vtr_amount: order.vtr_amount,
                             funding_txid,
                             preimage,
-                            taker_wif: &taker_wif,
+                            taker_pq_key: &taker_pq_key,
                             fee_satoshis: bumped,
                         },
                     ) {
@@ -804,12 +890,14 @@ pub async fn vtr_claim_with_state(
             hash_lock,
             taker_address: &taker_address,
             maker_address: &order.maker_address,
+            taker_pq_address: &taker_pq_address,
+            maker_pq_address: &maker_pq_address,
             expiry: order.expiry,
             vtr_amount: order.vtr_amount,
             funding_txid,
             preimage,
-            taker_wif: &taker_wif,
-            fee_satoshis: vtorrent_node::atomic_swap::VTR_HTLC_FEE_SATOSHIS,
+            taker_pq_key: &taker_pq_key,
+            fee_satoshis: vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS,
         })
         .map_err(RpcError::BadRequest)?;
     let claim_txid = claim_tx.txid();
@@ -850,16 +938,22 @@ pub async fn vtr_claim_external(
         .map_err(|error| RpcError::BadRequest(error.to_string()))?;
     vtorrent_core::address::validate_p2pkh(&req.maker_address)
         .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    vtorrent_pq::PqAddress::parse(&req.taker_pq_address)
+        .map_err(|error| RpcError::BadRequest(format!("Invalid taker PQ address: {error}")))?;
+    vtorrent_pq::PqAddress::parse(&req.maker_pq_address)
+        .map_err(|error| RpcError::BadRequest(format!("Invalid maker PQ address: {error}")))?;
     use sha2::{Digest, Sha256};
     if Sha256::digest(preimage).as_slice() != hash_lock {
         return Err(RpcError::BadRequest(
             "Preimage does not match hash lock".into(),
         ));
     }
-    let htlc = vtorrent_node::atomic_swap::Htlc::with_expiry(
+    let htlc = vtorrent_node::atomic_swap::Htlc::with_expiry_pq(
         hash_lock,
         req.taker_address.clone(),
         req.maker_address.clone(),
+        req.taker_pq_address.clone(),
+        req.maker_pq_address.clone(),
         req.expiry,
         req.vtr_amount,
     )
@@ -903,17 +997,20 @@ pub async fn vtr_claim_external(
             "Signing key does not match the taker address".into(),
         ));
     }
+    let taker_pq_key = pq_key_for_address(&state, &taker_wif, &req.taker_pq_address).await?;
     let claim =
         vtorrent_wallet_service::build_vtr_htlc_claim(vtorrent_wallet_service::VtrClaimParams {
             hash_lock,
             taker_address: &req.taker_address,
             maker_address: &req.maker_address,
+            taker_pq_address: &req.taker_pq_address,
+            maker_pq_address: &req.maker_pq_address,
             expiry: req.expiry,
             vtr_amount: req.vtr_amount,
             funding_txid,
             preimage,
-            taker_wif: &taker_wif,
-            fee_satoshis: vtorrent_node::atomic_swap::VTR_HTLC_FEE_SATOSHIS,
+            taker_pq_key: &taker_pq_key,
+            fee_satoshis: vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS,
         })
         .map_err(RpcError::BadRequest)?;
     let txid = claim.txid();
@@ -1283,6 +1380,14 @@ async fn refund_with_broadcast(
                 .await
                 .clone()
                 .ok_or(RpcError::WalletLocked)?;
+            let maker_pq_address = order.maker_pq_address.clone().ok_or_else(|| {
+                RpcError::BadRequest("Maker PQ address not recorded".into())
+            })?;
+            let taker_pq_address = order.taker_pq_address.clone().ok_or_else(|| {
+                RpcError::BadRequest("Taker PQ address not recorded".into())
+            })?;
+            let maker_pq_key =
+                pq_key_for_address(state, &maker_wif, &maker_pq_address).await?;
             let funding_txid = swap
                 .vtr_funding_txid
                 .ok_or_else(|| RpcError::BadRequest("VTR funding txid not recorded".into()))?;
@@ -1300,10 +1405,12 @@ async fn refund_with_broadcast(
                     hash_lock: swap.hash_lock,
                     taker_address: taker,
                     maker_address: &order.maker_address,
+                    taker_pq_address: &taker_pq_address,
+                    maker_pq_address: &maker_pq_address,
                     expiry: order.expiry,
                     vtr_amount: order.vtr_amount,
                     funding_txid,
-                    maker_wif: &maker_wif,
+                    maker_pq_key: &maker_pq_key,
                 },
             )
             .map_err(RpcError::BadRequest)?;

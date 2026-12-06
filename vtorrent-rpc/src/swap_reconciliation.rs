@@ -176,10 +176,12 @@ pub fn observe_vtr(
         .hash_lock
         .zip(order.taker_address.as_ref())
         .and_then(|(hash, taker)| {
-            Htlc::with_expiry(
+            Htlc::with_expiry_pq(
                 hash,
                 taker.clone(),
                 order.maker_address.clone(),
+                order.taker_pq_address.clone()?,
+                order.maker_pq_address.clone()?,
                 order.expiry,
                 order.vtr_amount,
             )

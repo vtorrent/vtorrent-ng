@@ -271,6 +271,12 @@ pub async fn bump_with_wif(
                 "Replacement total fee must strictly increase".into(),
             ));
         }
+        let maker_pq_address = order
+            .maker_pq_address
+            .as_deref()
+            .ok_or_else(|| RpcError::BadRequest("Missing maker PQ key".into()))?;
+        let maker_pq_key =
+            crate::handlers::swap::pq_key_for_address(state, maker_wif, maker_pq_address).await?;
         let tx = vtorrent_wallet_service::build_vtr_htlc_refund_replacement(
             vtorrent_wallet_service::VtrRefundParams {
                 hash_lock: swap.hash_lock,
@@ -279,12 +285,17 @@ pub async fn bump_with_wif(
                     .as_deref()
                     .ok_or_else(|| RpcError::BadRequest("Missing taker".into()))?,
                 maker_address: &order.maker_address,
+                taker_pq_address: order
+                    .taker_pq_address
+                    .as_deref()
+                    .ok_or_else(|| RpcError::BadRequest("Missing taker PQ key".into()))?,
+                maker_pq_address,
                 expiry: order.expiry,
                 vtr_amount: order.vtr_amount,
                 funding_txid: swap
                     .vtr_funding_txid
                     .ok_or_else(|| RpcError::BadRequest("Missing funding".into()))?,
-                maker_wif,
+                maker_pq_key: &maker_pq_key,
             },
             req.total_fee_satoshis,
         )

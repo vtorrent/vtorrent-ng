@@ -254,7 +254,7 @@ async fn refund_network_replacement_crosses_tcp_after_peer_restart() {
     let mempool_path = directory.path().join("b-mempool.json");
     b.state.mempool.lock().await.save_to(&mempool_path).unwrap();
     drop(b);
-    let bump = crate::refund_bump::bump(&a.state, request(&id, original, 20_000))
+    let bump = crate::refund_bump::bump(&a.state, request(&id, original, 200_000))
         .await
         .unwrap();
     let replacement = parse_hash32(&bump.txid, "id").unwrap();
@@ -313,7 +313,7 @@ async fn refund_network_replacement_crosses_tcp_after_peer_restart() {
         .await
         .get_transaction(&original)
         .is_some());
-    crate::refund_bump::bump(&a.state, request(&id, original, 20_000))
+    crate::refund_bump::bump(&a.state, request(&id, original, 200_000))
         .await
         .unwrap();
     wait_mempool(&b, replacement).await;
@@ -389,7 +389,7 @@ async fn refund_network_reorg_evicts_losing_refund(replacement_wins: bool) {
     )
     .await;
     let bump_state = if replacement_wins { &b.state } else { &a.state };
-    let bump = crate::refund_bump::bump(bump_state, request(&id, original, 20_000))
+    let bump = crate::refund_bump::bump(bump_state, request(&id, original, 200_000))
         .await
         .unwrap();
     let replacement = parse_hash32(&bump.txid, "id").unwrap();
@@ -514,7 +514,7 @@ async fn claim_refund_fork(claim_wins: bool, loser_confirmed: bool) {
     )
     .await
     .unwrap();
-    crate::refund_bump::bump(&refund_node.state, request(&id, original, 20_000))
+    crate::refund_bump::bump(&refund_node.state, request(&id, original, 200_000))
         .await
         .unwrap();
     let claim = claim_node.state.swaps.read().await[&id]

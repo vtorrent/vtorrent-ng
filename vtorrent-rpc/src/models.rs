@@ -344,6 +344,8 @@ pub struct AddTorrentResponse {
 pub struct DexOrderResponse {
     pub id: String,
     pub maker_address: String,
+    #[serde(default)]
+    pub maker_pq_address: Option<String>,
     pub offer_amount_satoshis: u64,
     pub offer_asset: String,
     pub request_amount_satoshis: u64,
@@ -377,6 +379,9 @@ pub struct PlaceOrderResponse {
     /// The VTR HTLC funding address. `None` until a taker matches the order and
     /// supplies the recipient address (the HTLC redeem script needs it).
     pub htlc_address: Option<String>,
+    /// The maker's ML-DSA refund key (`Q…`).
+    #[serde(default)]
+    pub maker_pq_address: Option<String>,
     pub hash_lock: String,
     pub funding_txid: Option<String>,
     pub status: String,
@@ -480,6 +485,8 @@ pub struct MatchOrderRequest {
     pub order_id: String,
     /// The taker's VTR address.
     pub taker_address: String,
+    /// The taker's ML-DSA claim key (`Q…`).
+    pub taker_pq_address: String,
     /// The wallet passphrase (re-verified before signing).
     pub passphrase: zeroize::Zeroizing<String>,
     /// The 6-digit TOTP code (required when 2FA is enabled).
@@ -493,6 +500,12 @@ pub struct MatchOrderResponse {
     pub order_id: String,
     /// The maker's VTR address.
     pub maker_address: String,
+    /// The maker's ML-DSA refund key (`Q…`).
+    #[serde(default)]
+    pub maker_pq_address: Option<String>,
+    /// The taker's ML-DSA claim key (`Q…`).
+    #[serde(default)]
+    pub taker_pq_address: Option<String>,
     /// VTR amount being swapped.
     pub vtr_amount: u64,
     /// Target asset (e.g. "BTC").
@@ -691,6 +704,10 @@ pub struct ImportMatchRequest {
     pub order_id: String,
     pub maker_address: String,
     pub taker_address: String,
+    /// The maker's ML-DSA refund key (`Q…`).
+    pub maker_pq_address: String,
+    /// The taker's ML-DSA claim key (`Q…`).
+    pub taker_pq_address: String,
     pub vtr_amount: u64,
     pub target_asset: String,
     pub target_amount: u64,
@@ -716,8 +733,12 @@ pub struct ExternalVtrClaimRequest {
     pub hash_lock: String,
     /// Taker VTR address (HTLC recipient).
     pub taker_address: String,
+    /// Taker ML-DSA claim key (`Q…`).
+    pub taker_pq_address: String,
     /// Maker VTR address (HTLC refund address).
     pub maker_address: String,
+    /// Maker ML-DSA refund key (`Q…`).
+    pub maker_pq_address: String,
     /// Exact HTLC expiry used when the output was funded.
     pub expiry: u32,
     /// Funded VTR amount in satoshis.

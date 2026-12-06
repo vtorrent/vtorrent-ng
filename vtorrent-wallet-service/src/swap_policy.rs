@@ -92,14 +92,24 @@ fn verify_output(
         .taker_address
         .as_ref()
         .ok_or("Order has no taker address")?;
+    let maker_pq = order
+        .maker_pq_address
+        .as_ref()
+        .ok_or("Order has no maker PQ address")?;
+    let taker_pq = order
+        .taker_pq_address
+        .as_ref()
+        .ok_or("Order has no taker PQ address")?;
     let maker_btc_address = order
         .maker_btc_address
         .clone()
         .ok_or("Order has no maker BTC address")?;
-    let htlc = Htlc::with_expiry(
+    let htlc = Htlc::with_expiry_pq(
         hash_lock,
         taker.clone(),
         order.maker_address.clone(),
+        taker_pq.clone(),
+        maker_pq.clone(),
         order.expiry,
         order.vtr_amount,
     )
@@ -140,6 +150,10 @@ mod tests {
     }
 
     fn funded_order_with_vtr(vtr_amount: u64) -> (SwapOrder, Utxo) {
+        use vtorrent_pq::PqKeypair;
+
+        let claim = PqKeypair::from_seed([7u8; 32]);
+        let refund = PqKeypair::from_seed([8u8; 32]);
         let mut order = SwapOrder::new(
             "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
             vtr_amount,
@@ -151,11 +165,15 @@ mod tests {
         order.hash_lock = Some([42; 32]);
         order.funding_txid = Some([7; 32]);
         order.taker_address = Some("VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh".into());
+        order.taker_pq_address = Some(claim.address().encode());
+        order.maker_pq_address = Some(refund.address().encode());
         order.maker_btc_address = Some("bcrt1q50rtrmj2f8vl9tem8qpfw36ylw5jg9j2dkku3w".into());
-        let htlc = Htlc::with_expiry(
+        let htlc = Htlc::with_expiry_pq(
             order.hash_lock.unwrap(),
             order.taker_address.clone().unwrap(),
             order.maker_address.clone(),
+            order.taker_pq_address.clone().unwrap(),
+            order.maker_pq_address.clone().unwrap(),
             order.expiry,
             order.vtr_amount,
         )

@@ -18,8 +18,12 @@ fn vtr_identity(byte: u8) -> (zeroize::Zeroizing<String>, String) {
 }
 
 async fn recovery_fixture(path: &std::path::Path) -> (AppState, String, String) {
+    use vtorrent_pq::PqKeypair;
+
     let (wif, maker) = vtr_identity(1);
-    let (_, taker) = vtr_identity(2);
+    let (taker_wif, taker) = vtr_identity(2);
+    let maker_pq = PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&wif));
+    let taker_pq = PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&taker_wif));
     let mut state = AppState::new();
     *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
     state
@@ -31,6 +35,8 @@ async fn recovery_fixture(path: &std::path::Path) -> (AppState, String, String) 
     state.swap_recovery_dir = Some(path.to_path_buf());
     *state.wallet_wif.write().await = Some(wif);
     *state.wallet_change_address.write().await = Some(maker.clone());
+    *state.wallet_pq_key.write().await = Some(maker_pq.clone());
+    *state.wallet_pq_address.write().await = Some(maker_pq.address().encode());
     *state.wallet_unlock_expiry.write().await = Some(0);
     *state.mock_time.write().await = Some(NOW);
     let secret = AtomicSwap::new();
@@ -38,6 +44,8 @@ async fn recovery_fixture(path: &std::path::Path) -> (AppState, String, String) 
     order.expiry = NOW as u32 + 48 * 3600;
     order.preimage = Some(secret.preimage);
     order.hash_lock = Some(secret.hash_lock);
+    order.maker_pq_address = Some(maker_pq.address().encode());
+    order.taker_pq_address = Some(taker_pq.address().encode());
     let id = hex::encode(order.order_id);
     state.order_book.write().await.add_order(order);
     (state, id, taker)
@@ -59,6 +67,8 @@ async fn restart_recovery(state: &AppState) -> AppState {
     *restored.wallet_wif.write().await = Some(wif);
     *restored.wallet_change_address.write().await =
         state.wallet_change_address.read().await.clone();
+    *restored.wallet_pq_key.write().await = state.wallet_pq_key.read().await.clone();
+    *restored.wallet_pq_address.write().await = state.wallet_pq_address.read().await.clone();
     *restored.wallet_unlock_expiry.write().await = Some(0);
     restored
 }
@@ -70,6 +80,11 @@ async fn match_recovery(state: &AppState, id: &str, taker: &str) -> RpcResult<Ma
         MatchOrderRequest {
             order_id: id.into(),
             taker_address: taker.into(),
+            taker_pq_address: vtorrent_pq::PqKeypair::from_seed(
+                crate::handlers::derive_hot_wallet_pq_seed(&vtr_identity(2).0),
+            )
+            .address()
+            .encode(),
             passphrase: String::new().into(),
             otp_code: None,
         },
@@ -625,7 +640,13 @@ async fn import_match_fixture(
     [u8; 32],
 ) {
     let (taker_wif, taker) = vtr_identity(2);
-    let (_, maker) = vtr_identity(1);
+    let (maker_wif, maker) = vtr_identity(1);
+    let maker_pq = vtorrent_pq::PqKeypair::from_seed(
+        crate::handlers::derive_hot_wallet_pq_seed(&maker_wif),
+    );
+    let taker_pq = vtorrent_pq::PqKeypair::from_seed(
+        crate::handlers::derive_hot_wallet_pq_seed(&taker_wif),
+    );
     let maker_btc =
         vtorrent_btc::wallet::BtcWallet::with_network([1; 64], bitcoin::Network::Regtest);
     let secret = AtomicSwap::new();
@@ -633,11 +654,15 @@ async fn import_match_fixture(
     order.expiry = NOW as u32 + 48 * 3600;
     order.hash_lock = Some(secret.hash_lock);
     order.taker_address = Some(taker.clone());
+    order.maker_pq_address = Some(maker_pq.address().encode());
+    order.taker_pq_address = Some(taker_pq.address().encode());
     order.maker_btc_address = Some(maker_btc.current_address().unwrap());
-    let htlc = Htlc::with_expiry(
+    let htlc = Htlc::with_expiry_pq(
         secret.hash_lock,
         taker.clone(),
         maker.clone(),
+        taker_pq.address().encode(),
+        maker_pq.address().encode(),
         order.expiry,
         order.vtr_amount,
     )
@@ -660,6 +685,8 @@ async fn import_match_fixture(
     *state.btc_network.write().await = bitcoin::Network::Regtest;
     *state.wallet_wif.write().await = Some(taker_wif.clone());
     *state.wallet_change_address.write().await = Some(taker.clone());
+    *state.wallet_pq_key.write().await = Some(taker_pq.clone());
+    *state.wallet_pq_address.write().await = Some(taker_pq.address().encode());
     *state.wallet_unlock_expiry.write().await = Some(0);
 
     // The taker's local P2P view: a public announcement without the match terms.
@@ -676,6 +703,8 @@ async fn import_match_fixture(
         order_id: hex::encode(order.order_id),
         maker_address: maker,
         taker_address: taker,
+        maker_pq_address: order.maker_pq_address.clone().unwrap(),
+        taker_pq_address: order.taker_pq_address.clone().unwrap(),
         vtr_amount: order.vtr_amount,
         target_asset: order.target_asset.clone(),
         target_amount: order.target_amount,
@@ -976,8 +1005,16 @@ fn txid(raw: &[u8]) -> [u8; 32] {
 }
 
 async fn fixture() -> (AppState, String, String) {
+    use vtorrent_pq::PqKeypair;
+
     let maker = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
     let taker = "VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh";
+    let maker_pq = PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(
+        &vtr_identity(1).0,
+    ));
+    let taker_pq = PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(
+        &vtr_identity(2).0,
+    ));
     let mut btc = vtorrent_btc::wallet::BtcWallet::with_network([2; 64], bitcoin::Network::Regtest);
     btc.next_address().unwrap();
     let refund_address = btc.current_address().unwrap();
@@ -996,11 +1033,15 @@ async fn fixture() -> (AppState, String, String) {
     order.hash_lock = Some(secret.hash_lock);
     order.preimage = Some(secret.preimage);
     order.taker_address = Some(taker.into());
+    order.maker_pq_address = Some(maker_pq.address().encode());
+    order.taker_pq_address = Some(taker_pq.address().encode());
     order.maker_btc_address = Some(maker_btc.current_address().unwrap());
-    let htlc = Htlc::with_expiry(
+    let htlc = Htlc::with_expiry_pq(
         secret.hash_lock,
         taker.into(),
         maker.into(),
+        taker_pq.address().encode(),
+        maker_pq.address().encode(),
         order.expiry,
         order.vtr_amount,
     )
@@ -2002,7 +2043,10 @@ async fn vtr_claim_without_preimage_or_observation_is_rejected() {
     )
     .await
     .unwrap_err();
-    assert!(err.to_string().contains("no confirmed BTC claim"));
+    assert!(
+        err.to_string().contains("no confirmed BTC claim"),
+        "{err}"
+    );
 }
 
 #[tokio::test]
