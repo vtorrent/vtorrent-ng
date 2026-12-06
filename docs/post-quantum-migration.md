@@ -368,8 +368,9 @@ current release window.
 - P2PQCS consensus and producer support is implemented: ML-DSA hot staking and
   cold spending branches with a timelock, coinstake re-locking, and the
   non-coinstake cold-branch rule. Wallet generation/storage, encrypted
-  spending-seed export/restore, and offline raw/P2SH cold spends are implemented;
-  Tauri/UI, governance vote ownership, and SPV stake-proof verification remain.
-  The script design is in `docs/pq-cold-staking-design.md`.
-- The daemon/RPC hot wallet is still a single-WIF ECDSA wallet. Cold-stake
-  Tauri/UI and the VTR swap legs are still pending.
+  spending-seed export/restore, offline raw/P2SH cold spends, and the desktop
+  create/import/list/fund/delegate flow are implemented; governance vote
+  ownership and SPV stake-proof verification remain. The script design is in
+  `docs/pq-cold-staking-design.md`.
+- The daemon/RPC hot wallet is still a single-WIF ECDSA wallet. The VTR swap
+  legs and P2PQCS governance/SPV work are still pending.

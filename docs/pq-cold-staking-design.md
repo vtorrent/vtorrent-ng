@@ -1,8 +1,9 @@
 # PQ cold-stake design (stage 3)
 
 **Status: consensus + producer slice implemented 2026-12-05. Wallet key
-lifecycle and offline raw/P2SH spend builder implemented 2026-12-05; Tauri/UI,
-governance vote ownership, and SPV stake-proof verification remain.**
+lifecycle, offline raw/P2SH spend builder, and Tauri/UI create/import/list/fund/
+delegate flow implemented 2026-12-06; governance vote ownership and SPV
+stake-proof verification remain.**
 
 The ECDSA P2CS script is in `docs/cold-staking-p2cs-design.md`. This document
 defines its ML-DSA replacement.
@@ -69,8 +70,19 @@ for P2SH), and the ML-DSA signature commits to the UTXO script, matching the
 node's `p2cs_cold_spend_authorized` check. `p2sh_p2pqcs_script_pubkey` wraps a
 P2PQCS redeem script in P2SH; the wrapper is spendable but not stakeable.
 
+## Desktop flow
+
+The Staking page defaults to post-quantum and keeps ECDSA behind a legacy
+toggle. PQ mode calls `create_pq_cold_stake`, `import_pq_cold_stake`,
+`get_pq_cold_stake_contracts`, and `fund_pq_cold_stake`; the owner can list a
+stored contract after restart, start staking from its hot seed, fund it, or
+re-display the hot-key package. The delegate tab accepts either package kind
+and passes a PQ seed through `start_staking`'s `staking_pq_seed`. Funding may
+spend both `V…` and `Q…` UTXOs. PQ actions are desktop-only; the web RPC wallet
+is ECDSA. A wallet-resolved `Q…` staking address counts as owned in
+`get_staking_status`.
+
 ## Remaining
 
-- Tauri/UI cold-stake creation and funding mode for PQ keys.
 - Governance vote ownership for a P2PQCS spending key.
 - SPV verification of P2PQCS stake proofs.
