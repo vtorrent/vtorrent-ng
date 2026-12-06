@@ -110,13 +110,15 @@ Flow:
    hash. This keeps a cold key that backs two contracts attached to the
    contract named by the file.
 5. For each candidate, resolve the voting origin exactly as `record_vote`
-   does: if the UTXO is in `governance.locked_utxos`, use its
+   does: if the UTXO is still vote-locked at the vote height, use its
    `voting_origin`, `voting_value`, and `voting_origin_height`; otherwise use
    the UTXO’s own outpoint/value/height. Require the origin height to be before
-   the proposal’s creation, the stake value/age to be in the window, and the
-   origin not to be in `record.voted_outpoints`. Select the largest valid
-   voting value. If none matches, distinguish “no matching contract” from
-   “already voted” in the error.
+   the proposal’s creation, the stake value to be at least the minimum, the age
+   to be at least the minimum (governance does not cap vote-stake age), and the
+   origin not to be in `record.voted_outpoints`. Also reject an origin that
+   already has a pending vote in the mempool. Select the largest valid voting
+   value. If none matches, distinguish “no matching contract” from “already
+   voted”.
 6. Authorize the wallet passphrase/2FA, collect V… payer UTXOs, WIFs, and the
    change address.
 7. Build `PqSignedVote { vote, outpoint, auth_index: 0 }` using the current
@@ -144,9 +146,14 @@ fn verify_pq_signature(
 Rules:
 
 - Classify `utxo.script_pubkey` as `P2PQH` or `P2PQCS`.
-- Parse the first scriptSig item as the auth index. `P2PQH` scriptSig is just
-  `<index>`; `P2PQCS` is `<index> <branch>`. The branch is `OP_TRUE` for the
-  hot path and `OP_FALSE` for the cold path.
+- Mirror the engine’s stack order, not fixed scriptSig positions. The node’s
+  `OP_IF` pops the top (last) scriptSig item; `OP_CHECKSIG_PQ` then pops the
+  expected hash and the next top.
+  - `P2PQH`: the last scriptSig item is the auth index.
+  - `P2PQCS`: the last item is the branch (`OP_TRUE` hot, `OP_FALSE` cold); the
+    second-from-last item is the auth index.
+  - Accept non-canonical extra items exactly as the stack order dictates; a
+    scriptSig such as `<0> OP_FALSE OP_TRUE` takes the hot branch.
 - Read `coinstake.auth[index]`, not a hardcoded `auth[0]`. The node’s
   `OP_CHECKSIG_PQ` uses the pushed index, so a producer may legally use a
   witness other than the first.

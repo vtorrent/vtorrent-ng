@@ -163,10 +163,9 @@ git commit -m "feat(governance): accept P2PQCS cold-key votes"
       utxos: &[Utxo],
       governance: &GovernanceState,
       proposal_id: [u8; 8],
-      created_height: u32,
+      vote_height: u32,
       min_value: u64,
       min_age: u64,
-      max_age: u64,
       timestamp: u32,
   ) -> Result<PqcsVoteSelection>;
   ```
@@ -195,12 +194,14 @@ Expected: compile error / missing function.
 
 For each UTXO:
 
-1. Reject value below `min_value` or age outside `min_age..=max_age`.
+1. Reject value below `min_value` or age below `min_age`. Do not cap the age:
+   `process_transaction` accepts vote stake older than `max_stake_age`.
 2. Resolve `(origin, voting_value, origin_height)`:
-   - `governance.locked_utxos.get(&(utxo.txid, utxo.vout))` → `(voting_origin,
+   - `governance.locked_utxos.get(&(utxo.txid, utxo.vout))` filtered by
+     `vote_height < lock.unlock_height` → `(voting_origin,
      voting_value.min(utxo.value), voting_origin_height)`;
    - otherwise `((utxo.txid, utxo.vout), utxo.value, utxo.height)`.
-3. Skip when `origin_height >= created_height`.
+3. Skip when `origin_height >= record.created_height`.
 4. Remember `already_voted` when `record.voted_outpoints.contains(&origin)`.
 5. Keep the candidate with the largest `voting_value`.
 
@@ -411,9 +412,10 @@ Expected: compile error / missing verifier.
 
 Implement:
 
-1. Parse the scriptSig first item as the auth index (accept `OP_0`..`OP_16`
-   and minimal pushes). For P2PQH require no branch item; for P2PQCS read the
-   next item and accept `OP_TRUE`/`OP_FALSE`.
+1. Mirror the engine stack: for P2PQH read the auth index from the **last**
+   scriptSig item; for P2PQCS read the branch from the **last** and the auth
+   index from the **second-from-last** item. Accept `OP_0`..`OP_16` and
+   minimal pushes, and treat any non-zero push as `OP_TRUE` for the branch.
 2. Read `auth[index]`; require `PUBLIC_KEY_LEN`.
 3. Classify the UTXO script:
    - P2PQH: hash160(pubkey) == script hash;

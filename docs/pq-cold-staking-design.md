@@ -94,10 +94,13 @@ vote transaction from `V…` UTXOs. The hot staking key cannot vote. See
 ## SPV
 
 `vtorrent-spv::verify_pq_signature` verifies P2PQH and P2PQCS coinstakes. It
-parses the auth index from the scriptSig, accepts the hot (`OP_TRUE`) and cold
+mirrors the node’s stack order: the auth index is read from the top (and the
+second-from-top for a P2PQCS branch), accepts the hot (`OP_TRUE`) and cold
 (`OP_FALSE`) branches, checks the matching staking/spending hash, verifies the
 ML-DSA signature over the coinstake sighash, enforces the cold timelock, and
-applies the P2PQCS re-lock rule with every zero-value output exempt.
+applies the P2PQCS re-lock rule with every zero-value output exempt. The
+`add_pos_header` acceptance path remains fail-closed behind the existing
+state-transition-proof gate; this section verifies the stake proof only.
 
 ## Remaining
 

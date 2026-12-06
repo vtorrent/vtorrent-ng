@@ -90,8 +90,9 @@ named by the file.
 
 A vote-locked coinstake successor keeps its `voting_origin` and
 `voting_origin_height`; the command resolves them from
-`governance.locked_utxos`, matching `record_vote`. It rejects an origin already
-in `record.voted_outpoints` before building. The payer V… inputs still require
+`governance.locked_utxos` at the vote height, matching `record_vote`. It
+rejects an origin already in `record.voted_outpoints` or in a pending mempool
+vote before building. The payer V… inputs still require
 the wallet passphrase and 2FA; the spending seed is decrypted only for the
 signature and is not stored.
 
