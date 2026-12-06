@@ -1783,7 +1783,10 @@ async fn create_pq_cold_stake_exports_and_records_the_script() {
 
     assert!(keys.staking_address.starts_with('Q'));
     assert!(keys.spending_address.starts_with('Q'));
-    assert!(keys.staking_seed.as_ref().is_some_and(|seed| !seed.is_empty()));
+    assert!(keys
+        .staking_seed
+        .as_ref()
+        .is_some_and(|seed| !seed.is_empty()));
     assert!(keys.spending_key_file.is_some());
     let script = hex::decode(&keys.script_pubkey).unwrap();
     let export = vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key(
@@ -1855,9 +1858,13 @@ async fn get_pq_cold_stake_contracts_lists_owner_and_spend_only_records() {
     app.manage(AppState::new());
     let state = app.state::<AppState>();
     let mut wallet = Wallet::create("pw").unwrap();
-    let owner = wallet.generate_pq_cold_stake_keys(0, Some("owner")).unwrap();
+    let owner = wallet
+        .generate_pq_cold_stake_keys(0, Some("owner"))
+        .unwrap();
     wallet.record_pq_cold_stake(&owner);
-    let mut imported = wallet.generate_pq_cold_stake_keys(0, Some("imported")).unwrap();
+    let mut imported = wallet
+        .generate_pq_cold_stake_keys(0, Some("imported"))
+        .unwrap();
     let spending = imported.spending_seed.to_string();
     imported.staking_seed = zeroize::Zeroizing::new(String::new());
     wallet.restore_pq_cold_stake(imported, &spending).unwrap();
@@ -1867,8 +1874,9 @@ async fn get_pq_cold_stake_contracts_lists_owner_and_spend_only_records() {
     assert_eq!(contracts.len(), 2);
     assert!(contracts.iter().any(|c| c.label.as_deref() == Some("owner")
         && c.staking_seed.as_ref().is_some_and(|seed| !seed.is_empty())));
-    assert!(contracts.iter().any(|c| c.label.as_deref() == Some("imported")
-        && c.staking_seed.is_none()));
+    assert!(contracts
+        .iter()
+        .any(|c| c.label.as_deref() == Some("imported") && c.staking_seed.is_none()));
 }
 
 #[test]
@@ -1965,15 +1973,9 @@ async fn fund_pq_cold_stake_builds_a_p2pqcs_output_from_a_q_utxo() {
         stop: tokio::sync::watch::channel(false).0,
     });
 
-    let keys = create_pq_cold_stake(
-        state.clone(),
-        0,
-        None,
-        "spending-pass".into(),
-        None,
-    )
-    .await
-    .unwrap();
+    let keys = create_pq_cold_stake(state.clone(), 0, None, "spending-pass".into(), None)
+        .await
+        .unwrap();
     let txid = fund_pq_cold_stake(
         state.clone(),
         keys.script_pubkey.clone(),
@@ -1994,7 +1996,10 @@ async fn fund_pq_cold_stake_builds_a_p2pqcs_output_from_a_q_utxo() {
         .outputs
         .iter()
         .any(|output| output.value == COIN && output.script_pubkey == script));
-    assert!(!tx.auth.is_empty(), "the Q input must carry an ML-DSA witness");
+    assert!(
+        !tx.auth.is_empty(),
+        "the Q input must carry an ML-DSA witness"
+    );
     let relayed = submitted
         .try_recv()
         .expect("PQ funding submitted for peer relay");
@@ -2040,15 +2045,9 @@ async fn fund_pq_cold_stake_requires_the_wallet_passphrase() {
     std::fs::create_dir_all(&dir).unwrap();
     *state.wallet_path.lock().unwrap() = Some(dir.join("wallet.vtr"));
     *state.wallet.lock().unwrap() = Some(Wallet::create("pw").unwrap());
-    let keys = create_pq_cold_stake(
-        state.clone(),
-        0,
-        None,
-        "spending-pass".into(),
-        None,
-    )
-    .await
-    .unwrap();
+    let keys = create_pq_cold_stake(state.clone(), 0, None, "spending-pass".into(), None)
+        .await
+        .unwrap();
     let error = fund_pq_cold_stake(
         state.clone(),
         keys.script_pubkey,

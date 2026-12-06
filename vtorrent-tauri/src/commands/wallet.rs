@@ -1434,9 +1434,7 @@ pub async fn create_pq_cold_stake(
     let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
     if let Some(wallet_path) = wallet_path {
         vtorrent_wallet::cold_stake_registry::add(&wallet_path, &script_hash).map_err(|error| {
-            TauriError::Io(format!(
-                "Could not persist cold-stake script hash: {error}"
-            ))
+            TauriError::Io(format!("Could not persist cold-stake script hash: {error}"))
         })?;
     }
     wallet.record_pq_cold_stake(&keys);
@@ -1474,16 +1472,12 @@ pub async fn import_pq_cold_stake(
         .iter()
         .find(|keys| keys.spending_address == export.spending_address)
         .cloned()
-        .ok_or_else(|| {
-            TauriError::Wallet("Restored PQ cold-stake record was not stored".into())
-        })?;
+        .ok_or_else(|| TauriError::Wallet("Restored PQ cold-stake record was not stored".into()))?;
     let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
     let wallet_path = state.wallet_path.lock().unwrap().clone();
     if let Some(wallet_path) = wallet_path {
         vtorrent_wallet::cold_stake_registry::add(&wallet_path, &script_hash).map_err(|error| {
-            TauriError::Io(format!(
-                "Could not persist cold-stake script hash: {error}"
-            ))
+            TauriError::Io(format!("Could not persist cold-stake script hash: {error}"))
         })?;
     }
     persist_wallet(&state, wallet)?;
@@ -1492,15 +1486,14 @@ pub async fn import_pq_cold_stake(
         .lock()
         .unwrap()
         .insert(keys.script_pubkey.clone());
-    Ok(pq_cold_stake_dto(
-        &keys,
-        Some(path.display().to_string()),
-    ))
+    Ok(pq_cold_stake_dto(&keys, Some(path.display().to_string())))
 }
 
 /// List the wallet's PQ cold-stake records.
 #[tauri::command]
-pub async fn get_pq_cold_stake_contracts(state: State<'_, AppState>) -> Result<Vec<PqColdStakeKeys>> {
+pub async fn get_pq_cold_stake_contracts(
+    state: State<'_, AppState>,
+) -> Result<Vec<PqColdStakeKeys>> {
     let guard = state.wallet.lock().unwrap();
     let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
     Ok(wallet

@@ -1976,8 +1976,7 @@ mod tests {
         let export =
             crate::pq_cold_stake_export::load_pq_spending_key(&path, "strong-pass").unwrap();
         let mut w = Wallet::create("pw").unwrap();
-        w.restore_pq_cold_stake_from_export(&export, None)
-            .unwrap();
+        w.restore_pq_cold_stake_from_export(&export, None).unwrap();
         assert_eq!(w.data.pq_cold_stake.len(), 1);
         let stored = &w.data.pq_cold_stake[0];
         assert_eq!(stored.spending_address, keys.spending_address);

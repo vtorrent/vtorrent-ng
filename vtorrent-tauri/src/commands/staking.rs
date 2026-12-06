@@ -62,9 +62,10 @@ pub async fn start_staking(
             let bytes = zeroize::Zeroizing::new(hex::decode(seed.as_str()).map_err(|_| {
                 TauriError::InvalidInput("PQ staking seed is not valid hex".into())
             })?);
-            let seed_bytes: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-                TauriError::InvalidInput("PQ staking seed must be 32 bytes".into())
-            })?;
+            let seed_bytes: [u8; 32] = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| TauriError::InvalidInput("PQ staking seed must be 32 bytes".into()))?;
             let key = vtorrent_pq::PqKeypair::from_seed(seed_bytes);
             if key.address().encode() != address {
                 return Err(TauriError::InvalidInput(

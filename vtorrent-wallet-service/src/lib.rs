@@ -709,12 +709,9 @@ mod tests {
         let key = PqKeypair::from_seed([0x21; 32]);
         let other = PqKeypair::from_seed([0x22; 32]);
         let change = "VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh";
-        let recipient = vtorrent_script::standard::build_p2pqcs(
-            &key.address().hash,
-            &other.address().hash,
-            0,
-        )
-        .unwrap();
+        let recipient =
+            vtorrent_script::standard::build_p2pqcs(&key.address().hash, &other.address().hash, 0)
+                .unwrap();
         let utxo = Utxo {
             txid: [0x31; 32],
             vout: 0,
@@ -738,11 +735,9 @@ mod tests {
         .unwrap();
         assert_eq!(tx.inputs.len(), 1);
         assert_eq!(tx.auth[0].public_key, key.public_key_bytes());
-        assert!(tx
-            .outputs
-            .iter()
-            .any(|output| output.value == 4_000_000
-                && output.script_pubkey == recipient.as_bytes()));
+        assert!(tx.outputs.iter().any(
+            |output| output.value == 4_000_000 && output.script_pubkey == recipient.as_bytes()
+        ));
     }
 }
 
