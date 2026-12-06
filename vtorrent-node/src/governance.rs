@@ -349,19 +349,25 @@ impl PqSignedVote {
             .auth
             .get(self.auth_index as usize)
             .ok_or_else(|| invalid("PQ vote auth index is out of range"))?;
-        if witness.public_key.len() != PUBLIC_KEY_LEN
-            || utxo.script_pubkey.len() != 22
-            || utxo.script_pubkey[0] != 0x14
-            || utxo.script_pubkey[21] != 0xb3
-        {
-            return Err(invalid(
-                "PQ vote requires an ML-DSA witness and a P2PQH stake output",
-            ));
+        let script = vtorrent_script::Script::from_bytes(utxo.script_pubkey.clone())
+            .map_err(|_| invalid("PQ vote references an invalid script"))?;
+        let owner_hash: [u8; 20] = match vtorrent_script::classify_script(&script) {
+            vtorrent_script::ScriptType::P2PQH => utxo.script_pubkey[1..21]
+                .try_into()
+                .map_err(|_| invalid("malformed P2PQH vote script"))?,
+            vtorrent_script::ScriptType::P2PQCS { spending_hash, .. } => spending_hash,
+            _ => {
+                return Err(invalid(
+                    "PQ vote requires a P2PQH stake or a P2PQCS cold-stake output",
+                ))
+            }
+        };
+        if witness.public_key.len() != PUBLIC_KEY_LEN {
+            return Err(invalid("PQ vote witness is not an ML-DSA public key"));
         }
-        let owner_hash: [u8; 20] = utxo.script_pubkey[1..21].try_into().unwrap();
         if vtorrent_core::crypto::hash160(&witness.public_key) != owner_hash {
             return Err(invalid(
-                "PQ vote public key does not match the staking script",
+                "PQ vote public key does not match the voting script",
             ));
         }
         vtorrent_pq::verify_digest(
@@ -1020,5 +1026,78 @@ mod pq_vote_tests {
             .process_transaction(&tx, 3, 1_700_000_000, &utxos, params, utxo.value, [0u8; 32])
             .expect_err("a PQ vote must reference a P2PQH stake");
         assert!(err.to_string().contains("P2PQH"));
+    }
+
+    fn pqcs_vote_fixture() -> (
+        PqKeypair,
+        PqKeypair,
+        Utxo,
+        BTreeMap<OutPoint, Utxo>,
+        Vote,
+        PqSignedVote,
+        Transaction,
+        GovernanceState,
+        ConsensusParams,
+    ) {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let script = vtorrent_script::standard::build_p2pqcs(
+            &hot.address().hash,
+            &cold.address().hash,
+            0,
+        )
+        .unwrap();
+        let (_, mut utxo, _, vote, _, mut tx, state, params) = fixture();
+        utxo.script_pubkey = script.as_bytes().to_vec();
+        let mut utxos = BTreeMap::new();
+        utxos.insert((utxo.txid, utxo.vout), utxo.clone());
+        let signed = PqSignedVote {
+            vote: vote.clone(),
+            outpoint: (utxo.txid, utxo.vout),
+            auth_index: 0,
+        };
+        let digest = signed.digest([0u8; 32]);
+        tx.auth = vec![AuthWitness {
+            public_key: cold.public_key_bytes(),
+            signature: cold.sign_digest(&digest),
+        }];
+        (hot, cold, utxo, utxos, vote, signed, tx, state, params)
+    }
+
+    #[test]
+    fn pq_vote_records_a_p2pqcs_cold_key() {
+        let (_, cold, utxo, utxos, vote, _, tx, mut state, params) = pqcs_vote_fixture();
+        state
+            .process_transaction(&tx, 3, 1_700_000_000, &utxos, params, utxo.value, [0u8; 32])
+            .expect("cold P2PQCS vote must be accepted");
+        let record = &state.proposals[&vote.proposal_id];
+        assert_eq!(record.yes, utxo.value);
+        assert!(record.voted_outpoints.contains(&(utxo.txid, utxo.vout)));
+        let lock = &state.locked_utxos[&(utxo.txid, utxo.vout)];
+        assert_eq!(lock.voter, cold.address().encode());
+    }
+
+    #[test]
+    fn pq_vote_rejects_the_p2pqcs_hot_key() {
+        let (hot, _, utxo, utxos, _, signed, mut tx, mut state, params) = pqcs_vote_fixture();
+        let digest = signed.digest([0u8; 32]);
+        tx.auth = vec![AuthWitness {
+            public_key: hot.public_key_bytes(),
+            signature: hot.sign_digest(&digest),
+        }];
+        let err = state
+            .process_transaction(&tx, 3, 1_700_000_000, &utxos, params, utxo.value, [0u8; 32])
+            .expect_err("the P2PQCS hot key must not own the vote");
+        assert!(err.to_string().contains("voting script"));
+    }
+
+    #[test]
+    fn pq_vote_rejects_a_tampered_p2pqcs_cold_signature() {
+        let (_, _, utxo, utxos, _, _, mut tx, mut state, params) = pqcs_vote_fixture();
+        tx.auth[0].signature[0] ^= 0xff;
+        let err = state
+            .process_transaction(&tx, 3, 1_700_000_000, &utxos, params, utxo.value, [0u8; 32])
+            .expect_err("a tampered cold P2PQCS vote must fail");
+        assert!(err.to_string().contains("signature"));
     }
 }
