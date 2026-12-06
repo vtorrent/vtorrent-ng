@@ -190,6 +190,161 @@ fn verify_p2pkh_signature(
     Ok(())
 }
 
+/// Verify a P2PQH or P2PQCS coinstake against the ML-DSA witness carried in
+/// `Transaction.auth`.
+///
+/// The scriptSig selects the witness index and, for P2PQCS, the hot (`OP_TRUE`)
+/// or cold (`OP_FALSE`) branch. The cold branch additionally requires the
+/// P2PQCS timelock. Both P2PQCS branches re-lock all value to the contract.
+fn verify_pq_signature(
+    coinstake: &crate::stake::Transaction,
+    utxo: &crate::stake::SpvUtxo,
+    height: u32,
+    timestamp: u32,
+) -> Result<()> {
+    use vtorrent_script::script::ScriptItem;
+
+    fn auth_index(item: &ScriptItem<'_>) -> Option<usize> {
+        match item {
+            ScriptItem::Opcode(op @ 0x51..=0x60) => Some(usize::from(op - 0x50)),
+            ScriptItem::PushData(data) => match data {
+                [] => Some(0),
+                [n] => Some(usize::from(*n)),
+                [n, 0] => Some(usize::from(*n)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn branch(item: &ScriptItem<'_>) -> Option<bool> {
+        match item {
+            ScriptItem::Opcode(0x51) => Some(true),
+            ScriptItem::Opcode(0x00) => Some(false),
+            ScriptItem::PushData(data) => match *data {
+                [] => Some(false),
+                [1] => Some(true),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    let script = vtorrent_script::Script::from_bytes(utxo.script_pubkey.clone())
+        .map_err(|_| SpvError::HeaderValidation("bad PQ stake script".into()))?;
+    let script_sig = vtorrent_script::Script::from_bytes(coinstake.inputs[0].script_sig.clone())
+        .map_err(|_| SpvError::HeaderValidation("bad PQ coinstake scriptSig".into()))?;
+    let items: Vec<_> = script_sig.iter().collect();
+    let index = items
+        .first()
+        .and_then(auth_index)
+        .ok_or_else(|| SpvError::HeaderValidation("PQ coinstake auth index".into()))?;
+    let witness = coinstake
+        .auth
+        .get(index)
+        .ok_or_else(|| SpvError::HeaderValidation("PQ coinstake auth index out of range".into()))?;
+    if witness.public_key.len() != vtorrent_pq::PUBLIC_KEY_LEN {
+        return Err(SpvError::HeaderValidation(
+            "PQ coinstake witness is not an ML-DSA public key".into(),
+        ));
+    }
+    let witness_hash = vtorrent_core::crypto::hash160(&witness.public_key);
+
+    let (expected_hash, p2pqcs) = match vtorrent_script::classify_script(&script) {
+        vtorrent_script::ScriptType::P2PQH => {
+            let hash: [u8; 20] = utxo.script_pubkey[1..21]
+                .try_into()
+                .map_err(|_| SpvError::HeaderValidation("malformed P2PQH script".into()))?;
+            (hash, false)
+        }
+        vtorrent_script::ScriptType::P2PQCS {
+            staking_hash,
+            spending_hash,
+            locktime,
+        } => {
+            match items.get(1).and_then(branch) {
+                Some(true) => (staking_hash, true),
+                Some(false) => {
+                    if coinstake.lock_time < locktime {
+                        return Err(SpvError::HeaderValidation(format!(
+                            "P2PQCS cold coinstake lock_time {} below {}",
+                            coinstake.lock_time, locktime
+                        )));
+                    }
+                    let locktime_is_time = locktime >= 500_000_000;
+                    let tx_is_time = coinstake.lock_time >= 500_000_000;
+                    if locktime_is_time != tx_is_time {
+                        return Err(SpvError::HeaderValidation(
+                            "P2PQCS cold timelock type mismatch".into(),
+                        ));
+                    }
+                    let reached = if locktime_is_time {
+                        timestamp >= locktime
+                    } else {
+                        height >= locktime
+                    };
+                    if !reached {
+                        return Err(SpvError::HeaderValidation(
+                            "P2PQCS cold timelock not reached".into(),
+                        ));
+                    }
+                    if coinstake.inputs[0].sequence == u32::MAX {
+                        return Err(SpvError::HeaderValidation(
+                            "P2PQCS cold coinstake has a final sequence".into(),
+                        ));
+                    }
+                    (spending_hash, true)
+                }
+                None => {
+                    return Err(SpvError::HeaderValidation(
+                        "P2PQCS coinstake branch selector missing".into(),
+                    ))
+                }
+            }
+        }
+        _ => {
+            return Err(SpvError::HeaderValidation(
+                "utxo script is not a PQ stake script".into(),
+            ))
+        }
+    };
+    if witness_hash != expected_hash {
+        return Err(SpvError::HeaderValidation(
+            "PQ staking pubkey hash160 mismatch".into(),
+        ));
+    }
+    let sighash = coinstake.sighash(0, &utxo.script_pubkey);
+    vtorrent_pq::verify_digest(&witness.public_key, &sighash, &witness.signature)
+        .map_err(|_| SpvError::HeaderValidation("PQ coinstake signature failed".into()))?;
+
+    if p2pqcs {
+        let redirected: u64 = coinstake
+            .outputs
+            .iter()
+            .filter(|o| o.value > 0 && o.script_pubkey != utxo.script_pubkey)
+            .map(|o| o.value)
+            .fold(0u64, u64::saturating_add);
+        if redirected > 0 {
+            return Err(SpvError::HeaderValidation(format!(
+                "P2PQCS coinstake redirects {redirected} satoshis away from the contract"
+            )));
+        }
+        let relocked: u64 = coinstake
+            .outputs
+            .iter()
+            .filter(|o| o.value > 0 && o.script_pubkey == utxo.script_pubkey)
+            .map(|o| o.value)
+            .fold(0u64, u64::saturating_add);
+        if relocked < utxo.value {
+            return Err(SpvError::HeaderValidation(format!(
+                "P2PQCS coinstake re-locks {relocked} satoshis below the staked value {}",
+                utxo.value
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Verify a P2CS coinstake: the staking key (OP_IF branch) signed it.
 ///
 /// scriptSig shape: `<sig> <staking_pubkey> OP_TRUE`. The staking pubkey must
@@ -547,22 +702,26 @@ impl SpvChain {
             ));
         }
 
-        // Dispatch on the staked UTXO's script: P2PKH (own key) or P2CS (cold
+        // Dispatch on the staked UTXO's script: P2PKH (own key), P2CS (cold
         // staking — the coinstake is signed by the staking key on the OP_IF
-        // branch). See docs/cold-staking-p2cs-design.md.
-        let is_p2cs = vtorrent_script::Script::from_bytes(proof.utxo.script_pubkey.clone())
+        // branch), or a PQ stake (P2PQH/P2PQCS with the witness in auth).
+        let script_type = vtorrent_script::Script::from_bytes(proof.utxo.script_pubkey.clone())
             .ok()
-            .map(|s| {
-                matches!(
-                    vtorrent_script::classify_script(&s),
-                    vtorrent_script::ScriptType::P2CS { .. }
-                )
-            })
-            .unwrap_or(false);
-        if is_p2cs {
-            verify_p2cs_signature(&proof.coinstake, &proof.utxo)?;
-        } else {
-            verify_p2pkh_signature(&proof.coinstake, &proof.utxo)?;
+            .map(|script| vtorrent_script::classify_script(&script));
+        match script_type {
+            Some(vtorrent_script::ScriptType::P2PQH)
+            | Some(vtorrent_script::ScriptType::P2PQCS { .. }) => {
+                verify_pq_signature(
+                    &proof.coinstake,
+                    &proof.utxo,
+                    header.height,
+                    header.timestamp,
+                )?;
+            }
+            Some(vtorrent_script::ScriptType::P2CS { .. }) => {
+                verify_p2cs_signature(&proof.coinstake, &proof.utxo)?;
+            }
+            _ => verify_p2pkh_signature(&proof.coinstake, &proof.utxo)?,
         }
 
         let minted = proof
@@ -1513,5 +1672,204 @@ mod pos_tests {
             verify_p2cs_signature(&burn, &utxo).is_err(),
             "burning the P2CS principal must be rejected"
         );
+    }
+}
+
+#[cfg(test)]
+mod pq_spv_tests {
+    use super::*;
+    use crate::stake::{SpvUtxo, Transaction, TxInput, TxOutput, TxType};
+    use vtorrent_pq::PqKeypair;
+    use vtorrent_script::standard::{build_p2pqcs, build_p2pqh};
+    use vtorrent_script::AuthWitness;
+
+    const COIN: u64 = 100_000_000;
+    const HEIGHT: u32 = 1_000;
+    const TIMESTAMP: u32 = 1_700_000_000;
+
+    fn utxo(script: Vec<u8>, value: u64) -> SpvUtxo {
+        SpvUtxo {
+            txid: [0x42u8; 32],
+            vout: 0,
+            value,
+            script_pubkey: script,
+            height: 1,
+            timestamp: TIMESTAMP - 100_000,
+        }
+    }
+
+    fn pq_tx(
+        script: &[u8],
+        script_sig: Vec<u8>,
+        signers: &[PqKeypair],
+        signed_index: usize,
+        value: u64,
+        lock_time: u32,
+    ) -> Transaction {
+        let mut tx = Transaction {
+            version: 2,
+            tx_type: TxType::Coinstake,
+            inputs: vec![TxInput {
+                prev_txid: [0x42u8; 32],
+                prev_vout: 0,
+                script_sig,
+                sequence: 0xffff_fffe,
+            }],
+            outputs: vec![
+                TxOutput {
+                    value: 0,
+                    script_pubkey: Vec::new(),
+                },
+                TxOutput {
+                    value,
+                    script_pubkey: script.to_vec(),
+                },
+            ],
+            lock_time,
+            claim_address: None,
+            claim_signature: None,
+            auth: signers
+                .iter()
+                .map(|key| AuthWitness {
+                    public_key: key.public_key_bytes(),
+                    signature: Vec::new(),
+                })
+                .collect(),
+        };
+        let sighash = tx.sighash(0, script);
+        tx.auth[signed_index].signature = signers[signed_index].sign_digest(&sighash);
+        tx
+    }
+
+    fn resign(tx: &mut Transaction, script: &[u8], signed_index: usize, signer: &PqKeypair) {
+        let sighash = tx.sighash(0, script);
+        tx.auth[signed_index].signature = signer.sign_digest(&sighash);
+    }
+
+    #[test]
+    fn verifies_a_p2pqh_coinstake() {
+        let key = PqKeypair::from_seed([7u8; 32]);
+        let script = build_p2pqh(&key.address().hash).unwrap().as_bytes().to_vec();
+        let utxo = utxo(script.clone(), 1_000 * COIN);
+        let tx = pq_tx(&script, vec![0x00], &[key], 0, 1_001 * COIN, HEIGHT);
+        verify_pq_signature(&tx, &utxo, HEIGHT, TIMESTAMP).unwrap();
+    }
+
+    #[test]
+    fn verifies_a_p2pqcs_hot_branch_coinstake() {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let utxo = utxo(script.clone(), 1_000 * COIN);
+        let tx = pq_tx(&script, vec![0x00, 0x51], &[hot], 0, 1_001 * COIN, HEIGHT);
+        verify_pq_signature(&tx, &utxo, HEIGHT, TIMESTAMP).unwrap();
+    }
+
+    #[test]
+    fn verifies_a_p2pqcs_cold_branch_with_a_satisfied_timelock() {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, HEIGHT - 1)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let utxo = utxo(script.clone(), 1_000 * COIN);
+        let tx = pq_tx(&script, vec![0x00, 0x00], &[cold], 0, 1_001 * COIN, HEIGHT);
+        verify_pq_signature(&tx, &utxo, HEIGHT, TIMESTAMP).unwrap();
+    }
+
+    #[test]
+    fn reads_the_witness_index_from_the_scriptsig() {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let dummy = PqKeypair::from_seed([9u8; 32]);
+        let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let utxo = utxo(script.clone(), 1_000 * COIN);
+        let tx = pq_tx(
+            &script,
+            vec![0x51, 0x51],
+            &[dummy, hot],
+            1,
+            1_001 * COIN,
+            HEIGHT,
+        );
+        verify_pq_signature(&tx, &utxo, HEIGHT, TIMESTAMP).unwrap();
+    }
+
+    #[test]
+    fn rejects_a_tampered_pq_signature_and_wrong_hash() {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let wrong = PqKeypair::from_seed([9u8; 32]);
+        let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let utxo = utxo(script.clone(), 1_000 * COIN);
+        let mut tampered = pq_tx(&script, vec![0x00, 0x51], &[hot.clone()], 0, 1_001 * COIN, HEIGHT);
+        tampered.auth[0].signature[0] ^= 0xff;
+        assert!(verify_pq_signature(&tampered, &utxo, HEIGHT, TIMESTAMP).is_err());
+        let wrong_hash = pq_tx(&script, vec![0x00, 0x51], &[wrong], 0, 1_001 * COIN, HEIGHT);
+        assert!(verify_pq_signature(&wrong_hash, &utxo, HEIGHT, TIMESTAMP).is_err());
+    }
+
+    #[test]
+    fn rejects_an_unsatisfied_cold_timelock() {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, HEIGHT + 10)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let utxo = utxo(script.clone(), 1_000 * COIN);
+        let tx = pq_tx(&script, vec![0x00, 0x00], &[cold], 0, 1_001 * COIN, HEIGHT);
+        assert!(verify_pq_signature(&tx, &utxo, HEIGHT, TIMESTAMP).is_err());
+    }
+
+    #[test]
+    fn rejects_a_positive_redirect_but_allows_a_zero_value_marker() {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let utxo = utxo(script.clone(), 1_000 * COIN);
+
+        let mut redirect = pq_tx(&script, vec![0x00, 0x51], &[hot.clone()], 0, 1_001 * COIN, HEIGHT);
+        redirect.outputs.push(TxOutput {
+            value: 1,
+            script_pubkey: vec![0x51],
+        });
+        resign(&mut redirect, &script, 0, &hot);
+        assert!(verify_pq_signature(&redirect, &utxo, HEIGHT, TIMESTAMP).is_err());
+
+        let mut marker = pq_tx(&script, vec![0x00, 0x51], &[hot.clone()], 0, 1_001 * COIN, HEIGHT);
+        marker.outputs.push(TxOutput {
+            value: 0,
+            script_pubkey: vec![0x51],
+        });
+        resign(&mut marker, &script, 0, &hot);
+        verify_pq_signature(&marker, &utxo, HEIGHT, TIMESTAMP).unwrap();
+    }
+
+    #[test]
+    fn rejects_a_coinstake_that_relocks_less_than_the_stake() {
+        let hot = PqKeypair::from_seed([7u8; 32]);
+        let cold = PqKeypair::from_seed([8u8; 32]);
+        let script = build_p2pqcs(&hot.address().hash, &cold.address().hash, 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let utxo = utxo(script.clone(), 1_000 * COIN);
+        let mut burn = pq_tx(&script, vec![0x00, 0x51], &[hot.clone()], 0, 1_000 * COIN - 1, HEIGHT);
+        resign(&mut burn, &script, 0, &hot);
+        assert!(verify_pq_signature(&burn, &utxo, HEIGHT, TIMESTAMP).is_err());
     }
 }
