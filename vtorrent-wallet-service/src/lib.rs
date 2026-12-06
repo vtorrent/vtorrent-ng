@@ -904,10 +904,14 @@ mod btc_funding_tests {
 pub struct VtrClaimParams<'a> {
     /// The HTLC hash lock.
     pub hash_lock: [u8; 32],
-    /// The taker's VTR address (HTLC recipient / claimer).
+    /// The taker's VTR address (HTLC payout recipient).
     pub taker_address: &'a str,
-    /// The maker's VTR address (HTLC refund address).
+    /// The maker's VTR address (HTLC refund payout).
     pub maker_address: &'a str,
+    /// The taker's ML-DSA claim key (`Q…`).
+    pub taker_pq_address: &'a str,
+    /// The maker's ML-DSA refund key (`Q…`).
+    pub maker_pq_address: &'a str,
     /// The exact expiry the funding output was built with.
     pub expiry: u32,
     /// The swap amount in satoshis.
@@ -916,8 +920,8 @@ pub struct VtrClaimParams<'a> {
     pub funding_txid: [u8; 32],
     /// The preimage revealing the hash lock.
     pub preimage: [u8; 32],
-    /// The taker's WIF key for signing.
-    pub taker_wif: &'a str,
+    /// The taker's PQ key for signing.
+    pub taker_pq_key: &'a PqKeypair,
     /// Fee deducted from the HTLC output for this claim.
     pub fee_satoshis: u64,
 }
@@ -937,47 +941,49 @@ pub fn build_vtr_htlc_claim(
         hash_lock,
         taker_address,
         maker_address,
+        taker_pq_address,
+        maker_pq_address,
         expiry,
         vtr_amount,
         funding_txid,
         preimage,
-        taker_wif,
+        taker_pq_key,
         fee_satoshis,
     } = params;
-    use vtorrent_wallet::tx_builder::sign_input_over_subscript;
 
     crate::swap_policy::validate_vtr_amount(vtr_amount)?;
 
-    let htlc = vtorrent_node::atomic_swap::Htlc::with_expiry(
+    let htlc = vtorrent_node::atomic_swap::Htlc::with_expiry_pq(
         hash_lock,
         taker_address.to_string(),
         maker_address.to_string(),
+        taker_pq_address.to_string(),
+        maker_pq_address.to_string(),
         expiry,
         vtr_amount,
     )
     .map_err(|e| format!("Unable to reconstruct HTLC: {}", e))?;
 
-    let unsigned = htlc
+    let mut claim_tx = htlc
         .build_claim_tx_unsigned(funding_txid, &preimage, fee_satoshis)
         .map_err(|e| format!("Unable to build VTR claim tx: {}", e))?;
 
     let htlc_script = htlc
         .build_script()
         .map_err(|e| format!("Invalid HTLC addresses: {}", e))?;
-    let (sig, pubkey) = sign_input_over_subscript(&unsigned, 0, &htlc_script, taker_wif)
-        .map_err(|e| format!("Unable to sign VTR claim tx: {}", e))?;
+    claim_tx.auth = vec![vtorrent_node::block::AuthWitness {
+        public_key: taker_pq_key.public_key_bytes(),
+        signature: Vec::new(),
+    }];
+    let sighash = claim_tx.sighash(0, &htlc_script);
+    claim_tx.auth[0].signature = taker_pq_key.sign_digest(&sighash);
 
-    let mut script_sig = Vec::new();
-    script_sig.push(sig.len() as u8);
-    script_sig.extend_from_slice(&sig);
-    script_sig.push(pubkey.len() as u8);
-    script_sig.extend_from_slice(&pubkey);
-    script_sig.push(0x20);
-    script_sig.extend_from_slice(&preimage);
-    script_sig.push(0x51); // OP_1
-
-    let mut claim_tx = unsigned;
-    claim_tx.inputs[0].script_sig = script_sig;
+    let mut script_sig = vtorrent_script::Script::new();
+    script_sig.push_int(0);
+    script_sig.push_data(&preimage)
+        .map_err(|e| format!("Unable to push the preimage: {}", e))?;
+    script_sig.push_opcode(0x51); // OP_1
+    claim_tx.inputs[0].script_sig = script_sig.as_bytes().to_vec();
     Ok(claim_tx)
 }
 
@@ -1078,18 +1084,22 @@ pub fn build_btc_htlc_claim_with_fee(
 pub struct VtrRefundParams<'a> {
     /// The HTLC hash lock.
     pub hash_lock: [u8; 32],
-    /// The taker's VTR address (HTLC recipient).
+    /// The taker's VTR address (HTLC payout recipient).
     pub taker_address: &'a str,
-    /// The maker's VTR address (HTLC refund address / signer).
+    /// The maker's VTR address (HTLC refund payout).
     pub maker_address: &'a str,
+    /// The taker's ML-DSA claim key (`Q…`).
+    pub taker_pq_address: &'a str,
+    /// The maker's ML-DSA refund key (`Q…`).
+    pub maker_pq_address: &'a str,
     /// The exact expiry the funding output was built with.
     pub expiry: u32,
     /// The swap amount in satoshis.
     pub vtr_amount: u64,
     /// The VTR funding txid (internal byte order).
     pub funding_txid: [u8; 32],
-    /// The maker's WIF key for signing.
-    pub maker_wif: &'a str,
+    /// The maker's PQ key for signing.
+    pub maker_pq_key: &'a PqKeypair,
 }
 
 /// Build and sign a VTR HTLC refund transaction (maker reclaims after expiry).
@@ -1103,7 +1113,7 @@ pub fn build_vtr_htlc_refund(
 ) -> Result<vtorrent_node::block::Transaction, String> {
     build_vtr_refund_with_fee(
         params,
-        vtorrent_node::atomic_swap::VTR_HTLC_FEE_SATOSHIS,
+        vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS,
         false,
     )
 }
@@ -1121,8 +1131,6 @@ fn build_vtr_refund_with_fee(
     total_fee: u64,
     replaceable: bool,
 ) -> Result<vtorrent_node::block::Transaction, String> {
-    use vtorrent_wallet::tx_builder::sign_input_over_subscript;
-
     if params
         .vtr_amount
         .checked_sub(total_fee)
@@ -1135,42 +1143,209 @@ fn build_vtr_refund_with_fee(
         hash_lock,
         taker_address,
         maker_address,
+        taker_pq_address,
+        maker_pq_address,
         expiry,
         vtr_amount,
         funding_txid,
-        maker_wif,
+        maker_pq_key,
     } = params;
 
-    let htlc = vtorrent_node::atomic_swap::Htlc::with_expiry(
+    let htlc = vtorrent_node::atomic_swap::Htlc::with_expiry_pq(
         hash_lock,
         taker_address.to_string(),
         maker_address.to_string(),
+        taker_pq_address.to_string(),
+        maker_pq_address.to_string(),
         expiry,
         vtr_amount,
     )
     .map_err(|e| format!("Unable to reconstruct HTLC: {}", e))?;
 
-    let mut unsigned = htlc
+    let mut refund_tx = htlc
         .build_refund_tx_unsigned(funding_txid, total_fee)
         .map_err(|e| format!("Unable to build VTR refund tx: {}", e))?;
     if replaceable {
-        unsigned.inputs[0].sequence = u32::MAX - 2;
+        refund_tx.inputs[0].sequence = u32::MAX - 2;
     }
 
     let htlc_script = htlc
         .build_script()
         .map_err(|e| format!("Invalid HTLC addresses: {}", e))?;
-    let (sig, pubkey) = sign_input_over_subscript(&unsigned, 0, &htlc_script, maker_wif)
-        .map_err(|e| format!("Unable to sign VTR refund tx: {}", e))?;
+    refund_tx.auth = vec![vtorrent_node::block::AuthWitness {
+        public_key: maker_pq_key.public_key_bytes(),
+        signature: Vec::new(),
+    }];
+    let sighash = refund_tx.sighash(0, &htlc_script);
+    refund_tx.auth[0].signature = maker_pq_key.sign_digest(&sighash);
 
-    let mut script_sig = Vec::new();
-    script_sig.push(sig.len() as u8);
-    script_sig.extend_from_slice(&sig);
-    script_sig.push(pubkey.len() as u8);
-    script_sig.extend_from_slice(&pubkey);
-    script_sig.push(0x00); // OP_0
-
-    let mut refund_tx = unsigned;
-    refund_tx.inputs[0].script_sig = script_sig;
+    let mut script_sig = vtorrent_script::Script::new();
+    script_sig.push_int(0);
+    script_sig.push_opcode(0x00); // OP_FALSE
+    refund_tx.inputs[0].script_sig = script_sig.as_bytes().to_vec();
     Ok(refund_tx)
+}
+
+#[cfg(test)]
+mod pq_vtr_htlc_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+    use vtorrent_pq::PqKeypair;
+    use vtorrent_script::{Engine, Script, ScriptEnv};
+
+    const TAKER: &str = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+    const MAKER: &str = "VU3QSqAqM7tP3QXZ8sT7v8sQSdAxUZvqdS";
+    const EXPIRY: u32 = 1_700_000_000;
+    const AMOUNT: u64 = 1_000_000;
+
+    fn keys() -> (PqKeypair, PqKeypair, [u8; 32], [u8; 32]) {
+        let claim = PqKeypair::from_seed([7u8; 32]);
+        let refund = PqKeypair::from_seed([8u8; 32]);
+        let preimage = [9u8; 32];
+        let hash: [u8; 32] = Sha256::digest(preimage).into();
+        (claim, refund, preimage, hash)
+    }
+
+    fn verify(tx: &vtorrent_node::block::Transaction, script: &[u8], lock_time: u32, block_time: u32) {
+        let env = ScriptEnv {
+            tx_hash: tx.sighash(0, script),
+            tx_lock_time: tx.lock_time,
+            input_sequence: tx.inputs[0].sequence,
+            block_time,
+            auth: Arc::new(tx.auth.clone()),
+            ..Default::default()
+        };
+        assert_eq!(tx.lock_time, lock_time);
+        Engine::new(env)
+            .execute(
+                &Script::from_bytes(tx.inputs[0].script_sig.clone()).unwrap(),
+                &Script::from_bytes(script.to_vec()).unwrap(),
+            )
+            .expect("PQ HTLC input must verify");
+    }
+
+    #[test]
+    fn pq_vtr_claim_signs_with_the_taker_key_and_pays_v() {
+        let (claim, refund, preimage, hash) = keys();
+        let claim_address = claim.address().encode();
+        let refund_address = refund.address().encode();
+        let tx = build_vtr_htlc_claim(VtrClaimParams {
+            hash_lock: hash,
+            taker_address: TAKER,
+            maker_address: MAKER,
+            taker_pq_address: &claim_address,
+            maker_pq_address: &refund_address,
+            expiry: EXPIRY,
+            vtr_amount: AMOUNT,
+            funding_txid: [1; 32],
+            preimage,
+            taker_pq_key: &claim,
+            fee_satoshis: vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS,
+        })
+        .unwrap();
+        assert_eq!(
+            tx.outputs[0].script_pubkey,
+            vtorrent_wallet::tx_builder::p2pkh_script_pubkey(TAKER).unwrap()
+        );
+        assert_eq!(tx.auth[0].public_key, claim.public_key_bytes());
+        let htlc = vtorrent_node::atomic_swap::Htlc::with_expiry_pq(
+            hash,
+            TAKER.into(),
+            MAKER.into(),
+            claim_address,
+            refund_address,
+            EXPIRY,
+            AMOUNT,
+        )
+        .unwrap();
+        let script = htlc.build_script().unwrap();
+        verify(&tx, &script, 0, 0);
+        assert!(
+            tx.serialized_size() * 10 <= vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS as usize
+        );
+    }
+
+    #[test]
+    fn pq_vtr_refund_signs_with_the_maker_key_and_pays_v() {
+        let (claim, refund, _, hash) = keys();
+        let claim_address = claim.address().encode();
+        let refund_address = refund.address().encode();
+        let tx = build_vtr_htlc_refund(VtrRefundParams {
+            hash_lock: hash,
+            taker_address: TAKER,
+            maker_address: MAKER,
+            taker_pq_address: &claim_address,
+            maker_pq_address: &refund_address,
+            expiry: EXPIRY,
+            vtr_amount: AMOUNT,
+            funding_txid: [1; 32],
+            maker_pq_key: &refund,
+        })
+        .unwrap();
+        assert_eq!(
+            tx.outputs[0].script_pubkey,
+            vtorrent_wallet::tx_builder::p2pkh_script_pubkey(MAKER).unwrap()
+        );
+        assert_eq!(tx.auth[0].public_key, refund.public_key_bytes());
+        let htlc = vtorrent_node::atomic_swap::Htlc::with_expiry_pq(
+            hash,
+            TAKER.into(),
+            MAKER.into(),
+            claim_address,
+            refund_address,
+            EXPIRY,
+            AMOUNT,
+        )
+        .unwrap();
+        let script = htlc.build_script().unwrap();
+        verify(&tx, &script, EXPIRY, EXPIRY);
+    }
+
+    #[test]
+    fn pq_vtr_claim_rejects_a_premature_or_wrong_key() {
+        let (claim, refund, preimage, hash) = keys();
+        let claim_address = claim.address().encode();
+        let refund_address = refund.address().encode();
+        let tx = build_vtr_htlc_claim(VtrClaimParams {
+            hash_lock: hash,
+            taker_address: TAKER,
+            maker_address: MAKER,
+            taker_pq_address: &claim_address,
+            maker_pq_address: &refund_address,
+            expiry: EXPIRY,
+            vtr_amount: AMOUNT,
+            funding_txid: [1; 32],
+            preimage,
+            taker_pq_key: &claim,
+            fee_satoshis: vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS,
+        })
+        .unwrap();
+        let htlc = vtorrent_node::atomic_swap::Htlc::with_expiry_pq(
+            hash,
+            TAKER.into(),
+            MAKER.into(),
+            claim_address,
+            refund_address,
+            EXPIRY,
+            AMOUNT,
+        )
+        .unwrap();
+        let script = htlc.build_script().unwrap();
+        let mut wrong = tx.clone();
+        wrong.auth[0].public_key = refund.public_key_bytes();
+        wrong.auth[0].signature = refund.sign_digest(&wrong.sighash(0, &script));
+        let env = ScriptEnv {
+            tx_hash: wrong.sighash(0, &script),
+            auth: Arc::new(wrong.auth.clone()),
+            input_sequence: wrong.inputs[0].sequence,
+            ..Default::default()
+        };
+        assert!(Engine::new(env)
+            .execute(
+                &Script::from_bytes(wrong.inputs[0].script_sig.clone()).unwrap(),
+                &Script::from_bytes(script.clone()).unwrap(),
+            )
+            .is_err());
+    }
 }
