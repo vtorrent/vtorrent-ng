@@ -313,9 +313,6 @@ pub async fn verify_wallet_auth(
         }
     };
     let pq_key = vtorrent_pq::PqKeypair::from_seed(seed);
-    let pq_address = pq_key.address().encode();
-    *state.wallet_pq_key.write().await = Some(pq_key);
-    *state.wallet_pq_address.write().await = Some(pq_address);
 
     if let Some(secret) = secret {
         let code = otp_code.filter(|c| !c.is_empty()).ok_or_else(|| {
@@ -368,6 +365,22 @@ pub async fn verify_wallet_auth(
         if let Some(data) = payload.as_ref() {
             persist_hot_wallet_payload(state, &encrypted, data, passphrase).await?;
         }
+    }
+
+    // Install the key only after every authentication and persistence step has
+    // succeeded. A desktop-synced wallet key is authoritative; the WIF-derived
+    // key is the fallback for the RPC-only hot wallet.
+    if state.wallet_pq_key.read().await.is_none() {
+        *state.wallet_pq_key.write().await = Some(pq_key);
+    }
+    let pq_address = state
+        .wallet_pq_key
+        .read()
+        .await
+        .as_ref()
+        .map(|key| key.address().encode());
+    if let Some(pq_address) = pq_address {
+        *state.wallet_pq_address.write().await = Some(pq_address);
     }
 
     Ok(wif)
@@ -700,6 +713,14 @@ mod totp_replay {
         let err = verify_wallet_auth(&state, "pass", None).await.unwrap_err();
         assert!(err.to_string().contains("TOTP code required"));
     }
+
+    #[tokio::test]
+    async fn failed_totp_does_not_install_the_pq_key() {
+        let (state, _secret) = state_with_totp().await;
+        assert!(verify_wallet_auth(&state, "pass", None).await.is_err());
+        assert!(state.wallet_pq_key.read().await.is_none());
+        assert!(state.wallet_pq_address.read().await.is_none());
+    }
 }
 
 #[cfg(test)]
@@ -748,6 +769,34 @@ mod pq_hot_wallet_tests {
         state.lock_wallet().await;
         assert!(state.wallet_pq_key.read().await.is_none());
         assert!(state.wallet_pq_address.read().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn verify_preserves_a_desktop_synced_pq_key() {
+        let wif = PrivateKey::from_bytes([5u8; 32], true).unwrap().to_wif(198);
+        let data = HotWalletData {
+            version: 2,
+            wif: zeroize::Zeroizing::new(wif),
+            pq_seed: None,
+            otp_secret: None,
+            last_totp_step: None,
+        };
+        let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
+        let encrypted = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, "pass").unwrap();
+        let state = AppState::new();
+        *state.wallet_encrypted.write().await = Some(encrypted);
+        let synced = PqKeypair::from_seed([7u8; 32]);
+        *state.wallet_pq_key.write().await = Some(synced.clone());
+        *state.wallet_pq_address.write().await = Some(synced.address().encode());
+
+        verify_wallet_auth(&state, "pass", None).await.unwrap();
+
+        let held = state.wallet_pq_key.read().await.clone().unwrap();
+        assert_eq!(held.address().encode(), synced.address().encode());
+        assert_eq!(
+            state.wallet_pq_address.read().await.as_deref(),
+            Some(synced.address().encode().as_str())
+        );
     }
 
     #[tokio::test]

@@ -108,6 +108,7 @@ export interface TorrentSettings extends TorrentSettingsUpdate {
 export interface DexOrder {
   id: string
   makerAddress: string
+  makerPqAddress?: string
   offerAmountSatoshis: number
   offerAsset: string
   requestAmountSatoshis: number

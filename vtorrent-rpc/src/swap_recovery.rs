@@ -259,6 +259,11 @@ async fn persist_for_wallet_inner(
                     .taker_address
                     .as_ref()
                     .is_some_and(|address| record.order.taker_address.as_ref() != Some(address))
+                || previous
+                    .order
+                    .taker_pq_address
+                    .as_ref()
+                    .is_some_and(|address| record.order.taker_pq_address.as_ref() != Some(address))
             {
                 return Err(failure("refusing to replace existing contract terms"));
             }
@@ -461,6 +466,8 @@ pub async fn restore_with_wif(state: &AppState, wif: &str) -> RpcResult<()> {
                         btc_funding_txid,
                         maker_btc_address,
                         taker_btc_refund_address,
+                        maker_pq_address,
+                        taker_pq_address,
                         vtr_claim_txid,
                         btc_claim_txid,
                         vtr_refund_txid,
@@ -617,6 +624,46 @@ mod tests {
             claim_signature: None,
             auth: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn recovery_refuses_a_changed_taker_pq_address() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        state.swap_recovery_dir = Some(directory.path().to_path_buf());
+        let wif = zeroize::Zeroizing::new(
+            vtorrent_core::keys::PrivateKey::from_bytes([1u8; 32], true)
+                .unwrap()
+                .to_wif(198),
+        );
+        *state.wallet_wif.write().await = Some(wif);
+        *state.wallet_unlock_expiry.write().await = Some(0);
+        let mut order = SwapOrder::new(
+            "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+            1_000_000,
+            "BTC".into(),
+            100_000,
+            3600,
+        );
+        order.taker_address = Some("VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh".into());
+        order.taker_pq_address = Some(
+            vtorrent_pq::PqKeypair::from_seed([7u8; 32])
+                .address()
+                .encode(),
+        );
+        persist(&state, &order, None).await.unwrap();
+        order.taker_pq_address = Some(
+            vtorrent_pq::PqKeypair::from_seed([8u8; 32])
+                .address()
+                .encode(),
+        );
+        let err = persist(&state, &order, None).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("refusing to replace existing contract terms"),
+            "{err}"
+        );
     }
 
     #[test]

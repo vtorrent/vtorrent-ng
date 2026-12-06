@@ -131,6 +131,7 @@ pub struct ImportResult {
     pub keys_found: usize,
     pub addresses: Vec<String>,
     pub default_address: String,
+    pub default_pq_address: Option<String>,
     pub had_encryption: bool,
     pub had_2fa: bool,
     pub claimable_balance: u64,
@@ -508,6 +509,8 @@ pub fn import_legacy_wallet(
 
     let claimable_balance = lookup_snapshot_balances(&addresses);
 
+    let default_pq_address = new_wallet.default_pq_address().map(|a| a.to_string());
+
     *state.wallet.lock().unwrap() = Some(new_wallet);
     *state.wallet_path.lock().unwrap() = Some(path);
 
@@ -515,6 +518,7 @@ pub fn import_legacy_wallet(
         keys_found: extraction.keys.len(),
         addresses,
         default_address,
+        default_pq_address,
         had_encryption: extraction.was_encrypted,
         had_2fa: extraction.had_2fa,
         claimable_balance,

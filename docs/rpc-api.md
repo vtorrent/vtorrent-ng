@@ -153,9 +153,13 @@ Import a wallet from WIF or wallet.dat.
 ```json
 {
   "wif": "7...",
-  "label": "my-wallet"
+  "passphrase": "wallet-passphrase"
 }
 ```
+
+**Response:** `{ "address": "V…", "pq_address": "Q…", "success": true }`.
+The `Q…` key authorises VTR swap claims/refunds; it is not a spendable
+balance address.
 
 ### POST /api/v1/wallet/send
 
@@ -315,7 +319,21 @@ Cancel a DEX order.
 
 ### POST /api/v1/dex/match
 
-Match two DEX orders.
+Match an open order as the taker and fund the VTR HTLC.
+
+**Request:**
+```json
+{
+  "order_id": "<64 hex chars>",
+  "taker_address": "V...",
+  "taker_pq_address": "Q...",
+  "passphrase": "wallet-passphrase",
+  "otp_code": "123456"
+}
+```
+
+`taker_pq_address` is the taker's ML-DSA claim key. The maker's refund key is
+recorded in the order (`maker_pq_address`).
 
 ---
 
@@ -374,6 +392,35 @@ to the local BTC wallet. Retrying a pending attempt reuses its signed transactio
   "btc_refund_address": "bc1q..."
 }
 ```
+
+### POST /api/v1/swap/import-match
+
+Import a maker's match terms when the taker does not share the maker's order
+book. The daemon verifies the confirmed VTR funding output and every term before
+creating local swap state.
+
+**Request:**
+```json
+{
+  "order_id": "<64 hex chars>",
+  "maker_address": "V...",
+  "taker_address": "V...",
+  "maker_pq_address": "Q...",
+  "taker_pq_address": "Q...",
+  "vtr_amount": 100000000,
+  "target_asset": "BTC",
+  "target_amount": 100000,
+  "hash_lock": "<64 hex chars>",
+  "expiry": 1800000000,
+  "funding_txid": "<64 hex chars>",
+  "maker_btc_address": "bc1q...",
+  "passphrase": "wallet-passphrase",
+  "otp_code": "123456"
+}
+```
+
+Both `Q…` keys are required and must match the funded HTLC script; the `V…`
+addresses remain the claim/refund payouts.
 
 ### POST /api/v1/swap/vtr-claim
 

@@ -74,19 +74,9 @@ pub async fn match_dex_order_with_wif(
                 RpcError::NotFound(format!("Order {} not found or not open", req.order_id))
             })?
     };
-    let maker_pq_address = match order.maker_pq_address.clone() {
-        Some(address) => address,
-        None => state
-            .wallet_pq_address
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| {
-                RpcError::BadRequest(
-                    "Maker PQ address is unavailable; unlock the wallet to derive it".into(),
-                )
-            })?,
-    };
+    let maker_pq_address = order.maker_pq_address.clone().ok_or_else(|| {
+        RpcError::BadRequest("Order has no maker PQ address; re-create the order".into())
+    })?;
     if order.maker_address != wallet_address {
         return Err(RpcError::Unauthorized(
             "Only the maker's imported wallet may fund this order".into(),
@@ -754,15 +744,9 @@ pub async fn vtr_claim_with_state(
         .taker_address
         .clone()
         .ok_or_else(|| RpcError::BadRequest("Order has no taker address".into()))?;
-    let taker_pq_address = match order.taker_pq_address.clone() {
-        Some(address) => address,
-        None => state
-            .wallet_pq_address
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| RpcError::BadRequest("Order has no taker PQ address".into()))?,
-    };
+    let taker_pq_address = order.taker_pq_address.clone().ok_or_else(|| {
+        RpcError::BadRequest("Order has no taker PQ address; import the match again".into())
+    })?;
     let maker_pq_address = order
         .maker_pq_address
         .clone()

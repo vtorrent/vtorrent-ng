@@ -335,6 +335,11 @@ export default function TradePage() {
                         <span className="text-xs text-gray-400">@ {order.rate.toFixed(8)}</span>
                       </div>
                       <p className="text-xs text-gray-400 mt-0.5">{createdAgo(order.createdAt)}</p>
+                      {order.makerPqAddress && (
+                        <p className="text-[10px] text-gray-500 font-mono mt-0.5" title={order.makerPqAddress}>
+                          Refund key {order.makerPqAddress.slice(0, 10)}…{order.makerPqAddress.slice(-6)}
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       {order.status === 'open' && (

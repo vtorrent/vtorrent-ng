@@ -61,7 +61,7 @@ pub fn verify_vtr_swap_funding(
 /// stranded.
 pub fn validate_vtr_amount(vtr_amount: u64) -> Result<(), String> {
     const DUST: u64 = 546;
-    if vtr_amount < vtorrent_node::atomic_swap::VTR_HTLC_FEE_SATOSHIS.saturating_add(DUST) {
+    if vtr_amount < vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS.saturating_add(DUST) {
         return Err("VTR claim output would be below the dust limit".into());
     }
     Ok(())
@@ -243,10 +243,10 @@ mod tests {
     #[test]
     fn rejects_a_vtr_claim_output_below_dust() {
         let (order, utxo) =
-            funded_order_with_vtr(vtorrent_node::atomic_swap::VTR_HTLC_FEE_SATOSHIS + 1);
+            funded_order_with_vtr(vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS + 1);
         assert!(verify_output(&order, &utxo, 105, NOW.into()).is_err());
         let (order, utxo) =
-            funded_order_with_vtr(vtorrent_node::atomic_swap::VTR_HTLC_FEE_SATOSHIS + 546);
+            funded_order_with_vtr(vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS + 546);
         assert!(verify_output(&order, &utxo, 105, NOW.into()).is_ok());
     }
 

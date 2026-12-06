@@ -153,6 +153,7 @@ interface TauriImportResult {
   keys_found: number
   addresses: string[]
   default_address: string
+  default_pq_address?: string | null
   had_encryption: boolean
   had_2fa: boolean
   claimable_balance: number
@@ -335,7 +336,6 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
           setState(prev => ({
             ...prev,
             keys,
-            defaultPqAddress: keys.find(k => k.isPq)?.address ?? prev.defaultPqAddress,
           }))
         }
       } catch {
@@ -455,7 +455,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       has2FA: false,
       keys,
       defaultAddress: defaultAddr,
-      defaultPqAddress: keys.find(k => k.isPq)?.address ?? null,
+      defaultPqAddress: result.default_pq_address ?? null,
       walletVersion: 3,
     })
 

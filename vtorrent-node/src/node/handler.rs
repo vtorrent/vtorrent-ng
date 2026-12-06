@@ -1898,10 +1898,14 @@ fn valid_dex_announcement(ann: &crate::atomic_swap::OrderAnnouncement, now: u32)
                     .is_ok()
         }
     };
+    let pq_ok = ann.maker_pq_address.as_deref().is_none_or(|address| {
+        address.len() <= 64 && vtorrent_pq::PqAddress::parse(address).is_ok()
+    });
     let expiry_ok = ann.expiry >= now.saturating_add(MIN_HTLC_LOCKTIME)
         && ann.expiry <= now.saturating_add(MAX_HTLC_LOCKTIME);
     maker_ok
         && btc_ok
+        && pq_ok
         && expiry_ok
         && ann.target_asset.len() <= 64
         && ann.vtr_amount > 0
@@ -2683,6 +2687,19 @@ mod ping_liveness_tests {
         let mut too_far = announcement(now);
         too_far.expiry = now + 8 * 24 * 3600;
         assert!(!super::valid_dex_announcement(&too_far, now));
+        let mut with_pq = announcement(now);
+        with_pq.maker_pq_address = Some(
+            vtorrent_pq::PqKeypair::from_seed([9u8; 32])
+                .address()
+                .encode(),
+        );
+        assert!(super::valid_dex_announcement(&with_pq, now));
+        let mut oversized_pq = announcement(now);
+        oversized_pq.maker_pq_address = Some("Q".repeat(65));
+        assert!(!super::valid_dex_announcement(&oversized_pq, now));
+        let mut invalid_pq = announcement(now);
+        invalid_pq.maker_pq_address = Some("Qnot-a-pq-address".into());
+        assert!(!super::valid_dex_announcement(&invalid_pq, now));
     }
 
     #[test]
