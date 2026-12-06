@@ -55,6 +55,9 @@ fn main() {
             commands::create_cold_stake,
             commands::import_cold_stake,
             commands::fund_cold_stake,
+            commands::create_pq_cold_stake,
+            commands::import_pq_cold_stake,
+            commands::get_pq_cold_stake_contracts,
             // Torrent sessions
             commands::get_torrent_sessions,
             commands::get_torrent_settings,

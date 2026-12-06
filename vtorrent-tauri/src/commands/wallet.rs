@@ -1238,6 +1238,55 @@ pub struct ColdStakeKeys {
     pub locktime: u32,
 }
 
+#[derive(Serialize)]
+pub struct PqColdStakeKeys {
+    pub script_pubkey: String,
+    pub script_hash: String,
+    pub staking_seed: Option<zeroize::Zeroizing<String>>,
+    pub spending_key_file: Option<String>,
+    pub staking_address: String,
+    pub spending_address: String,
+    pub locktime: u32,
+    pub label: Option<String>,
+    pub created_at: u64,
+}
+
+impl std::fmt::Debug for PqColdStakeKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PqColdStakeKeys")
+            .field("script_pubkey", &self.script_pubkey)
+            .field("script_hash", &self.script_hash)
+            .field(
+                "staking_seed",
+                &self.staking_seed.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("spending_key_file", &self.spending_key_file)
+            .field("staking_address", &self.staking_address)
+            .field("spending_address", &self.spending_address)
+            .field("locktime", &self.locktime)
+            .field("label", &self.label)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+fn pq_cold_stake_dto(
+    keys: &vtorrent_wallet::wallet::PqColdStakeKeys,
+    spending_key_file: Option<String>,
+) -> PqColdStakeKeys {
+    PqColdStakeKeys {
+        script_pubkey: hex::encode(&keys.script_pubkey),
+        script_hash: hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey)),
+        staking_seed: (!keys.staking_seed.is_empty()).then(|| keys.staking_seed.clone()),
+        spending_key_file,
+        staking_address: keys.staking_address.clone(),
+        spending_address: keys.spending_address.clone(),
+        locktime: keys.locktime,
+        label: keys.label.clone(),
+        created_at: keys.created_at,
+    }
+}
+
 /// Generate a P2CS key pair and export the spending key to an encrypted file.
 #[tauri::command]
 pub async fn create_cold_stake(
@@ -1321,6 +1370,144 @@ pub async fn create_cold_stake(
         spending_address: keys.spending_address,
         locktime: keys.locktime,
     })
+}
+
+/// Generate a P2PQCS key pair and export the spending seed to an encrypted file.
+#[tauri::command]
+pub async fn create_pq_cold_stake(
+    state: State<'_, AppState>,
+    locktime: u32,
+    label: Option<String>,
+    spending_key_passphrase: String,
+    export_path: Option<String>,
+) -> Result<PqColdStakeKeys> {
+    const MAX_LOCKTIME: u32 = 2_100_000_000;
+    if locktime != 0 && locktime > MAX_LOCKTIME {
+        return Err(TauriError::InvalidInput(format!(
+            "locktime {locktime} exceeds maximum {MAX_LOCKTIME}"
+        )));
+    }
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    let keys = wallet
+        .generate_pq_cold_stake_keys(locktime, label.as_deref())
+        .map_err(TauriError::from)?;
+    let wallet_path = state.wallet_path.lock().unwrap().clone();
+    let export_path = export_path
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            wallet_path.as_ref().map(|path| {
+                path.with_extension(format!("{}.pq-spending-key", keys.spending_address))
+            })
+        })
+        .ok_or_else(|| {
+            TauriError::InvalidInput(
+                "An export path is required when no wallet file path is set".into(),
+            )
+        })?;
+    vtorrent_wallet::pq_cold_stake_export::export_pq_spending_key(
+        &export_path,
+        keys.spending_seed.as_str(),
+        &keys.spending_address,
+        &keys.staking_address,
+        keys.locktime,
+        &spending_key_passphrase,
+    )?;
+    let loaded = vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key(
+        &export_path,
+        &spending_key_passphrase,
+    )
+    .map_err(|error| {
+        let _ = std::fs::remove_file(&export_path);
+        TauriError::from(error)
+    })?;
+    if loaded.seed.as_str() != keys.spending_seed.as_str()
+        || loaded.spending_address != keys.spending_address
+        || loaded.staking_address != keys.staking_address
+        || loaded.locktime != keys.locktime
+    {
+        let _ = std::fs::remove_file(&export_path);
+        return Err(TauriError::InvalidInput(
+            "Spending-seed export did not round-trip; no keys were recorded".into(),
+        ));
+    }
+    let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
+    if let Some(wallet_path) = wallet_path {
+        vtorrent_wallet::cold_stake_registry::add(&wallet_path, &script_hash).map_err(|error| {
+            TauriError::Io(format!(
+                "Could not persist cold-stake script hash: {error}"
+            ))
+        })?;
+    }
+    wallet.record_pq_cold_stake(&keys);
+    persist_wallet(&state, wallet)?;
+    state
+        .cold_stake_scripts
+        .lock()
+        .unwrap()
+        .insert(keys.script_pubkey.clone());
+    Ok(pq_cold_stake_dto(
+        &keys,
+        Some(export_path.display().to_string()),
+    ))
+}
+
+/// Restore a PQ cold-stake record from an exported spending-seed file.
+#[tauri::command]
+pub async fn import_pq_cold_stake(
+    state: State<'_, AppState>,
+    spending_key_path: String,
+    spending_key_passphrase: String,
+    label: Option<String>,
+) -> Result<PqColdStakeKeys> {
+    let passphrase = zeroize::Zeroizing::new(spending_key_passphrase);
+    let path = std::path::PathBuf::from(spending_key_path);
+    let export = vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key(&path, &passphrase)
+        .map_err(|error| TauriError::Wallet(error.to_string()))?;
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    wallet
+        .restore_pq_cold_stake_from_export(&export, label.as_deref())
+        .map_err(TauriError::from)?;
+    let keys = wallet
+        .pq_cold_stake_keys()
+        .iter()
+        .find(|keys| keys.spending_address == export.spending_address)
+        .cloned()
+        .ok_or_else(|| {
+            TauriError::Wallet("Restored PQ cold-stake record was not stored".into())
+        })?;
+    let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
+    let wallet_path = state.wallet_path.lock().unwrap().clone();
+    if let Some(wallet_path) = wallet_path {
+        vtorrent_wallet::cold_stake_registry::add(&wallet_path, &script_hash).map_err(|error| {
+            TauriError::Io(format!(
+                "Could not persist cold-stake script hash: {error}"
+            ))
+        })?;
+    }
+    persist_wallet(&state, wallet)?;
+    state
+        .cold_stake_scripts
+        .lock()
+        .unwrap()
+        .insert(keys.script_pubkey.clone());
+    Ok(pq_cold_stake_dto(
+        &keys,
+        Some(path.display().to_string()),
+    ))
+}
+
+/// List the wallet's PQ cold-stake records.
+#[tauri::command]
+pub async fn get_pq_cold_stake_contracts(state: State<'_, AppState>) -> Result<Vec<PqColdStakeKeys>> {
+    let guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
+    Ok(wallet
+        .pq_cold_stake_keys()
+        .iter()
+        .map(|keys| pq_cold_stake_dto(keys, None))
+        .collect())
 }
 
 /// Restore a cold-stake record from an exported spending-key file.

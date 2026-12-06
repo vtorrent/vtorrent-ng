@@ -1755,3 +1755,136 @@ fn create_wallet_refuses_to_overwrite_an_existing_wallet() {
     assert!(matches!(error, TauriError::InvalidInput(_)));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn create_pq_cold_stake_exports_and_records_the_script() {
+    let app = tauri::test::mock_builder()
+        .invoke_handler(tauri::generate_handler![create_pq_cold_stake])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = unique_wallet_dir("pq-cold-create");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wallet_path = dir.join("wallet.vtr");
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+    let wallet = Wallet::create("pw").unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+
+    let keys = create_pq_cold_stake(
+        state.clone(),
+        0,
+        Some("cold".into()),
+        "spending-pass".into(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert!(keys.staking_address.starts_with('Q'));
+    assert!(keys.spending_address.starts_with('Q'));
+    assert!(keys.staking_seed.as_ref().is_some_and(|seed| !seed.is_empty()));
+    assert!(keys.spending_key_file.is_some());
+    let script = hex::decode(&keys.script_pubkey).unwrap();
+    let export = vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key(
+        std::path::Path::new(keys.spending_key_file.as_ref().unwrap()),
+        "spending-pass",
+    )
+    .unwrap();
+    assert_eq!(export.spending_address, keys.spending_address);
+    let wallet = state.wallet.lock().unwrap();
+    let wallet = wallet.as_ref().unwrap();
+    assert!(wallet.has_pq_cold_stake_script(&script));
+    assert!(vtorrent_wallet::cold_stake_registry::contains(
+        &wallet_path,
+        &keys.script_hash
+    ));
+    assert!(state.cold_stake_scripts.lock().unwrap().contains(&script));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn import_pq_cold_stake_is_spend_only_and_preserves_the_label() {
+    let dir = unique_wallet_dir("pq-cold-import");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wallet_path = dir.join("wallet.vtr");
+    let path = dir.join("spending-key");
+    let keys = vtorrent_wallet::wallet::generate_pq_cold_stake_keys(0, None).unwrap();
+    vtorrent_wallet::pq_cold_stake_export::export_pq_spending_key(
+        &path,
+        keys.spending_seed.as_str(),
+        &keys.spending_address,
+        &keys.staking_address,
+        keys.locktime,
+        "spending-pass",
+    )
+    .unwrap();
+
+    let app = tauri::test::mock_builder()
+        .invoke_handler(tauri::generate_handler![import_pq_cold_stake])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+    *state.wallet.lock().unwrap() = Some(Wallet::create("pw").unwrap());
+
+    let imported = import_pq_cold_stake(
+        state.clone(),
+        path.display().to_string(),
+        "spending-pass".into(),
+        Some("Imported".into()),
+    )
+    .await
+    .unwrap();
+    assert!(imported.staking_seed.is_none());
+    assert_eq!(imported.label.as_deref(), Some("Imported"));
+    let wallet = state.wallet.lock().unwrap();
+    let wallet = wallet.as_ref().unwrap();
+    assert_eq!(wallet.pq_cold_stake_keys().len(), 1);
+    assert!(wallet.pq_cold_stake_keys()[0].staking_seed.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn get_pq_cold_stake_contracts_lists_owner_and_spend_only_records() {
+    let app = tauri::test::mock_builder()
+        .invoke_handler(tauri::generate_handler![get_pq_cold_stake_contracts])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let mut wallet = Wallet::create("pw").unwrap();
+    let owner = wallet.generate_pq_cold_stake_keys(0, Some("owner")).unwrap();
+    wallet.record_pq_cold_stake(&owner);
+    let mut imported = wallet.generate_pq_cold_stake_keys(0, Some("imported")).unwrap();
+    let spending = imported.spending_seed.to_string();
+    imported.staking_seed = zeroize::Zeroizing::new(String::new());
+    wallet.restore_pq_cold_stake(imported, &spending).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+
+    let contracts = get_pq_cold_stake_contracts(state.clone()).await.unwrap();
+    assert_eq!(contracts.len(), 2);
+    assert!(contracts.iter().any(|c| c.label.as_deref() == Some("owner")
+        && c.staking_seed.as_ref().is_some_and(|seed| !seed.is_empty())));
+    assert!(contracts.iter().any(|c| c.label.as_deref() == Some("imported")
+        && c.staking_seed.is_none()));
+}
+
+#[test]
+fn pq_cold_stake_dto_debug_redacts_the_hot_seed() {
+    let dto = PqColdStakeKeys {
+        script_pubkey: "63".into(),
+        script_hash: "00".repeat(20),
+        staking_seed: Some(zeroize::Zeroizing::new("deadbeef".into())),
+        spending_key_file: Some("/tmp/key".into()),
+        staking_address: "Qstaking".into(),
+        spending_address: "Qspending".into(),
+        locktime: 0,
+        label: None,
+        created_at: 1,
+    };
+    let text = format!("{dto:?}");
+    assert!(!text.contains("deadbeef"));
+    assert!(text.contains("[REDACTED]"));
+}
