@@ -57,10 +57,11 @@ toggle.
 ## Tauri command surface
 
 ```rust
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct PqColdStakeKeys {
     pub script_pubkey: String,
     pub script_hash: String,
+    pub has_staking_key: bool,
     pub staking_seed: Option<zeroize::Zeroizing<String>>,
     pub spending_key_file: Option<String>,
     pub staking_address: String,
@@ -71,10 +72,11 @@ pub struct PqColdStakeKeys {
 }
 ```
 
-`staking_seed` is `None` for an imported spend-only record and `Some` for a
-record the wallet can stake from. `spending_key_file` is known only in the
-response that created or imported the record; the wallet does not store the
-path. The DTO never has a spending seed field.
+`staking_seed` is `None` for an imported spend-only record and for every listing
+row; `has_staking_key` says whether the wallet can stake from the record.
+`spending_key_file` is known only in the response that created or imported the
+record; the wallet does not store the path. The DTO never has a spending seed
+field.
 
 ```rust
 pub async fn create_pq_cold_stake(
@@ -96,6 +98,11 @@ pub async fn get_pq_cold_stake_contracts(
     state: State<'_, AppState>,
 ) -> Result<Vec<PqColdStakeKeys>>;
 
+pub async fn reveal_pq_cold_stake_package(
+    state: State<'_, AppState>,
+    script_pubkey: String,
+) -> Result<PqColdStakeKeys>;
+
 pub async fn fund_pq_cold_stake(
     state: State<'_, AppState>,
     script_pubkey: String,
@@ -105,12 +112,13 @@ pub async fn fund_pq_cold_stake(
 ) -> Result<String>;
 ```
 
-`get_pq_cold_stake_contracts` maps `Wallet::pq_cold_stake_keys()`. It returns
-the script, both addresses, locktime, label, and `created_at`; `staking_seed` is
-`Some` only when the stored hot seed is non-empty, and `spending_key_file` is
-always `None` because the wallet does not persist that path. The UI uses the
-listing to select, inspect, fund, or start staking an existing contract after a
-restart.
+`get_pq_cold_stake_contracts` maps `Wallet::pq_cold_stake_keys()` and always
+returns `staking_seed: None`; it reports `has_staking_key` so the UI knows
+whether a package can be revealed. `reveal_pq_cold_stake_package` looks up the
+contract by its script and returns the hot seed only for a record that stores
+one; a spend-only record is an error. The UI calls it only from “Show package”.
+The listing is used to select, inspect, fund, or start staking an existing
+contract after a restart.
 
 `create_pq_cold_stake` follows the P2CS create sequence: validate the locktime
 (0 or `<= 2_100_000_000`), generate without recording, export with the dedicated
@@ -209,7 +217,8 @@ for a pasted key, so the persisted intent does not mislabel an owner start.
     contract shows its script, addresses, locktime, and label. It offers
     “Start staking” (calls `startStaking(address)` so the backend resolves the
     stored hot seed), “Fund” (prefills the raw script), and “Show package” when
-    `staking_seed` is present;
+    `has_staking_key` is true. Show package calls
+    `revealPqColdStakePackage(script)` and only then receives the hot seed;
   - the “Run a staking node” tab accepts the package, requires the exact
     `kind`, and calls `startStaking(address, undefined, stakingSeed)`.
 - ECDSA mode keeps the current commands, copy, package kind, and tests. It is
@@ -225,10 +234,10 @@ for a pasted key, so the persisted intent does not mislabel an owner start.
 - The spending seed is never in a Tauri DTO; only `spending_key_file` is
   returned. The encrypted export remains the only copy.
 - The hot staking seed is exposed in `create_pq_cold_stake` and the package
-  because the owner must give it to the node. The contract listing returns it
-  only for records that already store one, and the UI reveals it behind an
-  explicit “Show package” action. It is wrapped in `Zeroizing` in backend code
-  and never logged.
+  because the owner must give it to the node. The contract listing omits it;
+  `reveal_pq_cold_stake_package` returns it only for an explicit
+  “Show package” action. It is wrapped in `Zeroizing` in backend code and never
+  logged.
 - `start_staking` verifies an imported hot seed reproduces the requested `Q…`
   address before handing it to the producer.
 - Funding reuses the P2CS passphrase, 2FA, replay, ownership, mempool, and
@@ -247,14 +256,16 @@ Backend:
 - import restores a spend-only record, registers the script, preserves the
   supplied label, and rejects a wrong passphrase;
 - `get_pq_cold_stake_contracts` returns the stored script, addresses, locktime,
-  and label; `staking_seed` is `Some` for an owner record and `None` for a
-  spend-only import;
+  and label; `staking_seed` is `None` for every listing row, and
+  `has_staking_key` distinguishes an owner record from a spend-only import;
+- `reveal_pq_cold_stake_package` returns the hot seed for an owner record and
+  rejects a spend-only record or an unknown script;
 - `fund_pq_cold_stake` builds a P2PQCS output from a `V…` UTXO and from a `Q…`
   UTXO, rejects an unregistered/foreign script, requires the wallet passphrase,
   and rejects a replayed 2FA code;
 - `start_staking` accepts a package seed that matches the address, rejects a
-  mismatched seed and a WIF for a `Q…` address, and resolves an owner record
-  from `pq_cold_stake`;
+  mismatched seed, a PQ seed for a non-`Q…` address, and a WIF for a `Q…`
+  address, and resolves an owner record from `pq_cold_stake`;
 - `get_staking_status` reports `owned = true` for a wallet-resolved `Q…` staking
   address and for a pasted key, and `false` for a foreign address;
 - `resume_pq_staking` resumes from a `pq_cold_stake` hot seed, and

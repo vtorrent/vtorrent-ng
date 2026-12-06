@@ -86,6 +86,11 @@ pub async fn start_staking(
         selected_owned = true;
         None
     } else {
+        if staking_pq_seed.is_some() {
+            return Err(TauriError::InvalidInput(
+                "PQ staking seed requires a Q… staking address".into(),
+            ));
+        }
         match staking_wif {
             Some(wif) => Some(zeroize::Zeroizing::new(wif)),
             None => {
@@ -534,5 +539,21 @@ mod tests {
         let status = get_staking_status(state.clone()).await.unwrap();
         assert!(status.owned);
         assert!(status.warning.is_none());
+    }
+
+    #[tokio::test]
+    async fn start_staking_rejects_a_pq_seed_for_a_v_address() {
+        let app = mock_app();
+        let state = app.state::<AppState>();
+        let wallet = Wallet::create("pw").unwrap();
+        let address = wallet.default_address().unwrap().to_string();
+        *state.wallet.lock().unwrap() = Some(wallet);
+        let mut commands = attach_node(state.inner()).await;
+
+        let error = start_staking(state.clone(), address, None, Some(hex::encode([9u8; 32])))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TauriError::InvalidInput(_)));
+        assert!(commands.try_recv().is_err());
     }
 }

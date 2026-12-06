@@ -418,3 +418,53 @@ async fn test_probe_seed_peers_rejects_loopback() {
     let found = probe_seed_peers(vec![addr]).await.unwrap();
     assert!(found.is_empty(), "loopback probes must be filtered");
 }
+
+#[tokio::test]
+async fn resume_pq_staking_uses_a_stored_cold_stake_hot_seed() {
+    use std::sync::Arc;
+    use vtorrent_node::chain::Chain;
+    use vtorrent_node::mempool::Mempool;
+    use vtorrent_node::staking::StakingCommand;
+    use vtorrent_rpc::state::AppState as RpcAppState;
+    use vtorrent_wallet::wallet::Wallet;
+
+    let dir = tempfile::TempDir::new().unwrap().keep();
+    let staking_path = dir.join("staking.json");
+    let wallet = {
+        let mut wallet = Wallet::create("pw").unwrap();
+        let keys = wallet.generate_pq_cold_stake_keys(0, None).unwrap();
+        wallet.record_pq_cold_stake(&keys);
+        (wallet, keys.staking_address)
+    };
+    let (wallet, address) = wallet;
+    std::fs::write(
+        &staking_path,
+        serde_json::json!({ "enabled": true, "address": address }).to_string(),
+    )
+    .unwrap();
+
+    let state = AppState::new();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    let chain = Arc::new(tokio::sync::Mutex::new(Chain::new_regtest().unwrap()));
+    let mempool = Arc::new(tokio::sync::Mutex::new(Mempool::new(1_000)));
+    let mut rpc = RpcAppState::new_with_shared(chain, mempool);
+    let (sender, mut commands) = tokio::sync::mpsc::channel(4);
+    rpc.staking_control = Some(sender);
+    rpc.staking_state_path = Some(staking_path);
+
+    resume_pq_staking(&state, &rpc).await;
+
+    match commands.try_recv().unwrap() {
+        StakingCommand::Start {
+            address: command_address,
+            wif,
+            pq_key,
+        } => {
+            assert_eq!(command_address, address);
+            assert!(wif.is_none());
+            assert_eq!(pq_key.unwrap().address().encode(), address);
+        }
+        StakingCommand::Stop => panic!("expected Start"),
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

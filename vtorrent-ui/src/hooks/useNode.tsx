@@ -891,6 +891,7 @@ export interface ColdStakeKeys {
 export interface PqColdStakeKeys {
   scriptPubkey: string
   scriptHash: string
+  hasStakingKey: boolean
   stakingSeed?: string
   spendingKeyFile?: string
   stakingAddress: string
@@ -985,6 +986,18 @@ export async function getPqColdStakeContracts(): Promise<PqColdStakeKeys[]> {
   return camel(
     await tauriInvoke<PqColdStakeKeys[]>('get_pq_cold_stake_contracts')
   ) as PqColdStakeKeys[]
+}
+
+/** Reveal the hot-key package for one stored PQ contract. Tauri-only. */
+export async function revealPqColdStakePackage(
+  scriptPubkey: string,
+): Promise<PqColdStakeKeys> {
+  if (!isTauri()) throw new Error('PQ cold staking requires the desktop app')
+  return camel(
+    await tauriInvoke<PqColdStakeKeys>('reveal_pq_cold_stake_package', {
+      scriptPubkey,
+    })
+  ) as PqColdStakeKeys
 }
 
 /** Fund a P2PQCS script. Tauri-only. */

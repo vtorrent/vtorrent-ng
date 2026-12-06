@@ -9,7 +9,7 @@ import {
   useStakingStatus, startStaking, stopStaking, useNodeInfo,
   createColdStake, fundColdStake, getTransaction, type ColdStakeKeys,
   createPqColdStake, importPqColdStake, getPqColdStakeContracts, fundPqColdStake,
-  type PqColdStakeKeys,
+  revealPqColdStakePackage, type PqColdStakeKeys,
 } from '../hooks/useNode'
 import { stakingStartError } from '../utils/stakingOps'
 import HealthStrip from '../components/staking/HealthStrip'
@@ -527,10 +527,19 @@ function ColdStakePanel() {
 
   const selectContract = (contract: PqColdStakeKeys) => {
     setPqKeys(contract)
-    setSavedSpending(true)
+    setSavedSpending(false)
     setTxid(null)
     setVerifyMsg(null)
     setError(null)
+  }
+
+  const showPackage = async (contract: PqColdStakeKeys) => {
+    setError(null)
+    try {
+      setPqKeys(await revealPqColdStakePackage(contract.scriptPubkey))
+    } catch (e) {
+      setError(describeError(e, 'Request failed'))
+    }
   }
 
   const startExisting = async (contract: PqColdStakeKeys) => {
@@ -806,8 +815,8 @@ function ColdStakePanel() {
                   <div className="flex flex-wrap gap-2">
                     <button className="btn-secondary text-xs" onClick={() => startExisting(contract)}>Start staking</button>
                     <button className="btn-secondary text-xs" onClick={() => selectContract(contract)}>Fund</button>
-                    {contract.stakingSeed && (
-                      <button className="btn-secondary text-xs" onClick={() => selectContract(contract)}>Show package</button>
+                    {contract.hasStakingKey && (
+                      <button className="btn-secondary text-xs" onClick={() => showPackage(contract)}>Show package</button>
                     )}
                   </div>
                 </div>

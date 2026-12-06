@@ -11,6 +11,7 @@ const backend = vi.hoisted(() => ({
   createPq: vi.fn<(locktime?: number, passphrase?: string, label?: string) => Promise<PqColdStakeKeys>>(),
   importPq: vi.fn<(path: string, passphrase: string, label?: string) => Promise<PqColdStakeKeys>>(),
   contracts: vi.fn<() => Promise<PqColdStakeKeys[]>>(),
+  revealPq: vi.fn<(script: string) => Promise<PqColdStakeKeys>>(),
   fundPq: vi.fn<(script: string, amount: number, passphrase?: string, otp?: string) => Promise<string>>(),
   start: vi.fn<(address: string, wif?: string, seed?: string) => Promise<unknown>>(),
   desktop: vi.fn<() => boolean>(),
@@ -26,6 +27,7 @@ vi.mock('../hooks/useNode', () => ({
   createPqColdStake: backend.createPq,
   importPqColdStake: backend.importPq,
   getPqColdStakeContracts: backend.contracts,
+  revealPqColdStakePackage: backend.revealPq,
   fundPqColdStake: backend.fundPq,
   getTransaction: vi.fn(),
 }))
@@ -53,6 +55,7 @@ const keys: ColdStakeKeys = {
 const pqKeys: PqColdStakeKeys = {
   scriptPubkey: '63' + 'ef'.repeat(59),
   scriptHash: '12'.repeat(20),
+  hasStakingKey: true,
   stakingSeed: 'ab'.repeat(32),
   spendingKeyFile: '/tmp/wallet.pq-spending-key',
   stakingAddress: 'QStakingAddress',
@@ -94,8 +97,9 @@ describe('cold-stake panel', () => {
     backend.create.mockResolvedValue(keys)
     backend.fund.mockResolvedValue('test-funding-txid')
     backend.createPq.mockResolvedValue(pqKeys)
-    backend.importPq.mockResolvedValue({ ...pqKeys, stakingSeed: undefined })
+    backend.importPq.mockResolvedValue({ ...pqKeys, stakingSeed: undefined, hasStakingKey: false })
     backend.contracts.mockResolvedValue([])
+    backend.revealPq.mockResolvedValue(pqKeys)
     backend.fundPq.mockResolvedValue('test-funding-txid')
     backend.start.mockResolvedValue({ owned: true })
   })
@@ -190,11 +194,22 @@ describe('cold-stake panel', () => {
 
   it('starts staking from a stored PQ contract without a seed', async () => {
     backend.desktop.mockReturnValue(true)
-    backend.contracts.mockResolvedValue([pqKeys])
+    backend.contracts.mockResolvedValue([{ ...pqKeys, stakingSeed: undefined }])
     render(<StakingPage />)
     await screen.findByText(pqKeys.scriptPubkey)
     fireEvent.click(screen.getByRole('button', { name: 'Start staking' }))
     await waitFor(() => expect(backend.start).toHaveBeenCalledWith(pqKeys.stakingAddress))
+  })
+
+  it('reveals a stored PQ package only when the user asks', async () => {
+    backend.desktop.mockReturnValue(true)
+    backend.contracts.mockResolvedValue([{ ...pqKeys, stakingSeed: undefined }])
+    render(<StakingPage />)
+    await screen.findByText(pqKeys.scriptPubkey)
+    expect(screen.queryByTestId('cold-stake-pq-package')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show package' }))
+    await waitFor(() => expect(backend.revealPq).toHaveBeenCalledWith(pqKeys.scriptPubkey))
+    expect(await screen.findByTestId('cold-stake-pq-package')).toHaveTextContent(pqKeys.stakingSeed ?? '')
   })
 
   it('parses a PQ delegate package and passes the seed', async () => {
