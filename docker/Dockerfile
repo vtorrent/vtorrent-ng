@@ -54,6 +54,6 @@ VOLUME /home/vtorrent/.vtorrent
 
 COPY --from=builder /build/target/release/vtorrent-daemon /usr/local/bin/vtorrent-daemon
 
-EXPOSE 22525 22526
+EXPOSE 22525 22526/tcp 22526/udp
 
 ENTRYPOINT ["vtorrent-daemon"]

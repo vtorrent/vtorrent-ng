@@ -1,0 +1,153 @@
+# Overlay fleet discovery review
+
+**Date:** 2026-12-08
+**Branch:** `pq-overlay-discovery` (base `main` at 7ab4632)
+**Spec:** `docs/superpowers/specs/2026-12-08-overlay-discovery-design.md`
+**Plan:** `docs/superpowers/plans/2026-12-08-overlay-discovery.md`
+
+Two independent read-only reviews ran against the whole discovery diff: one on
+the ACK/PEX/DHT/scheduler security surface and one on node lifecycle, port
+configuration, integration, and rollout. Findings are re-graded by effect.
+
+## Critical
+
+### C1. Overlay DHT `announce_peer` was malformed bencode
+
+The `ad` dictionary was never closed before the top-level `q`/`t`/`y` fields,
+so BEP-5 routers rejected the announce. The overlay info-hash would never
+publish an endpoint; the old substring test could not detect it.
+
+**Fixed.** A closing `e` is emitted after the token; the test now checks for
+`token` → `e` → `q` ordering.
+
+### C2. Peer/DHT-supplied endpoints directed UDP punches at arbitrary addresses
+
+`Endpoint::from_wire` accepted any `SocketAddr` and any 64-character node ID,
+including loopback, private, link-local, multicast, port 0, and uppercase hex.
+`lan_addr` was tried first, so a PEX or DHT entry could make the node emit UDP
+to internal or arbitrary external addresses.
+
+**Fixed.** `from_wire` requires lowercase 32-byte hex, a non-zero port, and
+rejects loopback/unspecified/multicast; `is_public_addr` rejects private and
+link-local endpoints. The PEX handler rejects non-public endpoints unless
+`testnet`, drops a LAN address that is not in the sender's /24, and DHT/GitHub
+feeds apply the same public-address policy. Tests cover loopback, private,
+unspecified, uppercase, and zero-port inputs.
+
+### C3. Overlay background tasks survived node stop, so a fixed-port restart lost the overlay
+
+The receive/maintenance/eviction loops, scheduler, DHT loop, GitHub task, and
+overlay event bridge had no shutdown path. With UDP 22526 fixed, an in-process
+stop/start hit `EADDRINUSE` and left `self.overlay` as `None`.
+
+**Fixed.** `Overlay` carries a shutdown watch and task handles; `Overlay::shutdown`
+signals and aborts them. `Node` stores discovery/event task handles and aborts
+them in `Drop`. The scheduler is spawned once and stops with the node.
+
+## Important
+
+### I1. Static-key mismatch was swallowed by `punch`
+
+`HolePuncher::punch` returned only `HolePunch("all candidates failed")`, so the
+scheduler could not evict a poisoned known endpoint. The string-matching
+`static_mismatch` was fragile.
+
+**Fixed.** `OverlayError::StaticKeyMismatch` is a dedicated variant; `punch`
+returns it when any candidate saw the expected-address mismatch; the scheduler
+evicts on that variant. The wrong-identity test asserts the variant.
+
+### I2. Every PEX endpoint advertised `0.0.0.0:22526` as its LAN address
+
+`our_endpoint` attached the wildcard bind address; candidates tried it first,
+costing a 5-second self-punch on every PEX peer.
+
+**Fixed.** `our_endpoint` omits an unspecified/loopback local address, and
+`Endpoint::candidates` skips unspecified addresses.
+
+### I3. Unknown (DHT) candidates bypassed self/connected filtering
+
+DHT candidates have no node ID, so the self/connected checks only ran for known
+endpoints. Each DHT round could punch our own endpoint or re-punch an existing
+session, resetting keys/counters.
+
+**Fixed.** `HolePuncher::is_connected_addr` and `Overlay::is_connected_addr`
+were added; the scheduler skips our external/LAN address and any address with
+an active session for unknown candidates.
+
+### I4. DHT re-query reset unknown-candidate backoff and TTL
+
+The unknown upsert rebuilt `last_attempt: None, failures: 0, expires_at: now+1h`,
+so every 5-minute DHT round reset the 60/300/1800 s ladder.
+
+**Fixed.** Unknown upserts preserve `last_attempt`/`failures` and only extend
+the TTL. A regression test pins the backoff across a refresh.
+
+### I5. `--no-dht` did not disable overlay DHT announce/discover
+
+The overlay DHT loop was spawned inside `start_overlay` unconditionally, so a
+`--no-dht` node still published its public endpoint and queried routers.
+
+**Fixed.** The overlay DHT loop is spawned only when `config.use_dht`.
+
+### I6. GitHub fallback parsed the first non-empty body before checking it
+
+An overlay-only or comment-only seed file made P2P bootstrap return zero peers
+instead of trying the mirrors.
+
+**Fixed.** `fetch_github_peers` takes a parser and falls through until the
+parsed list is non-empty for the caller's format.
+
+### I7. Registry source precedence and provenance
+
+The endpoint registry overwrote unconditionally, and every scheduler connect
+was labelled `Manual`, so unverified PEX addresses were re-shared as the
+highest-ranked entries.
+
+**Fixed.** `EndpointSource` has a rank; `EndpointRegistry::upsert` refuses
+lower-ranked overwrites and keeps first-seen within a tier. `Overlay` has
+`connect_with_source`/`connect_candidate_with_source`, upserts only after a
+successful punch, and the scheduler passes the real source (GitHub/PEX/DHT).
+
+### I8. Candidate eviction ignored source rank and first-seen
+
+Capacity eviction used the lexicographically smallest address, so a PEX peer
+could evict GitHub/manual entries. Equal-rank PEX could also hijack a known
+node ID.
+
+**Fixed.** Eviction sorts by `(source rank, expires_at, addr)`; equal-rank
+known endpoints keep the first-seen address and refresh only the TTL. A test
+pins equal-rank first-seen behavior.
+
+## Deferred minors
+
+- The concurrency cap is per 10-second tick, not a live count; two ticks can
+  overlap up to ~16 punches.
+- A known-endpoint static mismatch is surfaced after the full 5-second timeout
+  rather than immediately; the scheduler now evicts it, but the slot cost
+  remains.
+- GitHub overlay seeds are fetched once at startup and expire after an hour;
+  a periodic re-fetch is a follow-up.
+- `decode_for_peer` still allocates from the bincode length prefix before the
+  16-endpoint cap.
+- Two nodes sharing `overlay.key` reject each other as self; the fleet image
+  must not bake a shared key.
+- The `overlayaddr` self-ignore handler test cannot exercise the self branch
+  because `test_node()` has no overlay; the code path is covered by review.
+- Per-peer `overlayaddr` quota and a cookie/throttle for the accepted 19x ACK
+  amplification remain follow-ups.
+
+## Verification
+
+- `cargo test -p vtorrent-overlay --lib` → 43 passed.
+- `cargo test -p vtorrent-p2p --lib dht` → 15 passed.
+- `cargo test -p vtorrent-node --lib overlay` → 10 passed.
+- Full workspace, UI, fmt, and clippy gates are rerun after the fix pass; the
+  stage-5 image is rebuilt and its digest recorded in `docs/soak-log.md`.
+
+## Verdict
+
+**The discovery slice is mergeable pre-launch after this fix pass.** The
+Critical transport/auth and lifecycle gaps are fixed; the remaining items are
+operational hardening (cookie/throttle, periodic GitHub refresh, live
+concurrency accounting) that should land before real-value use but do not
+invalidate the discovery path.

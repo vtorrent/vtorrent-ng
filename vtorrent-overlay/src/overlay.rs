@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::interval;
 
 use crate::crypto::NodeKeypair;
@@ -93,6 +93,8 @@ pub struct Overlay {
     pub local_addr: SocketAddr,
     pub registry: EndpointRegistry,
     max_endpoint_age: u64,
+    shutdown_tx: watch::Sender<bool>,
+    tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     puncher: Arc<HolePuncher>,
     event_tx: mpsc::Sender<OverlayEvent>,
 }
@@ -134,6 +136,8 @@ impl Overlay {
         };
 
         let (event_tx, event_rx) = mpsc::channel(256);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let tasks = Arc::new(std::sync::Mutex::new(Vec::new()));
 
         // Build our own endpoint and register it
         let registry = EndpointRegistry::new();
@@ -153,8 +157,18 @@ impl Overlay {
             let registry = registry.clone();
             let event_tx = event_tx.clone();
             let keypair_pub = *keypair.public.as_bytes();
+            let shutdown = shutdown_rx.clone();
             tokio::spawn(async move {
-                receive_loop(socket, puncher, relay, registry, event_tx, keypair_pub).await;
+                receive_loop(
+                    socket,
+                    puncher,
+                    relay,
+                    registry,
+                    event_tx,
+                    keypair_pub,
+                    shutdown,
+                )
+                .await;
             });
         }
 
@@ -162,17 +176,27 @@ impl Overlay {
         {
             let puncher = puncher.clone();
             let event_tx = event_tx.clone();
-            tokio::spawn(async move {
+            let mut shutdown = shutdown_rx.clone();
+            let handle = tokio::spawn(async move {
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-                    for node_id in puncher.evict_expired().await {
-                        let _ = event_tx.send(OverlayEvent::PeerDisconnected(node_id)).await;
-                    }
-                    for node_id in puncher.drain_evicted() {
-                        let _ = event_tx.send(OverlayEvent::PeerDisconnected(node_id)).await;
+                    tokio::select! {
+                        _ = shutdown.changed() => {
+                            if *shutdown.borrow() {
+                                break;
+                            }
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
+                            for node_id in puncher.evict_expired().await {
+                                let _ = event_tx.send(OverlayEvent::PeerDisconnected(node_id)).await;
+                            }
+                            for node_id in puncher.drain_evicted() {
+                                let _ = event_tx.send(OverlayEvent::PeerDisconnected(node_id)).await;
+                            }
+                        }
                     }
                 }
             });
+            tasks.lock().unwrap().push(handle);
         }
 
         // Spawn the maintenance loop
@@ -181,9 +205,11 @@ impl Overlay {
             let evict_interval = config.evict_interval;
             let max_age = config.max_endpoint_age;
             let relay = relay.clone();
-            tokio::spawn(async move {
-                maintenance_loop(registry, relay, evict_interval, max_age).await;
+            let shutdown = shutdown_rx.clone();
+            let handle = tokio::spawn(async move {
+                maintenance_loop(registry, relay, evict_interval, max_age, shutdown).await;
             });
+            tasks.lock().unwrap().push(handle);
         }
 
         // Emit external addr event
@@ -199,6 +225,8 @@ impl Overlay {
             local_addr,
             registry,
             max_endpoint_age: config.max_endpoint_age,
+            shutdown_tx,
+            tasks,
             puncher,
             event_tx,
         };
@@ -208,10 +236,19 @@ impl Overlay {
 
     /// Attempt to connect to a remote node by its endpoint.
     pub async fn connect(&self, endpoint: &Endpoint) -> Result<()> {
-        self.registry
-            .upsert(endpoint.clone(), EndpointSource::Manual)
-            .await;
+        self.connect_with_source(endpoint, EndpointSource::Manual)
+            .await
+    }
+
+    /// Connect to a known endpoint and record its real provenance only after
+    /// the authenticated punch succeeds.
+    pub async fn connect_with_source(
+        &self,
+        endpoint: &Endpoint,
+        source: EndpointSource,
+    ) -> Result<()> {
         self.puncher.punch(endpoint).await?;
+        self.registry.upsert(endpoint.clone(), source).await;
         let _ = self
             .event_tx
             .send(OverlayEvent::PeerConnected(endpoint.clone()))
@@ -222,10 +259,17 @@ impl Overlay {
     /// Attempt to connect to an address whose node ID is unknown (DHT
     /// candidate). The ACK's static key is learned and verified.
     pub async fn connect_candidate(&self, addr: std::net::SocketAddr) -> Result<Endpoint> {
+        self.connect_candidate_with_source(addr, EndpointSource::Dht)
+            .await
+    }
+
+    pub async fn connect_candidate_with_source(
+        &self,
+        addr: std::net::SocketAddr,
+        source: EndpointSource,
+    ) -> Result<Endpoint> {
         let endpoint = self.puncher.punch_candidate(addr).await?;
-        self.registry
-            .upsert(endpoint.clone(), EndpointSource::Dht)
-            .await;
+        self.registry.upsert(endpoint.clone(), source).await;
         let _ = self
             .event_tx
             .send(OverlayEvent::PeerConnected(endpoint.clone()))
@@ -238,9 +282,24 @@ impl Overlay {
         self.puncher.is_connected(node_id).await
     }
 
+    /// Whether an authenticated session already exists to this address.
+    pub async fn is_connected_addr(&self, addr: std::net::SocketAddr) -> bool {
+        self.puncher.is_connected_addr(addr).await
+    }
+
     /// Fresh known endpoints for PEX sharing.
     pub async fn known_endpoints(&self) -> Vec<Endpoint> {
         self.registry.fresh(self.max_endpoint_age).await
+    }
+
+    /// Stop the overlay's background tasks and release its UDP socket.
+    pub fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+        if let Ok(mut tasks) = self.tasks.lock() {
+            for handle in tasks.drain(..) {
+                handle.abort();
+            }
+        }
     }
 
     /// Send data to a connected peer.
@@ -255,8 +314,13 @@ impl Overlay {
 
     /// Returns our overlay endpoint (for publishing to DHT/PEX).
     pub fn our_endpoint(&self) -> Option<Endpoint> {
-        self.external_addr
-            .map(|addr| Endpoint::new(self.keypair.node_id(), addr).with_lan(self.local_addr))
+        self.external_addr.map(|addr| {
+            let mut endpoint = Endpoint::new(self.keypair.node_id(), addr);
+            if !self.local_addr.ip().is_unspecified() && !self.local_addr.ip().is_loopback() {
+                endpoint = endpoint.with_lan(self.local_addr);
+            }
+            endpoint
+        })
     }
 }
 
@@ -337,17 +401,26 @@ async fn receive_loop(
     registry: EndpointRegistry,
     event_tx: mpsc::Sender<OverlayEvent>,
     _our_pubkey: [u8; 32],
+    mut shutdown: watch::Receiver<bool>,
 ) {
     let mut buf = [0u8; 65536];
     let mut punch_limiter = PunchRateLimiter::new();
 
     loop {
-        let (n, from) = match socket.recv_from(&mut buf).await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::error!("Overlay recv error: {}", e);
+        let (n, from) = tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
                 continue;
             }
+            result = socket.recv_from(&mut buf) => match result {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::error!("Overlay recv error: {}", e);
+                    continue;
+                }
+            },
         };
 
         if n == 0 {
@@ -494,16 +567,25 @@ async fn maintenance_loop(
     relay: Arc<RelayEngine>,
     evict_interval: u64,
     max_age: u64,
+    mut shutdown: watch::Receiver<bool>,
 ) {
     let mut ticker = interval(Duration::from_secs(evict_interval));
     loop {
-        ticker.tick().await;
-        registry.evict_stale(max_age).await;
-        relay.clear_sessions().await;
-        tracing::debug!(
-            "Overlay maintenance: {} endpoints in registry",
-            registry.len().await
-        );
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+            _ = ticker.tick() => {
+                registry.evict_stale(max_age).await;
+                relay.clear_sessions().await;
+                tracing::debug!(
+                    "Overlay maintenance: {} endpoints in registry",
+                    registry.len().await
+                );
+            }
+        }
     }
 }
 

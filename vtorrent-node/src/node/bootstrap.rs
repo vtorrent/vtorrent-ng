@@ -135,7 +135,10 @@ fn enqueue_overlay_candidate(
 }
 
 /// Fetch overlay seed lines and enqueue them when a node ID is present.
-pub(crate) async fn bootstrap_overlay_via_github(tx: &tokio::sync::mpsc::Sender<OverlayCandidate>) {
+pub(crate) async fn bootstrap_overlay_via_github(
+    tx: &tokio::sync::mpsc::Sender<OverlayCandidate>,
+    allow_private: bool,
+) {
     let peers = tokio::task::spawn_blocking(discover_overlay_peers_via_github)
         .await
         .unwrap_or_else(|error| {
@@ -143,6 +146,9 @@ pub(crate) async fn bootstrap_overlay_via_github(tx: &tokio::sync::mpsc::Sender<
             Vec::new()
         });
     for (addr, node_id) in peers.into_iter().take(64) {
+        if !allow_private && !vtorrent_overlay::endpoint::is_public_addr(addr) {
+            continue;
+        }
         let endpoint = Endpoint::new(node_id, addr);
         enqueue_overlay_candidate(
             tx,
@@ -167,7 +173,10 @@ pub(crate) async fn overlay_dht_announce(overlay: &vtorrent_overlay::Overlay) {
 }
 
 /// Query the overlay DHT info-hash and enqueue unknown-address candidates.
-pub(crate) async fn overlay_dht_discover(tx: &tokio::sync::mpsc::Sender<OverlayCandidate>) {
+pub(crate) async fn overlay_dht_discover(
+    tx: &tokio::sync::mpsc::Sender<OverlayCandidate>,
+    allow_private: bool,
+) {
     let peers = tokio::task::spawn_blocking(|| {
         let dht = DhtBootstrap::with_infohash(NodeId::overlay_infohash());
         dht.discover_peers_for(&NodeId::overlay_infohash())
@@ -178,6 +187,9 @@ pub(crate) async fn overlay_dht_discover(tx: &tokio::sync::mpsc::Sender<OverlayC
         Vec::new()
     });
     for addr in peers.into_iter().take(8) {
+        if !allow_private && !vtorrent_overlay::endpoint::is_public_addr(addr) {
+            continue;
+        }
         enqueue_overlay_candidate(
             tx,
             OverlayCandidate {

@@ -157,6 +157,7 @@ impl HolePuncher {
         let candidates = remote.candidates();
 
         // Try each candidate address (LAN first, then external)
+        let mut mismatch = false;
         for addr in &candidates {
             match self.punch_addr(remote, *addr).await {
                 Ok(_) => {
@@ -167,12 +168,19 @@ impl HolePuncher {
                     );
                     return Ok(());
                 }
+                Err(OverlayError::StaticKeyMismatch) => {
+                    mismatch = true;
+                    tracing::debug!("Hole punch to {} failed: static key mismatch", addr);
+                }
                 Err(e) => {
                     tracing::debug!("Hole punch to {} failed: {}", addr, e);
                 }
             }
         }
 
+        if mismatch {
+            return Err(OverlayError::StaticKeyMismatch);
+        }
         Err(OverlayError::HolePunch(format!(
             "all candidates failed for {}",
             &remote.node_id[..remote.node_id.len().min(8)]
@@ -329,7 +337,7 @@ impl HolePuncher {
             Ok(Ok(pair)) => pair,
             Ok(Err(())) => return Err(OverlayError::HolePunch("packet channel closed".into())),
             Err(_) if saw_wrong_static => {
-                return Err(OverlayError::Crypto("static key mismatch".into()));
+                return Err(OverlayError::StaticKeyMismatch);
             }
             Err(_) => return Err(OverlayError::Timeout),
         };
@@ -680,6 +688,15 @@ impl HolePuncher {
             .map(|session| session.shared_key.as_bytes())
     }
 
+    /// Returns true if a session exists to the given socket address.
+    pub async fn is_connected_addr(&self, addr: SocketAddr) -> bool {
+        self.sessions
+            .read()
+            .await
+            .values()
+            .any(|session| session.remote_addr == addr)
+    }
+
     /// Returns true if a session exists for the given node ID.
     pub async fn is_connected(&self, node_id: &str) -> bool {
         self.sessions.read().await.contains_key(node_id)
@@ -939,7 +956,10 @@ mod tests {
         });
 
         let result = hp_a.punch(&Endpoint::new(id_b, addr_c)).await;
-        assert!(result.is_err(), "MITM impersonation must fail");
+        assert!(
+            matches!(result, Err(OverlayError::StaticKeyMismatch)),
+            "MITM impersonation must fail as a static-key mismatch: {result:?}"
+        );
         // And no session was established against the wrong identity.
         let count = hp_a.session_count().await;
         assert_eq!(count, 0, "no session should exist after failed auth");

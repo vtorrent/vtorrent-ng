@@ -17,6 +17,9 @@ pub enum OverlayError {
     #[error("Encryption error: {0}")]
     Crypto(String),
 
+    #[error("Static key mismatch")]
+    StaticKeyMismatch,
+
     #[error("Serialization error: {0}")]
     Serialization(String),
 

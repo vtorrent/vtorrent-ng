@@ -37,13 +37,25 @@ pub struct EndpointEntry {
     pub source: EndpointSource,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointSource {
     Dht,
     Pex,
     GithubPeerList,
     Manual,
     HolePunch, // Learned from a successful hole punch
+}
+
+impl EndpointSource {
+    fn rank(self) -> u8 {
+        match self {
+            EndpointSource::Dht => 1,
+            EndpointSource::Pex => 2,
+            EndpointSource::GithubPeerList => 3,
+            EndpointSource::Manual => 4,
+            EndpointSource::HolePunch => 5,
+        }
+    }
 }
 
 /// The endpoint registry — a shared in-memory store of known overlay endpoints.
@@ -71,6 +83,16 @@ impl EndpointRegistry {
             .unwrap_or_default()
             .as_secs();
         let mut map = self.inner.write().await;
+        if let Some(existing) = map.get_mut(&endpoint.node_id) {
+            if source.rank() < existing.source.rank() {
+                return;
+            }
+            if source.rank() == existing.source.rank() && endpoint.addr != existing.endpoint.addr {
+                // First-seen wins within a source tier; refresh only last_seen.
+                existing.last_seen = now;
+                return;
+            }
+        }
         if !map.contains_key(&endpoint.node_id) && map.len() >= MAX_REGISTRY_ENTRIES {
             // Evict the ~10% oldest entries by last_seen.
             let mut by_age: Vec<(String, u64)> =

@@ -399,7 +399,7 @@ current release window.
 - Overlay discovery is wired: UDP 22526 by default, PEX `overlayaddr`
   exchange, a BEP-5 rendezvous under `SHA1("vtorrent-overlay-v1")`, and GitHub
   seed lines. The 168-hour soak remains isolated; discovery is verified by
-  unit/two-socket tests plus a separate multi-host smoke.
+  unit/two-socket tests; a separate multi-host smoke is pending.
 - The daemon/RPC hot wallet stores an ML-DSA authorisation key derived from its
   WIF and uses it for VTR swap claims/refunds. Its balance, coin selection,
   send, and change paths remain single-WIF/V; the BTC leg and order-announcement

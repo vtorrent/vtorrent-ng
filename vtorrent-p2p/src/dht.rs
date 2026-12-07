@@ -439,7 +439,10 @@ impl DhtBootstrap {
                     let _ = socket.send_to(&query, addr);
 
                     let mut buf = [0u8; 65536];
-                    if let Ok((len, _)) = socket.recv_from(&mut buf) {
+                    if let Ok((len, from)) = socket.recv_from(&mut buf) {
+                        if from != addr {
+                            continue;
+                        }
                         if parse_tid(&buf[..len]) != Some(tid_bytes) {
                             continue;
                         }
@@ -483,6 +486,8 @@ fn build_announce_peer(
     msg.extend_from_slice(b"e5:token");
     msg.extend_from_slice(format!("{}:", token.len()).as_bytes());
     msg.extend_from_slice(token);
+    // Close the `ad` dictionary before the top-level query fields.
+    msg.push(b'e');
     msg.extend_from_slice(b"1:q13:announce_peer1:t2:");
     msg.extend_from_slice(tid);
     msg.extend_from_slice(b"1:y1:qe");
@@ -692,9 +697,7 @@ const GITHUB_PEERS_MIRRORS: &[&str] = &[
 /// Returns a list of socket addresses ready to connect to.
 /// This is a blocking function — call from `spawn_blocking`.
 pub fn discover_peers_via_github(port: u16) -> Vec<std::net::SocketAddr> {
-    fetch_github_peers_text()
-        .map(|text| parse_peers_txt(&text, port))
-        .unwrap_or_default()
+    fetch_github_peers(|text| parse_peers_txt(text, port))
 }
 
 /// Fetch the overlay seed lines (`<ip>:<port>/<node_id_hex>`) from GitHub.
@@ -702,12 +705,10 @@ pub fn discover_peers_via_github(port: u16) -> Vec<std::net::SocketAddr> {
 /// Returns `(socket address, node id hex)` pairs. The node parses the endpoint
 /// wire format; `vtorrent-p2p` does not depend on the overlay crate.
 pub fn discover_overlay_peers_via_github() -> Vec<(std::net::SocketAddr, String)> {
-    fetch_github_peers_text()
-        .map(|text| parse_overlay_peers_txt(&text))
-        .unwrap_or_default()
+    fetch_github_peers(parse_overlay_peers_txt)
 }
 
-fn fetch_github_peers_text() -> Option<String> {
+fn fetch_github_peers<T>(parse: impl Fn(&str) -> Vec<T>) -> Vec<T> {
     let client = match reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .user_agent("vTorrent/2.0 Bootstrap")
@@ -716,7 +717,7 @@ fn fetch_github_peers_text() -> Option<String> {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!("GitHub bootstrap: failed to build HTTP client: {}", e);
-            return None;
+            return Vec::new();
         }
     };
 
@@ -727,10 +728,16 @@ fn fetch_github_peers_text() -> Option<String> {
         match client.get(url).send() {
             Ok(resp) if resp.status().is_success() => match resp.text() {
                 Ok(text) => {
-                    if !text.trim().is_empty() {
-                        return Some(text);
+                    let parsed = parse(&text);
+                    if !parsed.is_empty() {
+                        tracing::info!(
+                            "GitHub bootstrap: found {} peers from {}",
+                            parsed.len(),
+                            url
+                        );
+                        return parsed;
                     }
-                    tracing::debug!("GitHub bootstrap: {} returned an empty file", url);
+                    tracing::debug!("GitHub bootstrap: {} returned an empty peer list", url);
                 }
                 Err(e) => {
                     tracing::debug!("GitHub bootstrap: failed to read body from {}: {}", url, e)
@@ -746,7 +753,7 @@ fn fetch_github_peers_text() -> Option<String> {
     }
 
     tracing::warn!("GitHub bootstrap: all URLs failed or returned no peers");
-    None
+    Vec::new()
 }
 
 /// Parse overlay seed lines into `(address, node_id_hex)` pairs.
@@ -860,6 +867,10 @@ mod tests {
         let text = String::from_utf8_lossy(&msg);
         assert!(text.contains("12:implied_porti0e"));
         assert!(text.contains("4:porti22526e"));
+        assert!(
+            text.contains("3:toke1:q13:announce_peer"),
+            "the ad dictionary must close before q: {text}"
+        );
     }
 
     #[test]

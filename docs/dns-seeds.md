@@ -10,9 +10,9 @@
 
 | Hostname | IP | Location | P2P | RPC |
 |---|---|---|---|---|
-| `vtr-seed1` (`seed1.vtorrent.org`) | `91.98.80.38` | Falkenstein, DE | 22526/tcp | localhost only |
-| `vtr-seed2` (`seed2.vtorrent.org`) | `2.29.8.113` | Helsinki, FI | 22526/tcp | localhost only |
-| `vtr-seed3` (`seed3.vtorrent.org`) | `5.161.90.55` | Ashburn, US | 22526/tcp | localhost only |
+| `vtr-seed1` (`seed1.vtorrent.org`) | `91.98.80.38` | Falkenstein, DE | 22526/tcp + 22526/udp | localhost only |
+| `vtr-seed2` (`seed2.vtorrent.org`) | `2.29.8.113` | Helsinki, FI | 22526/tcp + 22526/udp | localhost only |
+| `vtr-seed3` (`seed3.vtorrent.org`) | `5.161.90.55` | Ashburn, US | 22526/tcp + 22526/udp | localhost only |
 
 Both run `vtorrent-daemon` under systemd (unit `vtorrent.service`, user
 `vtorrent`, data dir `/var/lib/vtorrent`), peered with each other via `--seed`.
@@ -97,6 +97,7 @@ journalctl -u vtorrent -f
 # Allow vTorrent P2P port
 sudo ufw allow OpenSSH
 sudo ufw allow 22526/tcp comment 'vTorrent P2P'
+sudo ufw allow 22526/udp comment 'vTorrent overlay'
 sudo ufw --force enable
 # RPC stays bound to 127.0.0.1; do NOT open it publicly
 ```

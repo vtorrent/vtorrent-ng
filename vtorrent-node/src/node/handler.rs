@@ -2084,7 +2084,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         node.overlay_candidate_tx = Some(tx);
         let peer_id = "a".repeat(64);
-        let endpoint = format!("{peer_id}@127.0.0.1:22526");
+        let endpoint = format!("{peer_id}@198.51.100.10:22526");
         let message = v2_msg(
             "overlayaddr",
             &vtorrent_p2p::message::OverlayAddrMsg {
@@ -2119,6 +2119,16 @@ mod tests {
 /// Extracted from `Node::handle_message` so the routing table is testable
 /// independently of the connection loop. `MAX_MSGS_PER_WINDOW` and
 /// `MSG_WINDOW_SECS` are re-exported from `super`.
+fn same_subnet(a: std::net::IpAddr, b: std::net::IpAddr) -> bool {
+    match (a, b) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
+        (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) => {
+            a.segments()[..4] == b.segments()[..4]
+        }
+        _ => false,
+    }
+}
+
 /// Validate an unauthenticated DEX order announcement before it reaches the
 /// order book. Bounds the fields that gossip can otherwise grow without limit.
 fn valid_dex_announcement(ann: &crate::atomic_swap::OrderAnnouncement, now: u32) -> bool {
@@ -2259,11 +2269,21 @@ pub(crate) async fn dispatch_message(
                     .into_iter()
                     .take(OverlayAddrMsg::MAX_ENDPOINTS)
                 {
-                    let Some(endpoint) = vtorrent_overlay::Endpoint::from_wire(&wire) else {
+                    let Some(mut endpoint) = vtorrent_overlay::Endpoint::from_wire(&wire) else {
                         continue;
                     };
                     if self_id.as_deref() == Some(endpoint.node_id.as_str()) {
                         continue;
+                    }
+                    if !node.config.testnet
+                        && !vtorrent_overlay::endpoint::is_public_addr(endpoint.addr)
+                    {
+                        continue;
+                    }
+                    if let Some(lan) = endpoint.lan_addr {
+                        if !same_subnet(peer_addr.ip(), lan.ip()) {
+                            endpoint.lan_addr = None;
+                        }
                     }
                     if let Some(tx) = node.overlay_candidate_tx.as_ref() {
                         let candidate = crate::node::overlay_discovery::OverlayCandidate {

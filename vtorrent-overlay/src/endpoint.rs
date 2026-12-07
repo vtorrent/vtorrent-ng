@@ -21,6 +21,23 @@ pub struct Endpoint {
     pub version: u8,
 }
 
+/// Whether an address is usable as a public overlay endpoint.
+pub fn is_public_addr(addr: SocketAddr) -> bool {
+    let ip = addr.ip();
+    !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !is_private_or_link_local(ip)
+}
+
+fn is_private_or_link_local(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+fn is_loopback_or_unspecified(ip: std::net::IpAddr) -> bool {
+    ip.is_loopback() || ip.is_unspecified()
+}
+
 impl Endpoint {
     pub fn new(node_id: String, addr: SocketAddr) -> Self {
         Self {
@@ -48,15 +65,31 @@ impl Endpoint {
     /// Parse from the compact wire format.
     pub fn from_wire(s: &str) -> Option<Self> {
         let (node_id, rest) = s.split_once('@')?;
-        if node_id.len() != 64 {
-            return None; // Must be 32-byte hex
+        if node_id.len() != 64
+            || !node_id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None; // Must be 32-byte lowercase hex
         }
         let (addr_str, lan_str) = match rest.split_once('|') {
             Some((a, l)) => (a, Some(l)),
             None => (rest, None),
         };
         let addr = SocketAddr::from_str(addr_str).ok()?;
-        let lan_addr = lan_str.and_then(|l| SocketAddr::from_str(l).ok());
+        if addr.port() == 0 || is_loopback_or_unspecified(addr.ip()) || addr.ip().is_multicast() {
+            return None;
+        }
+        let lan_addr = match lan_str {
+            Some(l) => {
+                let lan = SocketAddr::from_str(l).ok()?;
+                if lan.port() == 0 || is_loopback_or_unspecified(lan.ip()) {
+                    return None;
+                }
+                Some(lan)
+            }
+            None => None,
+        };
         Some(Self {
             node_id: node_id.to_string(),
             addr,
@@ -74,9 +107,13 @@ impl Endpoint {
     pub fn candidates(&self) -> Vec<SocketAddr> {
         let mut addrs = Vec::new();
         if let Some(lan) = self.lan_addr {
-            addrs.push(lan);
+            if !lan.ip().is_unspecified() {
+                addrs.push(lan);
+            }
         }
-        addrs.push(self.addr);
+        if !self.addr.ip().is_unspecified() {
+            addrs.push(self.addr);
+        }
         addrs
     }
 }
@@ -114,6 +151,22 @@ mod tests {
         let wire = ep.to_wire();
         let parsed = Endpoint::from_wire(&wire).unwrap();
         assert_eq!(parsed.lan_addr, Some("192.168.1.10:22526".parse().unwrap()));
+    }
+
+    #[test]
+    fn from_wire_rejects_loopback_uppercase_and_zero_ports() {
+        assert!(Endpoint::from_wire(&format!("{}@127.0.0.1:22526", "a".repeat(64))).is_none());
+        assert!(Endpoint::from_wire(&format!("{}@1.2.3.4:0", "a".repeat(64))).is_none());
+        assert!(Endpoint::from_wire(&format!("{}@1.2.3.4:22526", "A".repeat(64))).is_none());
+        assert!(Endpoint::from_wire(&format!("{}@1.2.3.4:22526", "a".repeat(64))).is_some());
+    }
+
+    #[test]
+    fn public_address_policy_rejects_private_and_loopback() {
+        assert!(!is_public_addr("127.0.0.1:22526".parse().unwrap()));
+        assert!(!is_public_addr("10.0.0.1:22526".parse().unwrap()));
+        assert!(!is_public_addr("0.0.0.0:22526".parse().unwrap()));
+        assert!(is_public_addr("1.2.3.4:22526".parse().unwrap()));
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{interval, Instant};
 use vtorrent_overlay::error::OverlayError;
+use vtorrent_overlay::rendezvous::EndpointSource;
 use vtorrent_overlay::{Endpoint, Overlay};
 
 /// Where a candidate endpoint came from. Higher ranks may not be overwritten
@@ -78,16 +79,26 @@ impl CandidateBook {
         let expires_at = now + CANDIDATE_TTL;
         if let Some(endpoint) = &candidate.endpoint {
             let key = endpoint.node_id.clone();
-            if let Some(existing) = self.known.get(&key) {
+            let (last_attempt, failures) = if let Some(existing) = self.known.get_mut(&key) {
                 if candidate.source < existing.candidate.source {
                     return;
                 }
-            }
-            let (last_attempt, failures) = self
-                .known
-                .get(&key)
-                .map(|existing| (existing.last_attempt, existing.failures))
-                .unwrap_or((None, 0));
+                if candidate.source == existing.candidate.source
+                    && candidate.addr != existing.candidate.addr
+                {
+                    // First-seen wins within a source tier; refresh only the
+                    // TTL so a peer cannot hijack a known node ID at equal rank.
+                    existing.expires_at = expires_at;
+                    return;
+                }
+                if candidate.source > existing.candidate.source {
+                    (None, 0)
+                } else {
+                    (existing.last_attempt, existing.failures)
+                }
+            } else {
+                (None, 0)
+            };
             self.known.insert(
                 key,
                 TrackedCandidate {
@@ -100,12 +111,17 @@ impl CandidateBook {
             self.evict_known(now);
         } else {
             let addr = candidate.addr;
+            let (last_attempt, failures) = self
+                .unknown
+                .get(&addr)
+                .map(|existing| (existing.last_attempt, existing.failures))
+                .unwrap_or((None, 0));
             self.unknown.insert(
                 addr,
                 TrackedCandidate {
                     candidate,
-                    last_attempt: None,
-                    failures: 0,
+                    last_attempt,
+                    failures,
                     expires_at,
                 },
             );
@@ -204,7 +220,13 @@ impl CandidateBook {
             let Some(oldest) = self
                 .known
                 .iter()
-                .min_by_key(|(_, tracked)| tracked.candidate.addr)
+                .min_by_key(|(_, tracked)| {
+                    (
+                        tracked.candidate.source as u8,
+                        tracked.expires_at,
+                        tracked.candidate.addr,
+                    )
+                })
                 .map(|(key, _)| key.clone())
             else {
                 break;
@@ -219,7 +241,13 @@ impl CandidateBook {
             let Some(oldest) = self
                 .unknown
                 .iter()
-                .min_by_key(|(_, tracked)| tracked.candidate.addr)
+                .min_by_key(|(_, tracked)| {
+                    (
+                        tracked.candidate.source as u8,
+                        tracked.expires_at,
+                        tracked.candidate.addr,
+                    )
+                })
                 .map(|(addr, _)| *addr)
             else {
                 break;
@@ -230,16 +258,17 @@ impl CandidateBook {
 }
 
 fn static_mismatch(error: &OverlayError) -> bool {
-    matches!(error, OverlayError::Crypto(message)
-        if message.contains("mismatch") || message.contains("static"))
+    matches!(error, OverlayError::StaticKeyMismatch)
 }
 
 /// Spawn the scheduler and return the candidate feed.
-pub(crate) fn spawn_discovery(overlay: Overlay) -> mpsc::Sender<OverlayCandidate> {
+pub(crate) fn spawn_discovery(
+    overlay: Overlay,
+) -> (mpsc::Sender<OverlayCandidate>, tokio::task::JoinHandle<()>) {
     let (candidate_tx, mut candidate_rx) = mpsc::channel(256);
     let (result_tx, mut result_rx) = mpsc::channel(MAX_CONCURRENT);
     let local_id = overlay.keypair.node_id();
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         let mut book = CandidateBook::new();
         let mut ticker = interval(Duration::from_secs(10));
         loop {
@@ -272,17 +301,39 @@ pub(crate) fn spawn_discovery(overlay: Overlay) -> mpsc::Sender<OverlayCandidate
                                 book.remove(&key);
                                 continue;
                             }
+                        } else {
+                            let ours = overlay.our_endpoint();
+                            if ours.as_ref().is_some_and(|ours| {
+                                ours.addr == candidate.addr
+                                    || ours.lan_addr == Some(candidate.addr)
+                            }) {
+                                book.remove(&key);
+                                continue;
+                            }
+                            if overlay.is_connected_addr(candidate.addr).await {
+                                book.remove(&key);
+                                continue;
+                            }
                         }
                         if !book.mark_inflight(&key) {
                             continue;
                         }
                         let overlay = overlay.clone();
                         let result_tx = result_tx.clone();
+                        let source = match candidate.source {
+                            OverlayCandidateSource::Manual => EndpointSource::Manual,
+                            OverlayCandidateSource::Github => EndpointSource::GithubPeerList,
+                            OverlayCandidateSource::Pex => EndpointSource::Pex,
+                            OverlayCandidateSource::Dht => EndpointSource::Dht,
+                        };
                         tokio::spawn(async move {
                             let result = if let Some(endpoint) = candidate.endpoint {
-                                overlay.connect(&endpoint).await
+                                overlay.connect_with_source(&endpoint, source).await
                             } else {
-                                overlay.connect_candidate(candidate.addr).await.map(|_| ())
+                                overlay
+                                    .connect_candidate_with_source(candidate.addr, source)
+                                    .await
+                                    .map(|_| ())
                             };
                             let _ = result_tx.send((key, result)).await;
                         });
@@ -291,7 +342,7 @@ pub(crate) fn spawn_discovery(overlay: Overlay) -> mpsc::Sender<OverlayCandidate
             }
         }
     });
-    candidate_tx
+    (candidate_tx, handle)
 }
 
 #[cfg(test)]
@@ -393,6 +444,43 @@ mod tests {
             );
         }
         assert_eq!(many.due(now, 8).len(), 8);
+    }
+
+    #[test]
+    fn scheduler_keeps_first_seen_pex_address_at_equal_rank() {
+        let now = Instant::now();
+        let mut book = CandidateBook::new();
+        for addr in ["1.2.3.4:22526", "5.6.7.8:22526"] {
+            book.upsert(
+                OverlayCandidate {
+                    endpoint: Some(endpoint('c', addr)),
+                    addr: addr.parse().unwrap(),
+                    source: OverlayCandidateSource::Pex,
+                },
+                now,
+            );
+        }
+        assert_eq!(
+            book.due(now, 8)[0].1.endpoint.as_ref().unwrap().addr,
+            "1.2.3.4:22526".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn unknown_candidate_refresh_preserves_backoff() {
+        let now = Instant::now();
+        let mut book = CandidateBook::new();
+        let candidate = OverlayCandidate {
+            endpoint: None,
+            addr: "1.2.3.4:22526".parse().unwrap(),
+            source: OverlayCandidateSource::Dht,
+        };
+        book.upsert(candidate.clone(), now);
+        let key = book.due(now, 8)[0].0.clone();
+        book.record_failure(&key, now);
+        book.upsert(candidate, now + Duration::from_secs(300));
+        assert!(book.due(now + Duration::from_secs(31), 8).is_empty());
+        assert_eq!(book.due(now + Duration::from_secs(61), 8).len(), 1);
     }
 
     #[test]

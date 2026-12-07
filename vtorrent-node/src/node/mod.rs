@@ -365,6 +365,8 @@ pub struct Node {
     /// Candidate sender for the overlay discovery scheduler.
     pub(crate) overlay_candidate_tx:
         Option<mpsc::Sender<crate::node::overlay_discovery::OverlayCandidate>>,
+    /// Background overlay discovery tasks, aborted when the node stops.
+    overlay_tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Overlay peer identity by its internal virtual socket key.
     overlay_peers: HashMap<std::net::SocketAddr, String>,
     /// Virtual peers that have completed the P2P version/verack exchange.
@@ -495,6 +497,7 @@ impl Node {
             overlay_rx,
             overlay_tx,
             overlay_candidate_tx: None,
+            overlay_tasks: Vec::new(),
             overlay_peers: HashMap::new(),
             overlay_handshaken: HashSet::new(),
             event_tx: None,
@@ -579,6 +582,7 @@ impl Node {
             overlay_rx,
             overlay_tx,
             overlay_candidate_tx: None,
+            overlay_tasks: Vec::new(),
             overlay_peers: HashMap::new(),
             overlay_handshaken: HashSet::new(),
             event_tx: None,
@@ -1225,28 +1229,40 @@ impl Node {
                     tracing::debug!("Overlay endpoint: {}", ep);
                 }
 
-                let candidate_tx = crate::node::overlay_discovery::spawn_discovery(overlay.clone());
+                let (candidate_tx, scheduler_handle) =
+                    crate::node::overlay_discovery::spawn_discovery(overlay.clone());
+                self.overlay_tasks.push(scheduler_handle);
                 self.overlay_candidate_tx = Some(candidate_tx.clone());
+                let allow_private = self.config.testnet;
                 let github_tx = candidate_tx.clone();
-                tokio::spawn(async move {
-                    crate::node::bootstrap::bootstrap_overlay_via_github(&github_tx).await;
+                let github_handle = tokio::spawn(async move {
+                    crate::node::bootstrap::bootstrap_overlay_via_github(&github_tx, allow_private)
+                        .await;
                 });
-                let dht_overlay = overlay.clone();
-                let dht_tx = candidate_tx;
-                tokio::spawn(async move {
-                    let mut announce = interval(Duration::from_secs(1800));
-                    let mut discover = interval(Duration::from_secs(300));
-                    loop {
-                        tokio::select! {
-                            _ = announce.tick() => {
-                                crate::node::bootstrap::overlay_dht_announce(&dht_overlay).await;
-                            }
-                            _ = discover.tick() => {
-                                crate::node::bootstrap::overlay_dht_discover(&dht_tx).await;
+                self.overlay_tasks.push(github_handle);
+                if self.config.use_dht {
+                    let dht_overlay = overlay.clone();
+                    let dht_tx = candidate_tx;
+                    let dht_handle = tokio::spawn(async move {
+                        let mut announce = interval(Duration::from_secs(1800));
+                        let mut discover = interval(Duration::from_secs(300));
+                        loop {
+                            tokio::select! {
+                                _ = announce.tick() => {
+                                    crate::node::bootstrap::overlay_dht_announce(&dht_overlay).await;
+                                }
+                                _ = discover.tick() => {
+                                    crate::node::bootstrap::overlay_dht_discover(
+                                        &dht_tx,
+                                        allow_private,
+                                    )
+                                    .await;
+                                }
                             }
                         }
-                    }
-                });
+                    });
+                    self.overlay_tasks.push(dht_handle);
+                }
 
                 self.overlay = Some(overlay);
 
@@ -1255,7 +1271,7 @@ impl Node {
                 // Convert authenticated overlay events into virtual P2P peer events.
                 // The node event loop owns protocol state and handles them alongside
                 // TCP peers, preserving a single validation and dispatch path.
-                tokio::spawn(async move {
+                let event_handle = tokio::spawn(async move {
                     while let Some(event) = events.recv().await {
                         let ingress = match event {
                             OverlayEvent::PeerConnected(endpoint) => {
@@ -1295,10 +1311,22 @@ impl Node {
                         }
                     }
                 });
+                self.overlay_tasks.push(event_handle);
             }
             Err(e) => {
                 tracing::warn!("Overlay failed to start (non-fatal): {}", e);
             }
+        }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        if let Some(overlay) = &self.overlay {
+            overlay.shutdown();
+        }
+        for handle in self.overlay_tasks.drain(..) {
+            handle.abort();
         }
     }
 }
