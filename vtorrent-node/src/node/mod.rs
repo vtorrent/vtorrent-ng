@@ -405,7 +405,7 @@ pub struct Node {
     /// A small `getdata` (500 items, ~16 KB) can request up to 500 blocks
     /// (~500 MB out), so the message-count limiter alone does not bound
     /// egress. Each peer gets a byte budget per window.
-    pub(crate) peer_served_bytes: std::collections::HashMap<IpAddr, (u64, std::time::Instant)>,
+    pub(crate) peer_served_bytes: std::collections::HashMap<SocketAddr, (u64, std::time::Instant)>,
     /// Per-peer `getaddr` responses in the current hour. `addr` responses can
     /// be far larger than a getdata block, so they share the same egress
     /// concern and need their own small allowance.

@@ -583,23 +583,29 @@ pub(crate) async fn handle_cmpctblock(
             }
             Err(CompactBlockDecodeError::MissingTransactions(missing_indexes)) => {
                 tracing::debug!(
-                    "cmpctblock: {} missing txs from {}, sending getblocktxn",
+                    "cmpctblock: {} missing txs from {}, requesting the full block",
                     missing_indexes.len(),
                     peer_addr
                 );
-                let probe_block_hash = { reconstruct_compact_block(&cmpct, Vec::new()).hash() };
-                let block_hash = probe_block_hash;
-                let req = CompactBlockDecoder::build_getblocktxn(block_hash, missing_indexes);
-                let payload = serde_json::to_vec(&req).unwrap_or_default();
+                let block_hash = { reconstruct_compact_block(&cmpct, Vec::new()).hash() };
+                let peer_version = node
+                    .peer_versions
+                    .get(&peer_addr)
+                    .copied()
+                    .unwrap_or(PROTOCOL_VERSION);
+                let req = InvMsg {
+                    items: vec![InvItem {
+                        inv_type: InvType::Block,
+                        hash: block_hash,
+                    }],
+                };
+                let payload = encode_for_peer(&req, peer_version);
                 node.peer_manager
-                    .send_to(peer_addr, NetMessage::new("getblocktxn", payload))
+                    .send_to(peer_addr, NetMessage::new("getdata", payload))
                     .await;
-                if node.pending_compact_blocks.len() >= 16 {
-                    if let Some(oldest) = node.pending_compact_blocks.keys().next().copied() {
-                        node.pending_compact_blocks.remove(&oldest);
-                    }
-                }
-                node.pending_compact_blocks.insert(block_hash, cmpct);
+                // Full-block relay is the supported path. Do not retain a
+                // pending compact block waiting for a blocktxn that may not fit
+                // the wire limit for a 2 MB PQ block.
             }
             Err(CompactBlockDecodeError::TooManyTransactions) => {
                 tracing::warn!(
@@ -863,10 +869,10 @@ pub(crate) async fn handle_getdata(
         // Per-peer egress budget: a 500-item getdata is ~16 KB in but can
         // request ~500 MB out, so the message-count limiter alone does not
         // bound amplification. Reset the window hourly.
-        const GETDATA_BYTE_BUDGET: u64 = 64 * 1024 * 1024;
+        const GETDATA_BYTE_BUDGET: u64 = 256 * 1024 * 1024;
         const GETDATA_BUDGET_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
         let budget_now = std::time::Instant::now();
-        let budget_key = peer_addr.ip().to_canonical();
+        let budget_key = peer_addr;
         let (served, budget_start) = node
             .peer_served_bytes
             .get(&budget_key)
@@ -974,7 +980,7 @@ pub(crate) async fn handle_getdata(
         // *count* — the previous `retain(age < WINDOW)` kept the freshest
         // entries, which is exactly what a flood produces, so it never shrank.
         if node.peer_served_bytes.len() > 10_000 {
-            let mut entries: Vec<(std::net::IpAddr, std::time::Instant)> = node
+            let mut entries: Vec<(std::net::SocketAddr, std::time::Instant)> = node
                 .peer_served_bytes
                 .iter()
                 .map(|(addr, (_, start))| (*addr, *start))
@@ -1511,6 +1517,10 @@ mod tests {
         let mut node = test_node();
         let (sender, mut events) = crate::events::channel(16);
         node.set_event_sender(sender);
+        let (command_tx, mut command_rx) = tokio::sync::mpsc::channel(4);
+        node.peer_manager
+            .register_virtual_peer(peer(25), "/vTorrent:test/".into(), command_tx)
+            .unwrap();
         let genesis = node.chain.lock().await.best_hash().unwrap();
         let mut common = coinbase_block(genesis, 0, 1);
         common.transactions[0].outputs = vec![
@@ -1601,15 +1611,26 @@ mod tests {
         .await
         .unwrap();
         if missing_transaction {
-            assert!(node.pending_compact_blocks.contains_key(&winner.hash()));
-            let response = BlockTxnMsg {
-                block_hash: winner.hash(),
-                transactions: vec![serde_json::to_vec(&winning_tx).unwrap()],
+            assert!(!node.pending_compact_blocks.contains_key(&winner.hash()));
+            let command = command_rx.recv().await.expect("full block request");
+            let vtorrent_p2p::peer::PeerCommand::Send(request) = command else {
+                panic!("expected parent getdata request");
             };
-            handle_blocktxn(
+            assert_eq!(request.command_str(), "getdata");
+            let request: GetDataMsg = decode_for_peer(&request.payload, PROTOCOL_VERSION).unwrap();
+            assert_eq!(
+                request.items,
+                vec![InvItem {
+                    inv_type: InvType::Block,
+                    hash: winner.hash(),
+                }]
+            );
+            let payload = node.serialize_block_for_peer(&winner, PROTOCOL_VERSION);
+            handle_block(
                 &mut node,
                 peer(25),
-                &NetMessage::new("blocktxn", serde_json::to_vec(&response).unwrap()),
+                &NetMessage::new("block", payload),
+                PROTOCOL_VERSION,
             )
             .await
             .unwrap();
@@ -1859,6 +1880,30 @@ mod tests {
             .await
             .unwrap();
         assert!(!node.peer_manager.is_banned(peer(8)).await);
+    }
+
+    #[tokio::test]
+    async fn getdata_budget_is_tracked_per_peer_connection() {
+        let mut node = test_node();
+        let hash = node.chain.lock().await.best_hash().unwrap();
+        let msg = v2_msg(
+            "getdata",
+            &GetDataMsg {
+                items: vec![InvItem {
+                    inv_type: InvType::Block,
+                    hash,
+                }],
+            },
+        );
+        handle_getdata(&mut node, peer(30), &msg, PROTOCOL_VERSION)
+            .await
+            .unwrap();
+        handle_getdata(&mut node, peer(31), &msg, PROTOCOL_VERSION)
+            .await
+            .unwrap();
+        assert!(node.peer_served_bytes.contains_key(&peer(30)));
+        assert!(node.peer_served_bytes.contains_key(&peer(31)));
+        assert_eq!(node.peer_served_bytes.len(), 2);
     }
 
     #[tokio::test]
