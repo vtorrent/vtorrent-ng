@@ -1,0 +1,85 @@
+# Two-node overlay discovery smoke test.
+#
+# A private network with fixed addresses lets both nodes advertise a routable
+# overlay endpoint without STUN. node-b seeds from node-a over P2P; the overlay
+# candidates then come only from PEX.
+#
+# Use scripts/smoke/overlay-discovery.sh, which brings this up, asserts the
+# handshake in both directions, and tears it down.
+
+name: vtr-overlay-smoke
+
+services:
+  node-a:
+    image: ${VTORRENT_OVERLAY_IMAGE:-vtorrent/node:pq-overlay}
+    container_name: vtr-overlay-a
+    user: "0:0"
+    command:
+      - --testnet
+      - --no-bootstrap
+      - --no-dht
+      - --listen
+      - "0.0.0.0:22526"
+      - --rpc-addr
+      - "0.0.0.0:22525"
+      - --data-dir
+      - /data
+      - --overlay-addr
+      - "172.31.250.2:22526"
+      - --log-level
+      - debug
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:22525/api/v1/info"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    tmpfs:
+      - /data
+    networks:
+      vtr-overlay:
+        ipv4_address: 172.31.250.2
+    restart: "no"
+
+  node-b:
+    image: ${VTORRENT_OVERLAY_IMAGE:-vtorrent/node:pq-overlay}
+    container_name: vtr-overlay-b
+    user: "0:0"
+    depends_on:
+      node-a:
+        condition: service_healthy
+    command:
+      - --testnet
+      - --no-bootstrap
+      - --no-dht
+      - --listen
+      - "0.0.0.0:22526"
+      - --rpc-addr
+      - "0.0.0.0:22525"
+      - --data-dir
+      - /data
+      - --overlay-addr
+      - "172.31.250.3:22526"
+      - --seed
+      - "node-a:22526"
+      - --log-level
+      - debug
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:22525/api/v1/info"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    tmpfs:
+      - /data
+    networks:
+      vtr-overlay:
+        ipv4_address: 172.31.250.3
+    restart: "no"
+
+networks:
+  vtr-overlay:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24

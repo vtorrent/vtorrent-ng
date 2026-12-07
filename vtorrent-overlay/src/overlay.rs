@@ -44,6 +44,9 @@ use crate::stun;
 pub struct OverlayConfig {
     /// UDP port to listen on for overlay traffic. 0 = OS-assigned.
     pub listen_port: u16,
+    /// Advertised external address. When set, STUN is skipped; this is the
+    /// address peers should use (LAN/container/operator-pinned).
+    pub advertised_addr: Option<SocketAddr>,
     /// Path to persist the node keypair (so the node ID is stable across restarts).
     pub key_file: Option<PathBuf>,
     /// Maximum number of relay sessions to accept (limits bandwidth used for others).
@@ -60,6 +63,7 @@ impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
             listen_port: 22526,
+            advertised_addr: None,
             key_file: None,
             max_relay_sessions: 20,
             announce_interval: 600, // 10 minutes
@@ -121,17 +125,22 @@ impl Overlay {
         // Discover external address via STUN, using the overlay's own socket so
         // the reflected address is the NAT mapping for the socket that actually
         // carries overlay traffic.
-        let external_addr = match stun::discover_external_addr(&socket).await {
-            Ok(addr) => {
-                tracing::info!("Overlay external address: {}", addr);
-                Some(addr)
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "STUN discovery failed: {} — operating without external address",
-                    e
-                );
-                None
+        let external_addr = if let Some(addr) = config.advertised_addr {
+            tracing::info!("Overlay advertised address: {}", addr);
+            Some(addr)
+        } else {
+            match stun::discover_external_addr(&socket).await {
+                Ok(addr) => {
+                    tracing::info!("Overlay external address: {}", addr);
+                    Some(addr)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "STUN discovery failed: {} — operating without external address",
+                        e
+                    );
+                    None
+                }
             }
         };
 
@@ -641,6 +650,19 @@ mod tests {
         let cfg = OverlayConfig::default();
         assert_eq!(cfg.listen_port, 22526);
         assert_eq!(cfg.max_relay_sessions, 20);
+    }
+
+    #[tokio::test]
+    async fn advertised_addr_bypasses_stun() {
+        let advertised: SocketAddr = "127.0.0.1:22526".parse().unwrap();
+        let config = OverlayConfig {
+            listen_port: 0,
+            advertised_addr: Some(advertised),
+            ..Default::default()
+        };
+        let (overlay, _events) = Overlay::start(config).await.unwrap();
+        assert_eq!(overlay.our_endpoint().unwrap().addr, advertised);
+        overlay.shutdown();
     }
 
     #[test]

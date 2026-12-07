@@ -2264,6 +2264,7 @@ pub(crate) async fn dispatch_message(
                     .overlay
                     .as_ref()
                     .map(|overlay| overlay.keypair.node_id());
+                let mut accepted = 0usize;
                 for wire in overlay_msg
                     .endpoints
                     .into_iter()
@@ -2295,8 +2296,10 @@ pub(crate) async fn dispatch_message(
                         if tx.try_send(candidate).is_err() {
                             break;
                         }
+                        accepted += 1;
                     }
                 }
+                tracing::debug!(peer = %peer_addr, accepted, "Received overlayaddr");
             } else {
                 node.peer_manager
                     .record_misbehaviour(peer_addr, Misbehaviour::MalformedMessage)

@@ -146,8 +146,12 @@ pub struct NodeConfig {
     pub data_dir: PathBuf,
     /// Whether to start the overlay NAT traversal layer.
     pub use_overlay: bool,
+    /// Whether to run DHT/GitHub/DNS bootstrap (explicit seeds still work).
+    pub bootstrap_enabled: bool,
     /// Overlay UDP port (default 22526; may share the P2P TCP port number).
     pub overlay_port: u16,
+    /// Advertised overlay address; bypasses STUN for LAN/container tests.
+    pub overlay_advertised_addr: Option<std::net::SocketAddr>,
     /// When `true`, the node operates on testnet:
     /// - PEX accepts private/RFC1918 addresses
     /// - Looser validation rules may apply in future
@@ -327,7 +331,9 @@ impl Default for NodeConfig {
             public_addr: None,
             data_dir: default_data_dir(),
             use_overlay: true,
+            bootstrap_enabled: true,
             overlay_port: 22526,
+            overlay_advertised_addr: None,
             testnet: false,
             regtest: false,
             regtest_fast_stake: false,
@@ -812,7 +818,7 @@ impl Node {
         }
 
         // ── Stage 1: DHT + Cloudflare DoH in parallel (decentralized) ────────
-        if self.config.use_dht && !self.config.isolated {
+        if self.config.bootstrap_enabled && self.config.use_dht && !self.config.isolated {
             self.bootstrap_via_dht().await;
             self.last_dht_bootstrap = Some(std::time::Instant::now());
         }
@@ -823,13 +829,19 @@ impl Node {
         }
 
         // ── Stage 3: GitHub-hosted peer list (if still no peers) ─────────────
-        if !self.config.isolated && self.peer_manager.peer_count() == 0 {
+        if self.config.bootstrap_enabled
+            && !self.config.isolated
+            && self.peer_manager.peer_count() == 0
+        {
             tracing::info!("No peers yet — trying GitHub bootstrap peer list...");
             self.bootstrap_via_github().await;
         }
 
         // ── Stage 4: Legacy DNS seeds (absolute last resort) ──────────────────
-        if !self.config.isolated && self.peer_manager.peer_count() == 0 {
+        if self.config.bootstrap_enabled
+            && !self.config.isolated
+            && self.peer_manager.peer_count() == 0
+        {
             tracing::warn!("No peers found via any decentralized source, trying legacy DNS seeds");
             self.connect_to_dns_seeds().await;
         }
@@ -1212,6 +1224,7 @@ impl Node {
         let key_path = self.config.data_dir.join("overlay.key");
         let overlay_config = OverlayConfig {
             listen_port: self.config.overlay_port,
+            advertised_addr: self.config.overlay_advertised_addr,
             key_file: Some(key_path),
             ..OverlayConfig::default()
         };

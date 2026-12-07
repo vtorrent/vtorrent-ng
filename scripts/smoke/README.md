@@ -35,10 +35,33 @@ cargo build -p vtorrent-daemon
 
 # Bitcoin BIP-158 UTXO scan (requires a bitcoind regtest container)
 ./scripts/smoke/bip158.sh
+
+# Overlay PEX discovery + hybrid handshake (requires Docker + node image)
+./scripts/smoke/overlay-discovery.sh
 ```
 
 Each script starts its own daemon(s) on fixed localhost ports, cleans up on
 exit (via a trap), and exits non-zero on failure.
+
+## Overlay discovery smoke
+
+`overlay-discovery.sh` brings up
+`docker/testnet/docker-compose.overlay-smoke.yml`: two daemons on a private
+bridge network with fixed addresses. `node-b` seeds from `node-a` over P2P;
+the only overlay candidates come from the `overlayaddr` PEX exchange. Each
+node pins its advertised overlay endpoint with `--overlay-addr`, so the test
+does not depend on STUN, DNS, DHT, or GitHub bootstrap (`--no-bootstrap`,
+`--no-dht`). A pass requires an `Authenticated hole punch established` line on
+the responder, a `Hole punch succeeded` line on the initiator, and an
+`Overlay: peer connected` event on both.
+
+```bash
+git archive HEAD | docker build -f docker/Dockerfile -t vtorrent/node:pq-overlay -
+./scripts/smoke/overlay-discovery.sh
+```
+
+Override the image with `VTORRENT_OVERLAY_IMAGE`. The script always removes
+its compose project and volumes on exit.
 
 ## Bitcoin regtest node (for `bip158.sh`)
 

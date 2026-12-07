@@ -80,6 +80,14 @@ pub struct Cli {
     #[arg(long, default_value_t = 22526)]
     pub overlay_port: u16,
 
+    /// Advertised overlay address, bypassing STUN (LAN/container deployments).
+    #[arg(long, value_name = "IP:PORT")]
+    pub overlay_addr: Option<std::net::SocketAddr>,
+
+    /// Disable DHT/GitHub/DNS bootstrap; only explicit --seed peers are used.
+    #[arg(long, default_value_t = false)]
+    pub no_bootstrap: bool,
+
     /// Tor SOCKS5 proxy address. Tor remains optional unless an onion peer is dialed.
     #[arg(long, value_name = "ADDR")]
     pub tor_proxy: Option<String>,
