@@ -200,6 +200,13 @@ The hardening pass rebuilt and re-ran the smoke:
 - commit `8b9b26c`
 - result: **PASS**
 
+The static-mismatch/shared-key follow-up rebuilt and re-ran it once more:
+
+- image `sha256:d77439c05e9284524364e48238b6695f0824c870a2eb52abe9af4749c70582ab`
+- daemon `b1676421b6448dfa79fe22ccd4b43c4e4281ec88de24990f2eaa86f1111ad7e9`
+- commit `b629bf4`
+- result: **PASS**
+
 ## Verdict
 
 **The discovery slice is mergeable pre-launch after this fix pass.** The

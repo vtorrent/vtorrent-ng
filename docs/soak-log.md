@@ -4452,3 +4452,16 @@ current stage-5 candidate; the soak remains unstarted.
 Adds the reflected-ACK token buckets, the dedicated `overlayaddr` budget and
 pre-decode payload cap, and the 30-minute GitHub overlay-seed refresh. The
 two-container smoke passes on this image. The 168-hour soak remains unstarted.
+
+## 2026-12-08 — static-mismatch/shared-key image (not started)
+
+`vtorrent/node:pq-overlay` rebuilt from commit `b629bf4`:
+
+- image `sha256:d77439c05e9284524364e48238b6695f0824c870a2eb52abe9af4749c70582ab`
+- daemon `b1676421b6448dfa79fe22ccd4b43c4e4281ec88de24990f2eaa86f1111ad7e9`
+- tracked `release/Cargo.lock`
+  `0197e30c98bf6e001b947b335ec071bde1f84e46e472966a9a7661a439e7c0bf`
+
+Surfaces a poisoned known endpoint in ~1 s instead of the 5 s punch timeout and
+warns when a PUNCH or ACK carries our own static key (shared `overlay.key`). The
+two-container smoke passes. The 168-hour soak remains unstarted.
