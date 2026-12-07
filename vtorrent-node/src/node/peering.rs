@@ -171,6 +171,7 @@ impl Node {
                 self.peer_ping_nonces.remove(&peer_addr);
                 self.peer_msg_counts.remove(&peer_addr);
                 self.peer_data_msg_counts.remove(&peer_addr);
+                self.peer_overlay_addr_counts.remove(&peer_addr);
                 self.peer_versions.remove(&peer_addr);
                 self.peer_served_bytes
                     .remove(&crate::node::handler::egress_budget_key(peer_addr));

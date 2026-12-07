@@ -2098,6 +2098,75 @@ mod tests {
         assert_eq!(candidate.endpoint.unwrap().node_id, peer_id);
     }
 
+    #[test]
+    fn overlay_addr_policy_rejects_self_and_private_and_clears_foreign_lan() {
+        let id = "a".repeat(64);
+        let endpoint =
+            vtorrent_overlay::Endpoint::new(id.clone(), "10.1.2.3:22526".parse().unwrap())
+                .with_lan("10.0.0.5:22526".parse().unwrap());
+        assert!(
+            accept_overlay_addr(endpoint.clone(), Some(&id), peer(1), false).is_none(),
+            "a peer must never be told to punch ourselves"
+        );
+        assert!(
+            accept_overlay_addr(endpoint.clone(), None, peer(1), false).is_none(),
+            "private external endpoints are rejected on mainnet"
+        );
+        assert!(
+            accept_overlay_addr(endpoint, None, peer(1), true).is_some(),
+            "testnet allows private endpoint discovery"
+        );
+
+        let other =
+            vtorrent_overlay::Endpoint::new("b".repeat(64), "198.51.100.10:22526".parse().unwrap())
+                .with_lan("10.0.0.5:22526".parse().unwrap());
+        let foreign = accept_overlay_addr(
+            other.clone(),
+            None,
+            "203.0.113.9:22526".parse().unwrap(),
+            false,
+        )
+        .unwrap();
+        assert!(
+            foreign.lan_addr.is_none(),
+            "a foreign LAN hint must be dropped"
+        );
+        let same =
+            accept_overlay_addr(other, None, "10.0.0.9:22526".parse().unwrap(), false).unwrap();
+        assert!(same.lan_addr.is_some(), "same-subnet LAN hints are kept");
+    }
+
+    #[tokio::test]
+    async fn overlayaddr_quota_drops_excess_messages_without_banning() {
+        let mut node = test_node();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        node.overlay_candidate_tx = Some(tx);
+        let addr = peer(51);
+        node.peer_versions.insert(addr, PROTOCOL_VERSION);
+        for i in 0..8u16 {
+            let message = v2_msg(
+                "overlayaddr",
+                &vtorrent_p2p::message::OverlayAddrMsg {
+                    endpoints: vec![format!("{}@198.51.100.{}:22526", "c".repeat(64), i + 1)],
+                },
+            );
+            dispatch_message(&mut node, addr, message).await.unwrap();
+            assert!(rx.try_recv().is_ok(), "message {i} should be accepted");
+        }
+        let excess = v2_msg(
+            "overlayaddr",
+            &vtorrent_p2p::message::OverlayAddrMsg {
+                endpoints: vec![format!("{}@198.51.100.99:22526", "c".repeat(64))],
+            },
+        );
+        dispatch_message(&mut node, addr, excess).await.unwrap();
+        assert!(rx.try_recv().is_err(), "the ninth message must be dropped");
+        assert!(
+            !node.peer_manager.is_banned(addr).await,
+            "quota enforcement is a drop, not a ban"
+        );
+    }
+
     #[tokio::test]
     async fn handle_blocktxn_without_pending_compact_block_is_tolerated() {
         let mut node = test_node();
@@ -2114,11 +2183,28 @@ mod tests {
     }
 }
 
-/// Rate-limit and dispatch an inbound P2P message.
-///
-/// Extracted from `Node::handle_message` so the routing table is testable
-/// independently of the connection loop. `MAX_MSGS_PER_WINDOW` and
-/// `MSG_WINDOW_SECS` are re-exported from `super`.
+/// Apply the PEX admission policy to one advertised endpoint.
+fn accept_overlay_addr(
+    endpoint: vtorrent_overlay::Endpoint,
+    self_id: Option<&str>,
+    peer_addr: SocketAddr,
+    allow_private: bool,
+) -> Option<vtorrent_overlay::Endpoint> {
+    if self_id == Some(endpoint.node_id.as_str()) {
+        return None;
+    }
+    if !vtorrent_overlay::endpoint::is_candidate_addr(endpoint.addr, allow_private) {
+        return None;
+    }
+    let mut endpoint = endpoint;
+    if let Some(lan) = endpoint.lan_addr {
+        if !same_subnet(peer_addr.ip(), lan.ip()) {
+            endpoint.lan_addr = None;
+        }
+    }
+    Some(endpoint)
+}
+
 fn same_subnet(a: std::net::IpAddr, b: std::net::IpAddr) -> bool {
     match (a, b) {
         (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
@@ -2161,6 +2247,11 @@ fn valid_dex_announcement(ann: &crate::atomic_swap::OrderAnnouncement, now: u32)
         && ann.target_amount <= crate::consensus::MAX_MONEY
 }
 
+/// Rate-limit and dispatch an inbound P2P message.
+///
+/// Extracted from `Node::handle_message` so the routing table is testable
+/// independently of the connection loop. `MAX_MSGS_PER_WINDOW` and
+/// `MSG_WINDOW_SECS` are re-exported from `super`.
 pub(crate) async fn dispatch_message(
     node: &mut Node,
     peer_addr: SocketAddr,
@@ -2259,6 +2350,32 @@ pub(crate) async fn dispatch_message(
     match msg.command_str() {
         // ── PEX: Peer Exchange ────────────────────────────────────────────
         "overlayaddr" => {
+            // 16 endpoints * ~180 bytes of wire text + framing. Anything
+            // larger is malformed, and rejecting before decode avoids a
+            // bincode length-prefix allocation from an untrusted peer.
+            const MAX_OVERLAY_ADDR_PAYLOAD: usize = 4096;
+            const OVERLAY_ADDR_BUDGET: u64 = 8;
+            const OVERLAY_ADDR_WINDOW_SECS: u64 = 60;
+            if msg.payload.len() > MAX_OVERLAY_ADDR_PAYLOAD {
+                node.peer_manager
+                    .record_misbehaviour(peer_addr, Misbehaviour::OversizedMessage)
+                    .await;
+                return Ok(());
+            }
+            let now = super::now_secs();
+            let (count, window_start) = node
+                .peer_overlay_addr_counts
+                .entry(peer_addr)
+                .or_insert((0, now));
+            if now.saturating_sub(*window_start) >= OVERLAY_ADDR_WINDOW_SECS {
+                *count = 0;
+                *window_start = now;
+            }
+            *count += 1;
+            if *count > OVERLAY_ADDR_BUDGET {
+                tracing::debug!(peer = %peer_addr, "overlayaddr quota exceeded; dropping");
+                return Ok(());
+            }
             if let Ok(overlay_msg) = decode_for_peer::<OverlayAddrMsg>(&msg.payload, peer_version) {
                 let self_id = node
                     .overlay
@@ -2270,23 +2387,17 @@ pub(crate) async fn dispatch_message(
                     .into_iter()
                     .take(OverlayAddrMsg::MAX_ENDPOINTS)
                 {
-                    let Some(mut endpoint) = vtorrent_overlay::Endpoint::from_wire(&wire) else {
+                    let Some(endpoint) = vtorrent_overlay::Endpoint::from_wire(&wire) else {
                         continue;
                     };
-                    if self_id.as_deref() == Some(endpoint.node_id.as_str()) {
-                        continue;
-                    }
-                    if !vtorrent_overlay::endpoint::is_candidate_addr(
-                        endpoint.addr,
+                    let Some(endpoint) = accept_overlay_addr(
+                        endpoint,
+                        self_id.as_deref(),
+                        peer_addr,
                         node.config.testnet,
-                    ) {
+                    ) else {
                         continue;
-                    }
-                    if let Some(lan) = endpoint.lan_addr {
-                        if !same_subnet(peer_addr.ip(), lan.ip()) {
-                            endpoint.lan_addr = None;
-                        }
-                    }
+                    };
                     if let Some(tx) = node.overlay_candidate_tx.as_ref() {
                         let candidate = crate::node::overlay_discovery::OverlayCandidate {
                             endpoint: Some(endpoint.clone()),

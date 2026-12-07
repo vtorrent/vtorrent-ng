@@ -118,23 +118,36 @@ node ID.
 known endpoints keep the first-seen address and refresh only the TTL. A test
 pins equal-rank first-seen behavior.
 
-## Deferred minors
+## Hardening follow-up
 
-- The concurrency cap is per 10-second tick, not a live count; two ticks can
-  overlap up to ~16 punches.
+Resolved after the review:
+
+- **ACK reflection.** `PUNCH_ACK_V2` is ~20x its trigger. Responders now spend
+  from a per-IP token bucket (burst 8, 2/s) and a global bucket (burst 256,
+  128/s) before sending ACK, including ACK retransmissions. Legitimate
+  initiators still fit their ten retries in two seconds.
+- **`overlayaddr` flood.** A dedicated budget of 8 messages per 60 seconds per
+  peer drops excess without banning, and payloads over 4096 bytes are rejected
+  before decoding, closing the bincode length-prefix allocation path.
+- **GitHub seed freshness.** Overlay seed fetching now repeats every 30
+  minutes instead of once at startup, well inside the one-hour candidate TTL.
+- **Self-ignore coverage.** The PEX admission policy moved into
+  `accept_overlay_addr`, with tests for self, private-on-mainnet,
+  private-on-testnet, and foreign LAN hints.
+- **Concurrency accounting.** `CandidateBook` already excluded in-flight keys
+  from `due`; a regression assertion now pins that an in-flight candidate is
+  not spawned again on the next tick.
+
+Still deferred:
+
 - A known-endpoint static mismatch is surfaced after the full 5-second timeout
-  rather than immediately; the scheduler now evicts it, but the slot cost
-  remains.
-- GitHub overlay seeds are fetched once at startup and expire after an hour;
-  a periodic re-fetch is a follow-up.
-- `decode_for_peer` still allocates from the bincode length prefix before the
-  16-endpoint cap.
+  rather than immediately; the scheduler evicts it, but the slot cost remains.
+- The ACK budget is a throttle, not a stateless cookie; a cookie round would
+  add a fifth handshake datagram.
 - Two nodes sharing `overlay.key` reject each other as self; the fleet image
   must not bake a shared key.
-- The `overlayaddr` self-ignore handler test cannot exercise the self branch
-  because `test_node()` has no overlay; the code path is covered by review.
-- Per-peer `overlayaddr` quota and a cookie/throttle for the accepted 19x ACK
-  amplification remain follow-ups.
+- `decode_for_peer` remains bounded by `MAX_PAYLOAD_SIZE` for all other
+  message types.
 
 ## Verification
 

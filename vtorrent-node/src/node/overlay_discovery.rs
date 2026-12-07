@@ -424,6 +424,10 @@ mod tests {
         assert_eq!(due.len(), 1);
         let key = due[0].0.clone();
         assert!(book.mark_inflight(&key));
+        assert!(
+            book.due(now, 8).is_empty(),
+            "an in-flight candidate must not be spawned again on the next tick"
+        );
         book.record_failure(&key, now);
         assert!(book.due(now + Duration::from_secs(30), 8).is_empty());
         assert_eq!(book.due(now + Duration::from_secs(61), 8).len(), 1);

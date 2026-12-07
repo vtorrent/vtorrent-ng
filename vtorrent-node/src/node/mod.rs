@@ -401,6 +401,9 @@ pub struct Node {
     pub(crate) peer_msg_counts: std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
     /// Per-peer bulk-data (`block`/`tx`) counts for the higher data budget.
     pub(crate) peer_data_msg_counts: std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
+    /// Per-peer `overlayaddr` counts for the dedicated PEX budget.
+    pub(crate) peer_overlay_addr_counts:
+        std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
     /// Per-peer advertised protocol version. Completed live handshakes always
     /// use the current hard-boundary protocol version.
     /// Unknown commands are ignored to allow rolling upgrades.
@@ -520,6 +523,7 @@ impl Node {
             peer_ping_nonces: std::collections::HashMap::new(),
             peer_msg_counts: std::collections::HashMap::new(),
             peer_data_msg_counts: std::collections::HashMap::new(),
+            peer_overlay_addr_counts: std::collections::HashMap::new(),
             peer_versions: std::collections::HashMap::new(),
             order_book: None,
             seen_orders: HashSet::new(),
@@ -605,6 +609,7 @@ impl Node {
             peer_ping_nonces: std::collections::HashMap::new(),
             peer_msg_counts: std::collections::HashMap::new(),
             peer_data_msg_counts: std::collections::HashMap::new(),
+            peer_overlay_addr_counts: std::collections::HashMap::new(),
             peer_versions: std::collections::HashMap::new(),
             order_book: None,
             seen_orders: HashSet::new(),
@@ -1250,11 +1255,18 @@ impl Node {
                 if self.config.bootstrap_enabled {
                     let github_tx = candidate_tx.clone();
                     let github_handle = tokio::spawn(async move {
-                        crate::node::bootstrap::bootstrap_overlay_via_github(
-                            &github_tx,
-                            allow_private,
-                        )
-                        .await;
+                        // Overlay seeds expire from the candidate book after an
+                        // hour; refresh well inside that TTL so a long-lived
+                        // node keeps a current list without restarting.
+                        let mut refresh = interval(Duration::from_secs(1800));
+                        loop {
+                            refresh.tick().await;
+                            crate::node::bootstrap::bootstrap_overlay_via_github(
+                                &github_tx,
+                                allow_private,
+                            )
+                            .await;
+                        }
                     });
                     self.overlay_tasks.push(github_handle);
                 }

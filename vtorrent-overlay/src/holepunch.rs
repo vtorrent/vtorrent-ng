@@ -29,7 +29,7 @@
 ///   0x07  PUNCH_CONFIRM_V2 — handshake message 3
 ///   0x08  CONFIRM_ACK      — handshake message 4
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -78,6 +78,79 @@ const CONFIRM_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 /// How long the initiator waits for the responder to confirm promotion.
 const CONFIRM_ACK_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// PUNCH_ACK_V2 is ~20x the size of the PUNCH_V2 that triggers it, so an
+/// unsolicited PUNCH flood turns the responder into a reflector. Legitimate
+/// initiators retry at most ten times over two seconds; allow that burst and
+/// then require the source to slow down.
+const ACK_BURST_PER_IP: f64 = 8.0;
+const ACK_REFILL_PER_IP: f64 = 2.0;
+/// Fleet-wide ceiling so spoofing many source addresses still cannot make the
+/// node emit ACKs without bound.
+const ACK_BURST_GLOBAL: f64 = 256.0;
+const ACK_REFILL_GLOBAL: f64 = 128.0;
+const ACK_BUCKET_IDLE: Duration = Duration::from_secs(300);
+const ACK_CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+
+struct TokenBucket {
+    tokens: f64,
+    last: tokio::time::Instant,
+}
+
+impl TokenBucket {
+    fn new(capacity: f64, now: tokio::time::Instant) -> Self {
+        Self {
+            tokens: capacity,
+            last: now,
+        }
+    }
+
+    fn try_take(&mut self, capacity: f64, refill_per_sec: f64, now: tokio::time::Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * refill_per_sec).min(capacity);
+        self.last = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Token-bucket ACK budget, split per source IP and globally.
+struct AckThrottle {
+    global: TokenBucket,
+    per_ip: HashMap<IpAddr, TokenBucket>,
+    last_cleanup: tokio::time::Instant,
+}
+
+impl AckThrottle {
+    fn new(now: tokio::time::Instant) -> Self {
+        Self {
+            global: TokenBucket::new(ACK_BURST_GLOBAL, now),
+            per_ip: HashMap::new(),
+            last_cleanup: now,
+        }
+    }
+
+    fn allow(&mut self, ip: IpAddr, now: tokio::time::Instant) -> bool {
+        if now.saturating_duration_since(self.last_cleanup) >= ACK_CLEANUP_INTERVAL {
+            self.per_ip
+                .retain(|_, bucket| now.saturating_duration_since(bucket.last) < ACK_BUCKET_IDLE);
+            self.last_cleanup = now;
+        }
+        let per_ip = self
+            .per_ip
+            .entry(ip)
+            .or_insert_with(|| TokenBucket::new(ACK_BURST_PER_IP, now))
+            .try_take(ACK_BURST_PER_IP, ACK_REFILL_PER_IP, now);
+        per_ip
+            && self
+                .global
+                .try_take(ACK_BURST_GLOBAL, ACK_REFILL_GLOBAL, now)
+    }
+}
+
 /// A successfully established peer session.
 pub struct PeerSession {
     pub remote_endpoint: Endpoint,
@@ -122,6 +195,8 @@ pub struct HolePuncher {
     inbound_tx: broadcast::Sender<(Vec<u8>, SocketAddr)>,
     /// Sessions evicted because the peer table was full.
     evicted: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Reflected-ACK budget for PUNCH floods.
+    ack_throttle: std::sync::Mutex<AckThrottle>,
 }
 
 impl HolePuncher {
@@ -134,7 +209,15 @@ impl HolePuncher {
             pending: Arc::new(RwLock::new(HashMap::new())),
             inbound_tx,
             evicted: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            ack_throttle: std::sync::Mutex::new(AckThrottle::new(tokio::time::Instant::now())),
         }
+    }
+
+    fn allow_ack(&self, ip: IpAddr) -> bool {
+        self.ack_throttle
+            .lock()
+            .map(|mut throttle| throttle.allow(ip, tokio::time::Instant::now()))
+            .unwrap_or(false)
     }
 
     /// Feed a received datagram into the fan-out channel. Called by the
@@ -433,6 +516,10 @@ impl HolePuncher {
                 }
                 let ack = existing.ack.clone();
                 drop(pending);
+                if !self.allow_ack(from.ip()) {
+                    tracing::debug!(%from, "ACK rate limit reached; dropping PUNCH retry");
+                    return Err(OverlayError::HolePunch("ACK rate limited".into()));
+                }
                 self.socket
                     .send_to(&ack, from)
                     .await
@@ -458,6 +545,11 @@ impl HolePuncher {
                     pending.remove(&oldest);
                 }
             }
+        }
+
+        if !self.allow_ack(from.ip()) {
+            tracing::debug!(%from, "ACK rate limit reached; dropping PUNCH");
+            return Err(OverlayError::HolePunch("ACK rate limited".into()));
         }
 
         // Generate our ephemeral X25519 and ML-KEM keys, compute the
@@ -1140,5 +1232,47 @@ mod tests {
         let (n2, _) = peer_sock.recv_from(&mut second).await.unwrap();
         assert_eq!(n2, 1281);
         assert_eq!(&first[..n1], &second[..n2]);
+    }
+
+    #[test]
+    fn token_bucket_refills_and_caps_the_burst() {
+        let now = tokio::time::Instant::now();
+        let mut bucket = TokenBucket::new(2.0, now);
+        assert!(bucket.try_take(2.0, 1.0, now));
+        assert!(bucket.try_take(2.0, 1.0, now));
+        assert!(!bucket.try_take(2.0, 1.0, now));
+        assert!(bucket.try_take(2.0, 1.0, now + Duration::from_secs(1)));
+        // An hour of idleness refills only to the capacity, not beyond it.
+        let later = now + Duration::from_secs(3600);
+        assert!(bucket.try_take(2.0, 1.0, later));
+        assert!(bucket.try_take(2.0, 1.0, later));
+        assert!(!bucket.try_take(2.0, 1.0, later));
+    }
+
+    #[test]
+    fn ack_throttle_bounds_each_ip_without_blocking_others() {
+        let now = tokio::time::Instant::now();
+        let mut throttle = AckThrottle::new(now);
+        let noisy: IpAddr = "198.51.100.7".parse().unwrap();
+        let quiet: IpAddr = "198.51.100.8".parse().unwrap();
+        for _ in 0..ACK_BURST_PER_IP as usize {
+            assert!(throttle.allow(noisy, now));
+        }
+        assert!(!throttle.allow(noisy, now));
+        assert!(throttle.allow(quiet, now));
+        assert!(throttle.allow(noisy, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn ack_throttle_has_a_global_ceiling() {
+        let now = tokio::time::Instant::now();
+        let mut throttle = AckThrottle::new(now);
+        for i in 0..ACK_BURST_GLOBAL as usize {
+            let ip: IpAddr = IpAddr::V4(std::net::Ipv4Addr::from((i as u32).to_be_bytes()));
+            assert!(throttle.allow(ip, now), "global token {i} should pass");
+        }
+        let extra: IpAddr = "203.0.113.1".parse().unwrap();
+        assert!(!throttle.allow(extra, now));
+        assert!(throttle.allow(extra, now + Duration::from_secs(1)));
     }
 }
