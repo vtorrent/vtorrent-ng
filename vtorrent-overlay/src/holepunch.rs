@@ -33,16 +33,18 @@ use tokio::sync::{broadcast, RwLock};
 use tokio::time::{sleep, timeout};
 
 use crate::crypto::{
-    derive_session_key, hash_transcript, initiator_handshake_dhs, responder_handshake_dhs,
-    EphemeralKeypair, NodeKeypair, SharedKey,
+    derive_session_key_v2, hash_transcript, initiator_handshake_dhs, mlkem_encapsulate,
+    responder_handshake_dhs, EphemeralKeypair, MlKemEphemeral, NodeKeypair, SharedKey,
 };
 use crate::endpoint::Endpoint;
 use crate::error::{OverlayError, Result};
 
-pub const TAG_PUNCH: u8 = 0x01;
-pub(crate) const TAG_PUNCH_ACK: u8 = 0x02;
 pub const TAG_DATA: u8 = 0x03;
-pub const TAG_PUNCH_CONFIRM: u8 = 0x04;
+
+/// Hybrid X25519 + ML-KEM handshake tags.
+pub const TAG_PUNCH_V2: u8 = 0x05;
+pub(crate) const TAG_PUNCH_ACK_V2: u8 = 0x06;
+pub const TAG_PUNCH_CONFIRM_V2: u8 = 0x07;
 
 /// Maximum number of PUNCH retries before giving up.
 const MAX_PUNCH_RETRIES: u32 = 10;
@@ -61,6 +63,8 @@ const SESSION_TTL: Duration = Duration::from_secs(3600);
 const MAX_PENDING_HANDSHAKES: usize = 1024;
 /// Pending handshakes expire if CONFIRM does not arrive in time.
 const PENDING_TTL: Duration = Duration::from_secs(30);
+/// Delay between CONFIRM retransmissions.
+const CONFIRM_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A successfully established peer session.
 pub struct PeerSession {
@@ -80,13 +84,17 @@ pub struct PeerSession {
 /// initiator's CONFIRM before promoting to a full session.
 struct PendingHandshake {
     peer_eph: [u8; 32],
-    expected_mac2: [u8; 32],
-    /// Session key derived eagerly — all three DH outputs are known once the
-    /// responder has both ephemeral publics and its own static secret.
-    session_key: SharedKey,
+    responder_eph: [u8; 32],
+    dh_ee: [u8; 32],
+    dh_es: [u8; 32],
+    dh_se: [u8; 32],
+    mlkem_seed: [u8; 64],
+    ack: Vec<u8>,
     peer_addr: SocketAddr,
     created_at: tokio::time::Instant,
 }
+
+type PendingKey = ([u8; 32], [u8; 32]);
 
 /// The hole punch engine.
 pub struct HolePuncher {
@@ -94,8 +102,8 @@ pub struct HolePuncher {
     local_keypair: NodeKeypair,
     /// Active sessions keyed by remote node ID.
     sessions: Arc<RwLock<HashMap<String, PeerSession>>>,
-    /// Half-open handshakes keyed by remote node ID (responder side).
-    pending: Arc<RwLock<HashMap<String, PendingHandshake>>>,
+    /// Half-open handshakes keyed by (initiator static, initiator ephemeral).
+    pending: Arc<RwLock<HashMap<PendingKey, PendingHandshake>>>,
     /// Every datagram the receive loop sees is fanned out here so punch
     /// attempts can await replies without racing the central loop on the
     /// socket (tokio delivers each datagram to exactly one recv()).
@@ -159,6 +167,44 @@ impl HolePuncher {
         )))
     }
 
+    fn mac1_v2(
+        dh_es: &[u8; 32],
+        initiator_static: &[u8; 32],
+        initiator_eph: &[u8; 32],
+        responder_eph: &[u8; 32],
+        mlkem_ek: &[u8],
+    ) -> [u8; 32] {
+        hash_transcript(
+            &[b"vt-overlay-mac1-v2"],
+            &[
+                dh_es,
+                initiator_static,
+                initiator_eph,
+                responder_eph,
+                mlkem_ek,
+            ],
+        )
+    }
+
+    fn mac2_v2(
+        dh_se: &[u8; 32],
+        initiator_static: &[u8; 32],
+        initiator_eph: &[u8; 32],
+        responder_eph: &[u8; 32],
+        mlkem_ct: &[u8],
+    ) -> [u8; 32] {
+        hash_transcript(
+            &[b"vt-overlay-mac2-v2"],
+            &[
+                dh_se,
+                initiator_static,
+                initiator_eph,
+                responder_eph,
+                mlkem_ct,
+            ],
+        )
+    }
+
     /// Punch to a specific address.
     async fn punch_addr(&self, remote: &Endpoint, addr: SocketAddr) -> Result<()> {
         // Decode the remote node's long-term static public key. The claimed
@@ -175,18 +221,17 @@ impl HolePuncher {
         let eph_pub = eph.public_bytes();
         let local_pub = *self.local_keypair.public.as_bytes();
 
-        // PUNCH: [TAG_PUNCH | static_i(32) | eph_i(32)]
+        // PUNCH_V2: [tag | static_i(32) | eph_i(32)]
         let mut punch_pkt = Vec::with_capacity(65);
-        punch_pkt.push(TAG_PUNCH);
+        punch_pkt.push(TAG_PUNCH_V2);
         punch_pkt.extend_from_slice(&local_pub);
         punch_pkt.extend_from_slice(&eph_pub);
 
         let socket = self.socket.clone();
         let punch_pkt_clone = punch_pkt.clone();
-        let addr_clone = addr;
         let send_task = tokio::spawn(async move {
             for _ in 0..MAX_PUNCH_RETRIES {
-                let _ = socket.send_to(&punch_pkt_clone, addr_clone).await;
+                let _ = socket.send_to(&punch_pkt_clone, addr).await;
                 sleep(PUNCH_RETRY_INTERVAL).await;
             }
         });
@@ -198,10 +243,11 @@ impl HolePuncher {
             loop {
                 match rx.recv().await {
                     Ok((data, from)) => {
-                        if from == addr && data.len() >= 65 && data[0] == TAG_PUNCH_ACK {
+                        if from == addr && data.len() == 1249 && data[0] == TAG_PUNCH_ACK_V2 {
                             let eph_r: [u8; 32] = data[1..33].try_into().unwrap();
-                            let mac1: [u8; 32] = data[33..65].try_into().unwrap();
-                            break Ok::<_, ()>((eph_r, mac1));
+                            let mlkem_ek = data[33..1217].to_vec();
+                            let mac1: [u8; 32] = data[1217..1249].try_into().unwrap();
+                            break Ok::<_, ()>((eph_r, mlkem_ek, mac1));
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -213,29 +259,28 @@ impl HolePuncher {
 
         send_task.abort();
 
-        let (eph_r, mac1) = match ack_result {
+        let (eph_r, mlkem_ek, mac1) = match ack_result {
             Ok(Ok(pair)) => pair,
             Ok(Err(())) => return Err(OverlayError::HolePunch("packet channel closed".into())),
             Err(_) => return Err(OverlayError::Timeout),
         };
 
-        // Verify mac1: proves the ACK came from whoever owns remote_static.
+        // Verify mac1: proves the ACK came from whoever owns remote_static and
+        // binds the responder's ephemeral ML-KEM public key.
         let (dh_ee, dh_es, dh_se) =
             initiator_handshake_dhs(eph, &self.local_keypair, &eph_r, &remote_static);
-        let k1 = dh_es;
-        let expected_mac1 = hash_transcript(
-            &[b"vt-overlay-mac1-v1"],
-            &[&k1, &local_pub, &eph_pub, &eph_r],
-        );
+        let expected_mac1 = Self::mac1_v2(&dh_es, &local_pub, &eph_pub, &eph_r, &mlkem_ek);
         if !constant_time_eq(&mac1, &expected_mac1) {
             return Err(OverlayError::Crypto(
                 "PUNCH_ACK failed authentication (mac1 mismatch)".into(),
             ));
         }
 
+        let (mlkem_ct, mlkem_ss) = mlkem_encapsulate(&mlkem_ek)?;
+        let session_key = SharedKey::from_raw(derive_session_key_v2(dh_ee, dh_es, dh_se, mlkem_ss));
+
         // Derive and store the session BEFORE sending CONFIRM so data can
         // flow immediately after.
-        let session_key = SharedKey::from_raw(derive_session_key(dh_ee, dh_es, dh_se));
         let session = PeerSession {
             remote_endpoint: remote.clone(),
             remote_addr: addr,
@@ -251,21 +296,23 @@ impl HolePuncher {
             .await
             .insert(remote.node_id.clone(), session);
 
-        // PUNCH_CONFIRM: [TAG_CONFIRM | static_i(32) | eph_i(32) | mac2(32)]
-        let k2 = dh_se;
-        let mac2 = hash_transcript(
-            &[b"vt-overlay-mac2-v1"],
-            &[&k2, &local_pub, &eph_pub, &eph_r],
-        );
-        let mut confirm = Vec::with_capacity(97);
-        confirm.push(TAG_PUNCH_CONFIRM);
+        // PUNCH_CONFIRM_V2: [tag | static_i(32) | eph_i(32) | ct(1088) | mac2(32)]
+        let mac2 = Self::mac2_v2(&dh_se, &local_pub, &eph_pub, &eph_r, &mlkem_ct);
+        let mut confirm = Vec::with_capacity(1185);
+        confirm.push(TAG_PUNCH_CONFIRM_V2);
         confirm.extend_from_slice(&local_pub);
         confirm.extend_from_slice(&eph_pub);
+        confirm.extend_from_slice(&mlkem_ct);
         confirm.extend_from_slice(&mac2);
-        self.socket
-            .send_to(&confirm, addr)
-            .await
-            .map_err(OverlayError::Io)?;
+        for attempt in 0..3 {
+            self.socket
+                .send_to(&confirm, addr)
+                .await
+                .map_err(OverlayError::Io)?;
+            if attempt < 2 {
+                sleep(CONFIRM_RETRY_INTERVAL).await;
+            }
+        }
 
         Ok(())
     }
@@ -276,95 +323,97 @@ impl HolePuncher {
     /// session is only established when [`Self::handle_punch_confirm`] verifies
     /// the initiator's proof-of-possession of its claimed static key.
     pub async fn handle_punch(&self, from: SocketAddr, data: &[u8]) -> Result<()> {
-        if data.len() < 65 || data[0] != TAG_PUNCH {
-            return Err(OverlayError::HolePunch("invalid PUNCH packet".into()));
+        if data.len() != 65 || data[0] != TAG_PUNCH_V2 {
+            return Err(OverlayError::HolePunch("invalid PUNCH_V2 packet".into()));
         }
 
         let peer_static: [u8; 32] = data[1..33].try_into().unwrap();
         let peer_eph: [u8; 32] = data[33..65].try_into().unwrap();
-        let node_id = hex::encode(peer_static);
+        let key = (peer_static, peer_eph);
 
         // Evict stale pending entries and enforce cap before creating one.
         {
             let mut pending = self.pending.write().await;
             pending.retain(|_, p| p.created_at.elapsed() < PENDING_TTL);
+            if let Some(existing) = pending.get(&key) {
+                let ack = existing.ack.clone();
+                drop(pending);
+                self.socket
+                    .send_to(&ack, from)
+                    .await
+                    .map_err(OverlayError::Io)?;
+                return Ok(());
+            }
             if pending.len() >= MAX_PENDING_HANDSHAKES {
                 if let Some(oldest) = pending
                     .iter()
                     .min_by_key(|(_, p)| p.created_at)
-                    .map(|(k, _)| k.clone())
+                    .map(|(k, _)| *k)
                 {
                     pending.remove(&oldest);
                 }
             }
         }
 
-        // Generate our ephemeral, compute the responder-side DHs, and prove
-        // ownership of OUR static key with mac1.
+        // Generate our ephemeral X25519 and ML-KEM keys, compute the
+        // responder-side DHs, and prove ownership of OUR static key with mac1.
         let our_eph = EphemeralKeypair::generate();
         let our_eph_pub = our_eph.public_bytes();
+        let mlkem = MlKemEphemeral::generate();
+        let mlkem_ek = mlkem.public_bytes();
         let (dh_ee, dh_es, dh_se) =
             responder_handshake_dhs(our_eph, &self.local_keypair, &peer_eph, &peer_static);
 
-        let k1 = dh_es;
-        let mac1 = hash_transcript(
-            &[b"vt-overlay-mac1-v1"],
-            &[&k1, &peer_static, &peer_eph, &our_eph_pub],
-        );
+        let mac1 = Self::mac1_v2(&dh_es, &peer_static, &peer_eph, &our_eph_pub, &mlkem_ek);
 
-        // PUNCH_ACK: [TAG_ACK | our_eph_pub(32) | mac1(32)]
-        let mut ack = Vec::with_capacity(65);
-        ack.push(TAG_PUNCH_ACK);
+        // PUNCH_ACK_V2: [tag | eph_r(32) | mlkem_ek(1184) | mac1(32)]
+        let mut ack = Vec::with_capacity(1249);
+        ack.push(TAG_PUNCH_ACK_V2);
         ack.extend_from_slice(&our_eph_pub);
+        ack.extend_from_slice(&mlkem_ek);
         ack.extend_from_slice(&mac1);
         self.socket
             .send_to(&ack, from)
             .await
             .map_err(OverlayError::Io)?;
 
-        // mac2 the initiator will send (we can precompute the expectation).
-        let k2 = dh_se;
-        let expected_mac2 = hash_transcript(
-            &[b"vt-overlay-mac2-v1"],
-            &[&k2, &peer_static, &peer_eph, &our_eph_pub],
-        );
-
-        // Stash the DHs inside a reconstructed ephemeral? No — instead store
-        // the derived session key material now: the three DH outputs are
-        // complete, so the pending entry only needs the expected mac2 and the
-        // final key.
-        let session_key = SharedKey::from_raw(derive_session_key(dh_ee, dh_es, dh_se));
-
         self.pending.write().await.insert(
-            node_id,
+            key,
             PendingHandshake {
                 peer_eph,
-                expected_mac2,
-                created_at: tokio::time::Instant::now(),
-                session_key,
+                responder_eph: our_eph_pub,
+                dh_ee,
+                dh_es,
+                dh_se,
+                mlkem_seed: mlkem.seed_bytes(),
+                ack,
                 peer_addr: from,
+                created_at: tokio::time::Instant::now(),
             },
         );
 
-        tracing::debug!(%from, "Sent authenticated PUNCH_ACK, awaiting confirm");
+        tracing::debug!(%from, "Sent authenticated PUNCH_ACK_V2, awaiting confirm");
         Ok(())
     }
 
     /// Handle an incoming PUNCH_CONFIRM packet (handshake message 3).
     ///
-    /// Verifies the initiator owns its claimed static key, then promotes the
-    /// pending handshake to a full session. Returns the peer's node ID on
-    /// success so the caller can emit PeerConnected.
+    /// Verifies the initiator owns its claimed static key, decapsulates the
+    /// ML-KEM secret, then promotes the pending handshake to a full session.
+    /// Returns the peer's node ID on success so the caller can emit
+    /// PeerConnected.
     pub async fn handle_punch_confirm(&self, from: SocketAddr, data: &[u8]) -> Result<String> {
-        if data.len() < 97 || data[0] != TAG_PUNCH_CONFIRM {
+        if data.len() != 1185 || data[0] != TAG_PUNCH_CONFIRM_V2 {
             return Err(OverlayError::HolePunch(
-                "invalid PUNCH_CONFIRM packet".into(),
+                "invalid PUNCH_CONFIRM_V2 packet".into(),
             ));
         }
         let peer_static: [u8; 32] = data[1..33].try_into().unwrap();
         let peer_eph: [u8; 32] = data[33..65].try_into().unwrap();
-        let mac2: [u8; 32] = data[65..97].try_into().unwrap();
+        let mlkem_ct = data[65..1153].to_vec();
+        let mac2: [u8; 32] = data[1153..1185].try_into().unwrap();
         let node_id = hex::encode(peer_static);
+        let key = (peer_static, peer_eph);
 
         // Evict stale pendings first.
         {
@@ -374,7 +423,7 @@ impl HolePuncher {
 
         let pending = {
             let mut pending_map = self.pending.write().await;
-            pending_map.remove(&node_id)
+            pending_map.remove(&key)
         };
         let Some(pending) = pending else {
             return Err(OverlayError::HolePunch(format!(
@@ -388,11 +437,27 @@ impl HolePuncher {
                 "handshake transcript mismatch".into(),
             ));
         }
-        if !constant_time_eq(&mac2, &pending.expected_mac2) {
+        let expected_mac2 = Self::mac2_v2(
+            &pending.dh_se,
+            &peer_static,
+            &peer_eph,
+            &pending.responder_eph,
+            &mlkem_ct,
+        );
+        if !constant_time_eq(&mac2, &expected_mac2) {
             return Err(OverlayError::Crypto(
                 "PUNCH_CONFIRM failed authentication (mac2 mismatch)".into(),
             ));
         }
+
+        let mlkem = MlKemEphemeral::from_seed(pending.mlkem_seed);
+        let mlkem_ss = mlkem.decapsulate(&mlkem_ct)?;
+        let session_key = SharedKey::from_raw(derive_session_key_v2(
+            pending.dh_ee,
+            pending.dh_es,
+            pending.dh_se,
+            mlkem_ss,
+        ));
 
         // Evict stale sessions and enforce cap before creating a new one.
         {
@@ -425,7 +490,7 @@ impl HolePuncher {
         let session = PeerSession {
             remote_endpoint: Endpoint::new(node_id.clone(), from),
             remote_addr: from,
-            shared_key: pending.session_key,
+            shared_key: session_key,
             remote_pubkey: peer_static,
             local_pubkey: *self.local_keypair.public.as_bytes(),
             send_counter: 0,
@@ -588,12 +653,12 @@ mod tests {
                 let data = &buf[..n];
                 hp.ingest(data, from);
                 match data[0] {
-                    TAG_PUNCH => {
+                    TAG_PUNCH_V2 => {
                         if let Err(e) = hp.handle_punch(from, data).await {
                             eprintln!("handle_punch error: {}", e);
                         }
                     }
-                    TAG_PUNCH_CONFIRM => {
+                    TAG_PUNCH_CONFIRM_V2 => {
                         if let Err(e) = hp.handle_punch_confirm(from, data).await {
                             eprintln!("handle_punch_confirm error: {}", e);
                         }
@@ -647,6 +712,18 @@ mod tests {
 
         let hp_a = Arc::new(HolePuncher::new(sock_a.clone(), kp_a));
 
+        // The initiator also needs a receive loop so its `punch` sees the ACK
+        // through the fan-out channel instead of timing out.
+        let a_for_loop = hp_a.clone();
+        let a_sock = sock_a.clone();
+        let loop_a = tokio::spawn(async move {
+            let mut buf = [0u8; 65536];
+            loop {
+                let (n, from) = a_sock.recv_from(&mut buf).await.unwrap();
+                a_for_loop.ingest(&buf[..n], from);
+            }
+        });
+
         // Attacker C runs a responder loop using ITS OWN keypair.
         let hp_c = Arc::new(HolePuncher::new(sock_c.clone(), kp_c));
         let c_for_handle = hp_c.clone();
@@ -655,7 +732,7 @@ mod tests {
             loop {
                 let (n, from) = sock_c.recv_from(&mut buf).await.unwrap();
                 let data = &buf[..n];
-                if data[0] == TAG_PUNCH {
+                if data[0] == TAG_PUNCH_V2 {
                     let _ = c_for_handle.handle_punch(from, data).await;
                 }
             }
@@ -668,5 +745,134 @@ mod tests {
         assert_eq!(count, 0, "no session should exist after failed auth");
 
         loop_c.abort();
+        loop_a.abort();
+    }
+
+    #[test]
+    fn handshake_v2_macs_bind_mlkem_material() {
+        let dh = [1u8; 32];
+        let static_key = [2u8; 32];
+        let eph = [3u8; 32];
+        let responder_eph = [4u8; 32];
+        let ek = vec![5u8; 1184];
+        let mac1 = HolePuncher::mac1_v2(&dh, &static_key, &eph, &responder_eph, &ek);
+        let mut tampered_ek = ek.clone();
+        tampered_ek[0] ^= 0xff;
+        assert_ne!(
+            mac1,
+            HolePuncher::mac1_v2(&dh, &static_key, &eph, &responder_eph, &tampered_ek)
+        );
+
+        let ct = vec![6u8; 1088];
+        let mac2 = HolePuncher::mac2_v2(&dh, &static_key, &eph, &responder_eph, &ct);
+        let mut tampered_ct = ct.clone();
+        tampered_ct[0] ^= 0xff;
+        assert_ne!(
+            mac2,
+            HolePuncher::mac2_v2(&dh, &static_key, &eph, &responder_eph, &tampered_ct)
+        );
+    }
+
+    #[test]
+    fn handshake_v2_packets_fit_the_udp_mtu() {
+        let mtu = 1500;
+        let ack_len = 1 + 32 + 1184 + 32;
+        let confirm_len = 1 + 32 + 32 + 1088 + 32;
+        assert!(ack_len < mtu);
+        assert!(confirm_len < mtu);
+    }
+
+    #[tokio::test]
+    async fn handshake_v2_rejects_a_tampered_mlkem_ciphertext() {
+        let responder_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let initiator_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let responder_addr = responder_sock.local_addr().unwrap();
+        let initiator_addr = initiator_sock.local_addr().unwrap();
+        let responder_static = NodeKeypair::generate();
+        let responder = HolePuncher::new(responder_sock, responder_static.clone());
+
+        let initiator_static = NodeKeypair::generate();
+        let initiator_eph = EphemeralKeypair::generate();
+        let initiator_eph_pub = initiator_eph.public_bytes();
+        let mut punch = Vec::with_capacity(65);
+        punch.push(TAG_PUNCH_V2);
+        punch.extend_from_slice(initiator_static.public.as_bytes());
+        punch.extend_from_slice(&initiator_eph_pub);
+        responder
+            .handle_punch(initiator_addr, &punch)
+            .await
+            .unwrap();
+
+        let mut ack = [0u8; 2048];
+        let (n, from) = initiator_sock.recv_from(&mut ack).await.unwrap();
+        assert_eq!(from, responder_addr);
+        assert_eq!(n, 1249);
+        let responder_eph: [u8; 32] = ack[1..33].try_into().unwrap();
+        let ek = ack[33..1217].to_vec();
+        let mac1: [u8; 32] = ack[1217..1249].try_into().unwrap();
+
+        let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
+            initiator_eph,
+            &initiator_static,
+            &responder_eph,
+            responder_static.public.as_bytes(),
+        );
+        let expected_mac1 = HolePuncher::mac1_v2(
+            &dh_es,
+            initiator_static.public.as_bytes(),
+            &initiator_eph_pub,
+            &responder_eph,
+            &ek,
+        );
+        assert_eq!(mac1, expected_mac1);
+
+        let (mlkem_ct, _mlkem_ss) = mlkem_encapsulate(&ek).unwrap();
+        let mac2 = HolePuncher::mac2_v2(
+            &dh_se,
+            initiator_static.public.as_bytes(),
+            &initiator_eph_pub,
+            &responder_eph,
+            &mlkem_ct,
+        );
+        let mut tampered_ct = mlkem_ct.clone();
+        tampered_ct[0] ^= 0xff;
+        let mut confirm = Vec::with_capacity(1185);
+        confirm.push(TAG_PUNCH_CONFIRM_V2);
+        confirm.extend_from_slice(initiator_static.public.as_bytes());
+        confirm.extend_from_slice(&initiator_eph_pub);
+        confirm.extend_from_slice(&tampered_ct);
+        confirm.extend_from_slice(&mac2);
+
+        assert!(responder
+            .handle_punch_confirm(initiator_addr, &confirm)
+            .await
+            .is_err());
+        assert!(!responder.is_connected(&initiator_static.node_id()).await);
+        let _ = dh_ee;
+    }
+
+    #[tokio::test]
+    async fn handshake_v2_resends_the_same_ack_for_a_duplicate_punch() {
+        let hp_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let peer_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer_sock.local_addr().unwrap();
+        let hp = HolePuncher::new(hp_sock, NodeKeypair::generate());
+        let initiator = NodeKeypair::generate();
+        let eph = EphemeralKeypair::generate();
+        let mut punch = Vec::with_capacity(65);
+        punch.push(TAG_PUNCH_V2);
+        punch.extend_from_slice(initiator.public.as_bytes());
+        punch.extend_from_slice(&eph.public_bytes());
+
+        hp.handle_punch(peer_addr, &punch).await.unwrap();
+        let mut first = [0u8; 2048];
+        let (n1, _) = peer_sock.recv_from(&mut first).await.unwrap();
+        assert_eq!(n1, 1249);
+
+        hp.handle_punch(peer_addr, &punch).await.unwrap();
+        let mut second = [0u8; 2048];
+        let (n2, _) = peer_sock.recv_from(&mut second).await.unwrap();
+        assert_eq!(n2, 1249);
+        assert_eq!(&first[..n1], &second[..n2]);
     }
 }

@@ -335,13 +335,13 @@ async fn receive_loop(
         // ingest channel, and is not rate-limited here (it is a small reply to
         // a punch we initiated). It must reach `ingest` or hole punching never
         // completes.
-        if tag == crate::holepunch::TAG_PUNCH_ACK {
+        if tag == crate::holepunch::TAG_PUNCH_ACK_V2 {
             puncher.ingest(data, from);
             continue;
         }
 
         match tag {
-            crate::holepunch::TAG_PUNCH | crate::holepunch::TAG_PUNCH_CONFIRM => {
+            crate::holepunch::TAG_PUNCH_V2 | crate::holepunch::TAG_PUNCH_CONFIRM_V2 => {
                 // Rate-limit unauthenticated handshake traffic per source IP
                 // BEFORE `puncher.ingest`: ingest allocates keypairs and
                 // registry entries, so doing it first would let a flood do
@@ -354,7 +354,7 @@ async fn receive_loop(
                 // Fan out to punch attempts only after the rate-limit check.
                 puncher.ingest(data, from);
 
-                if tag == crate::holepunch::TAG_PUNCH {
+                if tag == crate::holepunch::TAG_PUNCH_V2 {
                     if let Err(e) = puncher.handle_punch(from, data).await {
                         tracing::debug!("PUNCH handling error from {}: {}", from, e);
                     }
