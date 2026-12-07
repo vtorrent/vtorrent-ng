@@ -107,10 +107,13 @@ equality assertion in the full handshake test.
 ## Verification
 
 - `cargo test -p vtorrent-overlay --lib` → 39 passed.
-- Full workspace, UI, fmt, and clippy gates: to be rerun after the final image
-  rebuild.
-- The stage-5 image must be rebuilt after these fixes; the earlier
-  `pq-overlay` image predates the review.
+- `cargo test --workspace --all-features` → exit 0.
+- UI `pnpm test` → 83 passed; `pnpm lint` and `tsc --noEmit` → exit 0.
+- `cargo fmt --all -- --check` and workspace clippy `-D warnings` → exit 0.
+- Rebuilt stage-5 image `vtorrent/node:pq-overlay`,
+  `sha256:338eceaa911eba17b0f1777e2eb7d6fe84a4713a5acc536121f6fd5a570dc762`;
+  daemon `9bacc1ce7915dac0f1b9f59570b8ac46ffe188078f2c73f71d6e72dca1733967`
+  from commit `e255539`. The earlier image is superseded.
 
 ## Verdict
 
