@@ -227,6 +227,18 @@ pub struct AddrMsg {
     pub addrs: Vec<PeerAddr>,
 }
 
+/// PEX overlay endpoint announcement.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OverlayAddrMsg {
+    /// Endpoint wire strings (`Endpoint::to_wire`).
+    pub endpoints: Vec<String>,
+}
+
+impl OverlayAddrMsg {
+    /// Maximum endpoints accepted from or sent to a peer.
+    pub const MAX_ENDPOINTS: usize = 16;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerAddr {
     pub timestamp: u32,
@@ -371,6 +383,16 @@ mod tests {
         assert_eq!(v.start_height, 100);
         assert!(v.services & NODE_NETWORK != 0);
         assert!(v.services & NODE_TORRENT != 0);
+    }
+
+    #[test]
+    fn overlay_addr_msg_round_trips() {
+        let message = OverlayAddrMsg {
+            endpoints: vec![format!("{}@127.0.0.1:22526", "a".repeat(64))],
+        };
+        let encoded = encode_v2(&message).unwrap();
+        let decoded: OverlayAddrMsg = decode_v2(&encoded).unwrap();
+        assert_eq!(decoded, message);
     }
 
     #[test]

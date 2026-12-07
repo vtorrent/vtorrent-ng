@@ -4,10 +4,14 @@
 //! message routing, disconnect cleanup) and the authenticated overlay ingress
 //! path that bridges overlay sessions into the same P2P command pipeline.
 
+use std::net::SocketAddr;
 use tokio::sync::mpsc;
 use vtorrent_p2p::{
     compact::CompactBlockPeerState,
-    message::{encode_v2, is_v2_peer, NetMessage, SendCmpctMsg, VersionMsg, PROTOCOL_VERSION},
+    message::{
+        encode_for_peer, encode_v2, is_v2_peer, NetMessage, OverlayAddrMsg, SendCmpctMsg,
+        VersionMsg, PROTOCOL_VERSION,
+    },
     peer::{PeerCommand, PeerEvent},
     peer_manager::PeerManager,
 };
@@ -33,6 +37,38 @@ fn should_reconcile_tips(peer_height: u32, our_height: u32) -> bool {
 }
 
 impl Node {
+    /// Share our overlay endpoint and a few fresh peers with a connected peer.
+    pub(crate) async fn send_overlay_addrs(&self, peer_addr: SocketAddr) {
+        let Some(overlay) = self.overlay.as_ref() else {
+            return;
+        };
+        let Some(our) = overlay.our_endpoint() else {
+            return;
+        };
+        let mut endpoints = vec![our.to_wire()];
+        for endpoint in overlay
+            .known_endpoints()
+            .await
+            .into_iter()
+            .take(OverlayAddrMsg::MAX_ENDPOINTS - 1)
+        {
+            if endpoint.node_id != our.node_id {
+                endpoints.push(endpoint.to_wire());
+            }
+        }
+        let message = OverlayAddrMsg { endpoints };
+        let peer_version = self
+            .peer_versions
+            .get(&peer_addr)
+            .copied()
+            .unwrap_or(PROTOCOL_VERSION);
+        let payload = encode_for_peer(&message, peer_version);
+        let _ = self
+            .peer_manager
+            .send_to(peer_addr, NetMessage::new("overlayaddr", payload))
+            .await;
+    }
+
     /// Handle a peer lifecycle event: handshake, message, or disconnect.
     pub(crate) async fn handle_peer_event(&mut self, event: PeerEvent) -> Result<()> {
         match event {
@@ -90,6 +126,7 @@ impl Node {
                 // Track compact block state for this peer
                 self.compact_peers
                     .insert(peer_addr, CompactBlockPeerState::default());
+                self.send_overlay_addrs(peer_addr).await;
                 // Ask peer for blocks if they are ahead of us
                 let (our_height, locator) = {
                     let chain = self.chain.lock().await;

@@ -12,6 +12,7 @@ pub mod bootstrap;
 pub mod chain;
 pub(crate) mod handler;
 pub mod overlay;
+pub(crate) mod overlay_discovery;
 pub mod p2p;
 pub(crate) mod peering;
 pub(crate) mod proof_retry;
@@ -358,6 +359,9 @@ pub struct Node {
     /// Authenticated overlay events awaiting centralized P2P dispatch.
     overlay_rx: mpsc::Receiver<OverlayIngress>,
     overlay_tx: mpsc::Sender<OverlayIngress>,
+    /// Candidate sender for the overlay discovery scheduler.
+    pub(crate) overlay_candidate_tx:
+        Option<mpsc::Sender<crate::node::overlay_discovery::OverlayCandidate>>,
     /// Overlay peer identity by its internal virtual socket key.
     overlay_peers: HashMap<std::net::SocketAddr, String>,
     /// Virtual peers that have completed the P2P version/verack exchange.
@@ -487,6 +491,7 @@ impl Node {
             overlay: None,
             overlay_rx,
             overlay_tx,
+            overlay_candidate_tx: None,
             overlay_peers: HashMap::new(),
             overlay_handshaken: HashSet::new(),
             event_tx: None,
@@ -570,6 +575,7 @@ impl Node {
             overlay: None,
             overlay_rx,
             overlay_tx,
+            overlay_candidate_tx: None,
             overlay_peers: HashMap::new(),
             overlay_handshaken: HashSet::new(),
             event_tx: None,

@@ -15,7 +15,7 @@ use vtorrent_p2p::{
     message::{
         decode_for_peer, encode_for_peer, BlockTxnMsg, CmpctBlockMsg, GetBlocksMsg, GetDataMsg,
         GetHeadersMsg, GetProofMsg, HeaderEntry, HeadersMsg, InvItem, InvMsg, InvType, NetMessage,
-        ProofMsg, MAX_PAYLOAD_SIZE, PROTOCOL_VERSION,
+        OverlayAddrMsg, ProofMsg, MAX_PAYLOAD_SIZE, PROTOCOL_VERSION,
     },
 };
 
@@ -2079,6 +2079,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overlayaddr_enqueues_remote_candidates() {
+        let mut node = test_node();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        node.overlay_candidate_tx = Some(tx);
+        let peer_id = "a".repeat(64);
+        let endpoint = format!("{peer_id}@127.0.0.1:22526");
+        let message = v2_msg(
+            "overlayaddr",
+            &vtorrent_p2p::message::OverlayAddrMsg {
+                endpoints: vec![endpoint],
+            },
+        );
+        let addr = peer(50);
+        node.peer_versions.insert(addr, PROTOCOL_VERSION);
+        dispatch_message(&mut node, addr, message).await.unwrap();
+        let candidate = rx.try_recv().expect("candidate must be queued");
+        assert_eq!(candidate.endpoint.unwrap().node_id, peer_id);
+    }
+
+    #[tokio::test]
     async fn handle_blocktxn_without_pending_compact_block_is_tolerated() {
         let mut node = test_node();
         let msg = NetMessage::new(
@@ -2154,6 +2174,7 @@ pub(crate) async fn dispatch_message(
     // Keep in sync with the match arms below.
     const KNOWN_COMMANDS: &[&str] = &[
         "addr",
+        "overlayaddr",
         "getaddr",
         "inv",
         "block",
@@ -2227,6 +2248,41 @@ pub(crate) async fn dispatch_message(
 
     match msg.command_str() {
         // ── PEX: Peer Exchange ────────────────────────────────────────────
+        "overlayaddr" => {
+            if let Ok(overlay_msg) = decode_for_peer::<OverlayAddrMsg>(&msg.payload, peer_version) {
+                let self_id = node
+                    .overlay
+                    .as_ref()
+                    .map(|overlay| overlay.keypair.node_id());
+                for wire in overlay_msg
+                    .endpoints
+                    .into_iter()
+                    .take(OverlayAddrMsg::MAX_ENDPOINTS)
+                {
+                    let Some(endpoint) = vtorrent_overlay::Endpoint::from_wire(&wire) else {
+                        continue;
+                    };
+                    if self_id.as_deref() == Some(endpoint.node_id.as_str()) {
+                        continue;
+                    }
+                    if let Some(tx) = node.overlay_candidate_tx.as_ref() {
+                        let candidate = crate::node::overlay_discovery::OverlayCandidate {
+                            endpoint: Some(endpoint.clone()),
+                            addr: endpoint.addr,
+                            source: crate::node::overlay_discovery::OverlayCandidateSource::Pex,
+                        };
+                        if tx.try_send(candidate).is_err() {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                node.peer_manager
+                    .record_misbehaviour(peer_addr, Misbehaviour::MalformedMessage)
+                    .await;
+            }
+        }
+
         "addr" => {
             if let Ok(mut addr_msg) = serde_json::from_slice::<AddrMsg>(&msg.payload) {
                 // Truncate oversized announcements: the address book caps
