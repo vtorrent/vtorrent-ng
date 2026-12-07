@@ -12,9 +12,10 @@ pub const TESTNET_NETWORK_MAGIC: [u8; 4] = [0x56, 0x54, 0x52, 0x54]; // "VTRT"
 
 /// Maximum allowed message payload size (4 MB).
 ///
-/// Consensus blocks are capped at 1 MB (`MAX_BLOCK_SIZE`), so 4 MB leaves
-/// generous headroom for serialization overhead while bounding the memory a
-/// single malicious peer can pin in the node's event queue.
+/// Post-genesis blocks are capped at 2 MB (`MAX_BLOCK_SIZE`), so 4 MB leaves
+/// headroom for serialization overhead while bounding the memory a single
+/// malicious peer can pin in the node's event queue. The genesis block is
+/// larger than 2 MB but is never relayed.
 pub const MAX_PAYLOAD_SIZE: u32 = 4 * 1024 * 1024;
 
 /// A P2P network message.
@@ -99,8 +100,9 @@ pub const NODE_DEX: u64 = 4;
 
 /// Current protocol version. V3 is a hard protocol boundary because the UTXO
 /// commitment changes both the header layout and block hash. V4 adds the
-/// transaction auth witness field, which changes every txid and block hash.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// transaction auth witness field, which changes every txid and block hash. V5
+/// raises the block size and sigop limits for ML-DSA transactions.
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Historical JSON protocol identifier, retained for decoding utilities and tests.
 pub const LEGACY_PROTOCOL_VERSION: u32 = 70001;
@@ -369,6 +371,11 @@ mod tests {
         assert_eq!(v.start_height, 100);
         assert!(v.services & NODE_NETWORK != 0);
         assert!(v.services & NODE_TORRENT != 0);
+    }
+
+    #[test]
+    fn current_protocol_version_is_five() {
+        assert_eq!(PROTOCOL_VERSION, 5);
     }
 
     #[test]
