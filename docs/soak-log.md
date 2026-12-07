@@ -4439,3 +4439,16 @@ overlay discovery smoke passed:
 Adds `--overlay-addr` (advertised endpoint, STUN bypass) and `--no-bootstrap`,
 and gates the hardcoded seed dial and overlay GitHub feed on it. This is the
 current stage-5 candidate; the soak remains unstarted.
+
+## 2026-12-08 — overlay hardening image (not started)
+
+`vtorrent/node:pq-overlay` rebuilt from commit `8b9b26c`:
+
+- image `sha256:0dcf349c9ba4fcf4b1cee4b27f0832f7a74cee15b6e7be537ae0ba1e98adcff1`
+- daemon `612de3db195cda89742e260f54b1bdd839e4c30e20c33b8ac50fb4b2a5a64c4f`
+- tracked `release/Cargo.lock`
+  `0197e30c98bf6e001b947b335ec071bde1f84e46e472966a9a7661a439e7c0bf`
+
+Adds the reflected-ACK token buckets, the dedicated `overlayaddr` budget and
+pre-decode payload cap, and the 30-minute GitHub overlay-seed refresh. The
+two-container smoke passes on this image. The 168-hour soak remains unstarted.
