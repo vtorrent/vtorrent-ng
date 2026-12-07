@@ -14,3 +14,7 @@ bs58 = { workspace = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+hex = "0.4"
+serde_json = { workspace = true }
