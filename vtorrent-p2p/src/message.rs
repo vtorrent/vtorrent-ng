@@ -118,6 +118,11 @@ pub fn encode_v2<T: serde::Serialize>(msg: &T) -> crate::error::Result<Vec<u8>> 
 /// single datagram). The limit matches the codec's `MAX_PAYLOAD_SIZE` — no
 /// legitimate message body decodes larger than the frame that carried it.
 pub fn decode_v2<T: for<'de> serde::Deserialize<'de>>(bytes: &[u8]) -> crate::error::Result<T> {
+    if bytes.len() > MAX_PAYLOAD_SIZE as usize {
+        return Err(crate::error::P2pError::Decode(
+            "payload exceeds MAX_PAYLOAD_SIZE".into(),
+        ));
+    }
     use bincode::config::Options as _;
     let options = bincode::options()
         .with_fixint_encoding()
@@ -417,5 +422,11 @@ mod decode_limit_tests {
         let encoded = encode_v2(&msg).unwrap();
         let decoded = decode_v2::<InvMsg>(&encoded).unwrap();
         assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn decode_v2_rejects_payloads_over_the_wire_limit() {
+        let over = vec![0u8; MAX_PAYLOAD_SIZE as usize + 1];
+        assert!(decode_v2::<VersionMsg>(&over).is_err());
     }
 }

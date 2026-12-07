@@ -2278,6 +2278,14 @@ pub(crate) async fn dispatch_message(
         "proof" => {
             if let Ok(resp) = decode_for_peer::<ProofMsg>(&msg.payload, peer_version) {
                 if let Some(bytes) = resp.proof {
+                    if crate::node::chain::ensure_decode_len(
+                        &bytes,
+                        crate::consensus::MAX_BLOCK_SIZE,
+                    )
+                    .is_err()
+                    {
+                        return Ok(());
+                    }
                     use bincode::Options as _;
                     let decoded = bincode::options()
                         .with_fixint_encoding()
@@ -2580,7 +2588,11 @@ mod deserialize_limit_tests {
     #[tokio::test]
     async fn test_deserialize_block_roundtrip_still_works() {
         let node = test_node();
-        let block = crate::genesis::create_genesis_block();
+        let mut chain = crate::chain::Chain::new_regtest().unwrap();
+        chain
+            .mint_to_address("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k", 1)
+            .unwrap();
+        let block = chain.get_block_at_height(1).unwrap().clone();
         let bytes = bincode::serialize(&block).unwrap();
         let decoded = node
             .deserialize_block(&bytes)

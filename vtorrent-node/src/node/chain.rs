@@ -6,6 +6,20 @@ use crate::{
     error::{NodeError, Result},
 };
 
+/// Reject an oversized byte slice before handing it to `bincode`.
+///
+/// In bincode 1.3 the slice entry point replaces the configured `with_limit`
+/// with `Infinite`, so the options alone are not a bound.
+pub(crate) fn ensure_decode_len(bytes: &[u8], limit: usize) -> Result<()> {
+    if bytes.len() > limit {
+        return Err(NodeError::Chain(format!(
+            "Payload length {} exceeds the {limit}-byte decode limit",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Handle a block announcement — validates, persists and emits events.
 ///
 /// Extracted from `node.rs` lines ~1104–2053. Lock order `chain → mempool` is
@@ -34,6 +48,7 @@ impl super::Node {
     /// Deserialize a block from raw bytes (V2 bincode with JSON fallback).
     /// Lock order `chain → mempool` not needed (pure decode).
     pub(crate) fn deserialize_block(&self, bytes: &[u8]) -> Result<Block> {
+        ensure_decode_len(bytes, crate::consensus::MAX_BLOCK_SIZE)?;
         // Try V2 bincode first (2-5x smaller), then JSON fallback for legacy
         // peers. bincode's default deserializer has no allocation limit: a
         // crafted payload declaring a huge Vec length makes it attempt the
@@ -53,6 +68,7 @@ impl super::Node {
 
     /// Deserialize a transaction from raw bytes (V2 bincode with JSON fallback).
     pub(crate) fn deserialize_tx(&self, bytes: &[u8]) -> Result<Transaction> {
+        ensure_decode_len(bytes, crate::consensus::MAX_BLOCK_SIZE)?;
         use bincode::config::Options as _;
         let options = bincode::options()
             .with_fixint_encoding()
@@ -81,5 +97,18 @@ impl super::Node {
         } else {
             serde_json::to_vec(tx).unwrap_or_default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_length_guard_rejects_one_byte_over() {
+        let over = vec![0u8; crate::consensus::MAX_BLOCK_SIZE + 1];
+        assert!(ensure_decode_len(&over, crate::consensus::MAX_BLOCK_SIZE).is_err());
+        let at = vec![0u8; crate::consensus::MAX_BLOCK_SIZE];
+        assert!(ensure_decode_len(&at, crate::consensus::MAX_BLOCK_SIZE).is_ok());
     }
 }
