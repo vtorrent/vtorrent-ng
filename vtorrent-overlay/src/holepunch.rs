@@ -266,6 +266,7 @@ impl HolePuncher {
         // Wait for an authenticated ACK via the fan-out channel (never read
         // the shared socket directly — that races the central receive loop).
         let mut rx = self.subscribe();
+        let mut saw_wrong_static = false;
         let ack_result = timeout(PUNCH_TIMEOUT, async {
             loop {
                 match rx.recv().await {
@@ -282,6 +283,7 @@ impl HolePuncher {
                         }
                         if let Some(expected) = expected_static {
                             if &responder_static != expected {
+                                saw_wrong_static = true;
                                 continue;
                             }
                         }
@@ -326,6 +328,9 @@ impl HolePuncher {
         let (responder_static, eph_r, mlkem_ek, dh_ee, dh_es, dh_se) = match ack_result {
             Ok(Ok(pair)) => pair,
             Ok(Err(())) => return Err(OverlayError::HolePunch("packet channel closed".into())),
+            Err(_) if saw_wrong_static => {
+                return Err(OverlayError::Crypto("static key mismatch".into()));
+            }
             Err(_) => return Err(OverlayError::Timeout),
         };
         reject_degenerate_dh(&dh_ee, &dh_es, &dh_se)?;
