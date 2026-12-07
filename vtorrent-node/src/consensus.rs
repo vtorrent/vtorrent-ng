@@ -16,10 +16,10 @@ use crate::{
 /// Current Unix timestamp as u32 (valid until year 2106).
 #[allow(clippy::cast_possible_truncation)]
 /// Maximum block size in bytes.
-pub const MAX_BLOCK_SIZE: usize = 1_000_000; // 1 MB
+pub const MAX_BLOCK_SIZE: usize = 2_000_000; // 2 MB
 
 /// Legacy block sigop limit: `MAX_BLOCK_SIZE / 50`, matching the legacy client.
-pub const MAX_BLOCK_SIGOPS: usize = 20_000;
+pub const MAX_BLOCK_SIGOPS: usize = MAX_BLOCK_SIZE / 50;
 
 /// Maximum producer clock drift for a new block. Keeping this small bounds
 /// timestamp grinding: a staker can try only a few slots ahead of wall time,
@@ -952,6 +952,21 @@ mod tests {
     }
 
     #[test]
+    fn pq_checksig_costs_two_sigops() {
+        let p2pqh = vtorrent_script::standard::build_p2pqh(&[0x33; 20]).unwrap();
+        assert_eq!(
+            outputs(1, p2pqh.as_bytes().to_vec()).legacy_sigop_count(),
+            2
+        );
+    }
+
+    #[test]
+    fn block_limits_scale_with_the_pq_block_size() {
+        assert_eq!(MAX_BLOCK_SIZE, 2_000_000);
+        assert_eq!(MAX_BLOCK_SIGOPS, 40_000);
+    }
+
+    #[test]
     fn eligible_stake_excludes_young_and_aged_out_coins() {
         let params = ConsensusParams::default();
         let now = 1_700_000_000u32;
@@ -983,7 +998,7 @@ mod tests {
         let at_limit = test_block(outputs(MAX_BLOCK_SIGOPS, p2pkh.as_bytes().to_vec()));
         check_block_sigops(&at_limit, |_, _| None).expect("the limit itself must be accepted");
 
-        // Each redeem script can hold thousands of CHECKSIGs; three P2SH
+        // Each redeem script can hold thousands of CHECKSIGs; five P2SH
         // inputs are enough to cross the block limit. The push uses PUSHDATA2
         // and stays within the 10 KB script cap.
         let redeem = vtorrent_script::Script::from_bytes(vec![0xac; 9_990]).unwrap();
@@ -995,7 +1010,7 @@ mod tests {
         let tx = Transaction {
             version: 1,
             tx_type: TxType::Standard,
-            inputs: (0..3)
+            inputs: (0..5)
                 .map(|index| crate::block::TxInput {
                     prev_txid: [index as u8; 32],
                     prev_vout: 0,

@@ -67,7 +67,7 @@ fn sigop_limit_counts_p2sh_outputs_created_in_the_same_block() {
             script_sig: vec![],
             sequence: u32::MAX,
         }],
-        outputs: (0..201)
+        outputs: (0..401)
             .map(|_| TxOutput {
                 value: 1,
                 script_pubkey: p2sh.as_bytes().to_vec(),
@@ -85,7 +85,7 @@ fn sigop_limit_counts_p2sh_outputs_created_in_the_same_block() {
     let spend = Transaction {
         version: 1,
         tx_type: TxType::Standard,
-        inputs: (0..201)
+        inputs: (0..401)
             .map(|vout| TxInput {
                 prev_txid: coinbase_txid,
                 prev_vout: vout,
@@ -94,7 +94,7 @@ fn sigop_limit_counts_p2sh_outputs_created_in_the_same_block() {
             })
             .collect(),
         outputs: vec![TxOutput {
-            value: 201,
+            value: 401,
             script_pubkey: p2pkh.as_bytes().to_vec(),
         }],
         lock_time: 0,

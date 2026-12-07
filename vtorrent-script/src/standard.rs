@@ -661,7 +661,8 @@ pub fn count_sigops_raw(script: &[u8], accurate: bool) -> usize {
             continue;
         }
         match opcode {
-            0xac | 0xad | 0xb3 => count += 1,
+            0xac | 0xad => count += 1,
+            0xb3 => count += 2,
             0xae | 0xaf => {
                 if accurate {
                     if let Some(op @ 0x51..=0x60) = last_opcode {
@@ -828,7 +829,7 @@ mod tests {
         assert_eq!(classify_script(&script), ScriptType::P2PQH);
         assert_eq!(script.as_bytes()[0], 0x14);
         assert_eq!(script.as_bytes()[21], 0xb3);
-        assert_eq!(count_sigops(&script, true), 1);
+        assert_eq!(count_sigops(&script, true), 2);
     }
 
     #[test]
@@ -848,7 +849,7 @@ mod tests {
             }
             other => panic!("expected P2PQCS, got {other:?}"),
         }
-        assert_eq!(count_sigops(&script, true), 2);
+        assert_eq!(count_sigops(&script, true), 4);
     }
 
     #[test]
