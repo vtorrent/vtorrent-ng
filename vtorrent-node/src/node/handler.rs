@@ -844,6 +844,23 @@ pub(crate) async fn handle_blocktxn(
     Ok(())
 }
 
+/// Per-peer `getdata` egress budget for one window.
+///
+/// A 500-item request is tiny on the wire but can ask for hundreds of blocks.
+/// Loopback peers are budgeted per connection so a local regtest fleet is not
+/// throttled as one IP; public peers are budgeted per IP so reconnect churn
+/// cannot mint a fresh budget.
+pub(crate) const GETDATA_BYTE_BUDGET: u64 = 256 * 1024 * 1024;
+const GETDATA_BUDGET_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
+
+pub(crate) fn egress_budget_key(peer_addr: SocketAddr) -> SocketAddr {
+    if peer_addr.ip().is_loopback() {
+        peer_addr
+    } else {
+        SocketAddr::new(peer_addr.ip(), 0)
+    }
+}
+
 /// Handle a `getdata` message — serve blocks and transactions to requesting peers.
 pub(crate) async fn handle_getdata(
     node: &mut Node,
@@ -852,7 +869,7 @@ pub(crate) async fn handle_getdata(
     peer_version: u32,
 ) -> Result<()> {
     if let Ok(req) = decode_for_peer::<GetDataMsg>(&msg.payload, peer_version) {
-        // Bound the request: each item can trigger a full block (up to 1 MB)
+        // Bound the request: each item can trigger a full block (up to 2 MB)
         // or transaction response, so a large list is a bandwidth DoS vector.
         if req.items.len() > MAX_GETDATA_ITEMS {
             tracing::debug!(
@@ -867,12 +884,10 @@ pub(crate) async fn handle_getdata(
             return Ok(());
         }
         // Per-peer egress budget: a 500-item getdata is ~16 KB in but can
-        // request ~500 MB out, so the message-count limiter alone does not
-        // bound amplification. Reset the window hourly.
-        const GETDATA_BYTE_BUDGET: u64 = 256 * 1024 * 1024;
-        const GETDATA_BUDGET_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
+        // request ~1 GB out at 2 MB blocks, so the message-count limiter alone
+        // does not bound amplification. Reset the window hourly.
         let budget_now = std::time::Instant::now();
-        let budget_key = peer_addr;
+        let budget_key = egress_budget_key(peer_addr);
         let (served, budget_start) = node
             .peer_served_bytes
             .get(&budget_key)
@@ -895,7 +910,11 @@ pub(crate) async fn handle_getdata(
             return Ok(());
         }
         let mut served = served;
+        let mut seen = std::collections::HashSet::new();
         for item in &req.items {
+            if !seen.insert((item.inv_type as u8, item.hash)) {
+                continue;
+            }
             // Enforce the egress budget *inside* the loop. Checking only before
             // it let a single 500-item request return ~500 MB before the budget
             // was ever consulted again.
@@ -910,15 +929,26 @@ pub(crate) async fn handle_getdata(
                 InvType::Block => {
                     let maybe_block = {
                         let chain = node.chain.lock().await;
-                        chain.get_block(&item.hash).cloned()
+                        if chain
+                            .get_block_at_height(0)
+                            .is_some_and(|genesis| genesis.hash() == item.hash)
+                        {
+                            None
+                        } else {
+                            chain.get_block(&item.hash).cloned()
+                        }
                     };
                     if let Some(block) = maybe_block {
                         let payload = node.serialize_block_for_peer(&block, peer_version);
                         if !payload.is_empty() {
-                            served = served.saturating_add(payload.len() as u64);
-                            node.peer_manager
-                                .send_to(peer_addr, NetMessage::new("block", payload))
+                            let sent = node
+                                .peer_manager
+                                .send_to(peer_addr, NetMessage::new("block", payload.clone()))
                                 .await;
+                            if !sent {
+                                break;
+                            }
+                            served = served.saturating_add(payload.len() as u64);
                             tracing::debug!(
                                 "getdata: served block {} to {} (v2={})",
                                 hex::encode(item.hash),
@@ -946,10 +976,14 @@ pub(crate) async fn handle_getdata(
                     if let Some(tx) = maybe_tx {
                         let payload = node.serialize_tx_for_peer(&tx, peer_version);
                         if !payload.is_empty() {
-                            served = served.saturating_add(payload.len() as u64);
-                            node.peer_manager
-                                .send_to(peer_addr, NetMessage::new("tx", payload))
+                            let sent = node
+                                .peer_manager
+                                .send_to(peer_addr, NetMessage::new("tx", payload.clone()))
                                 .await;
+                            if !sent {
+                                break;
+                            }
+                            served = served.saturating_add(payload.len() as u64);
                             tracing::debug!(
                                 "getdata: served tx {} to {} (v2={})",
                                 hex::encode(item.hash),
@@ -1670,7 +1704,12 @@ mod tests {
         let genesis = receiver.chain.lock().await.best_hash().unwrap();
 
         let mut large = coinbase_block(genesis, 0, 1);
-        large.transactions[0].outputs[0].script_pubkey = vec![0x51; 1_500_000];
+        large.transactions[0].outputs = (0..150)
+            .map(|_| TxOutput {
+                value: 1,
+                script_pubkey: vec![0x51; vtorrent_script::script::MAX_SCRIPT_SIZE],
+            })
+            .collect();
         large.header.merkle_root = large.compute_merkle_root();
         let large_size = bincode::serialized_size(&large).unwrap() as usize;
         assert!(large_size > 1_000_000, "fixture must exceed the old limit");
@@ -1947,6 +1986,14 @@ mod tests {
                 }],
             },
         );
+        let (tx30, _rx30) = tokio::sync::mpsc::channel(4);
+        let (tx31, _rx31) = tokio::sync::mpsc::channel(4);
+        node.peer_manager
+            .register_virtual_peer(peer(30), "/vTorrent:test/".into(), tx30)
+            .unwrap();
+        node.peer_manager
+            .register_virtual_peer(peer(31), "/vTorrent:test/".into(), tx31)
+            .unwrap();
         handle_getdata(&mut node, peer(30), &msg, PROTOCOL_VERSION)
             .await
             .unwrap();
@@ -1956,6 +2003,79 @@ mod tests {
         assert!(node.peer_served_bytes.contains_key(&peer(30)));
         assert!(node.peer_served_bytes.contains_key(&peer(31)));
         assert_eq!(node.peer_served_bytes.len(), 2);
+        assert!(
+            GETDATA_BYTE_BUDGET >= 2 * crate::consensus::MAX_BLOCK_SIZE as u64 * 60,
+            "the hourly budget must cover a full 2 MB-block chain"
+        );
+    }
+
+    #[tokio::test]
+    async fn getdata_budget_is_shared_by_public_peers_on_one_ip() {
+        let mut node = test_node();
+        let hash = node.chain.lock().await.best_hash().unwrap();
+        let msg = v2_msg(
+            "getdata",
+            &GetDataMsg {
+                items: vec![InvItem {
+                    inv_type: InvType::Block,
+                    hash,
+                }],
+            },
+        );
+        let first: SocketAddr = ([203, 0, 113, 10], 1000).into();
+        let second: SocketAddr = ([203, 0, 113, 10], 1001).into();
+        let (tx1, _rx1) = tokio::sync::mpsc::channel(4);
+        let (tx2, _rx2) = tokio::sync::mpsc::channel(4);
+        node.peer_manager
+            .register_virtual_peer(first, "/vTorrent:test/".into(), tx1)
+            .unwrap();
+        node.peer_manager
+            .register_virtual_peer(second, "/vTorrent:test/".into(), tx2)
+            .unwrap();
+        handle_getdata(&mut node, first, &msg, PROTOCOL_VERSION)
+            .await
+            .unwrap();
+        handle_getdata(&mut node, second, &msg, PROTOCOL_VERSION)
+            .await
+            .unwrap();
+        assert_eq!(node.peer_served_bytes.len(), 1);
+        assert!(node
+            .peer_served_bytes
+            .contains_key(&SocketAddr::from(([203, 0, 113, 10], 0))));
+    }
+
+    #[tokio::test]
+    async fn getdata_does_not_charge_a_dropped_send() {
+        let mut node = test_node();
+        let hash = node.chain.lock().await.best_hash().unwrap();
+        let msg = v2_msg(
+            "getdata",
+            &GetDataMsg {
+                items: vec![InvItem {
+                    inv_type: InvType::Block,
+                    hash,
+                }],
+            },
+        );
+        let addr = peer(32);
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(vtorrent_p2p::peer::PeerCommand::Send(NetMessage::new(
+            "ping",
+            Vec::new(),
+        )))
+        .unwrap();
+        node.peer_manager
+            .register_virtual_peer(addr, "/vTorrent:test/".into(), tx)
+            .unwrap();
+        handle_getdata(&mut node, addr, &msg, PROTOCOL_VERSION)
+            .await
+            .unwrap();
+        let (served, _) = node
+            .peer_served_bytes
+            .get(&addr)
+            .copied()
+            .unwrap_or((0, std::time::Instant::now()));
+        assert_eq!(served, 0, "a dropped send must not consume budget");
     }
 
     #[tokio::test]

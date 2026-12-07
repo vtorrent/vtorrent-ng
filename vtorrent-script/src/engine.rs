@@ -66,6 +66,10 @@ pub struct Engine {
     alt_stack: Vec<Vec<u8>>,
     /// Execution environment.
     env: ScriptEnv,
+    /// Executed OP_CHECKSIG_PQ count for the current input. Standard PQ scripts
+    /// execute at most one branch check; repeated checks are a CPU-amplification
+    /// vector because auth witnesses live outside the prevout script.
+    pq_checks: usize,
 }
 
 impl Engine {
@@ -75,6 +79,7 @@ impl Engine {
             stack: Vec::new(),
             alt_stack: Vec::new(),
             env,
+            pq_checks: 0,
         }
     }
 
@@ -85,6 +90,7 @@ impl Engine {
     pub fn execute(&mut self, script_sig: &Script, script_pubkey: &Script) -> Result<()> {
         self.stack.clear();
         self.alt_stack.clear();
+        self.pq_checks = 0;
 
         // Execute scriptSig first (pushes signatures and pubkeys)
         self.run(script_sig)?;
@@ -498,6 +504,10 @@ impl Engine {
                         0xb3 => {
                             // OP_CHECKSIG_PQ: <witness index> <hash160(pubkey)>
                             if executing {
+                                self.pq_checks = self.pq_checks.saturating_add(1);
+                                if self.pq_checks > 1 {
+                                    return Err(ScriptError::PqCheckLimit);
+                                }
                                 let expected_hash =
                                     self.stack.pop().ok_or(ScriptError::EmptyStack)?;
                                 let index_bytes =

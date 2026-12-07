@@ -32,7 +32,7 @@ OP_ENDIF
 - Claim scriptSig is `<auth_index> <preimage> OP_TRUE`; refund is
   `<auth_index> OP_FALSE`.
 - The VTR HTLC fee is `VTR_PQ_HTLC_FEE_SATOSHIS` (100,000 sat), shared by
-  funding/claim/refund and provisional until the stage-4 fee model.
+  funding/claim/refund and unchanged in the stage-4 fee pass.
 - The RPC hot wallet derives a deterministic ML-DSA authorisation key from its
   WIF; the desktop syncs its default `Q…` key into the same state. External and
   regtest claims/refunds carry both `Q…` addresses; a supplied `taker_wif`

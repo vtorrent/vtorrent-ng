@@ -218,6 +218,24 @@ async fn test_broadcast_raw_transaction_and_lookup() {
 }
 
 #[tokio::test]
+async fn broadcast_rejects_an_oversized_raw_tx_before_hex_decode() {
+    let app = build_router(AppState::new());
+    let raw_tx = "00".repeat(vtorrent_node::consensus::MAX_BLOCK_SIZE + 1);
+    let (status, body) = post_json(
+        app,
+        "/api/v1/blockchain/broadcast",
+        serde_json::json!({ "raw_tx": raw_tx }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let message = body.to_string();
+    assert!(
+        message.contains("hex characters") || message.contains("exceeds"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
 async fn test_fee_estimate_and_wallet_utxos() {
     let app = build_router(AppState::new());
     let (status, fee_body) = get(app.clone(), "/api/v1/fee/estimate").await;

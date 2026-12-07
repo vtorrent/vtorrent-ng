@@ -29,6 +29,9 @@ pub enum ScriptError {
     #[error("Signature verification failed")]
     SignatureVerification,
 
+    #[error("Script executes more than one OP_CHECKSIG_PQ")]
+    PqCheckLimit,
+
     #[error("Script too large ({0} bytes, max 10000)")]
     ScriptTooLarge(usize),
 

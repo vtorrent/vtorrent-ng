@@ -610,6 +610,13 @@ pub fn validate_transaction(tx: &Transaction) -> Result<()> {
                 output.value, MAX_MONEY
             )));
         }
+        if output.script_pubkey.len() > vtorrent_script::script::MAX_SCRIPT_SIZE {
+            return Err(NodeError::InvalidTransaction(format!(
+                "Output script is {} bytes, exceeds the {} byte script limit",
+                output.script_pubkey.len(),
+                vtorrent_script::script::MAX_SCRIPT_SIZE
+            )));
+        }
     }
 
     if tx.is_legacy_claim() {
@@ -998,6 +1005,16 @@ mod tests {
     }
 
     #[test]
+    fn exactly_two_megabytes_does_not_fail_the_size_stage() {
+        let block = sized_block(MAX_BLOCK_SIZE);
+        let error = validate_block_inner(&block, 0, 0, 0, 0, [0u8; 32], true).unwrap_err();
+        assert!(
+            !error.to_string().contains("exceeds maximum"),
+            "the exact limit must not fail the size check: {error}"
+        );
+    }
+
+    #[test]
     fn add_block_rejects_a_block_one_byte_over_the_limit() {
         // Both the main-chain and fork paths call `validate_block_inner`, so
         // this covers the reorg entry point as well.
@@ -1015,6 +1032,14 @@ mod tests {
             bincode::serialized_size(&block).unwrap()
                 < vtorrent_p2p::message::MAX_PAYLOAD_SIZE as u64
         );
+    }
+
+    #[test]
+    fn rejects_an_output_script_over_the_script_limit() {
+        let too_long = outputs(1, vec![0x51; vtorrent_script::script::MAX_SCRIPT_SIZE + 1]);
+        assert!(validate_transaction(&too_long).is_err());
+        let at = outputs(1, vec![0x51; vtorrent_script::script::MAX_SCRIPT_SIZE]);
+        validate_transaction(&at).expect("a script at the limit must be accepted");
     }
 
     #[test]

@@ -873,16 +873,18 @@ impl PeerManager {
     ///
     /// Bounded wait: if the peer's queue is full for longer than a second the
     /// message is dropped rather than blocking the caller indefinitely.
-    pub async fn send_to(&self, addr: SocketAddr, msg: NetMessage) {
+    pub async fn send_to(&self, addr: SocketAddr, msg: NetMessage) -> bool {
         let Some(peer) = self.peers.get(&addr) else {
-            return;
+            return false;
         };
         if peer.state != PeerState::Connected {
-            return;
+            return false;
         }
         if peer.cmd_tx.try_send(PeerCommand::Send(msg)).is_err() {
             tracing::debug!("Send queue full for {}, dropping message", addr);
+            return false;
         }
+        true
     }
 
     /// Get the number of connected peers.

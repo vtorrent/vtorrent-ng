@@ -1,5 +1,5 @@
 use vtorrent_node::atomic_swap::Htlc;
-use vtorrent_node::block::AuthWitness;
+use vtorrent_node::block::{AuthWitness, Transaction, TxInput, TxOutput, TxType};
 use vtorrent_pq::PqKeypair;
 use vtorrent_script::Script;
 
@@ -168,6 +168,77 @@ fn claim_requires_a_32_byte_preimage() {
     assert!(run(&preimage[..31]).is_err());
     assert!(run(&long).is_err());
     assert!(run(&preimage).is_ok());
+}
+
+#[test]
+fn claim_rejects_a_31_byte_preimage_even_when_its_hash_matches() {
+    use std::sync::Arc;
+    use vtorrent_script::{Engine, ScriptEnv};
+
+    let claim_key = PqKeypair::from_seed([0x03; 32]);
+    let refund_key = PqKeypair::from_seed([0x04; 32]);
+    let preimage = [0x07u8; 31];
+    let hash_lock = {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(preimage);
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(&digest);
+        hash
+    };
+    let htlc = Htlc::with_expiry_pq(
+        hash_lock,
+        TAKER_V.to_string(),
+        MAKER_V.to_string(),
+        claim_key.address().encode(),
+        refund_key.address().encode(),
+        EXPIRY,
+        AMOUNT,
+    )
+    .unwrap();
+    let script_bytes = htlc.build_script().unwrap();
+    let script = Script::from_bytes(script_bytes.clone()).unwrap();
+    let mut claim = Transaction {
+        version: 2,
+        tx_type: TxType::AtomicSwap,
+        inputs: vec![TxInput {
+            prev_txid: [0x06; 32],
+            prev_vout: 0,
+            script_sig: Vec::new(),
+            sequence: u32::MAX - 2,
+        }],
+        outputs: vec![TxOutput {
+            value: AMOUNT - FEE,
+            script_pubkey: vec![0x51],
+        }],
+        lock_time: 0,
+        claim_address: Some(TAKER_V.to_string()),
+        claim_signature: None,
+        auth: vec![AuthWitness {
+            public_key: claim_key.public_key_bytes(),
+            signature: Vec::new(),
+        }],
+    };
+    let sighash = claim.sighash(0, &script_bytes);
+    claim.auth[0].signature = claim_key.sign_digest(&sighash);
+
+    let mut script_sig = Script::new();
+    script_sig.push_int(0);
+    script_sig.push_data(&preimage).unwrap();
+    script_sig.push_opcode(0x51);
+    let env = ScriptEnv {
+        tx_hash: sighash,
+        block_height: 100,
+        block_time: EXPIRY,
+        tx_lock_time: 0,
+        input_sequence: 0xFFFF_FFFF,
+        utxo_height: 100,
+        utxo_timestamp: 1_700_000_000,
+        auth: Arc::new(claim.auth.clone()),
+    };
+    assert!(
+        Engine::new(env).execute(&script_sig, &script).is_err(),
+        "the 31-byte preimage must fail OP_SIZE even though its hash matches"
+    );
 }
 
 #[test]

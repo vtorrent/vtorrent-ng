@@ -58,7 +58,7 @@ Those sizes collide with two hard consensus constants:
   signature cannot be pushed into a script. A PQ script type alone is not
   enough; the transaction needs somewhere to carry it.
 - **`MAX_BLOCK_SIZE = 2,000,000`** (stage 4). At ~5.3 KB per PQ input (signature
-  + public key), a block holds roughly 380 inputs instead of ~4,400. The
+  + public key), a block holds roughly 380 inputs instead of ~8,800. The
   genesis block is larger (~3.09 MB) and is exempt because it is never relayed.
 
 ## Wire format (stage 1, frozen)
@@ -386,7 +386,12 @@ current release window.
   length bounds, a per-connection egress budget, full-block fallback for
   compact-block receipt, deterministic ML-DSA/PQ-consensus vectors, and the
   stage-4 adversarial review. The design is in
-  `docs/superpowers/specs/2026-12-07-pq-stage4-consensus-design.md`.
+  `docs/superpowers/specs/2026-12-07-pq-stage4-consensus-design.md`. The
+  vectors are regression pins, not independent proof; an ACVP cross-check is a
+  follow-up. The default block-body cache is 1,024 bodies (the event-bridge
+  minimum); a byte-bounded cache is a follow-up. There is no activation
+  height: v2.0.0 starts on these rules, and the stage-5 soak needs a fresh
+  image and chain.
 - The daemon/RPC hot wallet stores an ML-DSA authorisation key derived from its
   WIF and uses it for VTR swap claims/refunds. Its balance, coin selection,
   send, and change paths remain single-WIF/V; the BTC leg and order-announcement

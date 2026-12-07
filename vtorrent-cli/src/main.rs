@@ -947,17 +947,21 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
                 let input = match funding_tx {
                     Some(funding_tx) => {
                         anyhow::ensure!(
-                            funding_tx.len() <= 2_000_000,
-                            "funding transaction exceeds 1 MB"
+                            funding_tx.len() <= 2 * vtorrent_node::consensus::MAX_BLOCK_SIZE,
+                            "funding transaction exceeds 2 MB"
                         );
                         let funding_bytes = hex::decode(funding_tx).map_err(|_| {
                             anyhow::anyhow!("funding transaction must be hexadecimal")
                         })?;
+                        anyhow::ensure!(
+                            funding_bytes.len() <= vtorrent_node::consensus::MAX_BLOCK_SIZE,
+                            "funding transaction exceeds 2 MB"
+                        );
                         use bincode::Options;
                         let funding: vtorrent_node::block::Transaction =
                             bincode::DefaultOptions::new()
                                 .with_fixint_encoding()
-                                .with_limit(1_000_000)
+                                .with_limit(vtorrent_node::consensus::MAX_BLOCK_SIZE as u64)
                                 .reject_trailing_bytes()
                                 .deserialize(&funding_bytes)?;
                         checked_cold_stake_funding(&funding, funding_txid, *vout, &script_pubkey)?

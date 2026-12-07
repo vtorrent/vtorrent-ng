@@ -1469,6 +1469,28 @@ fn op_checksig_pq_accepts_a_valid_witness() {
 }
 
 #[test]
+fn op_checksig_pq_is_limited_to_one_per_input() {
+    let key = PqKeypair::from_seed([7u8; 32]);
+    let tx_hash = [0x42u8; 32];
+    let hash = pq_witness_hash(&key.public_key_bytes());
+    let mut script_pubkey = crate::script::Script::new();
+    script_pubkey.push_data(&hash).unwrap();
+    script_pubkey.push_opcode(0xb3);
+    script_pubkey.push_opcode(0x75); // OP_DROP
+    script_pubkey.push_data(&hash).unwrap();
+    script_pubkey.push_opcode(0xb3);
+    let mut script_sig = crate::script::Script::new();
+    script_sig.push_int(0);
+    let error = Engine::new(pq_env(tx_hash, &key))
+        .execute(&script_sig, &script_pubkey)
+        .unwrap_err();
+    assert!(
+        matches!(error, crate::error::ScriptError::PqCheckLimit),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn op_checksig_pq_rejects_an_out_of_range_index() {
     let key = PqKeypair::from_seed([7u8; 32]);
     let tx_hash = [0x42u8; 32];

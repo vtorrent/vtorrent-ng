@@ -161,12 +161,19 @@ pub async fn broadcast_transaction(
     State(state): State<Arc<AppState>>,
     Json(req): Json<BroadcastTransactionRequest>,
 ) -> RpcResult<Json<BroadcastTransactionResponse>> {
-    const MAX_RAW_TX_BYTES: usize = 1_000_000;
+    const MAX_RAW_TX_BYTES: usize = vtorrent_node::consensus::MAX_BLOCK_SIZE;
 
     if req.raw_tx.is_empty() {
         return Err(RpcError::BadRequest(
             "raw_tx is required — provide a hex-encoded signed transaction".into(),
         ));
+    }
+    if req.raw_tx.len() > MAX_RAW_TX_BYTES.saturating_mul(2) {
+        return Err(RpcError::BadRequest(format!(
+            "raw_tx is {} hex characters, exceeds the {} byte transaction limit",
+            req.raw_tx.len(),
+            MAX_RAW_TX_BYTES
+        )));
     }
     let raw = hex::decode(&req.raw_tx).map_err(|_| {
         RpcError::BadRequest(format!(

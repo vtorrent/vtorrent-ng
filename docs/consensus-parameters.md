@@ -43,6 +43,11 @@ rule: the genesis block is about 3.09 MB and is never relayed. Protocol version
 5 prevents 1 MB and 2 MB images from peering and then rejecting each other's
 blocks.
 
+There is **no activation height**. v2.0.0's genesis and every node use 2 MB /
+40,000 sigops / protocol 5 from block 1. A pre-existing 1 MB soak chain cannot
+be mixed with these rules; the stage-5 soak starts from a fresh image and a
+fresh chain.
+
 ## Genesis Block
 
 | Property | Value |

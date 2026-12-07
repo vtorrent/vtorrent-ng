@@ -22,7 +22,13 @@ use vtorrent_spv::merkle::MerkleScratch;
 /// Must exceed `max_reorg_depth` (100) and the event-bridge channel capacity
 /// (1024 in the daemon): the daemon reconciles a lagging store by replaying the
 /// chain tail, which must still be resident. 4096 is 4× the buffer.
-pub const DEFAULT_BLOCK_BODY_CACHE: usize = 4_096;
+/// Number of most-recent main-chain block bodies retained in memory.
+///
+/// At the 2 MB post-genesis block limit this is the event-bridge minimum
+/// (`EVENT_CHANNEL_CAPACITY = 1024`), so a lagging store can still find the
+/// tail. Worst case is ~2 GB if every retained body is full; typical bodies are
+/// far smaller. A byte-bounded cache is a follow-up.
+pub const DEFAULT_BLOCK_BODY_CACHE: usize = 1_024;
 
 /// Maximum number of off-main-chain (fork) block bodies retained in memory.
 /// Bounds connected-fork spam; lowest-cumulative-work *leaf* forks are evicted.

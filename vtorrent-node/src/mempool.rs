@@ -80,8 +80,8 @@ pub struct Mempool {
     min_fee_rate: u64,
 }
 
-/// Default byte budget for the mempool (32 MB). At the 1 MB per-tx relay cap
-/// this allows ~32 maximum-size transactions, while typical small txs still
+/// Default byte budget for the mempool (32 MB). At the 2 MB per-tx relay cap
+/// this allows ~16 maximum-size transactions, while typical small txs still
 /// fit the 10,000-entry count cap.
 pub const DEFAULT_MAX_MEMPOOL_BYTES: u64 = 32 * 1024 * 1024;
 

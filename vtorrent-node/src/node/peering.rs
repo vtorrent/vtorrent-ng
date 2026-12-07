@@ -135,6 +135,8 @@ impl Node {
                 self.peer_msg_counts.remove(&peer_addr);
                 self.peer_data_msg_counts.remove(&peer_addr);
                 self.peer_versions.remove(&peer_addr);
+                self.peer_served_bytes
+                    .remove(&crate::node::handler::egress_budget_key(peer_addr));
             }
         }
         Ok(())

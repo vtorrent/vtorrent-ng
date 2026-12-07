@@ -633,7 +633,9 @@ authorisation key for those swaps while keeping its V UTXO/send model. Stage 4
 sets a 2 MB post-genesis block, 40,000 sigops, `OP_CHECKSIG_PQ` at 2 sigops, and
 protocol version 5; it also adds real decode bounds, a per-connection egress
 budget, full-block fallback for compact-block receipt, pinned ML-DSA/PQ vectors,
-and the adversarial review. Legacy P2PKH/P2CS spending, the BTC swap leg,
+and the adversarial review. There is no activation height: v2.0.0 starts on
+these rules, and the stage-5 soak requires a fresh image and chain. Legacy
+P2PKH/P2CS spending, the BTC swap leg,
 order-announcement signatures, and the overlay X25519 key exchange remain
 Shor-broken. The stage-2 wallet, key-storage, signing, and desktop send/receive
 slice is complete; plan and measured costs are in

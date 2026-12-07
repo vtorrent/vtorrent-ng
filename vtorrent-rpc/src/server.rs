@@ -4,7 +4,7 @@ use crate::ratelimit::ip_rate_limit;
 use crate::state::AppState;
 use crate::ws::{create_ws_token, ws_handler};
 use axum::{
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     middleware::{self, Next},
     response::Response,
     routing::{delete, get, post},
@@ -202,7 +202,12 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/swap/deadlines",
             get(crate::swap_reconciliation::get_swap_deadlines),
         )
-        .route("/api/v1/blockchain/broadcast", post(broadcast_transaction))
+        .route(
+            "/api/v1/blockchain/broadcast",
+            post(broadcast_transaction).layer(DefaultBodyLimit::max(
+                2 * vtorrent_node::consensus::MAX_BLOCK_SIZE + 4096,
+            )),
+        )
         .route("/api/v1/claim/submit", post(submit_claim))
         .route("/api/v1/blockchain/bootstrap", post(bootstrap_chain))
         .route("/api/v1/spv/headers", post(add_spv_headers))

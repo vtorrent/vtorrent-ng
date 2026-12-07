@@ -48,8 +48,7 @@ pub const VTR_HTLC_FEE_SATOSHIS: u64 = 10_000;
 /// Fixed fee for PQ VTR HTLC funding, claims, and refunds.
 ///
 /// A PQ HTLC input carries a ~5.3 KB auth witness; 100,000 sat covers that at
-/// 10 sat/B with margin. Shared by both parties and provisional until the
-/// stage-4 fee model lands.
+/// 10 sat/B with margin. Shared by both parties; stage 4 leaves it unchanged.
 pub const VTR_PQ_HTLC_FEE_SATOSHIS: u64 = 100_000;
 
 /// Fixed fee floor for BTC-side HTLC transactions (funding, claim, refund).

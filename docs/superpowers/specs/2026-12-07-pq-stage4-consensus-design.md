@@ -37,6 +37,10 @@ change and therefore gets its own adversarial review.
 - Keep `MAX_BLOCK_SIGOPS = MAX_BLOCK_SIZE / 50` (**40,000**).
 - Charge **2 sigops per `OP_CHECKSIG_PQ`**; keep ECDSA `OP_CHECKSIG` /
   `OP_CHECKSIGVERIFY` at 1 and `OP_CHECKMULTISIG` on its existing rule.
+- Allow at most one executed `OP_CHECKSIG_PQ` per input, so a prevout script
+  cannot multiply ML-DSA verification inside a single spend.
+- Reject output scripts over `MAX_SCRIPT_SIZE` (10 KB) so a 2 MB block cannot
+  add permanent, unspendable UTXO data.
 - Make the staking producer use the consensus size constant **and** enforce the
   same sigop budget as validation.
 - Make the decode limits real with explicit length checks before `bincode`
@@ -117,22 +121,27 @@ to grow later.
   - `0xac | 0xad => count += 1` (ECDSA checks).
   - `0xb3 => count += 2` (`OP_CHECKSIG_PQ`; ML-DSA verify is about 2x).
   - Multisig and P2SH rules unchanged.
+- `vtorrent-script/src/engine.rs`: `OP_CHECKSIG_PQ` increments a per-input
+  counter; a second executed check returns `ScriptError::PqCheckLimit`.
+- `vtorrent-node/src/consensus.rs` `validate_transaction`: reject an output
+  script over `vtorrent_script::script::MAX_SCRIPT_SIZE` (10 KB).
 - `vtorrent-node/src/staking.rs` `assemble_block`: delete the local
   `const MAX_BLOCK_SIZE = 1_000_000`; use `crate::consensus::MAX_BLOCK_SIZE`
   and enforce `MAX_BLOCK_SIGOPS` while selecting pending transactions. Reuse
   the same accounting as the `chain_reorg` template builder where possible,
   including P2SH redeem-script sigops and `BLOCK_FRAMING_BYTES`. The producer
-  must not assemble a block the validator will reject.
+  must not assemble a block the validator will reject, and
+  `build_from_kernel_with_proof` re-checks the assembled block's size and
+  sigops before returning it.
 - `vtorrent-p2p/src/message.rs`: update the `MAX_PAYLOAD_SIZE` comment to say
   post-genesis blocks are capped at 2 MB; the value stays 4 MB.
 
 Sigop accounting note: the 2-sigop charge is a **script-level CPU cost** for
-`OP_CHECKSIG_PQ`. It does not bound a block of PQ spends, because a spend's
-witness is in `Transaction.auth` and the `OP_CHECKSIG_PQ` that authorises it is
-in the previous output, not in the block. The practical PQ verification bound
-is the 2 MB size limit (~380 witnesses). This stage corrects the wording and
-does not add auth-based metering; at 5.3 KB per witness the size limit is the
-binding constraint.
+`OP_CHECKSIG_PQ`. To bound the spend-time cost of the checks in a prevout
+script, the engine allows **at most one executed `OP_CHECKSIG_PQ` per input**;
+standard P2PQH, P2PQCS, and PqHtlc scripts execute one branch check. With that
+cap and the 5.3 KB witness, the 2 MB block size bounds verification to about
+~380 checks. The engine rejects a second executed check with `PqCheckLimit`.
 
 ### Decode bounds
 
@@ -296,6 +305,12 @@ or explicitly deferred with a reason.
 - `MAX_BLOCK_SIZE = 2_000_000`, `MAX_BLOCK_SIGOPS = 40_000`, and the producer
   uses the consensus constants for both size and sigops.
 - `OP_CHECKSIG_PQ` counts as 2 sigops, with exact-boundary tests.
+- A second executed `OP_CHECKSIG_PQ` in one input is rejected with
+  `PqCheckLimit`.
+- Output scripts over 10 KB are rejected; a script at the limit is accepted.
+- The egress budget is per-IP for public peers and per-connection for loopback,
+  and dropped sends do not consume it.
+- The block-body cache default is 1,024 bodies.
 - Decode bounds reject one byte over the limit; the genesis exemption is
   documented and tested.
 - `PROTOCOL_VERSION = 5` and the handshake/docs are updated.

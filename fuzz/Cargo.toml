@@ -15,6 +15,9 @@ tokio-util = { version = "0.7", features = ["codec"] }
 [dependencies.vtorrent-script]
 path = "../vtorrent-script"
 
+[dependencies.vtorrent-pq]
+path = "../vtorrent-pq"
+
 [dependencies.vtorrent-p2p]
 path = "../vtorrent-p2p"
 

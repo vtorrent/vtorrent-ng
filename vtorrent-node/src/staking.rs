@@ -574,6 +574,16 @@ impl StakingEngine {
         };
 
         let block_hash = block.hash();
+        if crate::consensus::check_block_size(&block).is_err()
+            || crate::consensus::check_block_sigops(&block, |txid, vout| {
+                ordered_utxos
+                    .get(&(*txid, vout))
+                    .map(|utxo| utxo.script_pubkey.clone())
+            })
+            .is_err()
+        {
+            return None;
+        }
         tracing::debug!(
             height = %height,
             stake_utxo = %format!("{}:{}", hex::encode(utxo.txid), utxo.vout),
