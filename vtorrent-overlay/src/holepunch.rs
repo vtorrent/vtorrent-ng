@@ -1,28 +1,33 @@
 /// UDP hole punching for NAT traversal with an authenticated handshake.
 ///
-/// Protocol (Noise-KK-style, mutual authentication via static-key DH proofs):
+/// Protocol V2 (hybrid X25519 + ephemeral ML-KEM-768):
 ///
 /// 1. Both nodes discover their external address via STUN (see stun.rs)
 /// 2. Both nodes exchange their external endpoints via the rendezvous layer
-/// 3. Handshake (3 datagrams):
-///    - PUNCH    (initiator → responder): `[static_i(32) | eph_i(32)]`
-///    - PUNCH_ACK (responder → initiator): `[eph_r(32) | mac1(32)]`
-///      where mac1 proves the responder owns `static_r`:
+/// 3. Handshake (4 datagrams):
+///    - PUNCH_V2 (initiator → responder): `[static_i(32) | eph_i(32)]`
+///    - PUNCH_ACK_V2 (responder → initiator):
+///      `[eph_r(32) | mlkem_ek_r(1184) | mac1(32)]`
+///      where mac1 proves the responder owns `static_r` and binds its
+///      ephemeral ML-KEM key:
 ///      `k1 = DH(static_r_secret, eph_i)`,
-///      `mac1 = H("mac1" || k1 || static_i || eph_i || eph_r)`
-///    - PUNCH_CONFIRM (initiator → responder): `[static_i | eph_i | mac2(32)]`
-///      where mac2 proves the initiator owns `static_i`:
+///      `mac1 = H("vt-overlay-mac1-v2" || k1 || static_i || eph_i || eph_r || mlkem_ek_r)`
+///    - PUNCH_CONFIRM_V2 (initiator → responder):
+///      `[static_i | eph_i | mlkem_ct(1088) | mac2(32)]`
+///      where mac2 proves the initiator owns `static_i` and binds the KEM
+///      ciphertext:
 ///      `k2 = DH(static_i_secret, eph_r)`,
-///      `mac2 = H("mac2" || k2 || static_i || eph_i || eph_r)`
-/// 4. Session key = H("sess-v2" || DH(ee) || DH(es) || DH(se)) — an on-path
-///    attacker racing the real peer cannot compute any term without the
-///    corresponding static secret.
+///      `mac2 = H("vt-overlay-mac2-v2" || k2 || static_i || eph_i || eph_r || mlkem_ct)`
+///    - CONFIRM_ACK (responder → initiator): one byte, after the responder
+///      promotes the session.
+/// 4. Session key = H("sess-v3" || DH(ee) || DH(es) || DH(se) || mlkem_ss).
 ///
 /// Packet tags (1 byte):
-///   0x01  PUNCH          — handshake message 1
-///   0x02  PUNCH_ACK      — handshake message 2
-///   0x03  DATA           — encrypted application data
-///   0x04  PUNCH_CONFIRM  — handshake message 3
+///   0x03  DATA             — encrypted application data
+///   0x05  PUNCH_V2         — handshake message 1
+///   0x06  PUNCH_ACK_V2     — handshake message 2
+///   0x07  PUNCH_CONFIRM_V2 — handshake message 3
+///   0x08  CONFIRM_ACK      — handshake message 4
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -31,10 +36,12 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::{broadcast, RwLock};
 use tokio::time::{sleep, timeout};
+use zeroize::Zeroizing;
 
 use crate::crypto::{
     derive_session_key_v2, hash_transcript, initiator_handshake_dhs, mlkem_encapsulate,
-    responder_handshake_dhs, EphemeralKeypair, MlKemEphemeral, NodeKeypair, SharedKey,
+    reject_degenerate_dh, responder_handshake_dhs, EphemeralKeypair, MlKemEphemeral, NodeKeypair,
+    SharedKey,
 };
 use crate::endpoint::Endpoint;
 use crate::error::{OverlayError, Result};
@@ -45,6 +52,7 @@ pub const TAG_DATA: u8 = 0x03;
 pub const TAG_PUNCH_V2: u8 = 0x05;
 pub(crate) const TAG_PUNCH_ACK_V2: u8 = 0x06;
 pub const TAG_PUNCH_CONFIRM_V2: u8 = 0x07;
+pub(crate) const TAG_CONFIRM_ACK: u8 = 0x08;
 
 /// Maximum number of PUNCH retries before giving up.
 const MAX_PUNCH_RETRIES: u32 = 10;
@@ -63,8 +71,12 @@ const SESSION_TTL: Duration = Duration::from_secs(3600);
 const MAX_PENDING_HANDSHAKES: usize = 1024;
 /// Pending handshakes expire if CONFIRM does not arrive in time.
 const PENDING_TTL: Duration = Duration::from_secs(30);
+/// Bound pending handshakes from one source IP.
+const MAX_PENDING_PER_IP: usize = 16;
 /// Delay between CONFIRM retransmissions.
 const CONFIRM_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+/// How long the initiator waits for the responder to confirm promotion.
+const CONFIRM_ACK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// A successfully established peer session.
 pub struct PeerSession {
@@ -85,10 +97,10 @@ pub struct PeerSession {
 struct PendingHandshake {
     peer_eph: [u8; 32],
     responder_eph: [u8; 32],
-    dh_ee: [u8; 32],
-    dh_es: [u8; 32],
-    dh_se: [u8; 32],
-    mlkem_seed: [u8; 64],
+    dh_ee: Zeroizing<[u8; 32]>,
+    dh_es: Zeroizing<[u8; 32]>,
+    dh_se: Zeroizing<[u8; 32]>,
+    mlkem_seed: Zeroizing<[u8; 64]>,
     ack: Vec<u8>,
     peer_addr: SocketAddr,
     created_at: tokio::time::Instant,
@@ -247,7 +259,21 @@ impl HolePuncher {
                             let eph_r: [u8; 32] = data[1..33].try_into().unwrap();
                             let mlkem_ek = data[33..1217].to_vec();
                             let mac1: [u8; 32] = data[1217..1249].try_into().unwrap();
-                            break Ok::<_, ()>((eph_r, mlkem_ek, mac1));
+                            let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
+                                &eph,
+                                &self.local_keypair,
+                                &eph_r,
+                                &remote_static,
+                            );
+                            if reject_degenerate_dh(&dh_ee, &dh_es, &dh_se).is_err() {
+                                continue;
+                            }
+                            let expected_mac1 =
+                                Self::mac1_v2(&dh_es, &local_pub, &eph_pub, &eph_r, &mlkem_ek);
+                            if !constant_time_eq(&mac1, &expected_mac1) {
+                                continue;
+                            }
+                            break Ok::<_, ()>((eph_r, mlkem_ek));
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -259,22 +285,14 @@ impl HolePuncher {
 
         send_task.abort();
 
-        let (eph_r, mlkem_ek, mac1) = match ack_result {
+        let (eph_r, mlkem_ek) = match ack_result {
             Ok(Ok(pair)) => pair,
             Ok(Err(())) => return Err(OverlayError::HolePunch("packet channel closed".into())),
             Err(_) => return Err(OverlayError::Timeout),
         };
-
-        // Verify mac1: proves the ACK came from whoever owns remote_static and
-        // binds the responder's ephemeral ML-KEM public key.
         let (dh_ee, dh_es, dh_se) =
-            initiator_handshake_dhs(eph, &self.local_keypair, &eph_r, &remote_static);
-        let expected_mac1 = Self::mac1_v2(&dh_es, &local_pub, &eph_pub, &eph_r, &mlkem_ek);
-        if !constant_time_eq(&mac1, &expected_mac1) {
-            return Err(OverlayError::Crypto(
-                "PUNCH_ACK failed authentication (mac1 mismatch)".into(),
-            ));
-        }
+            initiator_handshake_dhs(&eph, &self.local_keypair, &eph_r, &remote_static);
+        reject_degenerate_dh(&dh_ee, &dh_es, &dh_se)?;
 
         let (mlkem_ct, mlkem_ss) = mlkem_encapsulate(&mlkem_ek)?;
         let session_key = SharedKey::from_raw(derive_session_key_v2(dh_ee, dh_es, dh_se, mlkem_ss));
@@ -314,6 +332,30 @@ impl HolePuncher {
             }
         }
 
+        // The responder promotes only after mac2 and KEM decapsulation. Wait
+        // for its one-byte confirmation so a one-sided session is not reported
+        // as connected.
+        let acknowledged = timeout(CONFIRM_ACK_TIMEOUT, async {
+            loop {
+                match rx.recv().await {
+                    Ok((data, from))
+                        if from == addr && data.len() == 1 && data[0] == TAG_CONFIRM_ACK =>
+                    {
+                        break true;
+                    }
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if !acknowledged {
+            self.sessions.write().await.remove(&remote.node_id);
+            return Err(OverlayError::Timeout);
+        }
+
         Ok(())
     }
 
@@ -336,6 +378,9 @@ impl HolePuncher {
             let mut pending = self.pending.write().await;
             pending.retain(|_, p| p.created_at.elapsed() < PENDING_TTL);
             if let Some(existing) = pending.get(&key) {
+                if existing.peer_addr != from {
+                    return Ok(());
+                }
                 let ack = existing.ack.clone();
                 drop(pending);
                 self.socket
@@ -343,6 +388,16 @@ impl HolePuncher {
                     .await
                     .map_err(OverlayError::Io)?;
                 return Ok(());
+            }
+            if pending
+                .values()
+                .filter(|pending| pending.peer_addr.ip() == from.ip())
+                .count()
+                >= MAX_PENDING_PER_IP
+            {
+                return Err(OverlayError::HolePunch(
+                    "too many pending handshakes from this address".into(),
+                ));
             }
             if pending.len() >= MAX_PENDING_HANDSHAKES {
                 if let Some(oldest) = pending
@@ -362,7 +417,8 @@ impl HolePuncher {
         let mlkem = MlKemEphemeral::generate();
         let mlkem_ek = mlkem.public_bytes();
         let (dh_ee, dh_es, dh_se) =
-            responder_handshake_dhs(our_eph, &self.local_keypair, &peer_eph, &peer_static);
+            responder_handshake_dhs(&our_eph, &self.local_keypair, &peer_eph, &peer_static);
+        reject_degenerate_dh(&dh_ee, &dh_es, &dh_se)?;
 
         let mac1 = Self::mac1_v2(&dh_es, &peer_static, &peer_eph, &our_eph_pub, &mlkem_ek);
 
@@ -382,9 +438,9 @@ impl HolePuncher {
             PendingHandshake {
                 peer_eph,
                 responder_eph: our_eph_pub,
-                dh_ee,
-                dh_es,
-                dh_se,
+                dh_ee: Zeroizing::new(dh_ee),
+                dh_es: Zeroizing::new(dh_es),
+                dh_se: Zeroizing::new(dh_se),
                 mlkem_seed: mlkem.seed_bytes(),
                 ack,
                 peer_addr: from,
@@ -423,39 +479,40 @@ impl HolePuncher {
 
         let pending = {
             let mut pending_map = self.pending.write().await;
-            pending_map.remove(&key)
-        };
-        let Some(pending) = pending else {
-            return Err(OverlayError::HolePunch(format!(
-                "no pending handshake for {}",
-                &node_id[..node_id.len().min(16)]
-            )));
+            let Some(pending) = pending_map.get(&key) else {
+                return Err(OverlayError::HolePunch(format!(
+                    "no pending handshake for {}",
+                    &node_id[..node_id.len().min(16)]
+                )));
+            };
+            if pending.peer_eph != peer_eph || pending.peer_addr != from {
+                return Err(OverlayError::HolePunch(
+                    "handshake transcript mismatch".into(),
+                ));
+            }
+            let expected_mac2 = Self::mac2_v2(
+                &pending.dh_se,
+                &peer_static,
+                &peer_eph,
+                &pending.responder_eph,
+                &mlkem_ct,
+            );
+            if !constant_time_eq(&mac2, &expected_mac2) {
+                return Err(OverlayError::Crypto(
+                    "PUNCH_CONFIRM failed authentication (mac2 mismatch)".into(),
+                ));
+            }
+            pending_map
+                .remove(&key)
+                .expect("the pending entry was just checked")
         };
 
-        if pending.peer_eph != peer_eph || pending.peer_addr != from {
-            return Err(OverlayError::HolePunch(
-                "handshake transcript mismatch".into(),
-            ));
-        }
-        let expected_mac2 = Self::mac2_v2(
-            &pending.dh_se,
-            &peer_static,
-            &peer_eph,
-            &pending.responder_eph,
-            &mlkem_ct,
-        );
-        if !constant_time_eq(&mac2, &expected_mac2) {
-            return Err(OverlayError::Crypto(
-                "PUNCH_CONFIRM failed authentication (mac2 mismatch)".into(),
-            ));
-        }
-
-        let mlkem = MlKemEphemeral::from_seed(pending.mlkem_seed);
+        let mlkem = MlKemEphemeral::from_seed(*pending.mlkem_seed);
         let mlkem_ss = mlkem.decapsulate(&mlkem_ct)?;
         let session_key = SharedKey::from_raw(derive_session_key_v2(
-            pending.dh_ee,
-            pending.dh_es,
-            pending.dh_se,
+            *pending.dh_ee,
+            *pending.dh_es,
+            *pending.dh_se,
             mlkem_ss,
         ));
 
@@ -498,6 +555,10 @@ impl HolePuncher {
             created_at: tokio::time::Instant::now(),
         };
         self.sessions.write().await.insert(node_id.clone(), session);
+
+        // One-byte promotion acknowledgement: the initiator does not report
+        // PeerConnected until it sees this.
+        let _ = self.socket.send_to(&[TAG_CONFIRM_ACK], from).await;
 
         tracing::info!(%from, "Authenticated hole punch established");
         Ok(node_id)
@@ -557,6 +618,15 @@ impl HolePuncher {
         let plaintext = session.shared_key.decrypt(&session.remote_pubkey, packet)?;
         session.recv_counter = counter;
         Ok(plaintext)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn session_key_bytes(&self, node_id: &str) -> Option<[u8; 32]> {
+        self.sessions
+            .read()
+            .await
+            .get(node_id)
+            .map(|session| session.shared_key.as_bytes())
     }
 
     /// Returns true if a session exists for the given node ID.
@@ -689,6 +759,11 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
 
+        // Both sides must derive the same hybrid key before data can work.
+        let key_a = hp_a.session_key_bytes(&id_b).await.unwrap();
+        let key_b = hp_b.session_key_bytes(&id_a).await.unwrap();
+        assert_eq!(key_a, key_b, "both sides must derive the same session key");
+
         // Encrypted data flows both ways.
         hp_a.send_data(&id_b, b"hello bob").await.unwrap();
         hp_b.send_data(&id_a, b"hi alice").await.unwrap();
@@ -746,6 +821,20 @@ mod tests {
 
         loop_c.abort();
         loop_a.abort();
+    }
+
+    #[tokio::test]
+    async fn handshake_v2_rejects_degenerate_x25519() {
+        let hp_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let peer_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer_sock.local_addr().unwrap();
+        let hp = HolePuncher::new(hp_sock, NodeKeypair::generate());
+        let mut punch = Vec::with_capacity(65);
+        punch.push(TAG_PUNCH_V2);
+        punch.extend_from_slice(&[0u8; 32]);
+        punch.extend_from_slice(&[0u8; 32]);
+        assert!(hp.handle_punch(peer_addr, &punch).await.is_err());
+        assert!(hp.pending.read().await.is_empty());
     }
 
     #[test]
@@ -812,7 +901,7 @@ mod tests {
         let mac1: [u8; 32] = ack[1217..1249].try_into().unwrap();
 
         let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
-            initiator_eph,
+            &initiator_eph,
             &initiator_static,
             &responder_eph,
             responder_static.public.as_bytes(),
@@ -848,6 +937,20 @@ mod tests {
             .await
             .is_err());
         assert!(!responder.is_connected(&initiator_static.node_id()).await);
+
+        // A failed CONFIRM must not destroy the pending handshake: the valid
+        // retransmission still promotes the session.
+        let mut valid = Vec::with_capacity(1185);
+        valid.push(TAG_PUNCH_CONFIRM_V2);
+        valid.extend_from_slice(initiator_static.public.as_bytes());
+        valid.extend_from_slice(&initiator_eph_pub);
+        valid.extend_from_slice(&mlkem_ct);
+        valid.extend_from_slice(&mac2);
+        assert!(responder
+            .handle_punch_confirm(initiator_addr, &valid)
+            .await
+            .is_ok());
+        assert!(responder.is_connected(&initiator_static.node_id()).await);
         let _ = dh_ee;
     }
 

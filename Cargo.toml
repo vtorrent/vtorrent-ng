@@ -47,7 +47,7 @@ scrypt = "0.11"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
-ml-kem = { version = "=0.3.4", features = ["getrandom"] }
+ml-kem = { version = "=0.3.4", features = ["getrandom", "zeroize"] }
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 totp-rs = { version = "5", features = ["qr", "gen_secret"] }

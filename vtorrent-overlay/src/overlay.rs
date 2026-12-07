@@ -331,12 +331,19 @@ async fn receive_loop(
         let tag = buf[0];
         let data = &buf[..n];
 
-        // PUNCH_ACK is consumed by the in-flight `punch_addr` waiter via the
-        // ingest channel, and is not rate-limited here (it is a small reply to
-        // a punch we initiated). It must reach `ingest` or hole punching never
-        // completes.
+        // ACK and CONFIRM_ACK are consumed by the in-flight `punch_addr`
+        // waiter via the ingest channel. They are small replies to a punch we
+        // initiated and must reach `ingest` or hole punching never completes.
         if tag == crate::holepunch::TAG_PUNCH_ACK_V2 {
-            puncher.ingest(data, from);
+            if data.len() == 1249 {
+                puncher.ingest(data, from);
+            }
+            continue;
+        }
+        if tag == crate::holepunch::TAG_CONFIRM_ACK {
+            if data.len() == 1 {
+                puncher.ingest(data, from);
+            }
             continue;
         }
 

@@ -34,8 +34,9 @@ format do not change.
 - Derive the session key from `(dh_ee, dh_es, dh_se, mlkem_shared)` with a
   domain-separated KDF.
 - Make the retry path work with the larger packets: a duplicate PUNCH_V2 for
-  the same initiator ephemeral reuses the first ACK_V2, and CONFIRM_V2 is
-  retransmitted.
+  the same initiator ephemeral reuses the first ACK_V2, CONFIRM_V2 is
+  retransmitted, and the responder sends a one-byte CONFIRM_ACK after
+  promotion so the initiator never reports a one-sided session.
 - Keep all handshake datagrams under the 1500-byte UDP MTU.
 
 ## Non-goals
@@ -61,18 +62,22 @@ format do not change.
 - The ML-KEM-768 public key is 1184 bytes, the ciphertext 1088 bytes, the
   shared secret 32 bytes, and the seed 64 bytes (FIPS 203).
 - ACK_V2 is `1 + 32 + 1184 + 32 = 1249` bytes; CONFIRM_V2 is
-  `1 + 32 + 32 + 1088 + 32 = 1185` bytes. Both fit a 1500-byte datagram.
+  `1 + 32 + 32 + 1088 + 32 = 1185` bytes; CONFIRM_ACK is 1 byte. All fit a
+  1500-byte datagram.
 - PUNCH_V2 remains 65 bytes. The 19x ACK amplification is accepted for this
   slice: the ACK is only sent through the existing per-IP handshake rate
   limiter (10/s, burst 20), and a stateless cookie challenge is a follow-up if
   measured abuse appears.
-- The ephemeral ML-KEM seed is zeroized when the pending handshake is dropped
-  or promoted. `MAX_PENDING_HANDSHAKES` is 1024, so the seed table is at most
-  ~64 KB; the stored ACK replay buffers add at most ~1.3 MB.
+- The ephemeral ML-KEM seed and the three pending DH outputs are held in
+  `Zeroizing` values. `ml-kem` is built with its `zeroize` feature.
+  `MAX_PENDING_HANDSHAKES` is 1024, so the seed table is at most ~64 KB; the
+  stored ACK replay buffers add at most ~1.3 MB. A per-IP pending cap (16)
+  stops one host from filling the table.
 - A pending handshake is keyed by `(initiator_static, initiator_ephemeral)`.
-  A duplicate PUNCH_V2 with the same key resends the stored ACK_V2 instead of
-  generating a new responder ephemeral; this keeps the initiator's first ACK
-  and CONFIRM transcript aligned.
+  A duplicate PUNCH_V2 with the same key and source address resends the stored
+  ACK_V2 instead of generating a new responder ephemeral; this keeps the
+  initiator's first ACK and CONFIRM transcript aligned. A duplicate from a
+  different address is ignored.
 - `ml-kem` is pinned exactly at `0.3.4` (RustCrypto, FIPS 203), matching the
   existing pinned `ml-dsa` dependency.
 
@@ -112,6 +117,7 @@ New tags, leaving `TAG_DATA` (0x03) unchanged:
 0x05 PUNCH_V2
 0x06 PUNCH_ACK_V2
 0x07 PUNCH_CONFIRM_V2
+0x08 CONFIRM_ACK
 ```
 
 ```text
@@ -119,6 +125,7 @@ PUNCH_V2         [tag | static_i(32) | eph_i(32)]                        65 byte
 PUNCH_ACK_V2     [tag | eph_r(32) | mlkem_ek_r(1184) | mac1(32)]      1249 bytes
 PUNCH_CONFIRM_V2 [tag | static_i(32) | eph_i(32) | mlkem_ct(1088) | mac2(32)]
                                                                        1185 bytes
+CONFIRM_ACK      [tag]                                                   1 byte
 ```
 
 The old 0x01/0x02/0x04 tags are removed from the live path. An old node that
@@ -165,6 +172,8 @@ expected mac2, and the ML-KEM seed, not the session key.
    derive the session key from the DHs and `mlkem_ss`.
 4. Store the session, send `CONFIRM_V2` with `mlkem_ct` and `mac2`, and
    retransmit CONFIRM up to 3 times at 100 ms intervals.
+5. Wait up to 1 s for the responder's `CONFIRM_ACK`; on timeout, remove the
+   session and fail the punch instead of reporting a one-sided session.
 
 ### Responder flow
 
@@ -209,6 +218,9 @@ and uses the same `zeroize`/`hybrid-array` family as `ml-dsa`.
 - A duplicate PUNCH_V2 with the same `eph_i` resends the same ACK and the
   handshake still completes.
 - A dropped CONFIRM is recovered by the retransmission.
+- A degenerate all-zero PUNCH is rejected without a pending entry.
+- A failed CONFIRM leaves the pending entry intact for a valid retransmission.
+- Both sides derive the same session key (test-only accessor).
 - A `PUNCH_V2`/ACK/CONFIRM packet is below 1500 bytes.
 - Existing reject tests (wrong identity, replay, session caps) still pass with
   the V2 tags.
@@ -237,8 +249,10 @@ chain.
   `docs/post-quantum-migration.md` and `docs/mainnet-readiness.md` must say
   this precisely.
 - **19x ACK amplification.** A 65-byte PUNCH_V2 can elicit a 1249-byte ACK_V2.
-  The existing per-IP handshake rate limiter remains; a stateless cookie
-  challenge is a follow-up if measurement shows abuse.
+  The existing per-IP handshake rate limiter remains, duplicate ACKs are only
+  replayed to the original source, and a per-IP pending cap limits state. A
+  stateless cookie challenge is a follow-up if measurement shows abuse; public
+  seed nodes are reflectors until then.
 - **UDP size.** ACK_V2 at 1249 bytes and CONFIRM_V2 at 1185 bytes are below the
   1500-byte MTU but above some tunnel/fragmentation thresholds. Retries and
   CONFIRM retransmission tolerate loss; a peer behind a smaller MTU fails
@@ -255,7 +269,8 @@ chain.
 - `overlay.key`, node IDs, ChaCha20-Poly1305, nonce, replay, TTL, and
   rate-limit behavior are unchanged.
 - Duplicate PUNCH and dropped CONFIRM are handled; tampered KEM keys or
-  ciphertexts fail the MACs; packet sizes stay under 1500.
+  ciphertexts fail the MACs; packet sizes stay under 1500; CONFIRM_ACK
+  prevents a one-sided session; degenerate X25519 inputs are rejected.
 - `cargo fmt --check`, clippy `-D warnings`, full workspace tests, UI tests,
   lint, and tsc pass.
 - `docs/post-quantum-migration.md` and `docs/mainnet-readiness.md` record the

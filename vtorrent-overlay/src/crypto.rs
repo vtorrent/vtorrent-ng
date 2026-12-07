@@ -1,8 +1,9 @@
 /// Cryptographic primitives for the overlay.
 ///
-/// Key exchange:  X25519 Diffie-Hellman  (same as WireGuard)
+/// Key exchange:  hybrid X25519 + ephemeral ML-KEM-768
 /// Encryption:    ChaCha20-Poly1305 AEAD (same as WireGuard)
-/// Node identity: Curve25519 public key  (32 bytes)
+/// Node identity: Curve25519 public key  (32 bytes); PQ authentication is not
+///                claimed for the overlay identity.
 ///
 /// Wire format for an encrypted packet:
 ///   [4 bytes  nonce counter LE] [N bytes ciphertext+tag]
@@ -100,6 +101,11 @@ impl Drop for SharedKey {
 }
 
 impl SharedKey {
+    #[cfg(test)]
+    pub fn as_bytes(&self) -> [u8; 32] {
+        self.0
+    }
+
     /// Encrypt a plaintext payload. Returns ciphertext with 4-byte nonce prefix.
     pub fn encrypt(
         &self,
@@ -188,18 +194,6 @@ impl EphemeralKeypair {
     }
 }
 
-/// Derive the authenticated session key from the three DH outputs of the
-/// Noise-KK-style handshake:
-///   dh_ee = DH(eph_i, eph_r)      — forward secrecy
-///   dh_es = DH(eph_i, static_r)   — responder authentication
-///   dh_se = DH(static_i, eph_r)   — initiator authentication
-///
-/// An attacker who merely relays or races the handshake cannot compute any
-/// of these without the corresponding static secrets.
-pub fn derive_session_key(dh_ee: [u8; 32], dh_es: [u8; 32], dh_se: [u8; 32]) -> [u8; 32] {
-    hash_transcript(&[b"vtorrent-overlay-sess-v2"], &[&dh_ee, &dh_es, &dh_se])
-}
-
 /// Derive the hybrid session key from the three X25519 DH outputs and the
 /// ML-KEM shared secret.
 pub fn derive_session_key_v2(
@@ -212,6 +206,20 @@ pub fn derive_session_key_v2(
         &[b"vtorrent-overlay-sess-v3"],
         &[&dh_ee, &dh_es, &dh_se, &mlkem_ss],
     )
+}
+
+/// Reject degenerate X25519 DH outputs.
+///
+/// X25519 returns zero for low-order points such as all-zero public keys.
+/// Without this check, an initiator can force all three DH terms to zero and
+/// forge the handshake MACs without any static secret.
+pub fn reject_degenerate_dh(dh_ee: &[u8; 32], dh_es: &[u8; 32], dh_se: &[u8; 32]) -> Result<()> {
+    if *dh_ee == [0u8; 32] || *dh_es == [0u8; 32] || *dh_se == [0u8; 32] {
+        return Err(OverlayError::Crypto(
+            "degenerate X25519 handshake output".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// An ephemeral ML-KEM-768 keypair used for one handshake.
@@ -241,8 +249,8 @@ impl MlKemEphemeral {
     }
 
     /// Export the seed for pending-handshake storage.
-    pub fn seed_bytes(&self) -> [u8; 64] {
-        *self.seed
+    pub fn seed_bytes(&self) -> Zeroizing<[u8; 64]> {
+        Zeroizing::new(*self.seed)
     }
 
     /// The encoded ML-KEM-768 encapsulation key (1184 bytes).
@@ -290,9 +298,9 @@ pub fn mlkem_encapsulate(encapsulation_key: &[u8]) -> Result<(Vec<u8>, [u8; 32])
 /// Compute all three handshake DH outputs as the INITIATOR.
 ///
 /// Returns `(dh_ee, dh_es, dh_se)` where `es` mixes the RESPONDER's static
-/// key and `se` mixes the INITIATOR's static key. Consumes the ephemeral.
+/// key and `se` mixes the INITIATOR's static key. Borrows the ephemeral.
 pub fn initiator_handshake_dhs(
-    eph: EphemeralKeypair,
+    eph: &EphemeralKeypair,
     our_static: &NodeKeypair,
     peer_eph: &[u8; 32],
     peer_static: &[u8; 32],
@@ -308,9 +316,9 @@ pub fn initiator_handshake_dhs(
 /// Compute all three handshake DH outputs as the RESPONDER.
 ///
 /// Returns `(dh_ee, dh_es, dh_se)` matching [`derive_session_key`] argument
-/// order (`es` = initiator-ephemeral × OUR static). Consumes the ephemeral.
+/// order (`es` = initiator-ephemeral × OUR static). Borrows the ephemeral.
 pub fn responder_handshake_dhs(
-    eph: EphemeralKeypair,
+    eph: &EphemeralKeypair,
     our_static: &NodeKeypair,
     peer_eph: &[u8; 32],
     peer_static: &[u8; 32],

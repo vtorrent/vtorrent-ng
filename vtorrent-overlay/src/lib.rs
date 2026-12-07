@@ -17,7 +17,7 @@
 /// Key properties:
 /// - Zero central infrastructure required
 /// - Works through NAT, CGNAT, and most firewalls
-/// - End-to-end encrypted (WireGuard-equivalent crypto, pure Rust userspace)
+/// - End-to-end encrypted (hybrid X25519 + ML-KEM-768 + ChaCha20, pure Rust)
 /// - Falls back to TCP relay through a mutual peer when UDP is blocked
 /// - Node identity is a Curve25519 public key (32 bytes)
 pub mod crypto;
