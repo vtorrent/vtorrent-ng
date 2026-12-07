@@ -33,7 +33,7 @@ rather than optimism.
 | Governance votes | recoverable ECDSA (legacy); ML-DSA PQ votes | `vtorrent-node/governance.rs` | Legacy broken; PQ votes PQ-safe |
 | Cold stake (P2CS) | ECDSA scripts | `vtorrent-script` | Broken |
 | Atomic swap HTLCs | ECDSA (BTC) / ML-DSA (VTR) | `vtorrent-script` | BTC inherits Bitcoin's exposure; VTR leg PQ-safe |
-| Overlay key exchange | X25519 + ephemeral ML-KEM-768 | `vtorrent-overlay/crypto.rs` | Confidentiality PQ-safe (hybrid); authentication still X25519 |
+| Overlay key exchange | X25519 + ephemeral ML-KEM-768 | `vtorrent-overlay/holepunch.rs` | Confidentiality PQ-safe (hybrid); authentication still X25519 |
 | Overlay payload | ChaCha20-Poly1305 | `vtorrent-overlay` | Fine; Grover halves the margin |
 | Block/tx/merkle hashing | SHA-256 | `vtorrent-node` | Fine (~128-bit effective) |
 | Torrent piece integrity | SHA-1 | `vtorrent-torrent` | Already collision-weak; non-consensus |
@@ -310,7 +310,8 @@ changes.
    ML-DSA key and the same `auth` field.
 5. **Overlay** uses hybrid X25519 + ephemeral ML-KEM-768 for session
    confidentiality; the symmetric layer is unchanged, and peer authentication
-   is still X25519.
+   is still X25519. `overlay.key` stays the 32-byte X25519 secret; the V2
+   handshake is a hard cut with a one-byte CONFIRM_ACK.
 
 Because the chain has **not launched**, genesis can define PQ as native: no
 migration window for existing holders, only the legacy-claim path stays ECDSA.

@@ -4391,6 +4391,7 @@ tracked `release/Cargo.lock`
 `de5d0f5eee67e9aa808cdfae3bb13fc74fa3143876dbf75e8dc8c88b1c2390ca`.
 
 This image carries the hybrid X25519 + ephemeral ML-KEM-768 overlay handshake.
-It is the stage-5 soak image. The 168-hour soak has **not** been started; it
-must start from a fresh chain and open with a real two-node overlay handshake
-using the new V2 packet tags.
+It is the stage-5 soak image. The 168-hour soak has **not** been started. The
+stage-5 gate includes wiring the fleet's overlay discovery/connect path and
+running the first real two-node handshake with the new V2 tags; the automated
+two-socket handshake already passes in the workspace.
