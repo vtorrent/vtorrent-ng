@@ -613,8 +613,8 @@ actions, operator approval.
 ### Post-quantum exposure (recorded 2026-12-04)
 
 All value-bearing authorisation was secp256k1 ECDSA, which Shor's algorithm
-breaks; the overlay key exchange is X25519. That is the same posture Bitcoin and
-Ethereum ship with, and nothing in the release claimed otherwise.
+breaks; the overlay session exchange was X25519. That is the same posture
+Bitcoin and Ethereum ship with, and nothing in the release claimed otherwise.
 
 **Decided 2026-12-04: launch delayed.** v2.0.0 ships with native post-quantum
 authorisation instead. ML-DSA-65 primitives and a `Q…` address format are in
@@ -636,9 +636,10 @@ budget, full-block fallback for compact-block receipt, pinned ML-DSA/PQ vectors,
 and the adversarial review. There is no activation height: v2.0.0 starts on
 these rules, and the stage-5 soak requires a fresh image and chain. Legacy
 P2PKH/P2CS spending, the BTC swap leg,
-order-announcement signatures, and the overlay X25519 key exchange remain
-Shor-broken. The stage-2 wallet, key-storage, signing, and desktop send/receive
-slice is complete; plan and measured costs are in
+order-announcement signatures, and the overlay's X25519 authentication remain
+Shor-broken. Overlay payload sessions use hybrid X25519 + ephemeral ML-KEM-768;
+`overlay.key` is unchanged and the handshake is a hard cut. The stage-2
+wallet, key-storage, signing, and desktop send/receive slice is complete; plan and measured costs are in
 `docs/post-quantum-migration.md`, `docs/pq-wallet-design.md`,
 `docs/pq-staking-design.md`, `docs/pq-governance-design.md`,
 `docs/pq-cold-staking-design.md`, and

@@ -4380,3 +4380,17 @@ This image is for the stage-5 168-hour soak. It must start from a fresh chain:
 it uses the 2 MB / 40,000-sigop / protocol-5 rules from block 1, so the 1 MB
 `review-rc23` chain and window are ECDSA-baseline evidence only and do not cover
 this image. The soak has **not** been started.
+
+## 2026-12-08 — PQ overlay image ready (not started)
+
+`pq-overlay` built from commit `3488b00` with rust 1.92.0:
+image `sha256:062921a09865bea56925eb279d0cf20bcc6b1ca87bece5ac7012882afa7e7677`
+(tag `vtorrent/node:pq-overlay`), daemon
+`6ed2c385d21a75cd1289565f3dca73a1f95eae312b0afb6778799528de132bd8`,
+tracked `release/Cargo.lock`
+`de5d0f5eee67e9aa808cdfae3bb13fc74fa3143876dbf75e8dc8c88b1c2390ca`.
+
+This image carries the hybrid X25519 + ephemeral ML-KEM-768 overlay handshake.
+It is the stage-5 soak image. The 168-hour soak has **not** been started; it
+must start from a fresh chain and open with a real two-node overlay handshake
+using the new V2 packet tags.

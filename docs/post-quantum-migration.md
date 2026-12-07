@@ -7,16 +7,18 @@ authorisation rather than shipping ECDSA and migrating later. Stage 1, the
 desktop wallet, P2PQH hot staking, ML-DSA governance votes, the P2PQCS
 cold-stake consensus/producer path, the cold-stake desktop flow, cold-key
 governance votes, SPV P2PQCS verification, the PQ VTR swap legs, the RPC
-hot-wallet PQ authorisation key, and the stage-4 consensus parameters are
-implemented. Legacy P2PKH/P2CS spending, the
-BTC swap leg, order-announcement signatures, and the overlay X25519 exchange
-remain Shor-broken. The `review-rc23` window is retained as
-ECDSA-baseline evidence but no longer covers the release.
+hot-wallet PQ authorisation key, the stage-4 consensus parameters, and the
+overlay's hybrid X25519 + ephemeral ML-KEM-768 session exchange are implemented.
+Legacy P2PKH/P2CS spending, the BTC swap leg, order-announcement signatures,
+and the overlay's X25519 *authentication* remain Shor-broken. The
+`review-rc23` window is retained as ECDSA-baseline evidence but no longer
+covers the release.
 
 vTorrent is **not** post-quantum ready. Shor-broken paths remain: P2PKH/P2CS
-spending, the BTC swap leg, order-announcement signatures, and the overlay
-X25519 exchange. P2PQH wallet/staking, PQ governance, P2PQCS cold staking, and
-the VTR HTLC legs are ML-DSA. This document records the exposure, the measured
+spending, the BTC swap leg, order-announcement signatures, and the overlay's
+X25519 authentication. Overlay payload sessions are hybrid X25519 + ephemeral
+ML-KEM-768. P2PQH wallet/staking, PQ governance, P2PQCS cold staking, and the
+VTR HTLC legs are ML-DSA. This document records the exposure, the measured
 cost of replacing it, and a staged plan — so the decision is made with numbers
 rather than optimism.
 
@@ -31,7 +33,7 @@ rather than optimism.
 | Governance votes | recoverable ECDSA (legacy); ML-DSA PQ votes | `vtorrent-node/governance.rs` | Legacy broken; PQ votes PQ-safe |
 | Cold stake (P2CS) | ECDSA scripts | `vtorrent-script` | Broken |
 | Atomic swap HTLCs | ECDSA (BTC) / ML-DSA (VTR) | `vtorrent-script` | BTC inherits Bitcoin's exposure; VTR leg PQ-safe |
-| Overlay key exchange | X25519 | `vtorrent-overlay/crypto.rs` | Broken by Shor |
+| Overlay key exchange | X25519 + ephemeral ML-KEM-768 | `vtorrent-overlay/crypto.rs` | Confidentiality PQ-safe (hybrid); authentication still X25519 |
 | Overlay payload | ChaCha20-Poly1305 | `vtorrent-overlay` | Fine; Grover halves the margin |
 | Block/tx/merkle hashing | SHA-256 | `vtorrent-node` | Fine (~128-bit effective) |
 | Torrent piece integrity | SHA-1 | `vtorrent-torrent` | Already collision-weak; non-consensus |
@@ -306,8 +308,9 @@ changes.
    bounded exposure: the snapshot addresses are hash-only until claimed.
 4. **Staking, governance, cold-stake, and the VTR swap leg** sign with the same
    ML-DSA key and the same `auth` field.
-5. **Overlay** moves to hybrid X25519 + ML-KEM-768; the symmetric layer is
-   unchanged.
+5. **Overlay** uses hybrid X25519 + ephemeral ML-KEM-768 for session
+   confidentiality; the symmetric layer is unchanged, and peer authentication
+   is still X25519.
 
 Because the chain has **not launched**, genesis can define PQ as native: no
 migration window for existing holders, only the legacy-claim path stays ECDSA.
@@ -395,4 +398,5 @@ current release window.
 - The daemon/RPC hot wallet stores an ML-DSA authorisation key derived from its
   WIF and uses it for VTR swap claims/refunds. Its balance, coin selection,
   send, and change paths remain single-WIF/V; the BTC leg and order-announcement
-  signatures remain ECDSA. The overlay key exchange is still X25519.
+  signatures remain ECDSA. The overlay session exchange is hybrid X25519 +
+  ephemeral ML-KEM-768; peer authentication is still X25519.
