@@ -68,7 +68,7 @@ format do not change.
   measured abuse appears.
 - The ephemeral ML-KEM seed is zeroized when the pending handshake is dropped
   or promoted. `MAX_PENDING_HANDSHAKES` is 1024, so the seed table is at most
-  ~64 KB.
+  ~64 KB; the stored ACK replay buffers add at most ~1.3 MB.
 - A pending handshake is keyed by `(initiator_static, initiator_ephemeral)`.
   A duplicate PUNCH_V2 with the same key resends the stored ACK_V2 instead of
   generating a new responder ephemeral; this keeps the initiator's first ACK
@@ -224,9 +224,10 @@ the V2 handshake; a mixed fleet fails cleanly. The node identity and
 after the upgrade.
 
 This slice changes the daemon binary, so it owns the stage-5 image handoff:
-rebuild `vtorrent/node:pq-overlay`, record the image and daemon digests, and
-run a two-node real-UDP handshake on the new image. The 168-hour soak remains
-stage 5 and starts from a fresh chain.
+rebuild `vtorrent/node:pq-overlay` and record the image and daemon digests. The
+automated two-socket real-UDP handshake runs in the workspace; the first
+fleet handshake is the opening check of stage 5, which starts from a fresh
+chain.
 
 ## Risks
 
@@ -259,8 +260,9 @@ stage 5 and starts from a fresh chain.
   lint, and tsc pass.
 - `docs/post-quantum-migration.md` and `docs/mainnet-readiness.md` record the
   overlay as hybrid for confidentiality and still X25519-authenticated.
-- A fresh stage-5 image and daemon digest are recorded, and a two-node
-  real-UDP handshake passes on that image.
+- A fresh stage-5 image and daemon digest are recorded, and the automated
+  two-socket real-UDP handshake passes; the fleet handshake is the first step
+  of stage 5.
 
 ## What is left to the builder
 
