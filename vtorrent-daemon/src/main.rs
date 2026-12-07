@@ -281,6 +281,7 @@ async fn main() -> anyhow::Result<()> {
         public_addr: cli.public_addr.as_deref().and_then(|a| a.parse().ok()),
         data_dir: data_dir.clone(),
         use_overlay: !isolated,
+        overlay_port: cli.overlay_port,
         testnet: cli.testnet,
         regtest: cli.regtest,
         regtest_fast_stake: cli.regtest_fast_stake,

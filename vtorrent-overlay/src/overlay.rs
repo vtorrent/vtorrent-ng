@@ -59,7 +59,7 @@ pub struct OverlayConfig {
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
-            listen_port: 0,
+            listen_port: 22526,
             key_file: None,
             max_relay_sessions: 20,
             announce_interval: 600, // 10 minutes
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn test_overlay_config_defaults() {
         let cfg = OverlayConfig::default();
-        assert_eq!(cfg.listen_port, 0);
+        assert_eq!(cfg.listen_port, 22526);
         assert_eq!(cfg.max_relay_sessions, 20);
     }
 

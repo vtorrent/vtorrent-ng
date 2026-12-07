@@ -396,6 +396,10 @@ current release window.
   minimum); a byte-bounded cache is a follow-up. There is no activation
   height: v2.0.0 starts on these rules, and the stage-5 soak needs a fresh
   image and chain.
+- Overlay discovery is wired: UDP 22526 by default, PEX `overlayaddr`
+  exchange, a BEP-5 rendezvous under `SHA1("vtorrent-overlay-v1")`, and GitHub
+  seed lines. The 168-hour soak remains isolated; discovery is verified by
+  unit/two-socket tests plus a separate multi-host smoke.
 - The daemon/RPC hot wallet stores an ML-DSA authorisation key derived from its
   WIF and uses it for VTR swap claims/refunds. Its balance, coin selection,
   send, and change paths remain single-WIF/V; the BTC leg and order-announcement

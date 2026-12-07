@@ -127,7 +127,6 @@ pub(crate) async fn connect_to_dns_seeds(node: &mut Node) {
     }
 }
 
-#[allow(dead_code)] // wired by the node tick in Task 5
 fn enqueue_overlay_candidate(
     tx: &tokio::sync::mpsc::Sender<OverlayCandidate>,
     candidate: OverlayCandidate,

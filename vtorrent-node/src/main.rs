@@ -133,6 +133,7 @@ async fn main() -> anyhow::Result<()> {
         public_addr: cli.public_addr.as_deref().and_then(|a| a.parse().ok()),
         data_dir: data_dir.clone(),
         use_overlay: true,
+        overlay_port: 22526,
         testnet: cli.testnet,
         regtest: false,
         regtest_fast_stake: false,

@@ -146,6 +146,8 @@ pub struct NodeConfig {
     pub data_dir: PathBuf,
     /// Whether to start the overlay NAT traversal layer.
     pub use_overlay: bool,
+    /// Overlay UDP port (default 22526; may share the P2P TCP port number).
+    pub overlay_port: u16,
     /// When `true`, the node operates on testnet:
     /// - PEX accepts private/RFC1918 addresses
     /// - Looser validation rules may apply in future
@@ -325,6 +327,7 @@ impl Default for NodeConfig {
             public_addr: None,
             data_dir: default_data_dir(),
             use_overlay: true,
+            overlay_port: 22526,
             testnet: false,
             regtest: false,
             regtest_fast_stake: false,
@@ -839,6 +842,7 @@ impl Node {
         let mut ping_ticker = interval(Duration::from_secs(PING_INTERVAL_SECS));
         let mut pex_ticker = interval(Duration::from_secs(PEX_INTERVAL_SECS));
         let mut dht_ticker = interval(Duration::from_secs(DHT_REANNOUNCE_SECS));
+        let mut overlay_addr_ticker = interval(Duration::from_secs(600));
         let mut proof_retry_at = std::time::Instant::now();
 
         loop {
@@ -959,6 +963,16 @@ impl Node {
                         }
                     } else {
                         tracing::warn!("Refusing to gossip an unsigned DEX announcement");
+                    }
+                }
+
+                // Re-share overlay endpoints with handshaken peers.
+                _ = overlay_addr_ticker.tick() => {
+                    if self.overlay.is_some() {
+                        let peers: Vec<_> = self.peer_versions.keys().copied().collect();
+                        for peer in peers {
+                            self.send_overlay_addrs(peer).await;
+                        }
                     }
                 }
 
@@ -1193,7 +1207,7 @@ impl Node {
     async fn start_overlay(&mut self) {
         let key_path = self.config.data_dir.join("overlay.key");
         let overlay_config = OverlayConfig {
-            listen_port: 0, // OS-assigned port; avoids conflicts with P2P port
+            listen_port: self.config.overlay_port,
             key_file: Some(key_path),
             ..OverlayConfig::default()
         };
@@ -1363,6 +1377,15 @@ mod tests {
         let mut malformed = encode_overlay_message(&NetMessage::new("ping", vec![1]));
         malformed[12..16].copy_from_slice(&(2u32).to_le_bytes());
         assert!(decode_overlay_message(&malformed).is_err());
+    }
+
+    #[test]
+    fn overlay_port_defaults_to_22526_and_is_configurable() {
+        assert_eq!(NodeConfig::default().overlay_port, 22526);
+        assert_eq!(
+            vtorrent_overlay::OverlayConfig::default().listen_port,
+            22526
+        );
     }
 
     #[test]

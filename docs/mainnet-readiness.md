@@ -638,7 +638,10 @@ these rules, and the stage-5 soak requires a fresh image and chain. Legacy
 P2PKH/P2CS spending, the BTC swap leg,
 order-announcement signatures, and the overlay's X25519 authentication remain
 Shor-broken. Overlay payload sessions use hybrid X25519 + ephemeral ML-KEM-768;
-`overlay.key` is unchanged and the handshake is a hard cut. The stage-2
+`overlay.key` is unchanged and the handshake is a hard cut. Overlay discovery
+uses UDP 22526, PEX `overlayaddr`, an overlay DHT info-hash, and GitHub seed
+lines; the 168-hour soak stays isolated, with discovery verified separately.
+The stage-2
 wallet, key-storage, signing, and desktop send/receive slice is complete; plan and measured costs are in
 `docs/post-quantum-migration.md`, `docs/pq-wallet-design.md`,
 `docs/pq-staking-design.md`, `docs/pq-governance-design.md`,

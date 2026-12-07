@@ -76,6 +76,10 @@ pub struct Cli {
     #[arg(long = "seed", value_name = "ADDR")]
     pub seeds: Vec<String>,
 
+    /// Overlay UDP port (default 22526; may share the P2P TCP port number).
+    #[arg(long, default_value_t = 22526)]
+    pub overlay_port: u16,
+
     /// Tor SOCKS5 proxy address. Tor remains optional unless an onion peer is dialed.
     #[arg(long, value_name = "ADDR")]
     pub tor_proxy: Option<String>,
