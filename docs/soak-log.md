@@ -4410,3 +4410,18 @@ This image carries the fleet discovery path: fixed overlay UDP 22526, PEX
 168-hour soak remains **isolated** and has **not** been started. Discovery is
 verified by the unit/two-socket tests and must be checked by a separate
 multi-host smoke before the soak opens.
+
+## 2026-12-08 — PQ overlay discovery image after review (not started)
+
+`pq-overlay` rebuilt from commit `84bf5d5` with rust 1.92.0:
+image `sha256:5febb532699c5f816370fec947e70a92448edc0f452892e9b4190287c7b68cd1`
+(tag `vtorrent/node:pq-overlay`), daemon
+`9ba1821be07eb29b1965a5ed07202f0714bdcbd0225d68943fdbf53bf732c141`,
+tracked `release/Cargo.lock`
+`0197e30c98bf6e001b947b335ec071bde1f84e46e472966a9a7661a439e7c0bf`.
+
+This supersedes the discovery image above. It includes the review fixes:
+well-formed DHT announce, endpoint address validation, overlay task shutdown,
+static-mismatch eviction, fixed-port lifecycle, source precedence, and
+`--no-dht` honoring. The 168-hour soak remains **isolated** and unstarted;
+discovery still needs the separate multi-host smoke.
