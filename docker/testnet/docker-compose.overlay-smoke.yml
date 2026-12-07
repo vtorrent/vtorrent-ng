@@ -21,11 +21,11 @@ services:
       - --listen
       - "0.0.0.0:22526"
       - --rpc-addr
-      - "0.0.0.0:22525"
+      - "127.0.0.1:22525"
       - --data-dir
       - /data
       - --overlay-addr
-      - "172.31.250.2:22526"
+      - "192.168.250.2:22526"
       - --log-level
       - debug
     healthcheck:
@@ -38,7 +38,7 @@ services:
       - /data
     networks:
       vtr-overlay:
-        ipv4_address: 172.31.250.2
+        ipv4_address: 192.168.250.2
     restart: "no"
 
   node-b:
@@ -55,11 +55,11 @@ services:
       - --listen
       - "0.0.0.0:22526"
       - --rpc-addr
-      - "0.0.0.0:22525"
+      - "127.0.0.1:22525"
       - --data-dir
       - /data
       - --overlay-addr
-      - "172.31.250.3:22526"
+      - "192.168.250.3:22526"
       - --seed
       - "node-a:22526"
       - --log-level
@@ -74,7 +74,7 @@ services:
       - /data
     networks:
       vtr-overlay:
-        ipv4_address: 172.31.250.3
+        ipv4_address: 192.168.250.3
     restart: "no"
 
 networks:
@@ -82,4 +82,4 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.31.250.0/24
+        - subnet: 192.168.250.0/24

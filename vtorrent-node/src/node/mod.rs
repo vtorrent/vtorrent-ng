@@ -1247,13 +1247,18 @@ impl Node {
                 self.overlay_tasks.push(scheduler_handle);
                 self.overlay_candidate_tx = Some(candidate_tx.clone());
                 let allow_private = self.config.testnet;
-                let github_tx = candidate_tx.clone();
-                let github_handle = tokio::spawn(async move {
-                    crate::node::bootstrap::bootstrap_overlay_via_github(&github_tx, allow_private)
+                if self.config.bootstrap_enabled {
+                    let github_tx = candidate_tx.clone();
+                    let github_handle = tokio::spawn(async move {
+                        crate::node::bootstrap::bootstrap_overlay_via_github(
+                            &github_tx,
+                            allow_private,
+                        )
                         .await;
-                });
-                self.overlay_tasks.push(github_handle);
-                if self.config.use_dht {
+                    });
+                    self.overlay_tasks.push(github_handle);
+                }
+                if self.config.bootstrap_enabled && self.config.use_dht {
                     let dht_overlay = overlay.clone();
                     let dht_tx = candidate_tx;
                     let dht_handle = tokio::spawn(async move {

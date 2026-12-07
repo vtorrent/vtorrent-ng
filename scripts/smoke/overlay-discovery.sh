@@ -70,7 +70,9 @@ wait_for "node-a RPC" 90 rpc_ready node-a
 wait_for "node-b RPC" 90 rpc_ready node-b
 
 log_has() {
-    compose logs --no-color node-a node-b 2>&1 | grep -q "$1"
+    local logs
+    logs=$(compose logs --no-color node-a node-b 2>&1 || true)
+    grep -q "$1" <<<"$logs"
 }
 
 both_connected() {

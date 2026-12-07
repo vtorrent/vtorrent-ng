@@ -167,7 +167,8 @@ impl super::Node {
             // a liveness problem.
             const DHT_REFRESH: std::time::Duration = std::time::Duration::from_secs(600);
             let now = std::time::Instant::now();
-            if self.config.use_dht
+            if self.config.bootstrap_enabled
+                && self.config.use_dht
                 && !self.config.isolated
                 && self.peer_manager.pending_dial_count() == 0
                 && self
@@ -197,7 +198,7 @@ impl super::Node {
             // live seed is exactly the accident --isolated exists to prevent.
             // This path was the one bootstrap stage missing the check, so an
             // isolated regtest node still called the public seeds every tick.
-            if !self.config.isolated {
+            if self.config.bootstrap_enabled && !self.config.isolated {
                 for seed in vtorrent_p2p::peer_manager::BOOTSTRAP_PEERS
                     .iter()
                     .take(MAX_DIALS_PER_TICK)
