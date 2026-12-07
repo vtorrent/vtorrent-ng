@@ -60,6 +60,15 @@ impl NodeId {
         Self(id)
     }
 
+    /// Derive the overlay rendezvous info-hash (SHA1, distinct from P2P).
+    pub fn overlay_infohash() -> Self {
+        use sha1::Digest as _;
+        let hash = sha1::Sha1::digest(b"vtorrent-overlay-v1");
+        let mut id = [0u8; 20];
+        id.copy_from_slice(&hash[..20]);
+        Self(id)
+    }
+
     pub fn as_bytes(&self) -> &[u8; 20] {
         &self.0
     }
@@ -259,9 +268,14 @@ pub struct DhtBootstrap {
 
 impl DhtBootstrap {
     pub fn new() -> Self {
+        Self::with_infohash(NodeId::vtorrent_infohash())
+    }
+
+    /// Build a DHT client for a specific info-hash.
+    pub fn with_infohash(infohash: NodeId) -> Self {
         Self {
             node_id: NodeId::random(),
-            infohash: NodeId::vtorrent_infohash(),
+            infohash,
         }
     }
 
@@ -275,6 +289,15 @@ impl DhtBootstrap {
     ///
     /// The returned addresses are on the vTorrent P2P port (22526), not the DHT port.
     pub fn discover_peers(&self) -> Vec<SocketAddr> {
+        let infohash = self.infohash.clone();
+        self.discover_peers_for(&infohash)
+            .into_iter()
+            .map(|addr| SocketAddr::new(addr.ip(), crate::peer_manager::DEFAULT_PORT))
+            .collect()
+    }
+
+    /// Discover peer addresses for a specific info-hash, preserving ports.
+    pub fn discover_peers_for(&self, infohash: &NodeId) -> Vec<SocketAddr> {
         let socket = match UdpSocket::bind("0.0.0.0:0") {
             Ok(s) => s,
             Err(e) => {
@@ -329,7 +352,7 @@ impl DhtBootstrap {
             let tid_bytes = tid.to_be_bytes();
 
             // Send get_peers query for the vTorrent info-hash
-            let query = build_get_peers_query(&self.node_id, &self.infohash, &tid_bytes);
+            let query = build_get_peers_query(&self.node_id, infohash, &tid_bytes);
             if socket.send_to(&query, node_addr).is_err() {
                 continue;
             }
@@ -353,11 +376,10 @@ impl DhtBootstrap {
                 // Peers found — these are on DHT port; we need to check if they
                 // are running vTorrent by attempting a connection on port 22526
                 for peer in peers {
-                    let vtorrent_addr =
-                        SocketAddr::new(peer.addr.ip(), crate::peer_manager::DEFAULT_PORT);
-                    if !discovered_peers.contains(&vtorrent_addr) {
-                        discovered_peers.push(vtorrent_addr);
-                        tracing::debug!("DHT: Found peer candidate: {}", vtorrent_addr);
+                    let candidate = peer.addr;
+                    if !discovered_peers.contains(&candidate) {
+                        discovered_peers.push(candidate);
+                        tracing::debug!("DHT: Found peer candidate: {}", candidate);
                     }
                 }
 
@@ -391,6 +413,12 @@ impl DhtBootstrap {
     /// that token to the closest DHT nodes. Should be called periodically
     /// (every 30 minutes) to stay visible in the DHT.
     pub fn announce(&self, our_port: u16) {
+        let infohash = self.infohash.clone();
+        self.announce_for(&infohash, our_port);
+    }
+
+    /// Announce a port under a specific info-hash.
+    pub fn announce_for(&self, infohash: &NodeId, our_port: u16) {
         let socket = match UdpSocket::bind("0.0.0.0:0") {
             Ok(s) => s,
             Err(_) => return,
@@ -407,7 +435,7 @@ impl DhtBootstrap {
                 for addr in addrs {
                     tid = tid.wrapping_add(1);
                     let tid_bytes = tid.to_be_bytes();
-                    let query = build_get_peers_query(&self.node_id, &self.infohash, &tid_bytes);
+                    let query = build_get_peers_query(&self.node_id, infohash, &tid_bytes);
                     let _ = socket.send_to(&query, addr);
 
                     let mut buf = [0u8; 65536];
@@ -421,7 +449,7 @@ impl DhtBootstrap {
                             // Build announce_peer message with the real token.
                             let announce = build_announce_peer(
                                 &self.node_id,
-                                &self.infohash,
+                                infohash,
                                 our_port,
                                 &token,
                                 &tid_bytes,
@@ -448,7 +476,7 @@ fn build_announce_peer(
     let mut msg = Vec::new();
     msg.extend_from_slice(b"d1:ad2:id20:");
     msg.extend_from_slice(node_id.as_bytes());
-    msg.extend_from_slice(b"12:implied_porti1e9:info_hash20:");
+    msg.extend_from_slice(b"12:implied_porti0e9:info_hash20:");
     msg.extend_from_slice(info_hash.as_bytes());
     msg.extend_from_slice(b"4:porti");
     msg.extend_from_slice(port.to_string().as_bytes());
@@ -664,6 +692,22 @@ const GITHUB_PEERS_MIRRORS: &[&str] = &[
 /// Returns a list of socket addresses ready to connect to.
 /// This is a blocking function — call from `spawn_blocking`.
 pub fn discover_peers_via_github(port: u16) -> Vec<std::net::SocketAddr> {
+    fetch_github_peers_text()
+        .map(|text| parse_peers_txt(&text, port))
+        .unwrap_or_default()
+}
+
+/// Fetch the overlay seed lines (`<ip>:<port>/<node_id_hex>`) from GitHub.
+///
+/// Returns `(socket address, node id hex)` pairs. The node parses the endpoint
+/// wire format; `vtorrent-p2p` does not depend on the overlay crate.
+pub fn discover_overlay_peers_via_github() -> Vec<(std::net::SocketAddr, String)> {
+    fetch_github_peers_text()
+        .map(|text| parse_overlay_peers_txt(&text))
+        .unwrap_or_default()
+}
+
+fn fetch_github_peers_text() -> Option<String> {
     let client = match reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .user_agent("vTorrent/2.0 Bootstrap")
@@ -672,11 +716,10 @@ pub fn discover_peers_via_github(port: u16) -> Vec<std::net::SocketAddr> {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!("GitHub bootstrap: failed to build HTTP client: {}", e);
-            return Vec::new();
+            return None;
         }
     };
 
-    // Try primary URL then mirrors in order
     let urls = std::iter::once(GITHUB_PEERS_URL).chain(GITHUB_PEERS_MIRRORS.iter().copied());
 
     for url in urls {
@@ -684,16 +727,10 @@ pub fn discover_peers_via_github(port: u16) -> Vec<std::net::SocketAddr> {
         match client.get(url).send() {
             Ok(resp) if resp.status().is_success() => match resp.text() {
                 Ok(text) => {
-                    let peers = parse_peers_txt(&text, port);
-                    if !peers.is_empty() {
-                        tracing::info!(
-                            "GitHub bootstrap: found {} peers from {}",
-                            peers.len(),
-                            url
-                        );
-                        return peers;
+                    if !text.trim().is_empty() {
+                        return Some(text);
                     }
-                    tracing::debug!("GitHub bootstrap: {} returned empty peer list", url);
+                    tracing::debug!("GitHub bootstrap: {} returned an empty file", url);
                 }
                 Err(e) => {
                     tracing::debug!("GitHub bootstrap: failed to read body from {}: {}", url, e)
@@ -709,7 +746,39 @@ pub fn discover_peers_via_github(port: u16) -> Vec<std::net::SocketAddr> {
     }
 
     tracing::warn!("GitHub bootstrap: all URLs failed or returned no peers");
-    Vec::new()
+    None
+}
+
+/// Parse overlay seed lines into `(address, node_id_hex)` pairs.
+fn parse_overlay_peers_txt(text: &str) -> Vec<(std::net::SocketAddr, String)> {
+    const MAX_PEERS: usize = 1_000;
+    let mut result = Vec::new();
+    for line in text.lines() {
+        if result.len() >= MAX_PEERS {
+            break;
+        }
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((addr_text, node_id)) = line.split_once('/') else {
+            continue;
+        };
+        if node_id.len() != 64
+            || hex::decode(node_id)
+                .map(|bytes| bytes.len() != 32)
+                .unwrap_or(true)
+        {
+            continue;
+        }
+        let Ok(addr) = addr_text.parse::<std::net::SocketAddr>() else {
+            continue;
+        };
+        if !result.iter().any(|(known, _)| known == &addr) {
+            result.push((addr, node_id.to_string()));
+        }
+    }
+    result
 }
 
 /// Parse a peers.txt file into socket addresses.
@@ -777,6 +846,36 @@ mod tests {
     fn test_parse_bencode_list_rejects_overflow() {
         let data = b"l18446744073709551615:abce";
         assert_eq!(parse_bencode_list_of_strings(data), Some(Vec::new()));
+    }
+
+    #[test]
+    fn dht_announce_peer_sets_implied_port_zero() {
+        let msg = build_announce_peer(
+            &NodeId::random(),
+            &NodeId::overlay_infohash(),
+            22526,
+            b"tok",
+            &[0, 1],
+        );
+        let text = String::from_utf8_lossy(&msg);
+        assert!(text.contains("12:implied_porti0e"));
+        assert!(text.contains("4:porti22526e"));
+    }
+
+    #[test]
+    fn overlay_infohash_is_distinct_and_stable() {
+        assert_eq!(NodeId::overlay_infohash(), NodeId::overlay_infohash());
+        assert_ne!(NodeId::overlay_infohash(), NodeId::vtorrent_infohash());
+    }
+
+    #[test]
+    fn github_overlay_lines_parse_into_endpoints() {
+        let node_id = "ab".repeat(32);
+        let text = format!("1.2.3.4:22526/{node_id}\n5.6.7.8:22526\n# comment\n");
+        let parsed = parse_overlay_peers_txt(&text);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "1.2.3.4:22526".parse().unwrap());
+        assert_eq!(parsed[0].1, node_id);
     }
 
     #[test]

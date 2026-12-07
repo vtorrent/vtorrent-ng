@@ -1,5 +1,10 @@
 use super::Node;
-use vtorrent_p2p::dht::{discover_peers_via_doh, discover_peers_via_github, DhtBootstrap};
+use crate::node::overlay_discovery::{OverlayCandidate, OverlayCandidateSource};
+use vtorrent_overlay::Endpoint;
+use vtorrent_p2p::dht::{
+    discover_overlay_peers_via_github, discover_peers_via_doh, discover_peers_via_github,
+    DhtBootstrap, NodeId,
+};
 use vtorrent_p2p::peer_manager::{DialSource, DEFAULT_PORT, TARGET_OUTBOUND};
 
 pub(crate) async fn bootstrap_via_dht(node: &mut Node) {
@@ -119,5 +124,75 @@ pub(crate) async fn connect_to_dns_seeds(node: &mut Node) {
     for seed in seeds {
         tracing::info!("Connecting to DNS seed (fallback): {}", seed);
         node.peer_manager.try_dial_host(seed).await;
+    }
+}
+
+#[allow(dead_code)] // wired by the node tick in Task 5
+fn enqueue_overlay_candidate(node: &Node, candidate: OverlayCandidate) {
+    if let Some(tx) = node.overlay_candidate_tx.as_ref() {
+        let _ = tx.try_send(candidate);
+    }
+}
+
+/// Fetch overlay seed lines and enqueue them when a node ID is present.
+#[allow(dead_code)] // wired by the node tick in Task 5
+pub(crate) async fn bootstrap_overlay_via_github(node: &mut Node) {
+    let peers = tokio::task::spawn_blocking(discover_overlay_peers_via_github)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!("Overlay GitHub bootstrap task failed: {}", error);
+            Vec::new()
+        });
+    for (addr, node_id) in peers.into_iter().take(64) {
+        let endpoint = Endpoint::new(node_id, addr);
+        enqueue_overlay_candidate(
+            node,
+            OverlayCandidate {
+                addr: endpoint.addr,
+                endpoint: Some(endpoint),
+                source: OverlayCandidateSource::Github,
+            },
+        );
+    }
+}
+
+/// Announce the overlay UDP port under the overlay DHT info-hash.
+#[allow(dead_code)] // wired by the node tick in Task 5
+pub(crate) async fn overlay_dht_announce(node: &Node) {
+    let Some(port) = node
+        .overlay
+        .as_ref()
+        .and_then(|overlay| overlay.our_endpoint())
+        .map(|endpoint| endpoint.addr.port())
+    else {
+        return;
+    };
+    tokio::task::spawn_blocking(move || {
+        let dht = DhtBootstrap::with_infohash(NodeId::overlay_infohash());
+        dht.announce_for(&NodeId::overlay_infohash(), port);
+    });
+}
+
+/// Query the overlay DHT info-hash and enqueue unknown-address candidates.
+#[allow(dead_code)] // wired by the node tick in Task 5
+pub(crate) async fn overlay_dht_discover(node: &mut Node) {
+    let peers = tokio::task::spawn_blocking(|| {
+        let dht = DhtBootstrap::with_infohash(NodeId::overlay_infohash());
+        dht.discover_peers_for(&NodeId::overlay_infohash())
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!("Overlay DHT discovery task failed: {}", error);
+        Vec::new()
+    });
+    for addr in peers.into_iter().take(8) {
+        enqueue_overlay_candidate(
+            node,
+            OverlayCandidate {
+                endpoint: None,
+                addr,
+                source: OverlayCandidateSource::Dht,
+            },
+        );
     }
 }
