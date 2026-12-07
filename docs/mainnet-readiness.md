@@ -640,7 +640,8 @@ order-announcement signatures, and the overlay's X25519 authentication remain
 Shor-broken. Overlay payload sessions use hybrid X25519 + ephemeral ML-KEM-768;
 `overlay.key` is unchanged and the handshake is a hard cut. Overlay discovery
 uses UDP 22526, PEX `overlayaddr`, an overlay DHT info-hash, and GitHub seed
-lines; the 168-hour soak stays isolated, with discovery verified separately.
+lines; the 168-hour soak stays isolated, with discovery verified separately by
+`scripts/smoke/overlay-discovery.sh` (two containers, PEX-only, no STUN).
 The stage-2
 wallet, key-storage, signing, and desktop send/receive slice is complete; plan and measured costs are in
 `docs/post-quantum-migration.md`, `docs/pq-wallet-design.md`,
