@@ -21,6 +21,21 @@ pub const MAX_BLOCK_SIZE: usize = 2_000_000; // 2 MB
 /// Legacy block sigop limit: `MAX_BLOCK_SIZE / 50`, matching the legacy client.
 pub const MAX_BLOCK_SIGOPS: usize = MAX_BLOCK_SIZE / 50;
 
+/// Check a post-genesis block's exact bincode size.
+///
+/// Block 0 is exempt: it carries the snapshot claim outputs and is inserted
+/// unvalidated by `Chain::new`, so it is larger than `MAX_BLOCK_SIZE` by
+/// design.
+pub(crate) fn check_block_size(block: &Block) -> Result<usize> {
+    let size = bincode::serialized_size(block).unwrap_or(u64::MAX) as usize;
+    if size > MAX_BLOCK_SIZE {
+        return Err(NodeError::InvalidBlock(format!(
+            "Block size {size} exceeds maximum {MAX_BLOCK_SIZE}"
+        )));
+    }
+    Ok(size)
+}
+
 /// Maximum producer clock drift for a new block. Keeping this small bounds
 /// timestamp grinding: a staker can try only a few slots ahead of wall time,
 /// not the old two-hour window.
@@ -423,13 +438,7 @@ pub(crate) fn validate_block_inner(
     }
 
     // Check the exact wire size, including the header and bincode framing.
-    let block_size = bincode::serialized_size(block).unwrap_or(u64::MAX) as usize;
-    if block_size > MAX_BLOCK_SIZE {
-        return Err(NodeError::InvalidBlock(format!(
-            "Block size {} exceeds maximum {}",
-            block_size, MAX_BLOCK_SIZE
-        )));
-    }
+    check_block_size(block)?;
 
     // Match the legacy client's CheckBlock sigop bound. P2SH redeem-script
     // sigops are added once the UTXO set is available (ConnectBlock).
@@ -939,6 +948,13 @@ mod tests {
         }
     }
 
+    fn sized_block(target: usize) -> Block {
+        let mut tx = outputs(1, Vec::new());
+        let overhead = bincode::serialized_size(&test_block(tx.clone())).unwrap() as usize;
+        tx.outputs[0].script_pubkey = vec![0x51; target - overhead];
+        test_block(tx)
+    }
+
     #[test]
     fn transaction_sigop_count_matches_legacy_rules() {
         let p2pkh = vtorrent_script::standard::build_p2pkh(&[0x11; 20]).unwrap();
@@ -964,6 +980,41 @@ mod tests {
     fn block_limits_scale_with_the_pq_block_size() {
         assert_eq!(MAX_BLOCK_SIZE, 2_000_000);
         assert_eq!(MAX_BLOCK_SIGOPS, 40_000);
+    }
+
+    #[test]
+    fn block_size_boundary_is_exact() {
+        let at = sized_block(MAX_BLOCK_SIZE);
+        assert_eq!(check_block_size(&at).unwrap(), MAX_BLOCK_SIZE);
+        let over = sized_block(MAX_BLOCK_SIZE + 1);
+        assert!(check_block_size(&over).is_err());
+    }
+
+    #[test]
+    fn genesis_is_exempt_from_the_block_size_limit() {
+        let genesis = crate::genesis::create_genesis_block();
+        assert!(bincode::serialized_size(&genesis).unwrap() as usize > MAX_BLOCK_SIZE);
+        assert!(crate::chain::Chain::new_regtest().is_ok());
+    }
+
+    #[test]
+    fn add_block_rejects_a_block_one_byte_over_the_limit() {
+        // Both the main-chain and fork paths call `validate_block_inner`, so
+        // this covers the reorg entry point as well.
+        let mut chain = crate::chain::Chain::new_regtest().unwrap();
+        let mut block = sized_block(MAX_BLOCK_SIZE + 1);
+        block.header.prev_block_hash = chain.best_hash().unwrap();
+        let error = chain.add_block(block).unwrap_err();
+        assert!(error.to_string().contains("exceeds maximum"), "{error}");
+    }
+
+    #[test]
+    fn max_block_fits_the_p2p_payload_cap() {
+        let block = sized_block(MAX_BLOCK_SIZE);
+        assert!(
+            bincode::serialized_size(&block).unwrap()
+                < vtorrent_p2p::message::MAX_PAYLOAD_SIZE as u64
+        );
     }
 
     #[test]
