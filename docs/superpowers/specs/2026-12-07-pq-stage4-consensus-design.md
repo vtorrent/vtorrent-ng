@@ -1,6 +1,6 @@
 # PQ stage 4: consensus parameters, vectors, and adversarial review
 
-**Status: proposed 2026-12-07.** Scope: raise the block capacity for ML-DSA
+**Status: approved 2026-12-07.** Scope: raise the block capacity for ML-DSA
 transactions, align producer and validator accounting, correct the PQ sigop
 cost, harden the decode bounds, add regression vectors, and run the adversarial
 review that stage 4 requires. No activation machinery; v2.0.0 starts on these
