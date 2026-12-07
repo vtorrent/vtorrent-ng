@@ -92,6 +92,7 @@ pub struct Overlay {
     pub external_addr: Option<SocketAddr>,
     pub local_addr: SocketAddr,
     pub registry: EndpointRegistry,
+    max_endpoint_age: u64,
     puncher: Arc<HolePuncher>,
     event_tx: mpsc::Sender<OverlayEvent>,
 }
@@ -197,6 +198,7 @@ impl Overlay {
             external_addr,
             local_addr,
             registry,
+            max_endpoint_age: config.max_endpoint_age,
             puncher,
             event_tx,
         };
@@ -215,6 +217,30 @@ impl Overlay {
             .send(OverlayEvent::PeerConnected(endpoint.clone()))
             .await;
         Ok(())
+    }
+
+    /// Attempt to connect to an address whose node ID is unknown (DHT
+    /// candidate). The ACK's static key is learned and verified.
+    pub async fn connect_candidate(&self, addr: std::net::SocketAddr) -> Result<Endpoint> {
+        let endpoint = self.puncher.punch_candidate(addr).await?;
+        self.registry
+            .upsert(endpoint.clone(), EndpointSource::Dht)
+            .await;
+        let _ = self
+            .event_tx
+            .send(OverlayEvent::PeerConnected(endpoint.clone()))
+            .await;
+        Ok(endpoint)
+    }
+
+    /// Whether an authenticated session already exists for this node ID.
+    pub async fn is_connected(&self, node_id: &str) -> bool {
+        self.puncher.is_connected(node_id).await
+    }
+
+    /// Fresh known endpoints for PEX sharing.
+    pub async fn known_endpoints(&self) -> Vec<Endpoint> {
+        self.registry.fresh(self.max_endpoint_age).await
     }
 
     /// Send data to a connected peer.
@@ -335,7 +361,7 @@ async fn receive_loop(
         // waiter via the ingest channel. They are small replies to a punch we
         // initiated and must reach `ingest` or hole punching never completes.
         if tag == crate::holepunch::TAG_PUNCH_ACK_V2 {
-            if data.len() == 1249 {
+            if data.len() == 1281 {
                 puncher.ingest(data, from);
             }
             continue;

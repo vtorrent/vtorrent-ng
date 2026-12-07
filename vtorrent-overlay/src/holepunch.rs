@@ -184,6 +184,7 @@ impl HolePuncher {
         initiator_static: &[u8; 32],
         initiator_eph: &[u8; 32],
         responder_eph: &[u8; 32],
+        responder_static: &[u8; 32],
         mlkem_ek: &[u8],
     ) -> [u8; 32] {
         hash_transcript(
@@ -193,6 +194,7 @@ impl HolePuncher {
                 initiator_static,
                 initiator_eph,
                 responder_eph,
+                responder_static,
                 mlkem_ek,
             ],
         )
@@ -217,18 +219,31 @@ impl HolePuncher {
         )
     }
 
-    /// Punch to a specific address.
+    /// Punch a known endpoint, verifying its advertised static key.
     async fn punch_addr(&self, remote: &Endpoint, addr: SocketAddr) -> Result<()> {
-        // Decode the remote node's long-term static public key. The claimed
-        // identity is authenticated by mac1 below — a MITM answering faster
-        // than the real peer cannot produce it.
         let remote_pubkey_bytes =
             hex::decode(&remote.node_id).map_err(|e| OverlayError::Crypto(e.to_string()))?;
         if remote_pubkey_bytes.len() != 32 {
             return Err(OverlayError::Crypto("invalid remote node ID length".into()));
         }
         let remote_static: [u8; 32] = remote_pubkey_bytes.try_into().unwrap();
+        self.punch_inner(Some(&remote_static), Some(remote), addr)
+            .await?;
+        Ok(())
+    }
 
+    /// Punch an address with no known node ID (for a DHT candidate). The ACK's
+    /// static key is verified by mac1 and becomes the node ID.
+    pub async fn punch_candidate(&self, addr: SocketAddr) -> Result<Endpoint> {
+        self.punch_inner(None, None, addr).await
+    }
+
+    async fn punch_inner(
+        &self,
+        expected_static: Option<&[u8; 32]>,
+        expected_endpoint: Option<&Endpoint>,
+        addr: SocketAddr,
+    ) -> Result<Endpoint> {
         let eph = EphemeralKeypair::generate();
         let eph_pub = eph.public_bytes();
         let local_pub = *self.local_keypair.public.as_bytes();
@@ -255,26 +270,49 @@ impl HolePuncher {
             loop {
                 match rx.recv().await {
                     Ok((data, from)) => {
-                        if from == addr && data.len() == 1249 && data[0] == TAG_PUNCH_ACK_V2 {
-                            let eph_r: [u8; 32] = data[1..33].try_into().unwrap();
-                            let mlkem_ek = data[33..1217].to_vec();
-                            let mac1: [u8; 32] = data[1217..1249].try_into().unwrap();
-                            let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
-                                &eph,
-                                &self.local_keypair,
-                                &eph_r,
-                                &remote_static,
-                            );
-                            if reject_degenerate_dh(&dh_ee, &dh_es, &dh_se).is_err() {
-                                continue;
-                            }
-                            let expected_mac1 =
-                                Self::mac1_v2(&dh_es, &local_pub, &eph_pub, &eph_r, &mlkem_ek);
-                            if !constant_time_eq(&mac1, &expected_mac1) {
-                                continue;
-                            }
-                            break Ok::<_, ()>((eph_r, mlkem_ek));
+                        if from != addr || data.len() != 1281 || data[0] != TAG_PUNCH_ACK_V2 {
+                            continue;
                         }
+                        let responder_static: [u8; 32] = data[1..33].try_into().unwrap();
+                        let eph_r: [u8; 32] = data[33..65].try_into().unwrap();
+                        let mlkem_ek = data[65..1249].to_vec();
+                        let mac1: [u8; 32] = data[1249..1281].try_into().unwrap();
+                        if responder_static == local_pub {
+                            continue;
+                        }
+                        if let Some(expected) = expected_static {
+                            if &responder_static != expected {
+                                continue;
+                            }
+                        }
+                        let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
+                            &eph,
+                            &self.local_keypair,
+                            &eph_r,
+                            &responder_static,
+                        );
+                        if reject_degenerate_dh(&dh_ee, &dh_es, &dh_se).is_err() {
+                            continue;
+                        }
+                        let expected_mac1 = Self::mac1_v2(
+                            &dh_es,
+                            &local_pub,
+                            &eph_pub,
+                            &eph_r,
+                            &responder_static,
+                            &mlkem_ek,
+                        );
+                        if !constant_time_eq(&mac1, &expected_mac1) {
+                            continue;
+                        }
+                        break Ok::<_, ()>((
+                            responder_static,
+                            eph_r,
+                            mlkem_ek,
+                            dh_ee,
+                            dh_es,
+                            dh_se,
+                        ));
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break Err(()),
@@ -285,34 +323,31 @@ impl HolePuncher {
 
         send_task.abort();
 
-        let (eph_r, mlkem_ek) = match ack_result {
+        let (responder_static, eph_r, mlkem_ek, dh_ee, dh_es, dh_se) = match ack_result {
             Ok(Ok(pair)) => pair,
             Ok(Err(())) => return Err(OverlayError::HolePunch("packet channel closed".into())),
             Err(_) => return Err(OverlayError::Timeout),
         };
-        let (dh_ee, dh_es, dh_se) =
-            initiator_handshake_dhs(&eph, &self.local_keypair, &eph_r, &remote_static);
         reject_degenerate_dh(&dh_ee, &dh_es, &dh_se)?;
 
         let (mlkem_ct, mlkem_ss) = mlkem_encapsulate(&mlkem_ek)?;
         let session_key = SharedKey::from_raw(derive_session_key_v2(dh_ee, dh_es, dh_se, mlkem_ss));
+        let node_id = hex::encode(responder_static);
+        let endpoint = expected_endpoint
+            .cloned()
+            .unwrap_or_else(|| Endpoint::new(node_id.clone(), addr));
 
-        // Derive and store the session BEFORE sending CONFIRM so data can
-        // flow immediately after.
         let session = PeerSession {
-            remote_endpoint: remote.clone(),
+            remote_endpoint: endpoint.clone(),
             remote_addr: addr,
             shared_key: session_key,
-            remote_pubkey: remote_static,
+            remote_pubkey: responder_static,
             local_pubkey: local_pub,
             send_counter: 0,
             recv_counter: 0,
             created_at: tokio::time::Instant::now(),
         };
-        self.sessions
-            .write()
-            .await
-            .insert(remote.node_id.clone(), session);
+        self.sessions.write().await.insert(node_id.clone(), session);
 
         // PUNCH_CONFIRM_V2: [tag | static_i(32) | eph_i(32) | ct(1088) | mac2(32)]
         let mac2 = Self::mac2_v2(&dh_se, &local_pub, &eph_pub, &eph_r, &mlkem_ct);
@@ -332,9 +367,6 @@ impl HolePuncher {
             }
         }
 
-        // The responder promotes only after mac2 and KEM decapsulation. Wait
-        // for its one-byte confirmation so a one-sided session is not reported
-        // as connected.
         let acknowledged = timeout(CONFIRM_ACK_TIMEOUT, async {
             loop {
                 match rx.recv().await {
@@ -352,11 +384,11 @@ impl HolePuncher {
         .await
         .unwrap_or(false);
         if !acknowledged {
-            self.sessions.write().await.remove(&remote.node_id);
+            self.sessions.write().await.remove(&node_id);
             return Err(OverlayError::Timeout);
         }
 
-        Ok(())
+        Ok(endpoint)
     }
 
     /// Handle an incoming PUNCH packet (handshake message 1, responder side).
@@ -371,6 +403,11 @@ impl HolePuncher {
 
         let peer_static: [u8; 32] = data[1..33].try_into().unwrap();
         let peer_eph: [u8; 32] = data[33..65].try_into().unwrap();
+        if peer_static == *self.local_keypair.public.as_bytes() {
+            return Err(OverlayError::HolePunch(
+                "refusing to punch ourselves".into(),
+            ));
+        }
         let key = (peer_static, peer_eph);
 
         // Evict stale pending entries and enforce cap before creating one.
@@ -420,11 +457,20 @@ impl HolePuncher {
             responder_handshake_dhs(&our_eph, &self.local_keypair, &peer_eph, &peer_static);
         reject_degenerate_dh(&dh_ee, &dh_es, &dh_se)?;
 
-        let mac1 = Self::mac1_v2(&dh_es, &peer_static, &peer_eph, &our_eph_pub, &mlkem_ek);
+        let local_pub = *self.local_keypair.public.as_bytes();
+        let mac1 = Self::mac1_v2(
+            &dh_es,
+            &peer_static,
+            &peer_eph,
+            &our_eph_pub,
+            &local_pub,
+            &mlkem_ek,
+        );
 
-        // PUNCH_ACK_V2: [tag | eph_r(32) | mlkem_ek(1184) | mac1(32)]
-        let mut ack = Vec::with_capacity(1249);
+        // PUNCH_ACK_V2: [tag | static_r(32) | eph_r(32) | mlkem_ek(1184) | mac1(32)]
+        let mut ack = Vec::with_capacity(1281);
         ack.push(TAG_PUNCH_ACK_V2);
+        ack.extend_from_slice(&local_pub);
         ack.extend_from_slice(&our_eph_pub);
         ack.extend_from_slice(&mlkem_ek);
         ack.extend_from_slice(&mac1);
@@ -773,6 +819,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ack_v2_learns_the_static_key_for_an_unknown_candidate() {
+        let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let addr_b = sock_b.local_addr().unwrap();
+        let kp_a = NodeKeypair::generate();
+        let kp_b = NodeKeypair::generate();
+        let id_a = kp_a.node_id();
+        let id_b = kp_b.node_id();
+        let hp_a = Arc::new(HolePuncher::new(sock_a.clone(), kp_a));
+        let hp_b = Arc::new(HolePuncher::new(sock_b.clone(), kp_b));
+
+        async fn central_loop(hp: Arc<HolePuncher>, sock: Arc<UdpSocket>) {
+            let mut buf = [0u8; 65536];
+            loop {
+                let (n, from) = match sock.recv_from(&mut buf).await {
+                    Ok(r) => r,
+                    Err(_) => break,
+                };
+                let data = &buf[..n];
+                hp.ingest(data, from);
+                match data[0] {
+                    TAG_PUNCH_V2 => {
+                        let _ = hp.handle_punch(from, data).await;
+                    }
+                    TAG_PUNCH_CONFIRM_V2 => {
+                        let _ = hp.handle_punch_confirm(from, data).await;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let loop_a = tokio::spawn(central_loop(hp_a.clone(), sock_a.clone()));
+        let loop_b = tokio::spawn(central_loop(hp_b.clone(), sock_b.clone()));
+
+        let learned = hp_a
+            .punch_candidate(addr_b)
+            .await
+            .expect("unknown candidate must complete");
+        assert_eq!(learned.node_id, id_b);
+        assert!(hp_a.is_connected(&id_b).await);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !hp_b.is_connected(&id_a).await {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            hp_a.session_key_bytes(&id_b).await.unwrap(),
+            hp_b.session_key_bytes(&id_a).await.unwrap()
+        );
+
+        loop_a.abort();
+        loop_b.abort();
+    }
+
+    #[tokio::test]
+    async fn self_punch_is_rejected() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let kp = NodeKeypair::generate();
+        let local_pub = *kp.public.as_bytes();
+        let hp = HolePuncher::new(sock, kp);
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut punch = Vec::with_capacity(65);
+        punch.push(TAG_PUNCH_V2);
+        punch.extend_from_slice(&local_pub);
+        punch.extend_from_slice(&[0x22; 32]);
+        assert!(hp
+            .handle_punch(peer.local_addr().unwrap(), &punch)
+            .await
+            .is_err());
+        assert!(hp.pending.read().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn test_handshake_rejects_wrong_identity() {
         // The initiator targets node B's ID but node C (different static key)
         // answers. mac1 verification must fail and NO session may be stored.
@@ -844,12 +964,27 @@ mod tests {
         let eph = [3u8; 32];
         let responder_eph = [4u8; 32];
         let ek = vec![5u8; 1184];
-        let mac1 = HolePuncher::mac1_v2(&dh, &static_key, &eph, &responder_eph, &ek);
+        let responder_static = [7u8; 32];
+        let mac1 = HolePuncher::mac1_v2(
+            &dh,
+            &static_key,
+            &eph,
+            &responder_eph,
+            &responder_static,
+            &ek,
+        );
         let mut tampered_ek = ek.clone();
         tampered_ek[0] ^= 0xff;
         assert_ne!(
             mac1,
-            HolePuncher::mac1_v2(&dh, &static_key, &eph, &responder_eph, &tampered_ek)
+            HolePuncher::mac1_v2(
+                &dh,
+                &static_key,
+                &eph,
+                &responder_eph,
+                &responder_static,
+                &tampered_ek
+            )
         );
 
         let ct = vec![6u8; 1088];
@@ -865,7 +1000,7 @@ mod tests {
     #[test]
     fn handshake_v2_packets_fit_the_udp_mtu() {
         let mtu = 1500;
-        let ack_len = 1 + 32 + 1184 + 32;
+        let ack_len = 1 + 32 + 32 + 1184 + 32;
         let confirm_len = 1 + 32 + 32 + 1088 + 32;
         assert!(ack_len < mtu);
         assert!(confirm_len < mtu);
@@ -877,8 +1012,8 @@ mod tests {
         let initiator_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let responder_addr = responder_sock.local_addr().unwrap();
         let initiator_addr = initiator_sock.local_addr().unwrap();
-        let responder_static = NodeKeypair::generate();
-        let responder = HolePuncher::new(responder_sock, responder_static.clone());
+        let responder_static_key = NodeKeypair::generate();
+        let responder = HolePuncher::new(responder_sock, responder_static_key.clone());
 
         let initiator_static = NodeKeypair::generate();
         let initiator_eph = EphemeralKeypair::generate();
@@ -895,22 +1030,25 @@ mod tests {
         let mut ack = [0u8; 2048];
         let (n, from) = initiator_sock.recv_from(&mut ack).await.unwrap();
         assert_eq!(from, responder_addr);
-        assert_eq!(n, 1249);
-        let responder_eph: [u8; 32] = ack[1..33].try_into().unwrap();
-        let ek = ack[33..1217].to_vec();
-        let mac1: [u8; 32] = ack[1217..1249].try_into().unwrap();
+        assert_eq!(n, 1281);
+        let responder_static: [u8; 32] = ack[1..33].try_into().unwrap();
+        let responder_eph: [u8; 32] = ack[33..65].try_into().unwrap();
+        let ek = ack[65..1249].to_vec();
+        let mac1: [u8; 32] = ack[1249..1281].try_into().unwrap();
+        assert_eq!(responder_static, *responder_static_key.public.as_bytes());
 
         let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
             &initiator_eph,
             &initiator_static,
             &responder_eph,
-            responder_static.public.as_bytes(),
+            responder_static_key.public.as_bytes(),
         );
         let expected_mac1 = HolePuncher::mac1_v2(
             &dh_es,
             initiator_static.public.as_bytes(),
             &initiator_eph_pub,
             &responder_eph,
+            &responder_static,
             &ek,
         );
         assert_eq!(mac1, expected_mac1);
@@ -970,12 +1108,12 @@ mod tests {
         hp.handle_punch(peer_addr, &punch).await.unwrap();
         let mut first = [0u8; 2048];
         let (n1, _) = peer_sock.recv_from(&mut first).await.unwrap();
-        assert_eq!(n1, 1249);
+        assert_eq!(n1, 1281);
 
         hp.handle_punch(peer_addr, &punch).await.unwrap();
         let mut second = [0u8; 2048];
         let (n2, _) = peer_sock.recv_from(&mut second).await.unwrap();
-        assert_eq!(n2, 1249);
+        assert_eq!(n2, 1281);
         assert_eq!(&first[..n1], &second[..n2]);
     }
 }
