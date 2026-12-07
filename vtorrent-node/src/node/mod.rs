@@ -1211,6 +1211,29 @@ impl Node {
                     tracing::debug!("Overlay endpoint: {}", ep);
                 }
 
+                let candidate_tx = crate::node::overlay_discovery::spawn_discovery(overlay.clone());
+                self.overlay_candidate_tx = Some(candidate_tx.clone());
+                let github_tx = candidate_tx.clone();
+                tokio::spawn(async move {
+                    crate::node::bootstrap::bootstrap_overlay_via_github(&github_tx).await;
+                });
+                let dht_overlay = overlay.clone();
+                let dht_tx = candidate_tx;
+                tokio::spawn(async move {
+                    let mut announce = interval(Duration::from_secs(1800));
+                    let mut discover = interval(Duration::from_secs(300));
+                    loop {
+                        tokio::select! {
+                            _ = announce.tick() => {
+                                crate::node::bootstrap::overlay_dht_announce(&dht_overlay).await;
+                            }
+                            _ = discover.tick() => {
+                                crate::node::bootstrap::overlay_dht_discover(&dht_tx).await;
+                            }
+                        }
+                    }
+                });
+
                 self.overlay = Some(overlay);
 
                 let overlay_ingress_tx = self.overlay_tx.clone();
