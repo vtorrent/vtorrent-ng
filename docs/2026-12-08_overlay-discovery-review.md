@@ -141,8 +141,13 @@ pins equal-rank first-seen behavior.
 - `cargo test -p vtorrent-overlay --lib` → 43 passed.
 - `cargo test -p vtorrent-p2p --lib dht` → 15 passed.
 - `cargo test -p vtorrent-node --lib overlay` → 10 passed.
-- Full workspace, UI, fmt, and clippy gates are rerun after the fix pass; the
-  stage-5 image is rebuilt and its digest recorded in `docs/soak-log.md`.
+- `cargo test --workspace --all-features` → exit 0.
+- UI `pnpm test` → 83 passed; lint and tsc → exit 0.
+- `cargo fmt --all -- --check` and workspace clippy `-D warnings` → exit 0.
+- Final image `vtorrent/node:pq-overlay`,
+  `sha256:5febb532699c5f816370fec947e70a92448edc0f452892e9b4190287c7b68cd1`;
+  daemon `9ba1821be07eb29b1965a5ed07202f0714bdcbd0225d68943fdbf53bf732c141`
+  from commit `84bf5d5`. The soak remains isolated and unstarted.
 
 ## Verdict
 
