@@ -27,6 +27,16 @@ pub fn is_public_addr(addr: SocketAddr) -> bool {
     !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !is_private_or_link_local(ip)
 }
 
+/// Whether an address is a safe overlay candidate. Private/link-local
+/// addresses are allowed only when `allow_private` (testnet/regtest).
+pub fn is_candidate_addr(addr: SocketAddr, allow_private: bool) -> bool {
+    let ip = addr.ip();
+    if addr.port() == 0 || ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+        return false;
+    }
+    allow_private || !is_private_or_link_local(ip)
+}
+
 fn is_private_or_link_local(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),

@@ -146,7 +146,7 @@ pub(crate) async fn bootstrap_overlay_via_github(
             Vec::new()
         });
     for (addr, node_id) in peers.into_iter().take(64) {
-        if !allow_private && !vtorrent_overlay::endpoint::is_public_addr(addr) {
+        if !vtorrent_overlay::endpoint::is_candidate_addr(addr, allow_private) {
             continue;
         }
         let endpoint = Endpoint::new(node_id, addr);
@@ -187,7 +187,7 @@ pub(crate) async fn overlay_dht_discover(
         Vec::new()
     });
     for addr in peers.into_iter().take(8) {
-        if !allow_private && !vtorrent_overlay::endpoint::is_public_addr(addr) {
+        if !vtorrent_overlay::endpoint::is_candidate_addr(addr, allow_private) {
             continue;
         }
         enqueue_overlay_candidate(

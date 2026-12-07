@@ -2275,9 +2275,10 @@ pub(crate) async fn dispatch_message(
                     if self_id.as_deref() == Some(endpoint.node_id.as_str()) {
                         continue;
                     }
-                    if !node.config.testnet
-                        && !vtorrent_overlay::endpoint::is_public_addr(endpoint.addr)
-                    {
+                    if !vtorrent_overlay::endpoint::is_candidate_addr(
+                        endpoint.addr,
+                        node.config.testnet,
+                    ) {
                         continue;
                     }
                     if let Some(lan) = endpoint.lan_addr {
