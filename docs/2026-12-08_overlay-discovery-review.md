@@ -149,6 +149,31 @@ pins equal-rank first-seen behavior.
   daemon `9ba1821be07eb29b1965a5ed07202f0714bdcbd0225d68943fdbf53bf732c141`
   from commit `84bf5d5`. The soak remains isolated and unstarted.
 
+## Multi-host smoke (follow-up)
+
+`scripts/smoke/overlay-discovery.sh` runs two daemons on a private bridge
+network (`docker/testnet/docker-compose.overlay-smoke.yml`). Each pins its
+advertised endpoint with `--overlay-addr`; `node-b` seeds from `node-a` over
+P2P and the only overlay candidates come from PEX. The script asserts:
+
+- `Overlay advertised address` on both nodes (STUN bypassed),
+- `Received overlayaddr` with an accepted endpoint,
+- `Authenticated hole punch established` on the responder,
+- `Hole punch succeeded` on the initiator,
+- `Overlay: peer connected` twice,
+- no GitHub bootstrap and no hardcoded public seed dials.
+
+Result: **PASS**, repeated twice. The first run exposed that
+`--no-bootstrap` still dialed the hardcoded seeds and spawned the overlay GitHub
+feed; commit `2379888` gates every bootstrap path on `bootstrap_enabled`.
+This follow-up also added `--overlay-addr` (advertised endpoint, no STUN) and
+`--no-bootstrap`, with an `advertised_addr_bypasses_stun` unit test.
+
+Follow-up image `vtorrent/node:pq-overlay`,
+`sha256:0c3db1c06dcf58303f43e40cb77794a3c8234bc510b23f5f8baac96a0dd5b7b6`,
+daemon `348f9ad6c93876d7bd513f7010d9545c8c864086c2fdd9cd3da76eadb5487e1a`
+from commit `2379888`.
+
 ## Verdict
 
 **The discovery slice is mergeable pre-launch after this fix pass.** The

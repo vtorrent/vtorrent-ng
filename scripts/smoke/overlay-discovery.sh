@@ -97,4 +97,10 @@ if ! log_has "Received overlayaddr"; then
     exit 1
 fi
 
+if log_has "GitHub bootstrap" || log_has "91.98.80.38"; then
+    echo "FAIL: public bootstrap ran despite --no-bootstrap" >&2
+    compose logs --tail 60 >&2
+    exit 1
+fi
+
 echo "PASS: PEX discovery and hybrid overlay handshake completed in both directions"
