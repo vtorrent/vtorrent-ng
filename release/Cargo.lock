@@ -5797,6 +5797,7 @@ dependencies = [
  "vtorrent-node",
  "vtorrent-onion",
  "vtorrent-p2p",
+ "vtorrent-pq",
  "vtorrent-rpc",
  "vtorrent-script",
  "vtorrent-spv",
@@ -5911,8 +5912,10 @@ name = "vtorrent-pq"
 version = "2.0.0"
 dependencies = [
  "bs58",
+ "hex",
  "ml-dsa",
  "serde",
+ "serde_json",
  "thiserror 1.0.69",
  "vtorrent-core",
  "zeroize",
@@ -5944,6 +5947,7 @@ dependencies = [
  "vtorrent-core",
  "vtorrent-node",
  "vtorrent-p2p",
+ "vtorrent-pq",
  "vtorrent-script",
  "vtorrent-spv",
  "vtorrent-torrent",
@@ -5999,6 +6003,7 @@ dependencies = [
  "tracing",
  "vtorrent-core",
  "vtorrent-node",
+ "vtorrent-pq",
  "vtorrent-script",
 ]
 
@@ -6114,6 +6119,7 @@ dependencies = [
  "vtorrent-core",
  "vtorrent-node",
  "vtorrent-pq",
+ "vtorrent-script",
  "vtorrent-wallet",
  "zeroize",
 ]
