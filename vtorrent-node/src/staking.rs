@@ -15,8 +15,9 @@ use crate::{
     },
     chain::Utxo,
     consensus::{
-        check_stake_kernel_v2, compute_pos_reward_with, compute_stake_modifier, stake_kernel_hash,
-        MAX_STAKE_AGE, MIN_STAKE_AGE, REGTEST_FAST_MAX_STAKE_AGE, REGTEST_FAST_MIN_STAKE_AGE,
+        add_p2sh_sigops, check_stake_kernel_v2, compute_pos_reward_with, compute_stake_modifier,
+        stake_kernel_hash, MAX_BLOCK_SIGOPS, MAX_BLOCK_SIZE, MAX_STAKE_AGE, MIN_STAKE_AGE,
+        REGTEST_FAST_MAX_STAKE_AGE, REGTEST_FAST_MIN_STAKE_AGE,
     },
 };
 use secp256k1::{All, Secp256k1};
@@ -531,6 +532,7 @@ impl StakingEngine {
             prev_stake_modifier,
             timestamp,
             coinstake.clone(),
+            ordered_utxos,
             non_conflicting,
         );
         // Post-apply root into the same reused tree (proof already extracted).
@@ -803,29 +805,14 @@ impl StakingEngine {
         prev_stake_modifier: u64,
         timestamp: u32,
         coinstake: Transaction,
+        ordered_utxos: &BTreeMap<([u8; 32], u32), Utxo>,
         pending_txs: Vec<Transaction>,
     ) -> Block {
         // PoS blocks have nonce = 0 (identified by BlockHeader::is_pos())
         let mut transactions = vec![coinstake];
-
-        // Include pending transactions from mempool (up to block size limit).
-        //
-        // Use the real serialized size rather than an estimate: the previous
-        // `inputs*148 + outputs*34 + 10` ignored script lengths, so a
-        // claim-heavy or large-script transaction could push the assembled
-        // block past MAX_BLOCK_SIZE and be rejected on apply. The coinstake
-        // itself counts toward the limit too.
-        const MAX_BLOCK_SIZE: usize = 1_000_000;
-        let mut block_size = transactions[0].serialized_size() + crate::block::BLOCK_FRAMING_BYTES;
-
-        for tx in pending_txs {
-            let tx_size = tx.serialized_size();
-            if block_size + tx_size > MAX_BLOCK_SIZE {
-                break;
-            }
-            transactions.push(tx);
-            block_size += tx_size;
-        }
+        let prefix = transactions[0].clone();
+        let selected = self.select_pending_transactions(&prefix, pending_txs, ordered_utxos);
+        transactions.extend(selected);
 
         let merkle_root = {
             let mut txids: Vec<[u8; 32]> = transactions.iter().map(|tx| tx.txid()).collect();
@@ -851,6 +838,56 @@ impl StakingEngine {
             header,
             transactions,
         }
+    }
+
+    /// Select pending transactions that fit both the block byte and sigop
+    /// budgets. Uses the same sigop accounting as validation, including P2SH
+    /// redeem-script sigops resolved from the UTXO set.
+    fn select_pending_transactions(
+        &self,
+        prefix: &Transaction,
+        pending: Vec<Transaction>,
+        utxos: &BTreeMap<([u8; 32], u32), Utxo>,
+    ) -> Vec<Transaction> {
+        let mut size = prefix.serialized_size() + crate::block::BLOCK_FRAMING_BYTES;
+        let mut sigops = prefix.legacy_sigop_count();
+        if size > MAX_BLOCK_SIZE || sigops > MAX_BLOCK_SIGOPS {
+            return Vec::new();
+        }
+        let mut kept = Vec::new();
+        for tx in pending {
+            let tx_size = tx.serialized_size();
+            if tx_size > MAX_BLOCK_SIZE.saturating_sub(size) {
+                continue;
+            }
+            let mut candidate_sigops = sigops.saturating_add(tx.legacy_sigop_count());
+            if candidate_sigops > MAX_BLOCK_SIGOPS {
+                continue;
+            }
+            let mut fits = true;
+            for input in &tx.inputs {
+                let Some(utxo) = utxos.get(&(input.prev_txid, input.prev_vout)) else {
+                    continue;
+                };
+                if add_p2sh_sigops(
+                    &mut candidate_sigops,
+                    &utxo.script_pubkey,
+                    &input.script_sig,
+                )
+                .is_err()
+                {
+                    fits = false;
+                    break;
+                }
+            }
+            if !fits {
+                continue;
+            }
+            size += tx_size;
+            sigops = candidate_sigops;
+            kept.push(tx);
+        }
+        kept
     }
 
     /// Convert a vTorrent address to its staking scriptPubKey.
@@ -1170,6 +1207,61 @@ mod tests {
         assert!(engine
             .find_stake_kernel(0xdead_beef, 2, 1_700_000_000, utxo.value, [&utxo])
             .is_none());
+    }
+
+    #[test]
+    fn producer_skips_a_transaction_that_would_cross_the_sigop_limit() {
+        use crate::block::{Transaction, TxInput, TxOutput, TxType};
+
+        fn coinstake() -> Transaction {
+            Transaction {
+                version: 2,
+                tx_type: TxType::Coinstake,
+                inputs: vec![TxInput {
+                    prev_txid: [1u8; 32],
+                    prev_vout: 0,
+                    script_sig: Vec::new(),
+                    sequence: u32::MAX - 1,
+                }],
+                outputs: vec![TxOutput {
+                    value: 1,
+                    script_pubkey: vec![0x51],
+                }],
+                lock_time: 0,
+                claim_address: None,
+                claim_signature: None,
+                auth: Vec::new(),
+            }
+        }
+
+        fn p2pqh_outputs(count: usize) -> Transaction {
+            let script = vtorrent_script::standard::build_p2pqh(&[0x44; 20]).unwrap();
+            Transaction {
+                version: 1,
+                tx_type: TxType::Standard,
+                inputs: Vec::new(),
+                outputs: (0..count)
+                    .map(|_| TxOutput {
+                        value: 1,
+                        script_pubkey: script.as_bytes().to_vec(),
+                    })
+                    .collect(),
+                lock_time: 0,
+                claim_address: None,
+                claim_signature: None,
+                auth: Vec::new(),
+            }
+        }
+
+        let engine = StakingEngine::new("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into());
+        let prefix = coinstake();
+        let over = p2pqh_outputs(20_001);
+        let kept = engine.select_pending_transactions(
+            &prefix,
+            vec![over],
+            &std::collections::BTreeMap::new(),
+        );
+        assert!(kept.is_empty());
     }
 }
 
