@@ -151,9 +151,9 @@ Still deferred:
 
 ## Verification
 
-- `cargo test -p vtorrent-overlay --lib` → 43 passed.
+- `cargo test -p vtorrent-overlay --lib` → 47 passed.
 - `cargo test -p vtorrent-p2p --lib dht` → 15 passed.
-- `cargo test -p vtorrent-node --lib overlay` → 10 passed.
+- `cargo test -p vtorrent-node --lib overlay` → 12 passed.
 - `cargo test --workspace --all-features` → exit 0.
 - UI `pnpm test` → 83 passed; lint and tsc → exit 0.
 - `cargo fmt --all -- --check` and workspace clippy `-D warnings` → exit 0.
@@ -186,6 +186,13 @@ Follow-up image `vtorrent/node:pq-overlay`,
 `sha256:0c3db1c06dcf58303f43e40cb77794a3c8234bc510b23f5f8baac96a0dd5b7b6`,
 daemon `348f9ad6c93876d7bd513f7010d9545c8c864086c2fdd9cd3da76eadb5487e1a`
 from commit `2379888`.
+
+The hardening pass rebuilt and re-ran the smoke:
+
+- image `sha256:0dcf349c9ba4fcf4b1cee4b27f0832f7a74cee15b6e7be537ae0ba1e98adcff1`
+- daemon `612de3db195cda89742e260f54b1bdd839e4c30e20c33b8ac50fb4b2a5a64c4f`
+- commit `8b9b26c`
+- result: **PASS**
 
 ## Verdict
 
