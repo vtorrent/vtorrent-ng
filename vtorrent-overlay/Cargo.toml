@@ -16,6 +16,7 @@ tokio             = { version = "1", features = ["full"] }
 
 # Cryptography — X25519 key exchange + ChaCha20-Poly1305 AEAD
 x25519-dalek      = { workspace = true }
+ml-kem            = { workspace = true }
 chacha20poly1305  = { workspace = true }
 rand              = { workspace = true }
 zeroize           = { workspace = true }

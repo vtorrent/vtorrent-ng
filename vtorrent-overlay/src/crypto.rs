@@ -11,10 +11,13 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit},
     ChaCha20Poly1305, Key, Nonce,
 };
+use ml_kem::kem::{Decapsulate, Encapsulate};
+use ml_kem::KeyExport;
 use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{OverlayError, Result};
 
@@ -197,6 +200,93 @@ pub fn derive_session_key(dh_ee: [u8; 32], dh_es: [u8; 32], dh_se: [u8; 32]) -> 
     hash_transcript(&[b"vtorrent-overlay-sess-v2"], &[&dh_ee, &dh_es, &dh_se])
 }
 
+/// Derive the hybrid session key from the three X25519 DH outputs and the
+/// ML-KEM shared secret.
+pub fn derive_session_key_v2(
+    dh_ee: [u8; 32],
+    dh_es: [u8; 32],
+    dh_se: [u8; 32],
+    mlkem_ss: [u8; 32],
+) -> [u8; 32] {
+    hash_transcript(
+        &[b"vtorrent-overlay-sess-v3"],
+        &[&dh_ee, &dh_es, &dh_se, &mlkem_ss],
+    )
+}
+
+/// An ephemeral ML-KEM-768 keypair used for one handshake.
+///
+/// Only the 64-byte FIPS 203 seed is retained; the expanded key is derived on
+/// demand. The seed is zeroized on drop.
+#[derive(Clone)]
+pub struct MlKemEphemeral {
+    seed: Zeroizing<[u8; 64]>,
+}
+
+impl MlKemEphemeral {
+    /// Generate a fresh ephemeral keypair.
+    pub fn generate() -> Self {
+        let mut seed = [0u8; 64];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        Self {
+            seed: Zeroizing::new(seed),
+        }
+    }
+
+    /// Rebuild from the FIPS 203 64-byte seed.
+    pub fn from_seed(seed: [u8; 64]) -> Self {
+        Self {
+            seed: Zeroizing::new(seed),
+        }
+    }
+
+    /// Export the seed for pending-handshake storage.
+    pub fn seed_bytes(&self) -> [u8; 64] {
+        *self.seed
+    }
+
+    /// The encoded ML-KEM-768 encapsulation key (1184 bytes).
+    pub fn public_bytes(&self) -> Vec<u8> {
+        self.decapsulation_key()
+            .encapsulation_key()
+            .to_bytes()
+            .as_slice()
+            .to_vec()
+    }
+
+    /// Decapsulate a ciphertext to the 32-byte shared secret.
+    pub fn decapsulate(&self, ciphertext: &[u8]) -> Result<[u8; 32]> {
+        let ct = ml_kem::Ciphertext::<ml_kem::MlKem768>::try_from(ciphertext)
+            .map_err(|_| OverlayError::Crypto("invalid ML-KEM ciphertext length".into()))?;
+        let shared = self.decapsulation_key().decapsulate(&ct);
+        shared
+            .as_slice()
+            .try_into()
+            .map_err(|_| OverlayError::Crypto("invalid ML-KEM shared key length".into()))
+    }
+
+    fn decapsulation_key(&self) -> ml_kem::DecapsulationKey<ml_kem::MlKem768> {
+        let seed = ml_kem::Seed::try_from(self.seed.as_slice())
+            .expect("the ML-KEM seed is always 64 bytes");
+        ml_kem::DecapsulationKey::from_seed(seed)
+    }
+}
+
+/// Encapsulate a shared secret to an encoded ML-KEM-768 public key.
+pub fn mlkem_encapsulate(encapsulation_key: &[u8]) -> Result<(Vec<u8>, [u8; 32])> {
+    let key =
+        ml_kem::Key::<ml_kem::EncapsulationKey<ml_kem::MlKem768>>::try_from(encapsulation_key)
+            .map_err(|_| OverlayError::Crypto("invalid ML-KEM public key length".into()))?;
+    let ek = ml_kem::EncapsulationKey::<ml_kem::MlKem768>::new(&key)
+        .map_err(|_| OverlayError::Crypto("invalid ML-KEM public key".into()))?;
+    let (ciphertext, shared) = ek.encapsulate();
+    let shared: [u8; 32] = shared
+        .as_slice()
+        .try_into()
+        .map_err(|_| OverlayError::Crypto("invalid ML-KEM shared key length".into()))?;
+    Ok((ciphertext.as_slice().to_vec(), shared))
+}
+
 /// Compute all three handshake DH outputs as the INITIATOR.
 ///
 /// Returns `(dh_ee, dh_es, dh_se)` where `es` mixes the RESPONDER's static
@@ -299,5 +389,27 @@ mod tests {
         assert_eq!(ka.len(), 32);
         assert_eq!(kb.len(), 32);
         assert_eq!(ka, kb);
+    }
+
+    #[test]
+    fn mlkem_ephemeral_round_trip_and_tamper() {
+        let seed = [0x11u8; 64];
+        let responder = MlKemEphemeral::from_seed(seed);
+        let ek = responder.public_bytes();
+        assert_eq!(ek.len(), 1184);
+
+        let (ct, ss_send) = mlkem_encapsulate(&ek).unwrap();
+        assert_eq!(ct.len(), 1088);
+        assert_eq!(responder.decapsulate(&ct).unwrap(), ss_send);
+
+        let mut tampered = ct.clone();
+        tampered[0] ^= 0xff;
+        assert_ne!(responder.decapsulate(&tampered).unwrap(), ss_send);
+
+        assert_eq!(
+            MlKemEphemeral::from_seed(seed).public_bytes(),
+            responder.public_bytes(),
+            "the seed must be deterministic"
+        );
     }
 }
