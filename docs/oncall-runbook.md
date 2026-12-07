@@ -17,6 +17,8 @@ follows `docs/incident-comms.md`.
   user `vtorrent`, data dir `/var/lib/vtorrent` (`chain.db`, `overlay.key`,
   `peers.dat`).
 - P2P `22526/tcp` and overlay `22526/udp` public; RPC `127.0.0.1:22525` localhost-only.
+  Hosts behind 1:1 NAT or container port mapping can pin the advertised overlay
+  endpoint with `--overlay-addr IP:PORT`, which skips STUN discovery.
 - Monitoring: Grafana http://91.98.80.38:3000 (admin), Prometheus/Alertmanager
   localhost on seed1; push alerts via ntfy topic `vtorrent-seeds-4254e0588837`.
 - Bootstrap surfaces: DNS seeds `seed1/seed2/seed3.vtorrent.org` (IONOS),
