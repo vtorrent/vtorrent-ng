@@ -136,6 +136,20 @@ preimage hashes to the pinned hash lock. Without `OP_SIZE` it would pass; with
 - Historical protocol 3→4 wording remains in the stage-1 section of
   `docs/post-quantum-migration.md`.
 
+## Verification
+
+- `TMPDIR=/tmp/opencode cargo test --workspace --all-features` → exit 0.
+- UI `pnpm test` → 83 passed; `pnpm lint` and `tsc --noEmit` → exit 0.
+- `cargo fmt --all -- --check` and workspace clippy `-D warnings` → exit 0.
+- `fuzz_script_engine`: 481,627 runs in 601 s, exit 0.
+- `fuzz_tx_deser`: 389,445,564 runs in 601 s, exit 0.
+- The tracked `release/Cargo.lock` was refreshed for the PQ daemon (the root
+  lockfile is gitignored), so the Dockerfile's `--locked` build resolves.
+- Stage-4 image: `vtorrent/node:pq-stage4`,
+  `sha256:3adbbebbe3f8cc0e9b4052456499bee90dc23c394511107b5d5fa150970e5e1f`;
+  daemon `11f191b9f04c7da844c82bbc470eb328fd58b42330dff74170b48faf982f8c23`
+  from commit `86bf566`. The soak is not started; it requires a fresh chain.
+
 ## Verdict
 
 **Safe to merge pre-launch after this fix pass.** The consensus change itself

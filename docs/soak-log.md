@@ -4366,3 +4366,17 @@ seeds every low-peer tick regardless of `--isolated`. Regtest shares the
 production magic and port, so an isolated regtest node was calling the live
 seeds. Verified after deploy: zero public-seed dials across all three
 containers.
+
+## 2026-12-08 — PQ stage 4 image ready (not started)
+
+`pq-stage4` built from commit `86bf566` with rust 1.92.0:
+image `sha256:3adbbebbe3f8cc0e9b4052456499bee90dc23c394511107b5d5fa150970e5e1f`
+(tag `vtorrent/node:pq-stage4`), daemon
+`11f191b9f04c7da844c82bbc470eb328fd58b42330dff74170b48faf982f8c23`,
+tracked `release/Cargo.lock`
+`bcc5b8ef8e4cd46abc850a0d1354825ca543e5b91a602036b488fca140819530`.
+
+This image is for the stage-5 168-hour soak. It must start from a fresh chain:
+it uses the 2 MB / 40,000-sigop / protocol-5 rules from block 1, so the 1 MB
+`review-rc23` chain and window are ECDSA-baseline evidence only and do not cover
+this image. The soak has **not** been started.
