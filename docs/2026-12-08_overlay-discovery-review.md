@@ -137,21 +137,27 @@ Resolved after the review:
 - **Concurrency accounting.** `CandidateBook` already excluded in-flight keys
   from `due`; a regression assertion now pins that an in-flight candidate is
   not spawned again on the next tick.
+- **Static-mismatch latency.** A wrong-static ACK now shortens the wait to a
+  one-second grace period instead of the five-second punch timeout, while
+  still allowing the real peer's ACK to win if the first datagram was spoofed.
+  The wrong-identity test is pinned under three seconds.
+- **Duplicate `overlay.key`.** A PUNCH or ACK carrying our own static key now
+  logs a warning naming the source address, so a fleet that accidentally
+  shares a key is visible in the log instead of only appearing as rejected
+  handshakes. A test covers the PUNCH path.
 
 Still deferred:
 
-- A known-endpoint static mismatch is surfaced after the full 5-second timeout
-  rather than immediately; the scheduler evicts it, but the slot cost remains.
 - The ACK budget is a throttle, not a stateless cookie; a cookie round would
-  add a fifth handshake datagram.
-- Two nodes sharing `overlay.key` reject each other as self; the fleet image
-  must not bake a shared key.
+  add a fifth handshake datagram and another hard-cut protocol change.
+- The fleet image must not bake a shared `overlay.key`; the warning is a
+  detection aid, not a prevention mechanism.
 - `decode_for_peer` remains bounded by `MAX_PAYLOAD_SIZE` for all other
   message types.
 
 ## Verification
 
-- `cargo test -p vtorrent-overlay --lib` → 47 passed.
+- `cargo test -p vtorrent-overlay --lib` → 48 passed.
 - `cargo test -p vtorrent-p2p --lib dht` → 15 passed.
 - `cargo test -p vtorrent-node --lib overlay` → 12 passed.
 - `cargo test --workspace --all-features` → exit 0.

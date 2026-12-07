@@ -77,6 +77,11 @@ const MAX_PENDING_PER_IP: usize = 16;
 const CONFIRM_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 /// How long the initiator waits for the responder to confirm promotion.
 const CONFIRM_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+/// When an ACK proves a different static key than the one advertised, keep
+/// listening this long for the real peer before declaring a mismatch. This
+/// surfaces a poisoned known endpoint in ~1 s instead of the full punch
+/// timeout without letting one spoofed datagram evict a candidate.
+const MISMATCH_GRACE: Duration = Duration::from_secs(1);
 
 /// PUNCH_ACK_V2 is ~20x the size of the PUNCH_V2 that triggers it, so an
 /// unsolicited PUNCH flood turns the responder into a reflector. Legitimate
@@ -180,6 +185,8 @@ struct PendingHandshake {
 }
 
 type PendingKey = ([u8; 32], [u8; 32]);
+/// `(responder_static, responder_eph, mlkem_ek, dh_ee, dh_es, dh_se)`.
+type AckKeys = ([u8; 32], [u8; 32], Vec<u8>, [u8; 32], [u8; 32], [u8; 32]);
 
 /// The hole punch engine.
 pub struct HolePuncher {
@@ -358,72 +365,83 @@ impl HolePuncher {
         // the shared socket directly — that races the central receive loop).
         let mut rx = self.subscribe();
         let mut saw_wrong_static = false;
-        let ack_result = timeout(PUNCH_TIMEOUT, async {
-            loop {
-                match rx.recv().await {
-                    Ok((data, from)) => {
-                        if from != addr || data.len() != 1281 || data[0] != TAG_PUNCH_ACK_V2 {
-                            continue;
-                        }
-                        let responder_static: [u8; 32] = data[1..33].try_into().unwrap();
-                        let eph_r: [u8; 32] = data[33..65].try_into().unwrap();
-                        let mlkem_ek = data[65..1249].to_vec();
-                        let mac1: [u8; 32] = data[1249..1281].try_into().unwrap();
-                        if responder_static == local_pub {
-                            continue;
-                        }
-                        if let Some(expected) = expected_static {
-                            if &responder_static != expected {
-                                saw_wrong_static = true;
-                                continue;
-                            }
-                        }
-                        let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
-                            &eph,
-                            &self.local_keypair,
-                            &eph_r,
-                            &responder_static,
-                        );
-                        if reject_degenerate_dh(&dh_ee, &dh_es, &dh_se).is_err() {
-                            continue;
-                        }
-                        let expected_mac1 = Self::mac1_v2(
-                            &dh_es,
-                            &local_pub,
-                            &eph_pub,
-                            &eph_r,
-                            &responder_static,
-                            &mlkem_ek,
-                        );
-                        if !constant_time_eq(&mac1, &expected_mac1) {
-                            continue;
-                        }
-                        break Ok::<_, ()>((
-                            responder_static,
-                            eph_r,
-                            mlkem_ek,
-                            dh_ee,
-                            dh_es,
-                            dh_se,
-                        ));
+        let overall_deadline = tokio::time::Instant::now() + PUNCH_TIMEOUT;
+        let mut mismatch_deadline: Option<tokio::time::Instant> = None;
+        let ack_result: Result<AckKeys> = loop {
+            let now = tokio::time::Instant::now();
+            let wait_until = mismatch_deadline
+                .unwrap_or(overall_deadline)
+                .min(overall_deadline);
+            if now >= wait_until {
+                break Err(if saw_wrong_static {
+                    OverlayError::StaticKeyMismatch
+                } else {
+                    OverlayError::Timeout
+                });
+            }
+            match timeout(wait_until - now, rx.recv()).await {
+                Err(_) => {
+                    break Err(if saw_wrong_static {
+                        OverlayError::StaticKeyMismatch
+                    } else {
+                        OverlayError::Timeout
+                    });
+                }
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(broadcast::error::RecvError::Closed)) => {
+                    break Err(OverlayError::HolePunch("packet channel closed".into()));
+                }
+                Ok(Ok((data, from))) => {
+                    if from != addr || data.len() != 1281 || data[0] != TAG_PUNCH_ACK_V2 {
+                        continue;
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break Err(()),
+                    let responder_static: [u8; 32] = data[1..33].try_into().unwrap();
+                    let eph_r: [u8; 32] = data[33..65].try_into().unwrap();
+                    let mlkem_ek = data[65..1249].to_vec();
+                    let mac1: [u8; 32] = data[1249..1281].try_into().unwrap();
+                    if responder_static == local_pub {
+                        tracing::warn!(
+                            %addr,
+                            "PUNCH_ACK_V2 carries our own static key; another node may share overlay.key"
+                        );
+                        continue;
+                    }
+                    if let Some(expected) = expected_static {
+                        if &responder_static != expected {
+                            saw_wrong_static = true;
+                            mismatch_deadline
+                                .get_or_insert(tokio::time::Instant::now() + MISMATCH_GRACE);
+                            continue;
+                        }
+                    }
+                    let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
+                        &eph,
+                        &self.local_keypair,
+                        &eph_r,
+                        &responder_static,
+                    );
+                    if reject_degenerate_dh(&dh_ee, &dh_es, &dh_se).is_err() {
+                        continue;
+                    }
+                    let expected_mac1 = Self::mac1_v2(
+                        &dh_es,
+                        &local_pub,
+                        &eph_pub,
+                        &eph_r,
+                        &responder_static,
+                        &mlkem_ek,
+                    );
+                    if !constant_time_eq(&mac1, &expected_mac1) {
+                        continue;
+                    }
+                    break Ok((responder_static, eph_r, mlkem_ek, dh_ee, dh_es, dh_se));
                 }
             }
-        })
-        .await;
+        };
 
         send_task.abort();
 
-        let (responder_static, eph_r, mlkem_ek, dh_ee, dh_es, dh_se) = match ack_result {
-            Ok(Ok(pair)) => pair,
-            Ok(Err(())) => return Err(OverlayError::HolePunch("packet channel closed".into())),
-            Err(_) if saw_wrong_static => {
-                return Err(OverlayError::StaticKeyMismatch);
-            }
-            Err(_) => return Err(OverlayError::Timeout),
-        };
+        let (responder_static, eph_r, mlkem_ek, dh_ee, dh_es, dh_se) = ack_result?;
         reject_degenerate_dh(&dh_ee, &dh_es, &dh_se)?;
 
         let (mlkem_ct, mlkem_ss) = mlkem_encapsulate(&mlkem_ek)?;
@@ -500,6 +518,10 @@ impl HolePuncher {
         let peer_static: [u8; 32] = data[1..33].try_into().unwrap();
         let peer_eph: [u8; 32] = data[33..65].try_into().unwrap();
         if peer_static == *self.local_keypair.public.as_bytes() {
+            tracing::warn!(
+                %from,
+                "PUNCH_V2 carries our own static key; another node may share overlay.key"
+            );
             return Err(OverlayError::HolePunch(
                 "refusing to punch ourselves".into(),
             ));
@@ -1047,10 +1069,16 @@ mod tests {
             }
         });
 
+        let started = std::time::Instant::now();
         let result = hp_a.punch(&Endpoint::new(id_b, addr_c)).await;
+        let elapsed = started.elapsed();
         assert!(
             matches!(result, Err(OverlayError::StaticKeyMismatch)),
             "MITM impersonation must fail as a static-key mismatch: {result:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "a poisoned endpoint must surface before the full punch timeout (took {elapsed:?})"
         );
         // And no session was established against the wrong identity.
         let count = hp_a.session_count().await;
@@ -1058,6 +1086,26 @@ mod tests {
 
         loop_c.abort();
         loop_a.abort();
+    }
+
+    #[tokio::test]
+    async fn handle_punch_rejects_our_own_static_key() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer.local_addr().unwrap();
+        let kp = NodeKeypair::generate();
+        let our_static = *kp.public.as_bytes();
+        let hp = HolePuncher::new(sock, kp);
+        let eph = EphemeralKeypair::generate();
+        let mut punch = Vec::with_capacity(65);
+        punch.push(TAG_PUNCH_V2);
+        punch.extend_from_slice(&our_static);
+        punch.extend_from_slice(&eph.public_bytes());
+        assert!(hp.handle_punch(peer_addr, &punch).await.is_err());
+        assert!(
+            hp.pending.read().await.is_empty(),
+            "a duplicate overlay.key must not create a pending handshake"
+        );
     }
 
     #[tokio::test]
