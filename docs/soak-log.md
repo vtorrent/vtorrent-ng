@@ -4425,3 +4425,17 @@ well-formed DHT announce, endpoint address validation, overlay task shutdown,
 static-mismatch eviction, fixed-port lifecycle, source precedence, and
 `--no-dht` honoring. The 168-hour soak remains **isolated** and unstarted;
 discovery still needs the separate multi-host smoke.
+
+## 2026-12-08 — overlay discovery smoke image (not started)
+
+`vtorrent/node:pq-overlay` rebuilt from commit `2379888` after the two-container
+overlay discovery smoke passed:
+
+- image `sha256:0c3db1c06dcf58303f43e40cb77794a3c8234bc510b23f5f8baac96a0dd5b7b6`
+- daemon `348f9ad6c93876d7bd513f7010d9545c8c864086c2fdd9cd3da76eadb5487e1a`
+- tracked `release/Cargo.lock`
+  `0197e30c98bf6e001b947b335ec071bde1f84e46e472966a9a7661a439e7c0bf`
+
+Adds `--overlay-addr` (advertised endpoint, STUN bypass) and `--no-bootstrap`,
+and gates the hardcoded seed dial and overlay GitHub feed on it. This is the
+current stage-5 candidate; the soak remains unstarted.
