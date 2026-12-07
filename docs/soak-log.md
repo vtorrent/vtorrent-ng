@@ -4395,3 +4395,18 @@ It is the stage-5 soak image. The 168-hour soak has **not** been started. The
 stage-5 gate includes wiring the fleet's overlay discovery/connect path and
 running the first real two-node handshake with the new V2 tags; the automated
 two-socket handshake already passes in the workspace.
+
+## 2026-12-08 — PQ overlay discovery image ready (not started)
+
+`pq-overlay` rebuilt from commit `18ec0d7` with rust 1.92.0:
+image `sha256:af659d08dc3c5f400faadca9e6a26bfe0e035e9070206ba6a934ab27ac65880e`
+(tag `vtorrent/node:pq-overlay`), daemon
+`f9bd8c87daa941e33f0ba46b3cbd0f29352670c98c716724712ee636124b0b4e`,
+tracked `release/Cargo.lock`
+`0197e30c98bf6e001b947b335ec071bde1f84e46e472966a9a7661a439e7c0bf`.
+
+This image carries the fleet discovery path: fixed overlay UDP 22526, PEX
+`overlayaddr`, the overlay DHT rendezvous, and GitHub seed parsing. The
+168-hour soak remains **isolated** and has **not** been started. Discovery is
+verified by the unit/two-socket tests and must be checked by a separate
+multi-host smoke before the soak opens.
