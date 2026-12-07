@@ -1665,6 +1665,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relays_and_reorgs_a_block_larger_than_one_megabyte() {
+        let mut receiver = test_node();
+        let genesis = receiver.chain.lock().await.best_hash().unwrap();
+
+        let mut large = coinbase_block(genesis, 0, 1);
+        large.transactions[0].outputs[0].script_pubkey = vec![0x51; 1_500_000];
+        large.header.merkle_root = large.compute_merkle_root();
+        let large_size = bincode::serialized_size(&large).unwrap() as usize;
+        assert!(large_size > 1_000_000, "fixture must exceed the old limit");
+        assert!(
+            large_size <= crate::consensus::MAX_BLOCK_SIZE,
+            "fixture must fit the new limit"
+        );
+
+        let payload = receiver.serialize_block_for_peer(&large, PROTOCOL_VERSION);
+        handle_block(
+            &mut receiver,
+            peer(40),
+            &NetMessage::new("block", payload),
+            PROTOCOL_VERSION,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receiver.chain.lock().await.best_hash(), Some(large.hash()));
+
+        let mut fork1 = coinbase_block(genesis, 0, 1);
+        fork1.header.nonce = 777;
+        fork1.header.merkle_root = fork1.compute_merkle_root();
+        let fork1_payload = receiver.serialize_block_for_peer(&fork1, PROTOCOL_VERSION);
+        handle_block(
+            &mut receiver,
+            peer(41),
+            &NetMessage::new("block", fork1_payload),
+            PROTOCOL_VERSION,
+        )
+        .await
+        .unwrap();
+
+        let fork2 = coinbase_block(fork1.hash(), fork1.header.stake_modifier, 2);
+        let fork2_payload = receiver.serialize_block_for_peer(&fork2, PROTOCOL_VERSION);
+        handle_block(
+            &mut receiver,
+            peer(41),
+            &NetMessage::new("block", fork2_payload),
+            PROTOCOL_VERSION,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receiver.chain.lock().await.best_hash(), Some(fork2.hash()));
+    }
+
+    #[tokio::test]
     async fn handle_block_malformed_payload_records_misbehaviour() {
         let mut node = test_node();
         let addr = peer(3);

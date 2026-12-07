@@ -629,13 +629,18 @@ delegate flow is implemented with PQ as the default and P2CS as a legacy
 toggle. P2PQCS cold-spending-key governance votes and SPV verification of
 P2PQCS stake proofs are implemented. The VTR swap legs are ML-DSA authorised
 (the BTC leg remains ECDSA), and the daemon RPC hot wallet holds a PQ
-authorisation key for those swaps while keeping its V UTXO/send model. Legacy
-P2PKH/P2CS spending, the BTC swap leg, order-announcement signatures, and the
-overlay X25519 key exchange remain Shor-broken. The stage-2
-wallet, key-storage, signing, and desktop send/receive slice is complete; plan
-and measured costs are in `docs/post-quantum-migration.md`,
-`docs/pq-wallet-design.md`, `docs/pq-staking-design.md`,
-`docs/pq-governance-design.md`, and `docs/pq-cold-staking-design.md`. The
+authorisation key for those swaps while keeping its V UTXO/send model. Stage 4
+sets a 2 MB post-genesis block, 40,000 sigops, `OP_CHECKSIG_PQ` at 2 sigops, and
+protocol version 5; it also adds real decode bounds, a per-connection egress
+budget, full-block fallback for compact-block receipt, pinned ML-DSA/PQ vectors,
+and the adversarial review. Legacy P2PKH/P2CS spending, the BTC swap leg,
+order-announcement signatures, and the overlay X25519 key exchange remain
+Shor-broken. The stage-2 wallet, key-storage, signing, and desktop send/receive
+slice is complete; plan and measured costs are in
+`docs/post-quantum-migration.md`, `docs/pq-wallet-design.md`,
+`docs/pq-staking-design.md`, `docs/pq-governance-design.md`,
+`docs/pq-cold-staking-design.md`, and
+`docs/superpowers/specs/2026-12-07-pq-stage4-consensus-design.md`. The
 `review-rc23` window remains ECDSA-baseline evidence and no longer covers the
 release image.
 

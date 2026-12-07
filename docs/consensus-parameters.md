@@ -1,6 +1,6 @@
 # Consensus Parameter Sign-Off
 
-**Date:** 2026-08-26
+**Date:** 2026-12-07
 **Status:** Frozen for mainnet. These values are consensus-critical after launch.
 
 ## Network Identity
@@ -10,7 +10,7 @@
 | Network magic | `0x56 0x54 0x52 0x58` (`"VTRX"`) | `vtorrent-core/src/network.rs:43` |
 | P2P port | `22526` | `vtorrent-core/src/network.rs:46` |
 | RPC port | `22527` (daemon default `22525`) | `vtorrent-core/src/network.rs:49` |
-| Protocol version | `3` (bincode wire; hard boundary for UTXO-committed headers) | `vtorrent-p2p/src/message.rs:102` |
+| Protocol version | `5` (bincode wire; hard boundary for the 2 MB PQ block rules) | `vtorrent-p2p/src/message.rs` |
 
 ## Address Format
 
@@ -29,13 +29,19 @@
 | Min stake amount | 1 VTR (100,000,000 sats) | `vtorrent-node/src/consensus.rs:43` |
 | Min stake age | 6 hours (21,600 s) | `vtorrent-node/src/consensus.rs:31` |
 | Max stake age | 6 days (518,400 s) | `vtorrent-node/src/consensus.rs:34` |
-| Max supply | 20,000,000 VTR (2×10¹⁵ sats) | `vtorrent-node/src/consensus.rs:46` |
-| Max block sigops | 20,000 (`MAX_BLOCK_SIZE / 50`, legacy rule) | `vtorrent-node/src/consensus.rs:22` |
+| Max supply | 20,000,000 VTR (2×10¹⁵ sats) | `vtorrent-node/src/consensus.rs` |
+| Max block size | 2,000,000 bytes (`MAX_BLOCK_SIZE`); genesis is exempt | `vtorrent-node/src/consensus.rs` |
+| Max block sigops | 40,000 (`MAX_BLOCK_SIZE / 50`, legacy rule) | `vtorrent-node/src/consensus.rs` |
 | Max future block drift | 5 seconds (`MAX_FUTURE_BLOCK_DRIFT`), relative to `max(wall clock, parent timestamp)` | `vtorrent-node/src/consensus.rs` |
 | Minimum block spacing | 55 seconds (60 − 5s drift); enforced for production blocks, waived for test/regtest fixtures | `vtorrent-node/src/consensus.rs` |
 | Difficulty | Fixed: each block's `bits` must equal its parent's | `vtorrent-node/src/consensus.rs` |
 | Genesis bits | `0x1e0fffff` | `vtorrent-node/src/genesis.rs:27` |
 | Genesis timestamp | `1700000000` | `vtorrent-node/src/genesis.rs:24` |
+
+`OP_CHECKSIG_PQ` counts as **2 sigops**. The 2 MB limit is a post-genesis
+rule: the genesis block is about 3.09 MB and is never relayed. Protocol version
+5 prevents 1 MB and 2 MB images from peering and then rejecting each other's
+blocks.
 
 ## Genesis Block
 

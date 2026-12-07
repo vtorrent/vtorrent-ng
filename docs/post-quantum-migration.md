@@ -1,12 +1,14 @@
 # Post-quantum migration
 
-**Status: in progress. Launch moved until this ships.**
+**Status: in progress. Launch moved until this ships. Stage 4 is done; the
+stage 5 soak is next.**
 Decision taken 2026-12-04: v2.0.0 will launch with native post-quantum
 authorisation rather than shipping ECDSA and migrating later. Stage 1, the
 desktop wallet, P2PQH hot staking, ML-DSA governance votes, the P2PQCS
 cold-stake consensus/producer path, the cold-stake desktop flow, cold-key
-governance votes, SPV P2PQCS verification, the PQ VTR swap legs, and the RPC
-hot-wallet PQ authorisation key are implemented. Legacy P2PKH/P2CS spending, the
+governance votes, SPV P2PQCS verification, the PQ VTR swap legs, the RPC
+hot-wallet PQ authorisation key, and the stage-4 consensus parameters are
+implemented. Legacy P2PKH/P2CS spending, the
 BTC swap leg, order-announcement signatures, and the overlay X25519 exchange
 remain Shor-broken. The `review-rc23` window is retained as
 ECDSA-baseline evidence but no longer covers the release.
@@ -55,9 +57,9 @@ Those sizes collide with two hard consensus constants:
 - **`MAX_PUSH_SIZE = 520`** (`vtorrent-script/script.rs`). A 3,309-byte
   signature cannot be pushed into a script. A PQ script type alone is not
   enough; the transaction needs somewhere to carry it.
-- **`MAX_BLOCK_SIZE = 1,000,000`**. At ~5.3 KB per PQ input (signature +
-  public key), a block holds roughly 190 inputs instead of ~4,400. Fees and
-  capacity have to be re-derived, not assumed.
+- **`MAX_BLOCK_SIZE = 2,000,000`** (stage 4). At ~5.3 KB per PQ input (signature
+  + public key), a block holds roughly 380 inputs instead of ~4,400. The
+  genesis block is larger (~3.09 MB) and is exempt because it is never relayed.
 
 ## Wire format (stage 1, frozen)
 
@@ -339,7 +341,7 @@ digest after the change.
 | 1b | `OP_CHECKSIG_PQ`, P2PQH script type, node verification path | done |
 | 2 | Wallet keys, storage v4, backup/restore, desktop Q send/receive | desktop done; RPC hot wallet has a PQ authorisation key but V spending remains ECDSA |
 | 3 | Staking, governance, cold-stake, swap legs | P2PQH staking + PQ governance + P2PQCS cold-stake + desktop flow + cold-key governance + SPV + PQ VTR swap legs done; overlay hybrid and RPC hot-wallet PQ spending remain |
-| 4 | Consensus params (block size, fees, sigops), vectors, adversarial review | 1-2 weeks |
+| 4 | Consensus params (block size, fees, sigops), vectors, adversarial review | done 2026-12-07; flat 2 MB, 40k sigops, protocol 5, pinned vectors |
 | 5 | Soak on the new image | 168 h |
 
 **Roughly 4-6 weeks of focused work plus a soak** — not a change that fits the
@@ -353,8 +355,9 @@ current release window.
    ML-DSA-44, Falcon-512 and SLH-DSA reserved in the version-byte registry.
    Pure PQ, not hybrid: a quantum adversary defeats the ECDSA leg anyway, so
    hybrid would add size without protecting against the threat.
-3. Whether to raise `MAX_BLOCK_SIZE` or adopt a weight model, given the 46x
-   signature growth.
+3. ~~Whether to raise `MAX_BLOCK_SIZE` or adopt a weight model~~ **Decided
+   2026-12-07: flat `MAX_BLOCK_SIZE = 2,000,000` with `MAX_BLOCK_SIGOPS =
+   40,000`, `OP_CHECKSIG_PQ = 2` sigops, and no weight model before launch.**
 4. Whether staking keys should be rotated periodically as a stopgap, which
    limits how long an exposed key can be exploited.
 
@@ -378,6 +381,12 @@ current release window.
   create/import/list/fund/delegate flow, cold-spending-key governance votes, and
   SPV verification of P2PQCS stake proofs are implemented. The script design is
   in `docs/pq-cold-staking-design.md`.
+- The stage-4 consensus parameters are implemented: a 2 MB post-genesis block,
+  40,000 sigops, `OP_CHECKSIG_PQ` at 2 sigops, protocol version 5, real decode
+  length bounds, a per-connection egress budget, full-block fallback for
+  compact-block receipt, deterministic ML-DSA/PQ-consensus vectors, and the
+  stage-4 adversarial review. The design is in
+  `docs/superpowers/specs/2026-12-07-pq-stage4-consensus-design.md`.
 - The daemon/RPC hot wallet stores an ML-DSA authorisation key derived from its
   WIF and uses it for VTR swap claims/refunds. Its balance, coin selection,
   send, and change paths remain single-WIF/V; the BTC leg and order-announcement
