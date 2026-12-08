@@ -53,8 +53,10 @@ pub fn build_testnet_block(
     let parent = chain
         .get_header_at_height(chain.best_height())
         .ok_or_else(|| TestnetBlockError::Chain("Parent header missing".into()))?;
+    let parent_timestamp = parent.timestamp;
+    let parent_stake_modifier = parent.stake_modifier;
     let timestamp = (vtorrent_core::time::now_secs().min(u64::from(u32::MAX)) as u32)
-        .max(parent.timestamp.saturating_add(1));
+        .max(parent_timestamp.saturating_add(1));
     let coinbase = Transaction {
         version: 1,
         tx_type: TxType::Coinbase,
@@ -75,9 +77,12 @@ pub fn build_testnet_block(
     };
 
     let txs = mempool.get_transactions();
-    let included: Vec<[u8; 32]> = txs.iter().map(|tx| tx.txid()).collect();
+    let selected = chain
+        .select_block_transactions(&coinbase, txs, height, timestamp)
+        .map_err(|error| TestnetBlockError::Chain(error.to_string()))?;
+    let included: Vec<[u8; 32]> = selected.iter().map(|tx| tx.txid()).collect();
     let mut transactions = vec![coinbase];
-    transactions.extend(txs);
+    transactions.extend(selected);
     let mut block = Block {
         header: BlockHeader {
             version: 1,
@@ -87,7 +92,7 @@ pub fn build_testnet_block(
             timestamp,
             bits: GENESIS_BITS,
             nonce: height,
-            stake_modifier: compute_stake_modifier(parent.stake_modifier, &prev_hash),
+            stake_modifier: compute_stake_modifier(parent_stake_modifier, &prev_hash),
         },
         transactions,
     };

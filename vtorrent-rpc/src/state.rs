@@ -62,12 +62,14 @@ pub const TESTNET_FAUCET_ADDRESS_COOLDOWN_SECS: u64 = 6 * 60 * 60;
 pub const TESTNET_FAUCET_IP_COOLDOWN_SECS: u64 = 24 * 60 * 60;
 pub const TESTNET_FAUCET_GLOBAL_LIMIT: usize = 200;
 pub const TESTNET_FAUCET_GLOBAL_WINDOW_SECS: u64 = 24 * 60 * 60;
+pub const TESTNET_FAUCET_IP_LIMIT: usize = 3;
 
 /// In-memory public-testnet faucet cooldowns. The reverse proxy enforces the
 /// per-IP claim limit; the seed enforces address and global limits.
 #[derive(Default)]
 pub struct TestnetFaucetState {
     pub addresses: std::collections::HashMap<String, tokio::time::Instant>,
+    pub ips: std::collections::HashMap<std::net::IpAddr, Vec<tokio::time::Instant>>,
     pub global: Vec<tokio::time::Instant>,
 }
 
@@ -77,6 +79,10 @@ impl TestnetFaucetState {
         let global_window = std::time::Duration::from_secs(TESTNET_FAUCET_GLOBAL_WINDOW_SECS);
         self.addresses
             .retain(|_, last| now.duration_since(*last) < address_window);
+        self.ips.retain(|_, claims| {
+            claims.retain(|last| now.duration_since(*last) < global_window);
+            !claims.is_empty()
+        });
         self.global
             .retain(|last| now.duration_since(*last) < global_window);
     }
@@ -92,8 +98,13 @@ impl TestnetFaucetState {
         TESTNET_FAUCET_GLOBAL_LIMIT.saturating_sub(self.global.len())
     }
 
-    pub fn record(&mut self, address: String, now: tokio::time::Instant) {
+    pub fn ip_remaining(&self, ip: std::net::IpAddr) -> usize {
+        TESTNET_FAUCET_IP_LIMIT.saturating_sub(self.ips.get(&ip).map_or(0, Vec::len))
+    }
+
+    pub fn record(&mut self, address: String, ip: std::net::IpAddr, now: tokio::time::Instant) {
         self.addresses.insert(address, now);
+        self.ips.entry(ip).or_default().push(now);
         self.global.push(now);
     }
 }
@@ -245,6 +256,8 @@ pub struct AppState {
     pub public_testnet: bool,
     /// Whether this node exposes the public testnet faucet route.
     pub testnet_faucet: bool,
+    /// Trust `X-Forwarded-For` from the faucet reverse proxy for the per-IP cap.
+    pub testnet_faucet_trust_proxy: bool,
     /// Human-readable network label (e.g. "vtorrent-mainnet", "vtorrent-testnet",
     /// "vtorrent-regtest"). Set by the daemon from its config.
     pub network: String,
@@ -329,6 +342,7 @@ impl AppState {
             regtest: false,
             public_testnet: false,
             testnet_faucet: false,
+            testnet_faucet_trust_proxy: false,
             network: "vtorrent-mainnet".to_string(),
             mock_time: Arc::new(RwLock::new(None)),
             rate_limiter: crate::ratelimit::new_shared_limiter(),
@@ -405,6 +419,7 @@ impl AppState {
             regtest: false,
             public_testnet: false,
             testnet_faucet: false,
+            testnet_faucet_trust_proxy: false,
             network: "vtorrent-mainnet".to_string(),
             mock_time: Arc::new(RwLock::new(None)),
             rate_limiter: crate::ratelimit::new_shared_limiter(),

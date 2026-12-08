@@ -18,7 +18,9 @@ Build the daemon on each host, then start the faucet/producer seed:
 
 ```bash
 FAUCET=1 \
+TRUST_PROXY=1 \
 PRODUCER_ADDRESS=VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k \
+RPC_API_KEY_FILE=/etc/vtorrent/testnet-rpc-key \
 LISTEN=0.0.0.0:22526 \
 RPC_ADDR=127.0.0.1:22525 \
 DATA_DIR=/var/lib/vtorrent-testnet \
@@ -55,19 +57,26 @@ seed1.example.org {
 }
 ```
 
+Caddy adds `X-Forwarded-For`; the seed must run with
+`TRUST_PROXY=1` (`--testnet-faucet-trust-proxy`) for the per-IP cap to see the
+real client.
+
 nginx equivalent:
 
 ```nginx
 location = /api/v1/testnet/faucet {
     proxy_pass http://127.0.0.1:22525;
     proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 location / { return 404; }
 ```
 
-The proxy must apply the per-IP claim limit (3 per 24 hours) because the seed
-sees the proxy address. The seed enforces the per-address 6-hour cooldown and the
-global 200-claims-per-24-hours cap.
+The seed enforces the per-IP claim limit (3 per 24 hours) when
+`TRUST_PROXY=1`, the per-address 6-hour cooldown, and the global
+200-claims-per-24-hours cap. Without the trust flag the proxy address is used,
+so all clients share one IP bucket; the runbook's proxy sample is expected to
+run with `TRUST_PROXY=1`.
 
 ## Faucet
 

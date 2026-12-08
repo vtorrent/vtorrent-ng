@@ -1,10 +1,12 @@
 //! Regtest-only endpoints: faucet and debug helpers.
 
 use axum::{
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
+    http::HeaderMap,
     Json,
 };
 use serde_json::{json, Value};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crate::error::{RpcError, RpcResult};
@@ -204,6 +206,8 @@ pub async fn testnet_faucet_status(
 /// limit; this handler enforces the address cooldown and the global cap.
 pub async fn testnet_faucet(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<TestnetFaucetRequest>,
 ) -> RpcResult<Json<TestnetFaucetResponse>> {
     if !state.public_testnet || !state.testnet_faucet {
@@ -217,13 +221,29 @@ pub async fn testnet_faucet(
             "Address is required — provide a VTR address".into(),
         ));
     }
-    let script = vtorrent_core::address::Address::parse(&address)
+    let script = vtorrent_core::address::validate_p2pkh(&address)
         .map_err(|e| RpcError::BadRequest(format!("Invalid address: {e}")))?
         .p2pkh_script_pubkey();
+
+    let client_ip = if state.testnet_faucet_trust_proxy {
+        headers
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_else(|| peer.ip())
+    } else {
+        peer.ip()
+    };
 
     let now = tokio::time::Instant::now();
     let mut faucet = state.testnet_faucet_state.lock().await;
     faucet.prune(now);
+    if faucet.ip_remaining(client_ip) == 0 {
+        return Err(RpcError::BadRequest(
+            "Testnet faucet per-IP cap reached; try again later".into(),
+        ));
+    }
     if let Some(remaining) = faucet.address_remaining_secs(&address, now) {
         return Err(RpcError::BadRequest(format!(
             "Faucet cooldown: wait {remaining} more seconds before claiming again"
@@ -253,7 +273,7 @@ pub async fn testnet_faucet(
             }
         })?
     };
-    faucet.record(address.clone(), now);
+    faucet.record(address.clone(), client_ip, now);
     let txid = hex::encode(block.transactions[0].txid());
     drop(faucet);
 

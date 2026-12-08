@@ -12,6 +12,8 @@
 #   SEEDS             comma-separated host:port P2P seeds
 #   FAUCET            "1" to expose the testnet faucet
 #   PRODUCER_ADDRESS  V... coinbase address; required with FAUCET=1
+#   TRUST_PROXY       "1" to trust X-Forwarded-For for the per-IP faucet cap
+#   RPC_API_KEY_FILE  optional file containing the RPC API key
 #   LOG_LEVEL         default info
 
 set -euo pipefail
@@ -24,6 +26,8 @@ RPC_ADDR="${RPC_ADDR:-127.0.0.1:22525}"
 SEEDS="${SEEDS:-}"
 FAUCET="${FAUCET:-0}"
 PRODUCER_ADDRESS="${PRODUCER_ADDRESS:-}"
+TRUST_PROXY="${TRUST_PROXY:-0}"
+RPC_API_KEY_FILE="${RPC_API_KEY_FILE:-}"
 LOG_LEVEL="${LOG_LEVEL:-info}"
 
 if [ ! -x "$DAEMON_BIN" ]; then
@@ -42,6 +46,9 @@ args=(
     --data-dir "$DATA_DIR"
     --log-level "$LOG_LEVEL"
 )
+if [ -n "$RPC_API_KEY_FILE" ]; then
+    args+=(--rpc-api-key-file "$RPC_API_KEY_FILE")
+fi
 if [ -n "$SEEDS" ]; then
     IFS=',' read -r -a seed_list <<< "$SEEDS"
     for seed in "${seed_list[@]}"; do
@@ -50,6 +57,9 @@ if [ -n "$SEEDS" ]; then
 fi
 if [ "$FAUCET" = "1" ]; then
     args+=(--testnet-faucet --testnet-producer --testnet-producer-address "$PRODUCER_ADDRESS")
+    if [ "$TRUST_PROXY" = "1" ]; then
+        args+=(--testnet-faucet-trust-proxy)
+    fi
 fi
 
 exec "$DAEMON_BIN" "${args[@]}"

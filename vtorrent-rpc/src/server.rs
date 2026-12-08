@@ -250,13 +250,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/faucet", post(faucet));
     let protected = protected.layer(rate).layer(auth);
 
-    let public_routes = Router::new()
-        .route("/api/v1/blockchain/utxo/:txid/:vout", get(get_txout))
-        .route("/api/v1/claim/check", post(check_claim))
+    let faucet_routes = Router::new()
         .route(
             "/api/v1/testnet/faucet",
             get(testnet_faucet_status).post(testnet_faucet),
         )
+        .layer(DefaultBodyLimit::max(4096));
+    let public_routes = Router::new()
+        .route("/api/v1/blockchain/utxo/:txid/:vout", get(get_txout))
+        .route("/api/v1/claim/check", post(check_claim))
+        .merge(faucet_routes)
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state.rate_limiter),
             ip_rate_limit,

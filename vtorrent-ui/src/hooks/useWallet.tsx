@@ -97,7 +97,7 @@ interface WalletContextType extends WalletState {
   lock: () => void
   stopNode: () => Promise<void>
   createWallet: (passphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => Promise<void>
-  importLegacyWallet: (walletDatBase64: string, legacyPassphrase: string | undefined, newPassphrase: string) => Promise<ImportResult>
+  importLegacyWallet: (walletDatBase64: string, legacyPassphrase: string | undefined, newPassphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => Promise<ImportResult>
   enable2FA: (passphrase: string) => Promise<{ uri: string; secret: string }>
   verify2FA: (code: string, passphrase: string) => Promise<boolean>
   disable2FA: (otpCode: string, passphrase: string) => Promise<void>
@@ -432,24 +432,20 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       walletVersion: info.wallet_version,
     })
     try {
-      await invoke('start_node', {
-        stakingAddress: info.default_address ?? null,
-        dataDir: null,
-        network: net?.network ?? 'mainnet',
-        seeds: net?.seeds ?? [],
-      })
+      await startNode(net)
     } catch (e) {
       throw nodeStartError(
         `Wallet created, but the node failed to start: ${formatInvokeError(e, 'start_node failed')}`,
         e
       )
     }
-  }, [])
+  }, [startNode])
 
   const importLegacyWallet = useCallback(async (
     walletDatBase64: string,
     legacyPassphrase?: string,
-    newPassphrase?: string
+    newPassphrase?: string,
+    net?: { network?: string, seeds?: string[], chainEpoch?: string },
   ): Promise<ImportResult> => {
     const result = await invoke<TauriImportResult>('import_legacy_wallet', {
       walletDatBase64,
@@ -478,10 +474,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     // failure is surfaced on the result screen instead of being swallowed.
     let nodeError: string | undefined
     try {
-      await invoke('start_node', {
-        stakingAddress: defaultAddr,
-        dataDir: null,
-      })
+      await startNode(net)
     } catch (e) {
       nodeError = formatInvokeError(e, 'Node failed to start after import')
     }
@@ -495,7 +488,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       claimableBalance: result.claimable_balance,
       nodeError,
     }
-  }, [])
+  }, [startNode])
 
   const enable2FA = useCallback(async (passphrase: string) => {
     const result = await invoke<TauriEnable2FAResult>('enable_2fa', { passphrase })

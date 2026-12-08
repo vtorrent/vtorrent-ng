@@ -5,6 +5,7 @@ import {
   Key, Shield, Coins, FileText
 } from 'lucide-react'
 import { useWallet, formatVTR, type ImportResult } from '../hooks/useWallet'
+import { useNetwork } from '../hooks/useNetwork'
 import { formatInvokeError } from '../api'
 
 type Step = 'upload' | 'passphrase' | 'importing' | 'result'
@@ -12,6 +13,7 @@ type Step = 'upload' | 'passphrase' | 'importing' | 'result'
 export default function ImportWizardPage() {
   const navigate = useNavigate()
   const { importLegacyWallet } = useWallet()
+  const { network, seeds } = useNetwork()
 
   const [step, setStep] = useState<Step>('upload')
   const [walletFile, setWalletFile] = useState<File | null>(null)
@@ -51,7 +53,12 @@ export default function ImportWizardPage() {
     setStep('importing')
     setError('')
     try {
-      const importResult = await importLegacyWallet(walletBase64, passphrase || undefined, newPassphrase)
+      const importResult = await importLegacyWallet(
+        walletBase64,
+        passphrase || undefined,
+        newPassphrase,
+        { network, seeds: seeds.split(',').map(seed => seed.trim()).filter(Boolean) },
+      )
       setResult(importResult)
       setStep('result')
     } catch (err) {

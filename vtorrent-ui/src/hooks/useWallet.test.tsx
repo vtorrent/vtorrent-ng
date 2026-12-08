@@ -60,4 +60,47 @@ describe('useWallet node-start error handoff', () => {
       message: 'pending detail',
     })
   })
+  it('starts a created testnet wallet with the configured seeds and epoch', async () => {
+    backend.invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'create_wallet':
+          return {
+            is_unlocked: true,
+            has_2fa: false,
+            default_address: 'VTestAddress',
+            default_pq_address: null,
+            wallet_version: 4,
+          }
+        case 'get_addresses':
+          return []
+        case 'start_node':
+          return { running: true }
+        default:
+          throw new Error(`unexpected command ${cmd}`)
+      }
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        chain_epoch: 'epoch-1',
+        seeds: ['seed1.example:22526'],
+        faucet_url: '',
+        reset_at: '',
+      }),
+    }))
+    try {
+      const { result } = renderHook(() => useWallet(), { wrapper: WalletProvider })
+      await act(async () => {
+        await result.current.createWallet('test-pass', { network: 'testnet' })
+      })
+      expect(backend.invoke).toHaveBeenCalledWith('start_node', {
+        network: 'testnet',
+        seeds: ['seed1.example:22526'],
+        chainEpoch: 'epoch-1',
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
 })

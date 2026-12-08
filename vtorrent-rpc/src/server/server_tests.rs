@@ -1,6 +1,7 @@
 use super::*;
 use axum::{
     body::Body,
+    extract::ConnectInfo,
     http::{Request, StatusCode},
 };
 use tower::ServiceExt; // for `oneshot`
@@ -29,6 +30,43 @@ async fn post_json(
                 .method("POST")
                 .uri(uri)
                 .header("content-type", "application/json")
+                .extension(ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
+                .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, body)
+}
+
+async fn post_json_from(
+    app: axum::Router,
+    uri: &str,
+    payload: serde_json::Value,
+    headers: &[(&str, &str)],
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .extension(ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            40000,
+        ))));
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let response = app
+        .oneshot(
+            builder
                 .body(Body::from(serde_json::to_vec(&payload).unwrap()))
                 .unwrap(),
         )
@@ -1793,7 +1831,7 @@ fn testnet_state() -> AppState {
         vtorrent_node::mempool::Mempool::new(1_000),
     ));
     let mut state = AppState::new_with_shared(chain, mempool);
-    state.regtest = true;
+    state.regtest = false;
     state.public_testnet = true;
     state.testnet_faucet = true;
     state
@@ -1883,4 +1921,73 @@ async fn testnet_faucet_stays_public_while_sensitive_routes_require_the_key() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = get(app, "/api/v1/wallet/addresses").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn testnet_faucet_rejects_a_q_address_without_minting() {
+    let state = testnet_state();
+    let chain = state.chain.clone();
+    let app = build_router(state);
+    let q_address = vtorrent_pq::PqKeypair::from_seed([1u8; 32])
+        .address()
+        .encode();
+    let (status, body) = post_json(
+        app,
+        "/api/v1/testnet/faucet",
+        serde_json::json!({ "address": q_address }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("Invalid address"), "{body}");
+    assert_eq!(chain.lock().await.best_height(), 0);
+}
+
+fn v_address(seed: u8) -> String {
+    let key = vtorrent_core::keys::PrivateKey::from_bytes([seed; 32], true).unwrap();
+    let pubkey = key.public_key().unwrap();
+    vtorrent_core::address::Address::from_pubkey(&pubkey, true, 70).to_string()
+}
+
+#[tokio::test]
+async fn testnet_faucet_enforces_the_per_ip_cap_behind_a_trusted_proxy() {
+    let mut state = testnet_state();
+    state.testnet_faucet_trust_proxy = true;
+    let chain = state.chain.clone();
+    let app = build_router(state);
+    let headers = [("x-forwarded-for", "203.0.113.9")];
+
+    for seed in 1..=3u8 {
+        let (status, body) = post_json_from(
+            app.clone(),
+            "/api/v1/testnet/faucet",
+            serde_json::json!({ "address": v_address(seed) }),
+            &headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, body) = post_json_from(
+        app,
+        "/api/v1/testnet/faucet",
+        serde_json::json!({ "address": v_address(4) }),
+        &headers,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("per-IP"), "{body}");
+    assert_eq!(chain.lock().await.best_height(), 3);
+}
+
+#[tokio::test]
+async fn public_testnet_does_not_enable_the_legacy_faucet() {
+    let mut state = testnet_state();
+    state.regtest = false;
+    let app = build_router(state);
+    let (status, _) = post_json(
+        app,
+        "/api/v1/faucet",
+        serde_json::json!({ "address": "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

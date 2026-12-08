@@ -72,15 +72,10 @@ pub(crate) fn prepare_testnet_data_dir(
     testnet_dir: &std::path::Path,
     epoch: Option<&str>,
 ) -> crate::error::Result<()> {
-    let Some(epoch) = epoch else {
-        std::fs::create_dir_all(testnet_dir).map_err(|e| {
-            crate::error::TauriError::Io(format!(
-                "Could not create testnet data directory {}: {e}",
-                testnet_dir.display()
-            ))
-        })?;
-        return Ok(());
-    };
+    let epoch = epoch
+        .map(str::trim)
+        .filter(|epoch| !epoch.is_empty())
+        .unwrap_or("v1");
     let marker = testnet_dir.join("chain-epoch");
     if testnet_dir.exists() {
         let same_epoch = std::fs::read_to_string(&marker)

@@ -456,14 +456,15 @@ async fn main() -> anyhow::Result<()> {
     // Share the ban manager so the authed unban endpoint works.
     rpc_state.ban_manager = Some(node.ban_manager_handle());
     rpc_state.rpc_api_key = cli.rpc_api_key.clone();
-    rpc_state.regtest = profile.regtest;
+    rpc_state.regtest = cli.regtest;
     rpc_state.public_testnet = profile.public_testnet;
     rpc_state.testnet_faucet = cli.testnet_faucet;
+    rpc_state.testnet_faucet_trust_proxy = cli.testnet_faucet_trust_proxy;
     if cli.testnet_producer {
         let address = cli.testnet_producer_address.as_deref().ok_or_else(|| {
             anyhow::anyhow!("--testnet-producer requires --testnet-producer-address")
         })?;
-        let script = vtorrent_core::address::Address::parse(address)
+        let script = vtorrent_core::address::validate_p2pkh(address)
             .map_err(|error| anyhow::anyhow!("invalid --testnet-producer-address: {error}"))?
             .p2pkh_script_pubkey();
         testnet::spawn_producer(

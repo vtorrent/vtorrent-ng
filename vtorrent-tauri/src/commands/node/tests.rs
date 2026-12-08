@@ -548,3 +548,32 @@ fn testnet_epoch_archives_stale_or_missing_markers() {
         "epoch-2"
     );
 }
+
+#[test]
+fn testnet_epoch_without_a_configured_epoch_archives_the_old_chain_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let testnet = dir.path().join("testnet");
+    std::fs::create_dir_all(&testnet).unwrap();
+    std::fs::write(testnet.join("old-chain.db"), b"old chain").unwrap();
+
+    prepare_testnet_data_dir(&testnet, None).unwrap();
+    let backups = || {
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("testnet-backup-")
+            })
+            .count()
+    };
+    assert_eq!(backups(), 1, "an unmarked old chain must be archived");
+    assert_eq!(
+        std::fs::read_to_string(testnet.join("chain-epoch")).unwrap(),
+        "v1"
+    );
+    prepare_testnet_data_dir(&testnet, None).unwrap();
+    assert_eq!(backups(), 1, "the default epoch must not archive again");
+}

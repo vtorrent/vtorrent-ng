@@ -133,6 +133,10 @@ pub struct Cli {
     #[arg(long, default_value_t = false, requires = "public_testnet")]
     pub testnet_faucet: bool,
 
+    /// Trust X-Forwarded-For from the faucet reverse proxy for the per-IP cap.
+    #[arg(long, default_value_t = false, requires = "testnet_faucet")]
+    pub testnet_faucet_trust_proxy: bool,
+
     /// Run the public-testnet block producer. Requires --public-testnet.
     #[arg(long, default_value_t = false, requires = "public_testnet")]
     pub testnet_producer: bool,
@@ -540,6 +544,10 @@ mod tests {
 
         let regtest = Cli::parse_from(["vtorrent-daemon", "--regtest"]);
         validate_startup_config(&regtest, &dir).expect("regtest may run without a key");
+
+        let public_testnet = Cli::parse_from(["vtorrent-daemon", "--public-testnet"]);
+        validate_startup_config(&public_testnet, &dir)
+            .expect("public testnet may use loopback RPC without a key");
     }
 
     #[test]
