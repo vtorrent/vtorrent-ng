@@ -1143,6 +1143,96 @@ pub async fn quote_pq_cold_stake_spend(
     })
 }
 
+/// Sign a reviewed P2PQCS withdrawal with the cold spending key and broadcast it.
+///
+/// The quote is single-use and expires after five minutes. The selected
+/// outpoint is rechecked against the chain and mempool before signing, so a
+/// quote cannot be replayed after the output is spent.
+#[tauri::command]
+pub async fn spend_pq_cold_stake(
+    state: tauri::State<'_, AppState>,
+    quote_id: String,
+    spending_key_path: String,
+    spending_key_passphrase: String,
+) -> Result<String> {
+    let prepared = {
+        let mut prepared = state.prepared_pq_spends.lock().unwrap();
+        match prepared.remove(&quote_id) {
+            Some(entry) if entry.created_at.elapsed() < std::time::Duration::from_secs(300) => {
+                entry
+            }
+            Some(_) => {
+                return Err(TauriError::InvalidInput(
+                    "PQ withdrawal quote expired; review it again".into(),
+                ))
+            }
+            None => {
+                return Err(TauriError::InvalidInput(
+                    "PQ withdrawal quote not found; review it again".into(),
+                ))
+            }
+        }
+    };
+
+    let passphrase = zeroize::Zeroizing::new(spending_key_passphrase);
+    let export = vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key(
+        std::path::Path::new(&spending_key_path),
+        &passphrase,
+    )?;
+    drop(passphrase);
+    let seed_bytes = hex::decode(export.seed.as_str())
+        .map_err(|_| TauriError::InvalidInput("PQ spending seed is not hexadecimal".into()))?;
+    let seed: [u8; vtorrent_pq::SEED_LEN] = seed_bytes
+        .try_into()
+        .map_err(|_| TauriError::InvalidInput("PQ spending seed must be 32 bytes".into()))?;
+    let spending_key = vtorrent_pq::PqKeypair::from_seed(seed);
+    if spending_key.address().encode() != export.spending_address {
+        return Err(TauriError::InvalidInput(
+            "PQ spending key does not match the exported spending address".into(),
+        ));
+    }
+
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    let txid = {
+        let chain = handle.rpc_state.chain.lock().await;
+        let mut mempool = handle.rpc_state.mempool.lock().await;
+        if chain
+            .get_utxo(&prepared.input.txid, prepared.input.vout)
+            .is_none()
+            || mempool.is_outpoint_spent(&prepared.input.txid, prepared.input.vout)
+        {
+            return Err(TauriError::InvalidInput(
+                "The contract output is no longer unspent; review the withdrawal again".into(),
+            ));
+        }
+        let tx = vtorrent_wallet::tx_builder::build_p2pqcs_spend(
+            &prepared.input,
+            &spending_key,
+            &prepared.to_address,
+            prepared.amount_satoshis,
+            prepared.fee_satoshis,
+            prepared.change_address.as_deref(),
+            prepared.lock_time,
+        )?;
+        mempool
+            .admit_with_chain_fee(&chain, tx.clone())
+            .map_err(|e| TauriError::NodeError(format!("Mempool rejected PQ withdrawal: {e}")))?;
+        let txid = hex::encode(tx.txid());
+        if let Some(sender) = &handle.rpc_state.tx_submit {
+            if sender.try_send(tx).is_err() {
+                tracing::warn!(
+                    "tx_submit channel full; PQ withdrawal {txid} remains in the local mempool"
+                );
+            }
+        }
+        txid
+    };
+    Ok(txid)
+}
+
 #[tauri::command]
 pub async fn send_vtr(
     state: tauri::State<'_, AppState>,

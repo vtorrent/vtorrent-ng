@@ -50,6 +50,7 @@ fn main() {
             commands::send_vtr,
             commands::quote_vtr,
             commands::quote_pq_cold_stake_spend,
+            commands::spend_pq_cold_stake,
             commands::create_backup,
             commands::verify_backup,
             commands::restore_backup,

@@ -2629,6 +2629,353 @@ async fn pq_cold_stake_quote_rejects_over_budget_and_subdust_change() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn pq_cold_stake_quote_then_spend_broadcasts_and_spends_on_chain() {
+    use vtorrent_node::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
+    use vtorrent_node::consensus::{compute_stake_modifier, COIN};
+    use vtorrent_node::genesis::GENESIS_BITS;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let (dir, keys, funding, vout, chain) =
+        setup_funded_pq_contract(state.clone(), "pq-spend", 0).await;
+
+    let quote = quote_pq_cold_stake_spend(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        99_990_000,
+        10_000,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let txid = spend_pq_cold_stake(
+        state.clone(),
+        quote.quote_id,
+        keys.spending_key_file.clone().unwrap(),
+        "spending-pass".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(txid.len(), 64);
+
+    let txid_bytes: [u8; 32] = hex::decode(&txid).unwrap().try_into().unwrap();
+    let spend = {
+        let node = state.node.lock().await;
+        let mempool = node.as_ref().unwrap().rpc_state.mempool.lock().await;
+        mempool
+            .get_transaction(&txid_bytes)
+            .expect("spend in mempool")
+            .clone()
+    };
+
+    let coinbase_script =
+        vtorrent_wallet::tx_builder::p2pkh_script_pubkey("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k")
+            .unwrap();
+    {
+        let mut chain = chain.lock().await;
+        let previous = chain.best_hash().unwrap();
+        let modifier = chain.get_block(&previous).unwrap().header.stake_modifier;
+        let mut block = Block {
+            header: BlockHeader {
+                version: 1,
+                prev_block_hash: previous,
+                merkle_root: [0; 32],
+                utxo_root: [0; 32],
+                timestamp: 1_700_000_003,
+                bits: GENESIS_BITS,
+                nonce: 3,
+                stake_modifier: compute_stake_modifier(modifier, &previous),
+            },
+            transactions: vec![
+                Transaction {
+                    version: 1,
+                    tx_type: TxType::Coinbase,
+                    inputs: vec![TxInput {
+                        prev_txid: [0; 32],
+                        prev_vout: u32::MAX,
+                        script_sig: vec![1],
+                        sequence: u32::MAX,
+                    }],
+                    outputs: vec![TxOutput {
+                        value: 50 * COIN,
+                        script_pubkey: coinbase_script,
+                    }],
+                    lock_time: 3,
+                    claim_address: None,
+                    claim_signature: None,
+                    auth: Vec::new(),
+                },
+                spend.clone(),
+            ],
+        };
+        block.header.merkle_root = block.compute_merkle_root();
+        chain.add_block(block).unwrap();
+        assert!(
+            chain.get_utxo(&funding.txid(), vout).is_none(),
+            "the contract output must be spent"
+        );
+        assert!(
+            chain.get_transaction_owned(&spend.txid()).is_some(),
+            "the cold-branch spend must be in the chain"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Mine a block containing a signed P2PQCS spend, with a coinbase paying the
+/// standard test address.
+async fn mine_spend_block(
+    chain: &std::sync::Arc<tokio::sync::Mutex<vtorrent_node::chain::Chain>>,
+    spend: vtorrent_node::block::Transaction,
+) {
+    use vtorrent_node::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
+    use vtorrent_node::consensus::{compute_stake_modifier, COIN};
+    use vtorrent_node::genesis::GENESIS_BITS;
+
+    let mut chain = chain.lock().await;
+    let previous = chain.best_hash().unwrap();
+    let modifier = chain.get_block(&previous).unwrap().header.stake_modifier;
+    let coinbase_script =
+        vtorrent_wallet::tx_builder::p2pkh_script_pubkey("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k")
+            .unwrap();
+    let mut block = Block {
+        header: BlockHeader {
+            version: 1,
+            prev_block_hash: previous,
+            merkle_root: [0; 32],
+            utxo_root: [0; 32],
+            timestamp: 1_700_000_003,
+            bits: GENESIS_BITS,
+            nonce: 3,
+            stake_modifier: compute_stake_modifier(modifier, &previous),
+        },
+        transactions: vec![
+            Transaction {
+                version: 1,
+                tx_type: TxType::Coinbase,
+                inputs: vec![TxInput {
+                    prev_txid: [0; 32],
+                    prev_vout: u32::MAX,
+                    script_sig: vec![1],
+                    sequence: u32::MAX,
+                }],
+                outputs: vec![TxOutput {
+                    value: 50 * COIN,
+                    script_pubkey: coinbase_script,
+                }],
+                lock_time: 3,
+                claim_address: None,
+                claim_signature: None,
+                auth: Vec::new(),
+            },
+            spend,
+        ],
+    };
+    block.header.merkle_root = block.compute_merkle_root();
+    chain.add_block(block).unwrap();
+}
+
+#[tokio::test]
+async fn pq_cold_stake_spend_rejects_a_wrong_key() {
+    use vtorrent_wallet::pq_cold_stake_export::export_pq_spending_key;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let (dir, keys, funding, vout, _chain) =
+        setup_funded_pq_contract(state.clone(), "pq-spend-wrong-key", 0).await;
+    let other = vtorrent_wallet::wallet::generate_pq_cold_stake_keys(0, None).unwrap();
+    let other_path = dir.join("other.pq-spending-key");
+    export_pq_spending_key(
+        &other_path,
+        other.spending_seed.as_str(),
+        &other.spending_address,
+        &other.staking_address,
+        other.locktime,
+        "other-pass",
+    )
+    .unwrap();
+
+    let quote = quote_pq_cold_stake_spend(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        99_990_000,
+        10_000,
+        None,
+    )
+    .await
+    .unwrap();
+    let error = spend_pq_cold_stake(
+        state.clone(),
+        quote.quote_id,
+        other_path.display().to_string(),
+        "other-pass".into(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("does not match"), "{error}");
+    let node = state.node.lock().await;
+    let mempool = node.as_ref().unwrap().rpc_state.mempool.lock().await;
+    assert!(
+        !mempool.is_outpoint_spent(&funding.txid(), vout),
+        "a rejected key must not admit a spend"
+    );
+    drop(mempool);
+    drop(node);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn pq_cold_stake_spend_rejects_an_expired_quote() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let (dir, keys, _funding, _vout, _chain) =
+        setup_funded_pq_contract(state.clone(), "pq-spend-expired", 0).await;
+    let quote = quote_pq_cold_stake_spend(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        99_990_000,
+        10_000,
+        None,
+    )
+    .await
+    .unwrap();
+    state
+        .prepared_pq_spends
+        .lock()
+        .unwrap()
+        .get_mut(&quote.quote_id)
+        .unwrap()
+        .created_at = std::time::Instant::now() - std::time::Duration::from_secs(301);
+
+    let error = spend_pq_cold_stake(
+        state,
+        quote.quote_id,
+        keys.spending_key_file.clone().unwrap(),
+        "spending-pass".into(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("expired"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn pq_cold_stake_spend_rechecks_a_spent_outpoint() {
+    use vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key;
+    use vtorrent_wallet::tx_builder::{build_p2pqcs_spend, P2pqcsSpendInput};
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let (dir, keys, funding, vout, chain) =
+        setup_funded_pq_contract(state.clone(), "pq-spend-stale", 0).await;
+    let quote = quote_pq_cold_stake_spend(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        99_990_000,
+        10_000,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let export = load_pq_spending_key(
+        std::path::Path::new(keys.spending_key_file.as_ref().unwrap()),
+        "spending-pass",
+    )
+    .unwrap();
+    let seed: [u8; vtorrent_pq::SEED_LEN] = hex::decode(export.seed.as_str())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let cold = vtorrent_pq::PqKeypair::from_seed(seed);
+    let competing = build_p2pqcs_spend(
+        &P2pqcsSpendInput {
+            txid: hex::decode(&quote.utxo_txid).unwrap().try_into().unwrap(),
+            vout: quote.utxo_vout,
+            value_satoshis: quote.available_satoshis,
+            script_pubkey: hex::decode(&keys.script_pubkey).unwrap(),
+            redeem_script: None,
+        },
+        &cold,
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k",
+        99_980_000,
+        20_000,
+        None,
+        0,
+    )
+    .unwrap();
+    mine_spend_block(&chain, competing).await;
+    assert!(chain.lock().await.get_utxo(&funding.txid(), vout).is_none());
+
+    let error = spend_pq_cold_stake(
+        state,
+        quote.quote_id,
+        keys.spending_key_file.clone().unwrap(),
+        "spending-pass".into(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("no longer unspent"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn pq_cold_stake_spend_carries_the_contract_locktime() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let (dir, keys, _funding, _vout, _chain) =
+        setup_funded_pq_contract(state.clone(), "pq-spend-locktime", 1).await;
+    let quote = quote_pq_cold_stake_spend(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        99_990_000,
+        10_000,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(quote.lock_time, 1);
+
+    let txid = spend_pq_cold_stake(
+        state.clone(),
+        quote.quote_id,
+        keys.spending_key_file.clone().unwrap(),
+        "spending-pass".into(),
+    )
+    .await
+    .unwrap();
+    let txid_bytes: [u8; 32] = hex::decode(&txid).unwrap().try_into().unwrap();
+    let node = state.node.lock().await;
+    let mempool = node.as_ref().unwrap().rpc_state.mempool.lock().await;
+    let spend = mempool.get_transaction(&txid_bytes).unwrap();
+    assert_eq!(spend.lock_time, 1);
+    drop(mempool);
+    drop(node);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Fund a P2PQCS contract through the desktop commands and confirm the funding
 /// transaction in the chain. Returns the temp dir, contract keys, funding tx,
 /// the contract output index, and the shared chain.
