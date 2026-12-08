@@ -85,6 +85,8 @@ New Tauri commands in `vtorrent-tauri/src/commands/wallet.rs`:
 Quote selection filters chain UTXOs by the contract script and drops any
 outpoint already spent in the mempool. It selects the largest output. If the
 wallet's default address is unavailable, the UI must supply a change address.
+The quote also refuses a fee above 10% of the selected output, matching the CLI
+safety cap.
 
 The quote is stored in a new `prepared_pq_spends` map (five-minute TTL, random
 128-bit id). The map is cleared wherever `prepared_sends` is cleared: create,
