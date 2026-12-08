@@ -221,9 +221,9 @@ inputs their 5,328-byte witness size, appends auth entries, sets transaction
 version 2, and signs after the auth set is complete. The Tauri wallet merges V
 and Q addresses and passes both key sets to the builder.
 
-The daemon/RPC hot wallet is deliberately out of scope for this stage. It is a
-single-WIF wallet with its own `HotWalletData` format; giving it PQ keys is a
-separate storage/API change.
+The daemon/RPC hot wallet stores an ML-DSA key derived from its WIF and now
+spends both its `V…` and `Q…` UTXOs through `POST /api/v1/wallet/send`; a `Q…`
+recipient receives `Q…` change.
 
 ## Build evidence (stage 1)
 
@@ -347,8 +347,8 @@ digest after the change.
 | 0 | Primitives + address format | done |
 | 1a | Wire format, `auth` field, unconditional sighash commitment | done |
 | 1b | `OP_CHECKSIG_PQ`, P2PQH script type, node verification path | done |
-| 2 | Wallet keys, storage v4, backup/restore, desktop Q send/receive | desktop done; RPC hot wallet has a PQ authorisation key but V spending remains ECDSA |
-| 3 | Staking, governance, cold-stake, swap legs | P2PQH staking + PQ governance + P2PQCS cold-stake + desktop flow + cold-key governance + SPV + PQ VTR swap legs done; overlay hybrid and RPC hot-wallet PQ spending remain |
+| 2 | Wallet keys, storage v4, backup/restore, desktop Q send/receive | desktop done; RPC hot wallet spends `V…` and `Q…` outputs |
+| 3 | Staking, governance, cold-stake, swap legs | P2PQH staking + PQ governance + P2PQCS cold-stake + desktop flow + cold-key governance + SPV + PQ VTR swap legs done; overlay hybrid remains |
 | 4 | Consensus params (block size, fees, sigops), vectors, adversarial review | done 2026-12-07; flat 2 MB, 40k sigops, protocol 5, pinned vectors |
 | 5 | Soak on the new image | 168 h |
 
@@ -407,7 +407,8 @@ current release window.
   two-container PEX-only run that pins `.2`/`.3` addresses with `--overlay-addr`
   and performs a hybrid handshake without STUN, DHT, or GitHub bootstrap.
 - The daemon/RPC hot wallet stores an ML-DSA authorisation key derived from its
-  WIF and uses it for VTR swap claims/refunds. Its balance, coin selection,
-  send, and change paths remain single-WIF/V; the BTC leg and order-announcement
-  signatures remain ECDSA. The overlay session exchange is hybrid X25519 +
-  ephemeral ML-KEM-768; peer authentication is still X25519.
+  WIF and uses it for VTR swap claims/refunds. `POST /api/v1/wallet/send` also
+  spends `Q…` P2PQH outputs and returns `Q…` change to a `Q…` recipient. The
+  BTC leg and order-announcement signatures remain ECDSA. The overlay session
+  exchange is hybrid X25519 + ephemeral ML-KEM-768; peer authentication is
+  still X25519.

@@ -1964,6 +1964,120 @@ async fn testnet_faucet_mints_to_a_q_address_in_one_block() {
     assert_eq!(chain.lock().await.best_height(), 1);
 }
 
+#[tokio::test]
+async fn testnet_faucet_q_drip_is_spendable_by_the_hot_wallet_pq_key() {
+    let state = testnet_state();
+    let mempool = state.mempool.clone();
+    let app = build_router(state);
+    let wif = "WKDp3QTHd1wVakAcMe3MgHo4zz791x3x34awrvUpY5ojoqPWdFfS";
+    let pq = vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(wif));
+    let q_address = pq.address().encode();
+
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/wallet/import",
+        serde_json::json!({ "wif": wif, "passphrase": "testpassphrase" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/wallet/unlock",
+        serde_json::json!({ "passphrase": "testpassphrase", "timeout_secs": 300 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/testnet/faucet",
+        serde_json::json!({ "address": q_address.clone() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let faucet_txid: [u8; 32] = hex::decode(body["txid"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+
+    let (status, body) = get(app.clone(), "/api/v1/wallet/addresses").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pq_entry = body["addresses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["address"] == q_address.as_str())
+        .expect("Q address is listed");
+    assert_eq!(
+        pq_entry["balance"].as_u64().unwrap(),
+        100 * vtorrent_node::consensus::COIN,
+        "the Q faucet drip must be visible in the address balance"
+    );
+
+    let (status, body) = get(
+        app.clone(),
+        &format!("/api/v1/wallet/utxos?address={q_address}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["total_satoshis"].as_u64().unwrap(),
+        100 * vtorrent_node::consensus::COIN,
+        "the Q faucet drip must be listed as a spendable UTXO"
+    );
+
+    let (status, body) = get(app.clone(), "/api/v1/wallet/balance").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["confirmed"].as_u64().unwrap(),
+        100 * vtorrent_node::consensus::COIN,
+        "the Q faucet drip must count toward the confirmed balance"
+    );
+
+    let (status, body) = post_json(
+        app,
+        "/api/v1/wallet/send",
+        serde_json::json!({
+            "to_address": "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT",
+            "amount_satoshis": 50 * vtorrent_node::consensus::COIN,
+            "passphrase": "testpassphrase"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["txid"].as_str().unwrap().len(), 64);
+
+    let mempool = mempool.lock().await;
+    let txs = mempool.get_transactions();
+    assert_eq!(txs.len(), 1);
+    let tx = &txs[0];
+    assert_eq!(tx.inputs.len(), 1);
+    assert_eq!(
+        tx.inputs[0].prev_txid, faucet_txid,
+        "the send must spend the Q-address faucet coinbase"
+    );
+    assert!(
+        !tx.auth.is_empty(),
+        "spending a P2PQH output must carry an ML-DSA auth entry"
+    );
+}
+
+#[tokio::test]
+async fn testnet_faucet_rejects_a_non_vtr_address_without_minting() {
+    let state = testnet_state();
+    let chain = state.chain.clone();
+    let app = build_router(state);
+    let (status, body) = post_json(
+        app,
+        "/api/v1/testnet/faucet",
+        serde_json::json!({ "address": "bc1qnotavtorrentaddress" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("Invalid address"), "{body}");
+    assert_eq!(chain.lock().await.best_height(), 0);
+}
+
 fn v_address(seed: u8) -> String {
     let key = vtorrent_core::keys::PrivateKey::from_bytes([seed; 32], true).unwrap();
     let pubkey = key.public_key().unwrap();

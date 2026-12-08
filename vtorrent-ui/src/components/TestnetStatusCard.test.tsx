@@ -131,6 +131,19 @@ describe('TestnetStatusCard', () => {
     expect(await screen.findByTestId('testnet-faucet-result')).toHaveTextContent('def456')
   })
 
+  it('hides the PQ claim when the wallet has no PQ address', async () => {
+    render(
+      <TestnetStatusCard
+        network="testnet"
+        config={config}
+        node={node}
+        defaultAddress="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
+      />,
+    )
+    expect(screen.getByTestId('testnet-faucet-claim')).toBeInTheDocument()
+    expect(screen.queryByTestId('testnet-faucet-claim-pq')).not.toBeInTheDocument()
+  })
+
   it('is hidden on mainnet', () => {
     render(
       <TestnetStatusCard network="mainnet" config={config} node={node} defaultAddress="V1" />,

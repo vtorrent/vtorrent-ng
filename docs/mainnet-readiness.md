@@ -301,12 +301,12 @@ developing; the release waits for the window, nobody else does.
       See `docs/2026-11-25_ai-supplementary-review-pass15.md`. This window
       replaces `review-a0724dd`; do not count any earlier window.
 - [ ] **RC23 exact-image soak**: `docs/release-candidate-rc23.md` (window `2026-12-01T23:22:58Z` to `2026-12-08T23:22:58Z`).
-- [x] **Public testnet launch kit**: VTRP profile, seed-hosted faucet, 5-second
-      producer, desktop join/Get test VTR, chain-epoch reset, proxy allowlist,
-      runbook, and two-node smoke. See `docs/public-testnet.md` and
-      `scripts/smoke/public-testnet.sh`. The first public deployment is an
-      operator step; the app ships with an empty `testnet.json` until the seed
-      addresses and faucet URL are known.
+- [x] **Public testnet launch kit**: VTRP profile, seed-hosted faucet (V… and
+      Q… drips), 5-second producer, desktop join/faucet, chain-epoch reset,
+      proxy allowlist, runbook, and two-node smoke. See
+      `docs/public-testnet.md` and `scripts/smoke/public-testnet.sh`. The first
+      public deployment is an operator step; the app ships with an empty
+      `testnet.json` until the seed addresses and faucet URL are known.
 - [ ] **PQ stage-5 168 h soak** — the first window on
       `vtorrent/node:pq-stage5-ba16f3e` (code `ba16f3e`) was **retired
       2026-12-08T02:43:45Z**, not signed off, because feature work resumed
@@ -659,13 +659,13 @@ delegate flow is implemented with PQ as the default and P2CS as a legacy
 toggle. P2PQCS cold-spending-key governance votes and SPV verification of
 P2PQCS stake proofs are implemented. The VTR swap legs are ML-DSA authorised
 (the BTC leg remains ECDSA), and the daemon RPC hot wallet holds a PQ
-authorisation key for those swaps while keeping its V UTXO/send model. Stage 4
-sets a 2 MB post-genesis block, 40,000 sigops, `OP_CHECKSIG_PQ` at 2 sigops, and
-protocol version 5; it also adds real decode bounds, a per-connection egress
-budget, full-block fallback for compact-block receipt, pinned ML-DSA/PQ vectors,
-and the adversarial review. There is no activation height: v2.0.0 starts on
-these rules, and the stage-5 soak requires a fresh image and chain. Legacy
-P2PKH/P2CS spending, the BTC swap leg,
+authorisation key for those swaps and spends both its `V…` and `Q…` UTXOs.
+Stage 4 sets a 2 MB post-genesis block, 40,000 sigops, `OP_CHECKSIG_PQ` at 2
+sigops, and protocol version 5; it also adds real decode bounds, a
+per-connection egress budget, full-block fallback for compact-block receipt,
+pinned ML-DSA/PQ vectors, and the adversarial review. There is no activation
+height: v2.0.0 starts on these rules, and the stage-5 soak requires a fresh
+image and chain. Legacy P2PKH/P2CS spending, the BTC swap leg,
 order-announcement signatures, and the overlay's X25519 authentication remain
 Shor-broken. Overlay payload sessions use hybrid X25519 + ephemeral ML-KEM-768;
 `overlay.key` is unchanged and the handshake is a hard cut. Overlay discovery

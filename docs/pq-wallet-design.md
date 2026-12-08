@@ -146,12 +146,13 @@ is not a stage-2 afterthought.
 - Tauri `get_addresses` merges V and Q entries; quote/send collect V UTXOs and
   Q-script UTXOs, pass all WIFs and PQ keypairs, and use a Q change address
   when sending to Q. The receive card can build a Q payment URI; `PaymentUri`
-  now accepts version 58.
-- Still ECDSA: RPC hot-wallet spending/balance (`HotWalletData` v2 stores a
-  PQ authorisation key but keeps V coin selection/send), P2PKH/P2CS staking,
-  the BTC swap leg, order-announcement signatures, legacy claims (permanent),
-  DEX/torrent address validation, and message signing/receipts. P2PQH staking,
-  PQ governance votes, the PQ cold-stake wallet/desktop flow, and VTR HTLC
+  now accepts version 58. The RPC hot wallet mirrors this: `get_addresses`
+  reports the Q balance, and `send` spends both UTXO sets with the derived
+  ML-DSA key.
+- Still ECDSA: P2PKH/P2CS staking, the BTC swap leg, order-announcement
+  signatures, legacy claims (permanent), DEX/torrent address validation, and
+  message signing/receipts. P2PQH staking, PQ governance votes, the PQ
+  cold-stake wallet/desktop flow, RPC hot-wallet V/Q sends, and VTR HTLC
   claims/refunds are ML-DSA; see `docs/pq-staking-design.md`,
   `docs/pq-governance-design.md`, `docs/pq-cold-staking-design.md`, and
   `docs/atomic-swap-protocol.md`.

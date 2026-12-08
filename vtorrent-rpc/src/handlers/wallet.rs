@@ -14,30 +14,39 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
     let staking_enabled = *state.staking_enabled.read().await;
     let staking_address = state.staking_address.read().await.clone();
     let change_address = state.wallet_change_address.read().await.clone();
+    let pq_address = state.wallet_pq_address.read().await.clone();
 
     // Compute confirmed + staking + our UTXO map under the chain lock, then
-    // release it before locking the mempool.
-    let (confirmed, staking, our_utxos, our_script) = {
+    // release it before locking the mempool. The hot wallet owns a `V…` change
+    // address and a `Q…` P2PQH address; both count toward the balance.
+    let (confirmed, staking, our_utxos, our_scripts) = {
         let chain = state.chain.lock().await;
-        let confirmed: u64 = change_address
-            .as_ref()
-            .map(|addr| {
+        let our_scripts: Vec<Vec<u8>> = [change_address.as_ref(), pq_address.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|addr| vtorrent_wallet::tx_builder::output_script_for_address(addr).ok())
+            .collect();
+
+        let confirmed: u64 = our_scripts
+            .iter()
+            .map(|script| {
                 chain
-                    .get_utxos_for_address(addr)
+                    .get_utxos_for_script(script)
                     .iter()
                     .map(|u| u.value)
-                    .sum()
+                    .sum::<u64>()
             })
-            .unwrap_or(0);
+            .sum();
 
         // The staking figure is the amount actually staked (UTXOs at the staking
-        // address), not a fabricated fraction of the confirmed balance.
+        // address), not a fabricated fraction of the confirmed balance. The
+        // staking lookup also matches P2CS and Q… staking scripts.
         let staking = if staking_enabled {
             staking_address
                 .as_ref()
                 .map(|addr| {
                     chain
-                        .get_utxos_for_address(addr)
+                        .get_utxos_for_staking_address(addr)
                         .iter()
                         .map(|u| u.value)
                         .sum()
@@ -47,37 +56,33 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
             0
         };
 
-        let our_utxos: std::collections::HashMap<([u8; 32], u32), u64> = change_address
-            .as_ref()
-            .map(|addr| {
-                chain
-                    .get_utxos_for_address(addr)
-                    .into_iter()
-                    .map(|u| ((u.txid, u.vout), u.value))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut our_utxos: std::collections::HashMap<([u8; 32], u32), u64> =
+            std::collections::HashMap::new();
+        for script in &our_scripts {
+            for utxo in chain.get_utxos_for_script(script) {
+                our_utxos.insert((utxo.txid, utxo.vout), utxo.value);
+            }
+        }
 
-        let our_script = change_address
-            .as_ref()
-            .and_then(|addr| vtorrent_wallet::tx_builder::p2pkh_script_pubkey(addr).ok());
-
-        (confirmed, staking, our_utxos, our_script)
+        (confirmed, staking, our_utxos, our_scripts)
     };
 
     // Unconfirmed = net pending activity for the hot wallet: mempool outputs
     // paying to us minus mempool inputs spending our confirmed UTXOs.
-    let unconfirmed: u64 = if change_address.is_some() {
+    let unconfirmed: u64 = if our_scripts.is_empty() {
+        0
+    } else {
         let mempool = state.mempool.lock().await;
         let mp_txs = mempool.get_transactions();
         let mut incoming = 0u64;
         let mut outgoing = 0u64;
         for tx in &mp_txs {
-            if let Some(script) = &our_script {
-                for out in &tx.outputs {
-                    if &out.script_pubkey == script {
-                        incoming = incoming.saturating_add(out.value);
-                    }
+            for out in &tx.outputs {
+                if our_scripts
+                    .iter()
+                    .any(|script| script == &out.script_pubkey)
+                {
+                    incoming = incoming.saturating_add(out.value);
                 }
             }
             for inp in &tx.inputs {
@@ -87,8 +92,6 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
             }
         }
         incoming.saturating_sub(outgoing)
-    } else {
-        0
     };
 
     Ok(Json(BalanceResponse {
@@ -120,7 +123,14 @@ pub async fn get_wallet_utxos(
 
     let mut utxos = {
         let chain = state.chain.lock().await;
-        chain.get_utxos_for_address(&address)
+        match vtorrent_wallet::tx_builder::output_script_for_address(&address) {
+            Ok(script) => chain
+                .get_utxos_for_script(&script)
+                .into_iter()
+                .cloned()
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     };
     utxos.sort_by_key(|utxo| (utxo.height, utxo.txid, utxo.vout));
     let total_satoshis = utxos.iter().map(|utxo| utxo.value).sum();
@@ -202,10 +212,21 @@ pub async fn get_addresses(
     };
     let mut addresses = addresses;
     if let Some(pq_address) = state.wallet_pq_address.read().await.clone() {
+        let balance = vtorrent_pq::PqAddress::parse(&pq_address)
+            .ok()
+            .and_then(|pq| vtorrent_script::build_p2pqh(&pq.hash).ok())
+            .map(|script| {
+                chain
+                    .get_utxos_for_script(script.as_bytes())
+                    .iter()
+                    .map(|utxo| utxo.value)
+                    .sum()
+            })
+            .unwrap_or(0);
         addresses.push(AddressInfo {
             address: pq_address,
-            label: Some("PQ swap authorisation".into()),
-            balance: 0,
+            label: Some("PQ hot-wallet address".into()),
+            balance,
             is_change: false,
         });
     }
@@ -403,11 +424,12 @@ pub(super) async fn persist_wallet(state: &AppState) -> RpcResult<()> {
 /// POST /api/v1/wallet/send
 ///
 /// Builds, signs, and broadcasts a real VTR transaction using the hot wallet
-/// key imported via `/api/v1/wallet/import`.
+/// key imported via `/api/v1/wallet/import` and, for `Q…` outputs, the
+/// deterministic ML-DSA key derived from that import.
 ///
 /// The transaction is:
 ///   1. Built with `TxBuilder` (coin selection, change output, fee calculation)
-///   2. Signed with the imported WIF key
+///   2. Signed with the imported WIF key and, where needed, the PQ key
 ///   3. Added to the local mempool
 ///   4. The txid is returned immediately; propagation to peers happens async
 pub async fn send_vtr(
@@ -431,33 +453,62 @@ pub async fn send_vtr(
     // Re-verify the passphrase (and TOTP if 2FA is enabled) before signing.
     let wif = verify_wallet_auth(&state, &req.passphrase, req.otp_code.as_deref()).await?;
 
-    // Retrieve the change address.
-    let change_address = state
+    // Retrieve the V… change address.
+    let v_change_address = state
         .wallet_change_address
         .read()
         .await
         .clone()
         .ok_or_else(|| RpcError::Internal("Change address not set — wallet imported but no change address derived (state inconsistent)".into()))?;
 
-    // Collect spendable UTXOs for the hot wallet address. The chain does not
+    // A hot wallet also owns a deterministic P2PQH address. Include those
+    // outputs so imported funds sent to `Q…` are spendable over RPC, matching
+    // the desktop wallet path.
+    let pq_key = state.wallet_pq_key.read().await.clone();
+    let pq_address = pq_key.as_ref().map(|key| key.address().encode());
+    let pq_script = pq_key.as_ref().and_then(|key| {
+        vtorrent_script::build_p2pqh(&key.address().hash)
+            .ok()
+            .map(|script| script.as_bytes().to_vec())
+    });
+
+    // Match the desktop: a `Q…` recipient gets `Q…` change so a PQ spend does
+    // not strand its remainder in a `V…` address.
+    let payment_change_address = if req.to_address.starts_with('Q') {
+        pq_address.as_deref().unwrap_or(v_change_address.as_str())
+    } else {
+        v_change_address.as_str()
+    };
+
+    // Collect spendable UTXOs for the hot wallet addresses. The chain does not
     // reflect mempool spends, so without this filter a second send before the
     // first confirms re-selects the same outpoint and is rejected as a
     // conflict.
     let utxos: Vec<vtorrent_node::chain::Utxo> = {
         let chain = state.chain.lock().await;
         let mempool = state.mempool.lock().await;
-        chain
-            .get_utxos_for_address(&change_address)
+        let mut utxos: Vec<vtorrent_node::chain::Utxo> = chain
+            .get_utxos_for_address(&v_change_address)
             .into_iter()
             .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
-            .collect()
+            .collect();
+        if let Some(script) = &pq_script {
+            utxos.extend(
+                chain
+                    .get_utxos_for_script(script)
+                    .into_iter()
+                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
+                    .cloned(),
+            );
+        }
+        utxos
     };
 
     if utxos.is_empty() {
-        return Err(RpcError::BadRequest(format!(
-            "No UTXOs available for wallet address {} — fund the address first by sending VTR to it",
-            truncate_chars(&change_address, 64)
-        )));
+        return Err(RpcError::BadRequest(
+            "No spendable UTXOs for the hot wallet (V… or Q…) — fund it first by sending VTR to it"
+                .into(),
+        ));
     }
 
     // Build and sign the transaction using the shared wallet-service path
@@ -477,15 +528,17 @@ pub async fn send_vtr(
         let chain = state.chain.lock().await;
         vtorrent_wallet_service::structural_stakeable(&chain, staking_address.as_deref(), now)
     };
+    let pq_keys: Vec<vtorrent_pq::PqKeypair> = pq_key.into_iter().collect();
     let (tx, _used_stake) =
         vtorrent_wallet_service::build_with_reserve(&utxos, &structural, |candidates| {
-            vtorrent_wallet_service::build_payment(
+            vtorrent_wallet_service::build_payment_with_keys_and_pq(
                 candidates,
                 &req.to_address,
-                &change_address,
+                payment_change_address,
                 req.amount_satoshis,
                 fee_rate,
-                &wif,
+                &[wif.as_str()],
+                pq_keys.clone(),
             )
             .map_err(vtorrent_wallet_service::IncentivePaymentError::from)
         })

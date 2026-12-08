@@ -115,6 +115,11 @@ resumes. For a manual standby, stop seed1 first, then recreate a synced
 follower with `FAUCET=1 TRUST_PROXY=1 PRODUCER_ADDRESS=...` and point Caddy at
 it. Never run two producers; they will fork the chain.
 
+Decision for v2.0.0: there is **no automatic hot standby**. Failover cannot
+distinguish a dead primary from a partitioned one, and two live producers fork
+the chain, so promotion stays manual. Revisit only with a lease/fencing
+mechanism on the producer role.
+
 ## Reverse proxy allowlist
 
 The seed RPC stays on loopback. Caddy example for
@@ -161,6 +166,8 @@ run with `TRUST_PROXY=1`.
   limit 3/24 hours.
 - The drip pays `V…` P2PKH or `Q…` P2PQH addresses. The desktop card offers
   **Get test VTR** and **Get test PQ VTR**.
+- `POST /api/v1/wallet/send` spends both `V…` and `Q…` UTXOs; a `Q…` recipient
+  receives `Q…` change.
 - Cooldown maps are in memory; restarting the faucet seed resets them.
 
 ## Desktop configuration

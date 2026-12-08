@@ -122,7 +122,8 @@ Returns fee estimate in sat/vB.
 
 ### GET /api/v1/wallet/balance
 
-Returns confirmed and unconfirmed balance.
+Returns the confirmed and unconfirmed balance of the hot wallet's `V…` and `Q…`
+UTXOs, plus the amount currently at the staking address.
 
 **Response:**
 ```json
@@ -135,11 +136,12 @@ Returns confirmed and unconfirmed balance.
 
 ### GET /api/v1/wallet/addresses
 
-Returns all wallet addresses.
+Returns the hot wallet's `V…` and `Q…` addresses with their confirmed balances.
 
 ### GET /api/v1/wallet/utxos
 
-Returns all confirmed UTXOs for the wallet.
+Returns all confirmed UTXOs for the wallet. The optional `?address=` accepts a
+`V…` or `Q…` address; without it the wallet's `V…` change address is used.
 
 ### GET /api/v1/wallet/transactions
 
@@ -158,19 +160,22 @@ Import a wallet from WIF or wallet.dat.
 ```
 
 **Response:** `{ "address": "V…", "pq_address": "Q…", "success": true }`.
-The `Q…` key authorises VTR swap claims/refunds; it is not a spendable
-balance address.
+The `Q…` key authorises VTR swap claims/refunds and also controls the hot
+wallet's P2PQH outputs. `POST /api/v1/wallet/send` can spend both the `V…` and
+`Q…` UTXO sets; a `Q…` recipient receives `Q…` change.
 
 ### POST /api/v1/wallet/send
 
-Send VTR to an address.
+Send VTR to a `V…` or `Q…` address using the unlocked hot wallet. The wallet
+must be imported and unlocked first.
 
 **Request:**
 ```json
 {
   "to_address": "V...",
-  "amount": 100000000,
-  "fee": 10000
+  "amount_satoshis": 100000000,
+  "passphrase": "wallet-passphrase",
+  "otp_code": null
 }
 ```
 
@@ -178,9 +183,13 @@ Send VTR to an address.
 ```json
 {
   "txid": "...",
-  "hex": "..."
+  "amount_satoshis": 100000000,
+  "fee_satoshis": 12000
 }
 ```
+
+A send that spends a `P2PQH` output carries an ML-DSA auth entry; the ML-DSA
+key is derived from the imported WIF and installed on unlock.
 
 ### POST /api/v1/wallet/unlock
 

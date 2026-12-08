@@ -27,8 +27,8 @@ OP_ENDIF
 - `maker_pq_address` and `taker_pq_address` are `Q…` addresses recorded in the
   order/match/recovery terms. They authorise the refund and claim branches.
 - The existing `maker_address`/`taker_address` remain `V…` payout addresses:
-  funding change, the claim payout, and the refund payout stay on V, so the
-  daemon/RPC hot wallet keeps its V UTXO/send/balance model.
+  funding change, the claim payout, and the refund payout stay on V. Ordinary
+  RPC hot-wallet sends can still spend `Q…` outputs.
 - Claim scriptSig is `<auth_index> <preimage> OP_TRUE`; refund is
   `<auth_index> OP_FALSE`.
 - The VTR HTLC fee is `VTR_PQ_HTLC_FEE_SATOSHIS` (100,000 sat), shared by

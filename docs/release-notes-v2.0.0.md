@@ -82,10 +82,11 @@ peers.
 ### Public testnet
 
 A self-service VTRP public testnet ships alongside mainnet: regtest fast-stake
-consensus, a seed-hosted 100 VTR faucet, a 5-second block producer, and a desktop
-**Get test VTR** card. Testnet coins are worthless. The desktop separates
-testnet state and archives a stale chain when the published epoch changes.
-See `docs/public-testnet.md`.
+consensus, a seed-hosted 100 VTR faucet that pays `V…` or `Q…` addresses, a
+5-second block producer, and a desktop card with **Get test VTR** and
+**Get test PQ VTR**. The RPC hot wallet spends both its `V…` and `Q…` outputs.
+Testnet coins are worthless. The desktop separates testnet state and archives a
+stale chain when the published epoch changes. See `docs/public-testnet.md`.
 
 ### Safer networking
 
