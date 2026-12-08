@@ -1,9 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
-**Status: release candidate (RC23). Not yet published.** These notes describe candidate
-`52d1c9d`, image `vtorrent/node:rc23` (daemon `888ea142…`, rust 1.92.0), and the `review-rc23`
-soak window, which ends `2026-12-08T23:22:58Z`. Update the SHA, image digest, and checksums at
-tag time.
+**Status: post-quantum release candidate. Not yet published.** These notes describe candidate
+code commit `ba16f3e` (later commits are CLI, tests, and docs; the daemon binary is unchanged),
+image `vtorrent/node:pq-stage5-ba16f3e` (daemon `2b77f84f…`, rust 1.92.0), and the
+`pq-stage5-ba16f3e` soak window, which ends `2026-12-15T00:12:45Z`. Update the SHA, image digest,
+and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
 
@@ -17,6 +18,22 @@ against Bitcoin, and recovery of legacy vTorrent balances.
   old holders, with no exchange account required.
 
 ## Highlights of this release
+
+### Native post-quantum authorisation
+
+All new value-bearing authorisation is ML-DSA-65. The chain has no activation height: v2.0.0
+starts on these rules, so there is no migration window for existing holders.
+
+- New `Q…` addresses use an ML-DSA-65 key and a P2PQH output script. Staking, governance, the VTR
+  swap leg, and the RPC hot wallet sign with the corresponding ML-DSA key.
+- P2PQCS cold-stake contracts split a hot staking branch from a cold ML-DSA spending branch. The
+  desktop creates, imports, funds, and delegates them; `vtorrent-cli cold-stake spend-pq` signs an
+  offline withdrawal from the encrypted cold-spending seed, for raw or P2SH-wrapped contracts.
+- The overlay session exchange is hybrid X25519 + ephemeral ML-KEM-768. `overlay.key` is unchanged
+  and sessions are a hard cut; overlay peer authentication remains X25519, so active impersonation
+  is out of scope for this release.
+- Legacy P2PKH/P2CS spending, the BTC swap leg, order-announcement signatures, and ECDSA claims
+  remain secp256k1. ECDSA is retained permanently for legacy claims because old keys cannot change.
 
 ### Governance is active
 
@@ -42,9 +59,11 @@ bounded from one to forty years, before any output can expire. When enabled:
 
 ### Cold staking you can recover
 
-The encrypted spending-key export now records the staking address and locktime, so the P2CS script
-can be rebuilt. A new desktop command imports the file, refuses a locktime mismatch or a file from
-the older format, and verifies the rebuilt script before recording it. Losing the app no longer
+The encrypted spending-key export records the staking address and locktime, so the P2CS and P2PQCS
+scripts can be rebuilt. A desktop command imports the file, refuses a locktime mismatch or a file
+from the older format, and verifies the rebuilt script before recording it. The offline spend
+commands require the real funding transaction and a signed funding attestation from a pinned node
+key, so an understated attestation cannot turn the difference into fee. Losing the app no longer
 means losing a funded cold-stake output.
 
 ### Torrents that survive a bad disk
@@ -66,6 +85,12 @@ peers.
 - Every peer send is time-bounded, and a stalled peer can no longer wedge the node event loop.
 - Compact-filter downloads are capped by bytes, not message count.
 - `addr` responses are limited per source per hour.
+- Overlay endpoints are learned through PEX `overlayaddr`, an overlay DHT rendezvous, and GitHub
+  seed lines. Peer-supplied endpoints are address-validated, source-ranked, rate-limited, and
+  evicted on a static-key mismatch.
+- An unsolicited overlay PUNCH no longer earns a 19x ACK: when the ACK budget is exhausted the
+  responder sends a 17-byte stateless HMAC cookie and the initiator proves return routability
+  before the large ACK.
 
 ### A node you can stop
 
@@ -124,17 +149,20 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 
 ## Verification
 
-- Rust workspace: **1,597 tests passed**, formatting and Clippy clean with warnings denied.
-- Desktop UI: **56 tests**, lint and TypeScript clean.
+- Rust workspace: the full suite passed; formatting and Clippy are clean with warnings denied.
+  This includes the cold-stake attestation E2E in debug and release mode, the offline P2CS and
+  P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
+- Desktop UI: **83 tests**, lint and TypeScript clean.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
   regtest and a taker claiming VTR from a separate node.
-- Fuzz targets: 50,000 iterations each across the peer codec, the bounded decoder, the script
-  engine, and PSBT handling, with no crash.
+- Fuzz targets: 10-minute runs (481,627 and 389,445,564 executions) across the peer codec, the
+  bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: a 168-hour three-node window with the exact image, BTC SPV enabled, checked every six hours
-  for tip agreement, restarts, and scrape coverage. Results are recorded in `docs/soak-log.md` and
-  the window's evidence directory.
+- Soak: a 168-hour three-node window with the exact daemon binary, BTC SPV enabled, checked every
+  six hours for tip agreement, restarts, and scrape coverage. The PQ window runs to
+  `2026-12-15T00:12:45Z`; sign-off is pending. Evidence is in `docs/soak-log.md` and
+  `/tmp/opencode/pq-stage5-ba16f3e/`.
 
 ## Known limitations
 
@@ -152,6 +180,11 @@ Read these before trusting the release with meaningful value.
 - **The proof service can briefly delay the node event loop** while it reconstructs a proof.
 - **No independent human security review was commissioned.** The review behind the fixes above was
   AI-authored and is disclosed as such; the maintainer accepted the residual risk for this release.
+- **PQ cold-stake withdrawal is CLI-only.** The desktop funds and delegates P2PQCS contracts but has
+  no withdrawal button; use `vtorrent-cli cold-stake spend-pq` with the encrypted spending seed.
+- **Overlay confidentiality is post-quantum; overlay identity is not.** Sessions use hybrid
+  X25519 + ML-KEM-768, but peer authentication still relies on X25519, so an active impersonation
+  of a known node is out of scope.
 - **Windows installed-app journey was not exercised**; Linux and Intel macOS were.
 - **State rent has never been active on a public chain.** It is implemented and tested on regtest
   only.
