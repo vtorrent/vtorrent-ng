@@ -66,9 +66,9 @@ seed, rebuilds the cold ML-DSA key, refuses unless the key derives the exported
 `Q…` address, and signs the cold branch with `build_p2pqcs_spend`. It accepts a
 raw P2PQCS output or a P2SH-wrapped one with `--redeem-script`, and reuses the
 same funding-transaction and attestation checks as the P2CS path.
-`cold_stake_pq_offline.rs` exercises both the successful spend (including
-script-engine verification of the cold branch) and the key/address mismatch
-refusal. The Tauri test `pq_cold_stake_funding_can_be_spent_on_chain` adds the
+`cold_stake_pq_offline.rs` exercises the successful raw spend, the
+P2SH-wrapped spend, script-engine verification of the cold branch, and the
+key/address mismatch refusal. The Tauri test `pq_cold_stake_funding_can_be_spent_on_chain` adds the
 daemon-backed leg: it funds a P2PQCS output through `fund_pq_cold_stake`,
 confirms it, spends it with the cold key, and verifies `Chain::add_block`
 accepts the spend and consumes the UTXO.

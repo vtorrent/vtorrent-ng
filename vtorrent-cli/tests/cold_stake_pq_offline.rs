@@ -40,6 +40,23 @@ fn write_attestation(dir: &Path, funding: &Transaction) -> (std::path::PathBuf, 
     (path, pinned)
 }
 
+fn run_spend(command: &str) -> std::process::Output {
+    let mut child = Command::new("script")
+        .args(["-q", "-e", "-c", command, "/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"YES\ntest-passphrase\n")
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn offline_pq_spend_signs_the_cold_branch_and_verifies() {
     let dir = std::env::temp_dir().join(format!(
@@ -136,6 +153,90 @@ fn offline_pq_spend_signs_the_cold_branch_and_verifies() {
             &Script::from_bytes(keys.script_pubkey.clone()).unwrap(),
         )
         .expect("the offline PQ spend must satisfy the cold branch");
+}
+
+#[test]
+fn offline_pq_spend_supports_a_p2sh_wrapped_contract() {
+    let dir = std::env::temp_dir().join(format!(
+        "vtr-cli-pq-p2sh-spend-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let keys = vtorrent_wallet::wallet::generate_pq_cold_stake_keys(0, None).unwrap();
+    let key_path = dir.join("pq-spending-key");
+    vtorrent_wallet::pq_cold_stake_export::export_pq_spending_key(
+        &key_path,
+        keys.spending_seed.as_str(),
+        &keys.spending_address,
+        &keys.staking_address,
+        keys.locktime,
+        "test-passphrase",
+    )
+    .unwrap();
+
+    let redeem_script = keys.script_pubkey.clone();
+    let p2sh = vtorrent_wallet::tx_builder::p2sh_p2pqcs_script_pubkey(&redeem_script).unwrap();
+    let funding = Transaction {
+        version: 1,
+        tx_type: TxType::Standard,
+        inputs: vec![],
+        outputs: vec![TxOutput {
+            value: 100_000,
+            script_pubkey: p2sh.clone(),
+        }],
+        lock_time: 0,
+        claim_address: None,
+        claim_signature: None,
+        auth: Vec::new(),
+    };
+    let (attestation_path, pinned) = write_attestation(&dir, &funding);
+
+    let command = format!(
+        "{} cold-stake spend-pq --key-file {} --script {} --redeem-script {} \
+         --funding-txid {} --vout 0 --funding-tx {} --attestation {} --attestor-pubkey {} \
+         --network vtorrent-regtest --min-confirmations 6 --to {} --amount-sat 99000 \
+         --fee-sat 1000 --max-fee-sat 1000",
+        env!("CARGO_BIN_EXE_vtorrent-cli"),
+        key_path.display(),
+        hex::encode(&p2sh),
+        hex::encode(&redeem_script),
+        hex::encode(funding.txid()),
+        hex::encode(bincode::serialize(&funding).unwrap()),
+        attestation_path.display(),
+        pinned,
+        keys.spending_address,
+    );
+    let result = run_spend(&command);
+    let output = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{output} {stderr}");
+
+    let raw = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("raw_tx: "))
+        .unwrap_or_else(|| panic!("no raw_tx in CLI output: {output} {stderr}"));
+    let spend: Transaction = bincode::deserialize(&hex::decode(raw).unwrap()).unwrap();
+    assert_eq!(spend.inputs[0].prev_txid, funding.txid());
+    assert_eq!(spend.outputs.iter().map(|o| o.value).sum::<u64>(), 99_000);
+
+    let env = ScriptEnv {
+        tx_hash: spend.sighash(0, &p2sh),
+        tx_lock_time: spend.lock_time,
+        input_sequence: spend.inputs[0].sequence,
+        auth: Arc::new(spend.auth.clone()),
+        ..Default::default()
+    };
+    Engine::new(env)
+        .execute(
+            &Script::from_bytes(spend.inputs[0].script_sig.clone()).unwrap(),
+            &Script::from_bytes(p2sh).unwrap(),
+        )
+        .expect("the P2SH-wrapped PQ spend must satisfy the cold branch");
 }
 
 #[test]

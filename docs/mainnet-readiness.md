@@ -337,8 +337,8 @@ developing; the release waits for the window, nobody else does.
 - [x] **PQ cold-stake withdrawal path**: `vtorrent-cli cold-stake spend-pq`
       loads the encrypted PQ spending seed, verifies the derived `Q…` address,
       accepts raw or P2SH-wrapped P2PQCS outputs, and signs the cold branch
-      offline. `cold_stake_pq_offline.rs` verifies the signed transaction with
-      the script engine and refuses a mismatched key. The Tauri test
+      offline. `cold_stake_pq_offline.rs` verifies raw and P2SH-wrapped spends
+      with the script engine and refuses a mismatched key. The Tauri test
       `pq_cold_stake_funding_can_be_spent_on_chain` funds a P2PQCS output
       through `fund_pq_cold_stake`, confirms it, spends it with the cold key,
       and verifies `Chain::add_block` accepts the spend and consumes the UTXO.
