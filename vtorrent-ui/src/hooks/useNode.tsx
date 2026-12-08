@@ -1073,6 +1073,18 @@ export async function spendPqColdStake(
   })
 }
 
+/** Last desktop testnet reset notice. Tauri-only. */
+export interface TestnetResetNotice {
+  archived_at: number
+  backup: string
+  epoch: string
+}
+
+export async function testnetResetNotice(): Promise<TestnetResetNotice | null> {
+  if (!isTauri()) return null
+  return tauriInvoke<TestnetResetNotice | null>('testnet_reset_notice')
+}
+
 /** Public-testnet faucet status. Tauri-only. */
 export interface TestnetFaucetStatus {
   enabled: boolean

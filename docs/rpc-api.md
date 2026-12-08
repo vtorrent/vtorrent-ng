@@ -770,6 +770,31 @@ per address every 10 seconds.
 }
 ```
 
+### GET /api/v1/testnet/faucet
+
+Public status for the VTRP testnet faucet. Returns the fixed drip, cooldowns,
+and remaining global claims without minting. Available only when the node runs
+`--public-testnet --testnet-faucet`; otherwise 403.
+
+### POST /api/v1/testnet/faucet
+
+Claim the fixed public-testnet drip. The request is `{"address":"V..."}`; the
+amount is fixed at 100 VTR. Only mainnet `V...` P2PKH addresses are accepted.
+Address cooldown is 6 hours, the per-IP limit is 3 claims/24 hours behind a
+trusted proxy (`--testnet-faucet-trust-proxy`), and the global cap is 200
+claims/24 hours. The route is public; it does not require the RPC API key.
+
+**Response:**
+```json
+{
+  "address": "V...",
+  "amount_satoshis": 10000000000,
+  "txid": "<64-hex>",
+  "block_height": 2,
+  "cooldown_secs": 21600
+}
+```
+
 ---
 
 ## Debug

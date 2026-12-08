@@ -14,7 +14,13 @@ fast-stake chain over the distinct `VTRP` magic. **Coins are worthless.**
 
 ## Seed deployment
 
-Build the daemon on each host, then start the faucet/producer seed:
+Build the daemon on each host:
+
+```bash
+cargo build --release -p vtorrent-daemon
+```
+
+Then start the faucet/producer seed:
 
 ```bash
 FAUCET=1 \

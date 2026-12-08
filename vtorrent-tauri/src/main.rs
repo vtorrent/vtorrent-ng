@@ -35,6 +35,7 @@ fn main() {
             commands::probe_seed_peers,
             commands::testnet_faucet_status,
             commands::request_testnet_faucet,
+            commands::testnet_reset_notice,
             // Transactions
             commands::get_transactions,
             commands::get_activity,

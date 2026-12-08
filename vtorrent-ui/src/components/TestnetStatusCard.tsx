@@ -3,9 +3,11 @@ import { formatVTR } from '../hooks/useWallet'
 import {
   requestTestnetFaucet,
   testnetFaucetStatus,
+  testnetResetNotice,
   type NodeInfo,
   type TestnetFaucetClaim,
   type TestnetFaucetStatus,
+  type TestnetResetNotice,
 } from '../hooks/useNode'
 import type { TestnetConfig } from '../hooks/useTestnetConfig'
 
@@ -26,6 +28,7 @@ export default function TestnetStatusCard({
   const [statusError, setStatusError] = useState<string | null>(null)
   const [claim, setClaim] = useState<TestnetFaucetClaim | null>(null)
   const [claimError, setClaimError] = useState<string | null>(null)
+  const [resetNotice, setResetNotice] = useState<TestnetResetNotice | null>(null)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -45,6 +48,19 @@ export default function TestnetStatusCard({
       cancelled = true
     }
   }, [network, config.faucetUrl])
+
+  useEffect(() => {
+    if (network !== 'testnet') return
+    let cancelled = false
+    testnetResetNotice()
+      .then(notice => {
+        if (!cancelled) setResetNotice(notice)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [network])
 
   if (network !== 'testnet') return null
 
@@ -76,9 +92,20 @@ export default function TestnetStatusCard({
         {node ? `height ${node.blockHeight} · ${node.connections} peers · ${node.syncing ? 'syncing' : 'synced'}` : 'Node not running'}
       </div>
       <div className="text-xs text-slate-400">
-        Faucet: {status ? `${drip} per claim · ${status.global_remaining} claims left today` : statusError ? 'unavailable' : 'checking…'}
+        Faucet: {!config.faucetUrl
+          ? 'not configured'
+          : status
+            ? `${drip} per claim · ${status.global_remaining} claims left today`
+            : statusError
+              ? 'unavailable'
+              : 'checking…'}
       </div>
       <div className="text-xs text-slate-400">Reset: {reset}</div>
+      {resetNotice && (
+        <p data-testid="testnet-reset-notice" className="text-xs text-amber-400 break-all">
+          Previous chain archived at {new Date(resetNotice.archived_at * 1000).toISOString().slice(0, 10)}; backup: {resetNotice.backup}
+        </p>
+      )}
       <button
         data-testid="testnet-faucet-claim"
         className="btn-secondary text-xs"

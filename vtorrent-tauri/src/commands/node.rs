@@ -103,6 +103,12 @@ pub(crate) fn prepare_testnet_data_dir(
                 testnet_dir.display()
             ))
         })?;
+        let notice = serde_json::json!({
+            "archived_at": stamp,
+            "backup": backup.display().to_string(),
+            "epoch": epoch,
+        });
+        let _ = std::fs::write(parent.join("testnet-reset-notice.json"), notice.to_string());
         tracing::warn!(
             "Archived stale testnet chain at {} (epoch {epoch})",
             backup.display()
@@ -126,6 +132,20 @@ pub(crate) fn prepare_testnet_data_dir(
         ))
     })?;
     Ok(())
+}
+
+pub(crate) fn read_testnet_reset_notice(
+    base_data_dir: &std::path::Path,
+) -> Option<serde_json::Value> {
+    let bytes = std::fs::read(base_data_dir.join("testnet-reset-notice.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Return the last desktop testnet reset notice, if any.
+#[tauri::command]
+pub fn testnet_reset_notice() -> Result<Option<serde_json::Value>> {
+    let base = vtorrent_node::node::NodeConfig::default().data_dir;
+    Ok(read_testnet_reset_notice(&base))
 }
 
 pub(crate) fn wallet_btc_seed(wallet: &vtorrent_wallet::wallet::Wallet) -> Option<[u8; 64]> {
@@ -1033,8 +1053,9 @@ fn faucet_client() -> Result<reqwest::Client> {
 
 fn faucet_error(status: reqwest::StatusCode, body: &serde_json::Value) -> TauriError {
     let message = body
-        .get("error")
-        .and_then(|error| error.as_str())
+        .get("message")
+        .and_then(|message| message.as_str())
+        .or_else(|| body.get("error").and_then(|error| error.as_str()))
         .map(str::to_owned)
         .unwrap_or_else(|| body.to_string());
     TauriError::NodeError(format!(

@@ -498,6 +498,11 @@ fn testnet_epoch_archives_stale_or_missing_markers() {
         std::fs::read_to_string(testnet.join("chain-epoch")).unwrap(),
         "epoch-1"
     );
+    let notice = read_testnet_reset_notice(dir.path()).expect("reset notice");
+    assert!(notice["backup"]
+        .as_str()
+        .unwrap()
+        .contains("testnet-backup-"));
     let backups: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .filter_map(|entry| entry.ok())
@@ -576,4 +581,19 @@ fn testnet_epoch_without_a_configured_epoch_archives_the_old_chain_once() {
     );
     prepare_testnet_data_dir(&testnet, None).unwrap();
     assert_eq!(backups(), 1, "the default epoch must not archive again");
+}
+
+#[test]
+fn faucet_error_uses_the_rpc_message_not_the_json_wrapper() {
+    let error = faucet_error(
+        reqwest::StatusCode::BAD_REQUEST,
+        &serde_json::json!({
+            "code": 400,
+            "error": true,
+            "message": "Faucet cooldown: wait 10 more seconds",
+        }),
+    );
+    let text = error.to_string();
+    assert!(text.contains("Faucet cooldown"), "{text}");
+    assert!(!text.contains("\"code\""), "{text}");
 }

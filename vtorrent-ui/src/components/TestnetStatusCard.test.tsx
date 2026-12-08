@@ -8,11 +8,13 @@ import type { NodeInfo } from '../hooks/useNode'
 const backend = vi.hoisted(() => ({
   status: vi.fn(),
   claim: vi.fn(),
+  resetNotice: vi.fn(),
 }))
 
 vi.mock('../hooks/useNode', () => ({
   testnetFaucetStatus: backend.status,
   requestTestnetFaucet: backend.claim,
+  testnetResetNotice: backend.resetNotice,
 }))
 
 vi.mock('../hooks/useWallet', () => ({
@@ -41,6 +43,7 @@ const node: NodeInfo = {
 describe('TestnetStatusCard', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    backend.resetNotice.mockResolvedValue(null)
     backend.status.mockResolvedValue({
       enabled: true,
       drip_satoshis: 10_000_000_000,
@@ -113,4 +116,37 @@ describe('TestnetStatusCard', () => {
     expect(screen.queryByTestId('testnet-status-card')).not.toBeInTheDocument()
     expect(screen.queryByTestId('testnet-faucet-claim')).not.toBeInTheDocument()
   })
+  it('reports an unconfigured faucet instead of checking forever', () => {
+    render(
+      <TestnetStatusCard
+        network="testnet"
+        config={{ ...config, faucetUrl: '' }}
+        node={node}
+        defaultAddress="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
+      />,
+    )
+    expect(screen.getByText(/not configured/i)).toBeInTheDocument()
+    expect(screen.queryByText(/checking/i)).not.toBeInTheDocument()
+    expect(screen.getByTestId('testnet-faucet-claim')).toBeDisabled()
+  })
+
+  it('shows the last chain reset notice', async () => {
+    backend.resetNotice.mockResolvedValue({
+      archived_at: 1_796_000_000,
+      backup: '/data/testnet-backup-1796000000',
+      epoch: '2026-12-08',
+    })
+    render(
+      <TestnetStatusCard
+        network="testnet"
+        config={config}
+        node={node}
+        defaultAddress="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
+      />,
+    )
+    expect(await screen.findByTestId('testnet-reset-notice')).toHaveTextContent(
+      'testnet-backup-1796000000',
+    )
+  })
+
 })

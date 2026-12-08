@@ -276,6 +276,13 @@ pub async fn testnet_faucet(
     faucet.record(address.clone(), client_ip, now);
     let txid = hex::encode(block.transactions[0].txid());
     drop(faucet);
+    tracing::info!(
+        %address,
+        %client_ip,
+        %txid,
+        height,
+        "Public testnet faucet claim"
+    );
 
     if let Some(sender) = &state.block_submit {
         let _ = sender.try_send(block);
