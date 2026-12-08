@@ -313,16 +313,15 @@ developing; the release waits for the window, nobody else does.
       (`2026-09-29T13:36:22Z` → `2026-10-06T13:36:22Z`): node1 staked 1441
       blocks this run, median block interval 61s, 0 errors/restarts. See
       `docs/soak-log.md` 2026-10-06 sign-off.
-- [ ] **Cold-stake spend recovery**: the two-daemon test funds a P2CS output,
+- [x] **Cold-stake spend recovery**: the two-daemon test funds a P2CS output,
       confirms it, signs a spend offline from the encrypted spending-key
       export, broadcasts it, mines it, and verifies both nodes agree on the
       withdrawal. The offline CLI path is in
-      `docs/cold-staking-p2cs-design.md`. Independent review of the workflow
-      remains part of the review gate. The offline CLI derives the value from a
-      transaction matching the requested txid, requires a signed funding
-      attestation from a pinned node key, and refuses unless the attestation
-      matches the funding terms and reports enough confirmations with no
-      mempool spend. **Verified end to end (2026-12-01):**
+      `docs/cold-staking-p2cs-design.md`. The CLI requires `--funding-tx` and
+      derives the value and script from that transaction, requires a signed
+      funding attestation from a pinned node key, and refuses unless the
+      attestation matches the funding terms and reports enough confirmations
+      with no mempool spend. **Verified end to end (2026-12-01):**
       `vtorrent-cli/tests/cold_stake_attestation_e2e.rs` funds a P2CS output on
       a real regtest daemon, confirms it past the attestation minimum, takes the
       attestation from `POST /api/v1/cold-stake/funding-attestation`, pins the
@@ -330,10 +329,16 @@ developing; the release waits for the window, nobody else does.
       spend` verify and sign offline, broadcasts the CLI's raw transaction,
       mines it, and asserts the P2CS output is spent on chain. It also runs the
       same command against a different pinned key and requires a refusal, so the
-      test cannot pass by accepting anything. **Reverified 2026-12-08** on code
-      commit `ba16f3e`: the debug E2E passed in 22.8 s and the release-mode E2E
-      passed in 1.25 s. Independent review of the workflow remains part of the
-      review gate.
+      test cannot pass by accepting anything. **Independent review completed
+      2026-12-08** (`docs/2026-12-08_cold-stake-workflow-review.md`); it found a
+      Critical attestation-only value path, fixed in `bdfa797` by requiring
+      `--funding-tx`, and the E2E now uses the daemon's real funding
+      transaction via a `test-util`-only raw-tx route.
+- [ ] **PQ cold-stake withdrawal path**: create/import/fund/reveal are shipped
+      and `build_p2pqcs_spend` is library-tested, but no CLI or Tauri command
+      can spend a P2PQCS output. Add an offline CLI spend (reusing the P2CS
+      attestation flow) or a desktop command, plus a daemon-backed E2E like the
+      P2CS one. This is a launch-scope decision from the 2026-12-08 review.
 - [x] **Atomic swap E2E on testnet**: 2026-08-24 via compose stack — full
       VTR↔BTC cycle against BTC regtest: VTR HTLC funded (match), BTC HTLC
       funded and confirmed (P2WSH, block 127), taker claimed VTR revealing
