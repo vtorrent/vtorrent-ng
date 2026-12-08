@@ -4522,4 +4522,12 @@ valid; only `vtorrent-cli`, tests, and docs changed.
 Follow-up `218e9da` added the offline PQ withdrawal command
 (`cold-stake spend-pq`) and its script-verifying E2E. It is CLI-only; a clean
 `--no-cache` build from that commit again produced the **identical** daemon
-binary `2b77f84f…`, so the window still stands.
+binary `2b77f84f…`, so the window still stood at that point.
+
+**Retired 2026-12-08T02:43:45Z, not a sign-off.** The plan changed to add more
+features before a final soak. The fleet was stopped at height 149 with all three
+tips at `dad7f642…`; containers, network, and the PQ observation/watchdog cron
+entries were removed. The evidence remains in `/tmp/opencode/pq-stage5-ba16f3e/`
+(`final-state.txt` records the stop time and tips). This window does not count
+for the eventual release candidate; a fresh 168-hour window is required on the
+final daemon binary.

@@ -1,8 +1,8 @@
 # Post-quantum migration
 
-**Status: in progress. Launch moved until this ships. Stage 4 is done; the
-stage-5 168-hour soak is running on `ba16f3e` (`2026-12-08T00:12:45Z` to
-`2026-12-15T00:12:45Z`, image `vtorrent/node:pq-stage5-ba16f3e`).**
+**Status: in progress. Launch moved until this ships. Stage 4 is done and the
+first stage-5 soak was retired on 2026-12-08 to make room for more feature work;
+a fresh 168-hour window is required on the final daemon binary.**
 Decision taken 2026-12-04: v2.0.0 will launch with native post-quantum
 authorisation rather than shipping ECDSA and migrating later. Stage 1, the
 desktop wallet, P2PQH hot staking, ML-DSA governance votes, the P2PQCS

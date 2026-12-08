@@ -2,9 +2,10 @@
 
 **Status: post-quantum release candidate. Not yet published.** These notes describe candidate
 code commit `ba16f3e` (later commits are CLI, tests, and docs; the daemon binary is unchanged),
-image `vtorrent/node:pq-stage5-ba16f3e` (daemon `2b77f84f…`, rust 1.92.0), and the
-`pq-stage5-ba16f3e` soak window, which ends `2026-12-15T00:12:45Z`. Update the SHA, image digest,
-and checksums at tag time.
+image `vtorrent/node:pq-stage5-ba16f3e` (daemon `2b77f84f…`, rust 1.92.0). The first
+`pq-stage5-ba16f3e` soak window was retired on 2026-12-08 to make room for more feature work; a
+fresh 168-hour window on the final daemon is still required. Update the SHA, image digest, and
+checksums at tag time.
 
 ## What vTorrent 2.0.0 is
 
@@ -160,9 +161,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
 - Soak: a 168-hour three-node window with the exact daemon binary, BTC SPV enabled, checked every
-  six hours for tip agreement, restarts, and scrape coverage. The PQ window runs to
-  `2026-12-15T00:12:45Z`; sign-off is pending. Evidence is in `docs/soak-log.md` and
-  `/tmp/opencode/pq-stage5-ba16f3e/`.
+  six hours for tip agreement, restarts, and scrape coverage. The first PQ window was retired
+  before sign-off when feature work resumed; a fresh window is required on the final daemon.
+  See `docs/soak-log.md` and `/tmp/opencode/pq-stage5-ba16f3e/`.
 
 ## Known limitations
 
