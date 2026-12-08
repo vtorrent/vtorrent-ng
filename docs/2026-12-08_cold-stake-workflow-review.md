@@ -91,8 +91,7 @@ true.
 
 - `cargo test -p vtorrent-cli --test cold_stake_attestation_e2e` — **PASS**
   (24.1 s debug) against the real daemon funding transaction.
-- Release-mode E2E on the pre-fix code — **PASS** (1.25 s); rerun after the
-  image check below.
+- Release-mode E2E on the fixed code — **PASS** (3.23 s).
 - `cargo test -p vtorrent-cli` — **PASS**.
 - `cargo fmt --all -- --check` and `cargo clippy -p vtorrent-cli -p vtorrent-rpc
   --all-targets --all-features -- -D warnings` — clean.
