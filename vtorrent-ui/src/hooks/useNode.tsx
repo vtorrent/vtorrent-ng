@@ -1073,6 +1073,38 @@ export async function spendPqColdStake(
   })
 }
 
+/** Public-testnet faucet status. Tauri-only. */
+export interface TestnetFaucetStatus {
+  enabled: boolean
+  drip_satoshis: number
+  address_cooldown_secs: number
+  ip_cooldown_secs: number
+  global_limit: number
+  global_remaining: number
+}
+
+/** Public-testnet faucet claim result. Tauri-only. */
+export interface TestnetFaucetClaim {
+  address: string
+  amount_satoshis: number
+  txid: string
+  block_height: number
+  cooldown_secs: number
+}
+
+export async function testnetFaucetStatus(faucetUrl: string): Promise<TestnetFaucetStatus> {
+  if (!isTauri()) throw new Error('Testnet faucet requires the desktop app')
+  return tauriInvoke<TestnetFaucetStatus>('testnet_faucet_status', { faucetUrl })
+}
+
+export async function requestTestnetFaucet(
+  faucetUrl: string,
+  address: string,
+): Promise<TestnetFaucetClaim> {
+  if (!isTauri()) throw new Error('Testnet faucet requires the desktop app')
+  return tauriInvoke<TestnetFaucetClaim>('request_testnet_faucet', { faucetUrl, address })
+}
+
 // ─── Governance ──────────────────────────────────────────────────────────────
 
 export interface GovernanceParams {

@@ -60,7 +60,15 @@ export default function NetworkPicker({ network, onChange, seeds, onSeedsChange 
       </div>
       {network === 'testnet' && (
         <p className="text-[11px] text-gray-400">
-          Testnet joins the soak network (regtest chain — coins are worthless).
+          Public testnet (VTRP, worthless coins). Join the shared testnet and get test VTR from the dashboard.{' '}
+          <a
+            href="https://github.com/vtorrent/vtorrent-ng/blob/main/docs/public-testnet.md"
+            target="_blank"
+            rel="noreferrer"
+            className="text-vtorrent-400 hover:text-vtorrent-300"
+          >
+            Runbook
+          </a>
         </p>
       )}
       {network === 'testnet' && (

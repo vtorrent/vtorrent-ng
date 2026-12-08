@@ -5,6 +5,9 @@ import {
   ArrowDownLeft, Clock, Wifi, WifiOff, Send, X, CheckCircle, AlertCircle,
 } from 'lucide-react'
 import { useWallet, formatVTR, type VtrQuote } from '../hooks/useWallet'
+import { useNetwork } from '../hooks/useNetwork'
+import { useTestnetConfig } from '../hooks/useTestnetConfig'
+import TestnetStatusCard from '../components/TestnetStatusCard'
 import { formatInvokeError, describeError } from '../api'
 import { useTransactions, useNodeInfo, useStakingStatus, createPaymentRequest, getWalletUtxos, type TxRecord, type WalletUtxo } from '../hooks/useNode'
 import { useEffect } from 'react'
@@ -371,6 +374,8 @@ export default function DashboardPage() {
 
   const navigate = useNavigate()
   const { keys, defaultAddress, totalBalance, legacyImportCount, generateAddress } = useWallet()
+  const { network } = useNetwork()
+  const testnetConfig = useTestnetConfig()
   const [copied, setCopied] = useState('')
   const [generatingKey, setGeneratingKey] = useState(false)
   const [showSendModal, setShowSendModal] = useState(false)
@@ -402,6 +407,12 @@ export default function DashboardPage() {
 
   return (
     <div className="p-6 space-y-6">
+      <TestnetStatusCard
+        network={network}
+        config={testnetConfig}
+        node={nodeInfo}
+        defaultAddress={defaultAddress}
+      />
       {expiring.length > 0 && (
         <div className="card border-amber-500/40 bg-amber-900/10">
           <h2 className="font-semibold text-amber-300 text-sm flex items-center gap-2">

@@ -1,0 +1,116 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import TestnetStatusCard from './TestnetStatusCard'
+import type { NodeInfo } from '../hooks/useNode'
+
+const backend = vi.hoisted(() => ({
+  status: vi.fn(),
+  claim: vi.fn(),
+}))
+
+vi.mock('../hooks/useNode', () => ({
+  testnetFaucetStatus: backend.status,
+  requestTestnetFaucet: backend.claim,
+}))
+
+vi.mock('../hooks/useWallet', () => ({
+  formatVTR: (satoshis: number) => `${satoshis / 100_000_000} VTR`,
+}))
+
+const config = {
+  chainEpoch: 'epoch-1',
+  resetAt: '2026-12-15T00:00:00Z',
+  seeds: [],
+  faucetUrl: 'https://faucet.example/api/v1/testnet/faucet',
+}
+
+const node: NodeInfo = {
+  version: '2.0.0',
+  network: 'vtorrent-regtest',
+  blockHeight: 5,
+  bestBlockHash: '',
+  connections: 2,
+  syncing: false,
+  syncPercent: 100,
+  mempoolSize: 0,
+  uptimeSecs: 10,
+}
+
+describe('TestnetStatusCard', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    backend.status.mockResolvedValue({
+      enabled: true,
+      drip_satoshis: 10_000_000_000,
+      address_cooldown_secs: 21_600,
+      ip_cooldown_secs: 86_400,
+      global_limit: 200,
+      global_remaining: 199,
+    })
+  })
+  afterEach(cleanup)
+
+  it('shows the public testnet, faucet drip, and reset date', async () => {
+    render(
+      <TestnetStatusCard
+        network="testnet"
+        config={config}
+        node={node}
+        defaultAddress="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
+      />,
+    )
+    expect(await screen.findByTestId('testnet-status-card')).toBeInTheDocument()
+    expect(screen.getByText(/Public testnet/i)).toBeInTheDocument()
+    expect(screen.getByText(/100 VTR/)).toBeInTheDocument()
+    expect(screen.getByText(/2026-12-15/)).toBeInTheDocument()
+    expect(screen.getByText(/height 5/i)).toBeInTheDocument()
+    expect(backend.status).toHaveBeenCalledWith(config.faucetUrl)
+  })
+
+  it('claims the drip and surfaces a cooldown error', async () => {
+    backend.claim.mockResolvedValue({
+      address: 'VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k',
+      amount_satoshis: 10_000_000_000,
+      txid: 'abc123',
+      block_height: 1,
+      cooldown_secs: 21_600,
+    })
+    render(
+      <TestnetStatusCard
+        network="testnet"
+        config={config}
+        node={node}
+        defaultAddress="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
+      />,
+    )
+    fireEvent.click(await screen.findByTestId('testnet-faucet-claim'))
+    expect(backend.claim).toHaveBeenCalledWith(
+      config.faucetUrl,
+      'VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k',
+    )
+    expect(await screen.findByTestId('testnet-faucet-result')).toHaveTextContent('abc123')
+
+    cleanup()
+    backend.claim.mockRejectedValue(new Error('Faucet cooldown: wait 3600 more seconds'))
+    render(
+      <TestnetStatusCard
+        network="testnet"
+        config={config}
+        node={node}
+        defaultAddress="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
+      />,
+    )
+    fireEvent.click(await screen.findByTestId('testnet-faucet-claim'))
+    expect(await screen.findByTestId('testnet-faucet-error')).toHaveTextContent('cooldown')
+  })
+
+  it('is hidden on mainnet', () => {
+    render(
+      <TestnetStatusCard network="mainnet" config={config} node={node} defaultAddress="V1" />,
+    )
+    expect(screen.queryByTestId('testnet-status-card')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('testnet-faucet-claim')).not.toBeInTheDocument()
+  })
+})

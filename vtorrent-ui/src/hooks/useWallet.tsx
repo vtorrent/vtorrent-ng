@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react'
+import { loadTestnetConfig } from './useTestnetConfig'
 import {
   btcRecoveryKind,
   formatInvokeError,
@@ -351,10 +352,22 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   }, [state.isUnlocked])
 
   const startNode = useCallback(async (net?: { network?: string, seeds?: string[], chainEpoch?: string }) => {
+    const network = net?.network ?? 'mainnet'
+    let seeds = net?.seeds ?? []
+    let chainEpoch = net?.chainEpoch
+    if (network === 'testnet' && (!chainEpoch || seeds.length === 0)) {
+      try {
+        const config = await loadTestnetConfig()
+        if (!chainEpoch) chainEpoch = config.chainEpoch || undefined
+        if (seeds.length === 0) seeds = config.seeds
+      } catch {
+        // The bundled config is optional; custom seeds still work.
+      }
+    }
     await invoke('start_node', {
-      network: net?.network ?? 'mainnet',
-      seeds: net?.seeds ?? [],
-      chainEpoch: net?.chainEpoch ?? null,
+      network,
+      seeds,
+      chainEpoch: chainEpoch ?? null,
     })
   }, [])
 
