@@ -80,6 +80,18 @@ async fn post_json_from(
     (status, body)
 }
 
+async fn get_text(app: axum::Router, uri: &str) -> (StatusCode, String) {
+    let response = app
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
 async fn delete(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
     let response = app
         .oneshot(
@@ -1695,18 +1707,6 @@ async fn test_test_miner_requires_api_key() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-async fn get_text(app: axum::Router, uri: &str) -> (StatusCode, String) {
-    let response = app
-        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
-}
-
 #[tokio::test]
 async fn metrics_export_alert_dependencies() {
     let app = build_router(AppState::new());
@@ -1990,4 +1990,33 @@ async fn public_testnet_does_not_enable_the_legacy_faucet() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn testnet_faucet_metrics_record_claims_and_remaining_budget() {
+    let state = testnet_state();
+    let app = build_router(state);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/testnet/faucet",
+        serde_json::json!({ "address": "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = get_text(app, "/metrics").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("vtorrent_testnet_faucet_claims_total{process_start_time=")
+            && body.lines().any(
+                |line| line.starts_with("vtorrent_testnet_faucet_claims_total")
+                    && line.ends_with(" 1")
+            ),
+        "{body}"
+    );
+    assert!(
+        body.lines()
+            .any(|line| line == "vtorrent_testnet_faucet_global_remaining 199"),
+        "{body}"
+    );
 }

@@ -272,6 +272,12 @@ pub struct AppState {
         Arc<tokio::sync::RwLock<std::collections::HashMap<String, std::time::Instant>>>,
     /// Public-testnet faucet address/global cooldown state.
     pub testnet_faucet_state: Arc<Mutex<TestnetFaucetState>>,
+    /// Public-testnet faucet process counters.
+    pub testnet_faucet_claims: Arc<std::sync::atomic::AtomicU64>,
+    pub testnet_faucet_rejections_invalid: Arc<std::sync::atomic::AtomicU64>,
+    pub testnet_faucet_rejections_address: Arc<std::sync::atomic::AtomicU64>,
+    pub testnet_faucet_rejections_ip: Arc<std::sync::atomic::AtomicU64>,
+    pub testnet_faucet_rejections_global: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl AppState {
@@ -348,6 +354,11 @@ impl AppState {
             rate_limiter: crate::ratelimit::new_shared_limiter(),
             faucet_cooldowns: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             testnet_faucet_state: Arc::new(Mutex::new(TestnetFaucetState::default())),
+            testnet_faucet_claims: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            testnet_faucet_rejections_invalid: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            testnet_faucet_rejections_address: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            testnet_faucet_rejections_ip: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            testnet_faucet_rejections_global: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -425,6 +436,11 @@ impl AppState {
             rate_limiter: crate::ratelimit::new_shared_limiter(),
             faucet_cooldowns: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             testnet_faucet_state: Arc::new(Mutex::new(TestnetFaucetState::default())),
+            testnet_faucet_claims: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            testnet_faucet_rejections_invalid: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            testnet_faucet_rejections_address: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            testnet_faucet_rejections_ip: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            testnet_faucet_rejections_global: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 

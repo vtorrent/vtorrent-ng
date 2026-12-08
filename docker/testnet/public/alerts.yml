@@ -1,0 +1,42 @@
+groups:
+  - name: vtorrent-testnet
+    rules:
+      - alert: TestnetSeedDown
+        expr: up{job="vtorrent-testnet"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Public testnet seed {{ $labels.instance }} is down"
+
+      - alert: TestnetHeightStalled
+        expr: changes(vtorrent_block_height{job="vtorrent-testnet"}[10m]) == 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Public testnet height has not advanced for 10 minutes"
+
+      - alert: TestnetNoPeers
+        expr: vtorrent_peer_count{job="vtorrent-testnet"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Public testnet node {{ $labels.instance }} has no peers"
+
+      - alert: TestnetFaucetIpRejections
+        expr: delta(vtorrent_testnet_faucet_rejections_ip_total{job="vtorrent-testnet"}[10m]) > 20
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Public testnet faucet is rejecting per-IP claims"
+
+      - alert: TestnetFaucetGlobalLow
+        expr: vtorrent_testnet_faucet_global_remaining{job="vtorrent-testnet"} < 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Public testnet faucet is near its 24-hour cap"

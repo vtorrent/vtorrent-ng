@@ -105,6 +105,25 @@ services:
       - ./secrets/rpc-api-key:/run/vtorrent/rpc-api-key:ro
       - ./data/seed3:/data
 
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: vtr-testnet-prometheus
+    restart: unless-stopped
+    depends_on:
+      - seed1
+      - seed2
+      - seed3
+    ports:
+      - "${PROM_BIND:-127.0.0.1}:${PROM_PORT:-19090}:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+    networks:
+      - vtr-public-testnet
+
   caddy:
     image: caddy:2
     container_name: vtr-testnet-faucet

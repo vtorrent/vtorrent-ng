@@ -45,6 +45,9 @@ use axum::{extract::State, response::IntoResponse};
 /// | `vtorrent_torrent_sessions` | Gauge | Number of active torrent sessions |
 /// | `vtorrent_dex_orders` | Gauge | Number of open DEX orders |
 /// | `vtorrent_ws_subscribers` | Gauge | Number of active WebSocket subscribers |
+/// | `vtorrent_testnet_faucet_claims_total` | Gauge | Public-testnet faucet claims by this process |
+/// | `vtorrent_testnet_faucet_rejections_*_total` | Gauge | Public-testnet faucet rejection reasons by this process |
+/// | `vtorrent_testnet_faucet_global_remaining` | Gauge | Remaining faucet claims in the 24-hour window |
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -305,6 +308,73 @@ async fn collect_metrics(state: &AppState) -> String {
         "vtorrent_ws_subscribers",
         "Number of active WebSocket event subscribers",
         ws_subscribers,
+    );
+
+    let (
+        claims,
+        invalid_rejections,
+        address_rejections,
+        ip_rejections,
+        global_rejections,
+        faucet_remaining,
+    ) = {
+        let faucet = state.testnet_faucet_state.lock().await;
+        (
+            state.testnet_faucet_claims.load(Ordering::Relaxed),
+            state
+                .testnet_faucet_rejections_invalid
+                .load(Ordering::Relaxed),
+            state
+                .testnet_faucet_rejections_address
+                .load(Ordering::Relaxed),
+            state.testnet_faucet_rejections_ip.load(Ordering::Relaxed),
+            state
+                .testnet_faucet_rejections_global
+                .load(Ordering::Relaxed),
+            faucet.global_remaining() as u64,
+        )
+    };
+    for (name, help, value) in [
+        (
+            "vtorrent_testnet_faucet_claims_total",
+            "Public-testnet faucet claims by this process",
+            claims,
+        ),
+        (
+            "vtorrent_testnet_faucet_rejections_invalid_total",
+            "Public-testnet faucet invalid-address rejections by this process",
+            invalid_rejections,
+        ),
+        (
+            "vtorrent_testnet_faucet_rejections_address_total",
+            "Public-testnet faucet address-cooldown rejections by this process",
+            address_rejections,
+        ),
+        (
+            "vtorrent_testnet_faucet_rejections_ip_total",
+            "Public-testnet faucet per-IP rejections by this process",
+            ip_rejections,
+        ),
+        (
+            "vtorrent_testnet_faucet_rejections_global_total",
+            "Public-testnet faucet global-cap rejections by this process",
+            global_rejections,
+        ),
+    ] {
+        write_gauge_with_label(
+            &mut out,
+            name,
+            help,
+            "process_start_time",
+            state.start_time,
+            value,
+        );
+    }
+    write_gauge(
+        &mut out,
+        "vtorrent_testnet_faucet_global_remaining",
+        "Remaining public-testnet faucet claims in the current 24-hour window",
+        faucet_remaining,
     );
 
     out

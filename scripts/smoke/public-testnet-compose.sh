@@ -13,6 +13,7 @@ PROJECT="${PROJECT:-vtr-testnet-smoke}"
 mkdir -p "$REPO_ROOT/target"
 WORK="$(mktemp -d "$REPO_ROOT/target/vtr-testnet-compose.XXXXXX")"
 FAUCET_PORT="${FAUCET_PORT:-18080}"
+PROM_PORT="${PROM_PORT:-19090}"
 SEED1_P2P_PORT="${SEED1_P2P_PORT:-23526}"
 SEED2_P2P_PORT="${SEED2_P2P_PORT:-23527}"
 SEED3_P2P_PORT="${SEED3_P2P_PORT:-23528}"
@@ -20,7 +21,7 @@ WIF="WKDp3QTHd1wVakAcMe3MgHo4zz791x3x34awrvUpY5ojoqPWdFfS"
 ADDRESS="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
 PASS="smoke-pass"
 
-cp "$BUNDLE/docker-compose.yml" "$BUNDLE/Caddyfile" "$WORK/"
+cp "$BUNDLE/docker-compose.yml" "$BUNDLE/Caddyfile" "$BUNDLE/prometheus.yml" "$BUNDLE/alerts.yml" "$WORK/"
 mkdir -p "$WORK/secrets" "$WORK/data/seed1" "$WORK/data/seed2" "$WORK/data/seed3"
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$WORK/secrets/rpc-api-key"
 chmod 600 "$WORK/secrets/rpc-api-key"
@@ -34,6 +35,8 @@ export SEED1_P2P_PORT SEED2_P2P_PORT SEED3_P2P_PORT
 export P2P_BIND="${P2P_BIND:-127.0.0.1}"
 export FAUCET_BIND="${FAUCET_BIND:-127.0.0.1}"
 export FAUCET_PORT
+export PROM_BIND="${PROM_BIND:-127.0.0.1}"
+export PROM_PORT
 export LOG_LEVEL="${LOG_LEVEL:-info}"
 
 compose() {
@@ -86,6 +89,14 @@ wait_for() {
 wait_for "seed1 RPC" 90 rpc seed1 /api/v1/info
 wait_for "seed2 RPC" 90 rpc seed2 /api/v1/info
 wait_for "faucet proxy" 60 curl -sf "http://127.0.0.1:${FAUCET_PORT}/api/v1/testnet/faucet"
+wait_for "prometheus" 60 curl -sf "http://127.0.0.1:${PROM_PORT}/-/ready"
+
+prom_all_up() {
+    local targets
+    targets=$(curl -sf "http://127.0.0.1:${PROM_PORT}/api/v1/targets?state=active") || return 1
+    [ "$(printf '%s' "$targets" | grep -o '\"health\":\"up\"' | wc -l)" -eq 3 ]
+}
+wait_for "prometheus targets" 90 prom_all_up
 
 status=$(curl -sf "http://127.0.0.1:${FAUCET_PORT}/api/v1/testnet/faucet")
 echo "$status" | grep -q '"enabled":true' || { echo "FAIL: faucet status: $status" >&2; exit 1; }

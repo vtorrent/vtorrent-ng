@@ -15,6 +15,7 @@ use crate::state::{
     AppState, TESTNET_FAUCET_ADDRESS_COOLDOWN_SECS, TESTNET_FAUCET_DRIP,
     TESTNET_FAUCET_GLOBAL_LIMIT, TESTNET_FAUCET_IP_COOLDOWN_SECS,
 };
+use std::sync::atomic::Ordering;
 
 pub async fn faucet(
     State(state): State<Arc<AppState>>,
@@ -221,9 +222,15 @@ pub async fn testnet_faucet(
             "Address is required — provide a VTR address".into(),
         ));
     }
-    let script = vtorrent_core::address::validate_p2pkh(&address)
-        .map_err(|e| RpcError::BadRequest(format!("Invalid address: {e}")))?
-        .p2pkh_script_pubkey();
+    let script = match vtorrent_core::address::validate_p2pkh(&address) {
+        Ok(address) => address.p2pkh_script_pubkey(),
+        Err(error) => {
+            state
+                .testnet_faucet_rejections_invalid
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(RpcError::BadRequest(format!("Invalid address: {error}")));
+        }
+    };
 
     let client_ip = if state.testnet_faucet_trust_proxy {
         headers
@@ -240,16 +247,25 @@ pub async fn testnet_faucet(
     let mut faucet = state.testnet_faucet_state.lock().await;
     faucet.prune(now);
     if faucet.ip_remaining(client_ip) == 0 {
+        state
+            .testnet_faucet_rejections_ip
+            .fetch_add(1, Ordering::Relaxed);
         return Err(RpcError::BadRequest(
             "Testnet faucet per-IP cap reached; try again later".into(),
         ));
     }
     if let Some(remaining) = faucet.address_remaining_secs(&address, now) {
+        state
+            .testnet_faucet_rejections_address
+            .fetch_add(1, Ordering::Relaxed);
         return Err(RpcError::BadRequest(format!(
             "Faucet cooldown: wait {remaining} more seconds before claiming again"
         )));
     }
     if faucet.global_remaining() == 0 {
+        state
+            .testnet_faucet_rejections_global
+            .fetch_add(1, Ordering::Relaxed);
         return Err(RpcError::BadRequest(
             "Testnet faucet daily cap reached; try again later".into(),
         ));
@@ -274,6 +290,7 @@ pub async fn testnet_faucet(
         })?
     };
     faucet.record(address.clone(), client_ip, now);
+    state.testnet_faucet_claims.fetch_add(1, Ordering::Relaxed);
     let txid = hex::encode(block.transactions[0].txid());
     drop(faucet);
     tracing::info!(

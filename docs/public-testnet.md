@@ -87,6 +87,34 @@ The compose smoke runs a throwaway copy of the bundle:
 bash scripts/smoke/public-testnet-compose.sh
 ```
 
+## Monitoring and producer watchdog
+
+The compose bundle includes Prometheus on `127.0.0.1:19090` (override with
+`PROM_BIND`/`PROM_PORT`). It scrapes the three seed `/metrics` endpoints and
+loads `alerts.yml`:
+
+- `TestnetSeedDown` — a seed has been unreachable for 2 minutes.
+- `TestnetHeightStalled` — height has not advanced for 10 minutes.
+- `TestnetNoPeers` — a seed has no peers for 5 minutes.
+- `TestnetFaucetIpRejections` — per-IP rejections are spiking.
+- `TestnetFaucetGlobalLow` — fewer than 10 daily faucet claims remain.
+
+Point Grafana or Alertmanager at this Prometheus as needed. Do not publish the
+Prometheus port.
+
+The producer/faucet seed is a single point of failure. Run the watchdog from
+cron on the seed host:
+
+```cron
+* * * * * /opt/vtorrent-ng/scripts/testnet-producer-watchdog.sh >> /var/log/vtr-testnet-watchdog.log 2>&1
+```
+
+It restarts `vtr-testnet-seed1` when its height has not advanced for three
+minutes or its RPC is unreachable. The data volume persists and the producer
+resumes. For a manual standby, stop seed1 first, then recreate a synced
+follower with `FAUCET=1 TRUST_PROXY=1 PRODUCER_ADDRESS=...` and point Caddy at
+it. Never run two producers; they will fork the chain.
+
 ## Reverse proxy allowlist
 
 The seed RPC stays on loopback. Caddy example for
