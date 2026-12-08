@@ -19,6 +19,17 @@ pub struct PreparedSend {
     pub from_address: String,
 }
 
+/// A P2PQCS withdrawal quote awaiting the cold-key signing step.
+pub struct PreparedPqSpend {
+    pub input: vtorrent_wallet::tx_builder::P2pqcsSpendInput,
+    pub to_address: String,
+    pub amount_satoshis: u64,
+    pub fee_satoshis: u64,
+    pub change_address: Option<String>,
+    pub lock_time: u32,
+    pub created_at: std::time::Instant,
+}
+
 /// Shared handle to the running node's RPC state.
 ///
 /// Created when `start_node` is called and stored in `AppState`.
@@ -69,6 +80,8 @@ pub struct AppState {
     pub cold_stake_scripts: Mutex<HashSet<Vec<u8>>>,
     /// Signed transactions awaiting a reviewed send confirmation.
     pub prepared_sends: Mutex<HashMap<String, PreparedSend>>,
+    /// P2PQCS withdrawal quotes awaiting the cold-key signing step.
+    pub prepared_pq_spends: Mutex<HashMap<String, PreparedPqSpend>>,
 }
 
 impl AppState {
@@ -178,6 +191,7 @@ impl AppState {
             node: TokioMutex::new(None),
             cold_stake_scripts: Mutex::new(HashSet::new()),
             prepared_sends: Mutex::new(HashMap::new()),
+            prepared_pq_spends: Mutex::new(HashMap::new()),
         }
     }
 

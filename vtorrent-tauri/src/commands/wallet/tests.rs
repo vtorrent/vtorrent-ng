@@ -2591,3 +2591,254 @@ async fn create_pq_cold_stake_accepts_frontend_camel_case_arguments() {
     assert!(response["staking_seed"].as_str().is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn pq_cold_stake_quote_rejects_over_budget_and_subdust_change() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let (dir, keys, _funding, _vout, _chain) =
+        setup_funded_pq_contract(state.clone(), "pq-quote-errors", 0).await;
+
+    let error = quote_pq_cold_stake_spend(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        100_000_000,
+        10_000,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("exceeds"), "{error}");
+    assert!(state.prepared_pq_spends.lock().unwrap().is_empty());
+
+    let error = quote_pq_cold_stake_spend(
+        state,
+        keys.script_pubkey,
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        99_989_999,
+        10_000,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("dust"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Fund a P2PQCS contract through the desktop commands and confirm the funding
+/// transaction in the chain. Returns the temp dir, contract keys, funding tx,
+/// the contract output index, and the shared chain.
+async fn setup_funded_pq_contract(
+    state: tauri::State<'_, AppState>,
+    tag: &str,
+    locktime: u32,
+) -> (
+    std::path::PathBuf,
+    PqColdStakeKeys,
+    vtorrent_node::block::Transaction,
+    u32,
+    std::sync::Arc<tokio::sync::Mutex<vtorrent_node::chain::Chain>>,
+) {
+    use crate::state::NodeHandle;
+    use std::sync::Arc;
+    use vtorrent_node::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
+    use vtorrent_node::chain::Chain;
+    use vtorrent_node::consensus::{compute_stake_modifier, COIN};
+    use vtorrent_node::genesis::GENESIS_BITS;
+    use vtorrent_node::mempool::Mempool;
+    use vtorrent_rpc::state::AppState as RpcAppState;
+
+    let dir = unique_wallet_dir(tag);
+    std::fs::create_dir_all(&dir).unwrap();
+    let wallet_path = dir.join("wallet.vtr");
+    *state.wallet_path.lock().unwrap() = Some(wallet_path);
+    let wallet = Wallet::create("pw").unwrap();
+    let default_address = wallet.default_address().unwrap().to_string();
+    let q_address = wallet.pq_addresses()[0].to_string();
+    let q_key = wallet.pq_keypair_for_address(&q_address).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+
+    let default_script =
+        vtorrent_wallet::tx_builder::p2pkh_script_pubkey(&default_address).unwrap();
+    let q_script = vtorrent_script::build_p2pqh(&q_key.address().hash)
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let mut chain = Chain::new_regtest().unwrap();
+    let genesis = chain.best_hash().unwrap();
+    let mut funding = Block {
+        header: BlockHeader {
+            version: 1,
+            prev_block_hash: genesis,
+            merkle_root: [0; 32],
+            utxo_root: [0; 32],
+            timestamp: 1_700_000_001,
+            bits: GENESIS_BITS,
+            nonce: 1,
+            stake_modifier: compute_stake_modifier(0, &genesis),
+        },
+        transactions: vec![Transaction {
+            version: 1,
+            tx_type: TxType::Coinbase,
+            inputs: vec![TxInput {
+                prev_txid: [0; 32],
+                prev_vout: u32::MAX,
+                script_sig: vec![1],
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOutput {
+                value: 10 * COIN,
+                script_pubkey: q_script,
+            }],
+            lock_time: 1,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        }],
+    };
+    funding.header.merkle_root = funding.compute_merkle_root();
+    chain.add_block(funding).unwrap();
+    let chain = Arc::new(tokio::sync::Mutex::new(chain));
+    let mempool = Arc::new(tokio::sync::Mutex::new(Mempool::new(10_000)));
+    let mut rpc = RpcAppState::new_with_shared(chain.clone(), mempool);
+    let (sender, _submitted) = tokio::sync::mpsc::channel(1);
+    rpc.tx_submit = Some(sender);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".to_string(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop: tokio::sync::watch::channel(false).0,
+    });
+
+    let keys = create_pq_cold_stake(state.clone(), locktime, None, "spending-pass".into(), None)
+        .await
+        .unwrap();
+    let script = hex::decode(&keys.script_pubkey).unwrap();
+    let txid = fund_pq_cold_stake(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        COIN,
+        "pw".into(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let (funding_tx, vout) = {
+        let node = state.node.lock().await;
+        let handle = node.as_ref().unwrap();
+        let funding_txid: [u8; 32] = hex::decode(&txid).unwrap().try_into().unwrap();
+        let mempool = handle.rpc_state.mempool.lock().await;
+        let tx = mempool
+            .get_transaction(&funding_txid)
+            .expect("funding tx in mempool")
+            .clone();
+        let vout = tx
+            .outputs
+            .iter()
+            .position(|output| output.value == COIN && output.script_pubkey == script)
+            .expect("P2PQCS funding output") as u32;
+        (tx, vout)
+    };
+
+    {
+        let mut chain = chain.lock().await;
+        let previous = chain.best_hash().unwrap();
+        let modifier = chain.get_block(&previous).unwrap().header.stake_modifier;
+        let mut confirmation = Block {
+            header: BlockHeader {
+                version: 1,
+                prev_block_hash: previous,
+                merkle_root: [0; 32],
+                utxo_root: [0; 32],
+                timestamp: 1_700_000_002,
+                bits: GENESIS_BITS,
+                nonce: 2,
+                stake_modifier: compute_stake_modifier(modifier, &previous),
+            },
+            transactions: vec![
+                Transaction {
+                    version: 1,
+                    tx_type: TxType::Coinbase,
+                    inputs: vec![TxInput {
+                        prev_txid: [0; 32],
+                        prev_vout: u32::MAX,
+                        script_sig: vec![1],
+                        sequence: u32::MAX,
+                    }],
+                    outputs: vec![TxOutput {
+                        value: 50 * COIN,
+                        script_pubkey: default_script,
+                    }],
+                    lock_time: 2,
+                    claim_address: None,
+                    claim_signature: None,
+                    auth: Vec::new(),
+                },
+                funding_tx.clone(),
+            ],
+        };
+        confirmation.header.merkle_root = confirmation.compute_merkle_root();
+        chain.add_block(confirmation).unwrap();
+    }
+
+    (dir, keys, funding_tx, vout, chain)
+}
+
+#[tokio::test]
+async fn pq_cold_stake_quote_requires_the_node() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let keys = vtorrent_wallet::wallet::generate_pq_cold_stake_keys(0, None).unwrap();
+    let error = quote_pq_cold_stake_spend(
+        state,
+        hex::encode(&keys.script_pubkey),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        99_990_000,
+        10_000,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("Node not running"), "{error}");
+}
+
+#[tokio::test]
+async fn pq_cold_stake_quote_reports_available_fee_and_change() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let (dir, keys, funding, vout, _chain) =
+        setup_funded_pq_contract(state.clone(), "pq-quote", 0).await;
+
+    let quote = quote_pq_cold_stake_spend(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        99_990_000,
+        10_000,
+        Some("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(quote.available_satoshis, 100_000_000);
+    assert_eq!(quote.utxo_txid, hex::encode(funding.txid()));
+    assert_eq!(quote.utxo_vout, vout);
+    assert_eq!(quote.change_satoshis, 0);
+    assert_eq!(quote.amount_satoshis, 99_990_000);
+    assert_eq!(quote.fee_satoshis, 10_000);
+    assert_eq!(quote.lock_time, 0);
+    assert_eq!(state.prepared_pq_spends.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}

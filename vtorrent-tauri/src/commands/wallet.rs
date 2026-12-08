@@ -275,6 +275,7 @@ pub fn create_wallet(
     let _selection = state.lock_wallet_selection()?;
     state.cold_stake_scripts.lock().unwrap().clear();
     state.prepared_sends.lock().unwrap().clear();
+    state.prepared_pq_spends.lock().unwrap().clear();
     let passphrase = zeroize::Zeroizing::new(passphrase);
     if let Err(error) = vtorrent_wallet::wallet::validate_new_passphrase(&passphrase) {
         return Err(TauriError::InvalidInput(error.to_string()));
@@ -343,6 +344,7 @@ pub async fn open_wallet(
     }
     state.cold_stake_scripts.lock().unwrap().clear();
     state.prepared_sends.lock().unwrap().clear();
+    state.prepared_pq_spends.lock().unwrap().clear();
     let selection = state.lock_wallet_selection()?;
     let passphrase = zeroize::Zeroizing::new(passphrase);
     let otp_code = otp_code.map(zeroize::Zeroizing::new);
@@ -391,6 +393,7 @@ pub async fn lock_wallet(state: State<'_, AppState>) -> Result<()> {
     *state.wallet.lock().unwrap() = None;
     state.cold_stake_scripts.lock().unwrap().clear();
     state.prepared_sends.lock().unwrap().clear();
+    state.prepared_pq_spends.lock().unwrap().clear();
     drop(selection);
     if let Some(handle) = node.as_ref() {
         handle.rpc_state.lock_wallet().await;
@@ -446,6 +449,7 @@ pub fn import_legacy_wallet(
     let _selection = state.lock_wallet_selection()?;
     state.cold_stake_scripts.lock().unwrap().clear();
     state.prepared_sends.lock().unwrap().clear();
+    state.prepared_pq_spends.lock().unwrap().clear();
     let wallet_dat_base64 = zeroize::Zeroizing::new(wallet_dat_base64);
     let passphrase = passphrase.map(zeroize::Zeroizing::new);
     let new_wallet_passphrase = zeroize::Zeroizing::new(new_wallet_passphrase);
@@ -996,6 +1000,146 @@ pub async fn quote_vtr(
         input_count,
         fee_rate,
         network: handle.network.clone(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PqColdStakeSpendQuote {
+    pub quote_id: String,
+    pub utxo_txid: String,
+    pub utxo_vout: u32,
+    pub available_satoshis: u64,
+    pub amount_satoshis: u64,
+    pub fee_satoshis: u64,
+    pub change_satoshis: u64,
+    pub change_address: Option<String>,
+    pub lock_time: u32,
+    pub network: String,
+}
+
+/// Build a P2PQCS withdrawal quote from the contract's largest unspent output.
+///
+/// The quote stores the exact input and terms for five minutes; the spend
+/// command rechecks the outpoint before it signs. No key material is read here.
+#[tauri::command]
+pub async fn quote_pq_cold_stake_spend(
+    state: tauri::State<'_, AppState>,
+    script_pubkey: String,
+    to_address: String,
+    amount_satoshis: u64,
+    fee_satoshis: u64,
+    change_address: Option<String>,
+) -> Result<PqColdStakeSpendQuote> {
+    use vtorrent_wallet::tx_builder::{DUST_SATOSHIS, MIN_ABSOLUTE_FEE_SATS};
+
+    let script = hex::decode(script_pubkey.trim())
+        .map_err(|e| TauriError::InvalidInput(format!("script_pubkey is not valid hex: {e}")))?;
+    let parsed = vtorrent_script::Script::from_bytes(script.clone()).map_err(|e| {
+        TauriError::InvalidInput(format!("script_pubkey is not a valid script: {e}"))
+    })?;
+    let vtorrent_script::ScriptType::P2PQCS { locktime, .. } =
+        vtorrent_script::classify_script(&parsed)
+    else {
+        return Err(TauriError::InvalidInput(
+            "script_pubkey is not a raw P2PQCS cold-stake script".into(),
+        ));
+    };
+
+    vtorrent_wallet::tx_builder::output_script_for_address(&to_address)?;
+    if let Some(change) = change_address.as_deref() {
+        vtorrent_wallet::tx_builder::output_script_for_address(change)?;
+    }
+    if amount_satoshis == 0 {
+        return Err(TauriError::InvalidInput("Amount must be non-zero".into()));
+    }
+    if fee_satoshis < MIN_ABSOLUTE_FEE_SATS {
+        return Err(TauriError::InvalidInput(format!(
+            "Fee must be at least {MIN_ABSOLUTE_FEE_SATS} sat"
+        )));
+    }
+
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    let (utxo, network) = {
+        let chain = handle.rpc_state.chain.lock().await;
+        let mempool = handle.rpc_state.mempool.lock().await;
+        let utxo = chain
+            .get_utxos_for_script(&script)
+            .into_iter()
+            .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
+            .max_by_key(|utxo| utxo.value)
+            .cloned()
+            .ok_or_else(|| {
+                TauriError::InvalidInput("No unspent output for this P2PQCS contract".into())
+            })?;
+        (utxo, handle.network.clone())
+    };
+
+    if fee_satoshis > utxo.value / 10 {
+        return Err(TauriError::InvalidInput(format!(
+            "Fee {fee_satoshis} sat exceeds 10% of the {} sat funding output",
+            utxo.value
+        )));
+    }
+    let total = amount_satoshis
+        .checked_add(fee_satoshis)
+        .ok_or_else(|| TauriError::InvalidInput("Amount plus fee overflows".into()))?;
+    if total > utxo.value {
+        return Err(TauriError::InvalidInput(format!(
+            "Amount plus fee {total} sat exceeds the {} sat funding output",
+            utxo.value
+        )));
+    }
+    let change = utxo.value - total;
+    if change > 0 && change < DUST_SATOSHIS {
+        return Err(TauriError::InvalidInput(format!(
+            "Change {change} sat is below the {DUST_SATOSHIS} sat dust threshold"
+        )));
+    }
+
+    let quote_id = format!(
+        "{:016x}{:016x}",
+        rand::random::<u64>(),
+        rand::random::<u64>()
+    );
+    {
+        let mut prepared = state.prepared_pq_spends.lock().unwrap();
+        prepared
+            .retain(|_, entry| entry.created_at.elapsed() < std::time::Duration::from_secs(300));
+        prepared.insert(
+            quote_id.clone(),
+            crate::state::PreparedPqSpend {
+                input: vtorrent_wallet::tx_builder::P2pqcsSpendInput {
+                    txid: utxo.txid,
+                    vout: utxo.vout,
+                    value_satoshis: utxo.value,
+                    script_pubkey: utxo.script_pubkey.clone(),
+                    redeem_script: None,
+                },
+                to_address,
+                amount_satoshis,
+                fee_satoshis,
+                change_address: change_address.clone(),
+                lock_time: locktime,
+                created_at: std::time::Instant::now(),
+            },
+        );
+    }
+
+    Ok(PqColdStakeSpendQuote {
+        quote_id,
+        utxo_txid: hex::encode(utxo.txid),
+        utxo_vout: utxo.vout,
+        available_satoshis: utxo.value,
+        amount_satoshis,
+        fee_satoshis,
+        change_satoshis: change,
+        change_address,
+        lock_time: locktime,
+        network,
     })
 }
 

@@ -49,6 +49,7 @@ fn main() {
             commands::restart_app,
             commands::send_vtr,
             commands::quote_vtr,
+            commands::quote_pq_cold_stake_spend,
             commands::create_backup,
             commands::verify_backup,
             commands::restore_backup,
