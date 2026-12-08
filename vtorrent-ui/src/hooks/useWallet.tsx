@@ -91,11 +91,11 @@ export interface WalletState {
 }
 
 interface WalletContextType extends WalletState {
-  unlock: (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[] }) => Promise<void>
-  startNode: (net?: { network?: string, seeds?: string[] }) => Promise<void>
+  unlock: (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => Promise<void>
+  startNode: (net?: { network?: string, seeds?: string[], chainEpoch?: string }) => Promise<void>
   lock: () => void
   stopNode: () => Promise<void>
-  createWallet: (passphrase: string, net?: { network?: string, seeds?: string[] }) => Promise<void>
+  createWallet: (passphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => Promise<void>
   importLegacyWallet: (walletDatBase64: string, legacyPassphrase: string | undefined, newPassphrase: string) => Promise<ImportResult>
   enable2FA: (passphrase: string) => Promise<{ uri: string; secret: string }>
   verify2FA: (code: string, passphrase: string) => Promise<boolean>
@@ -350,14 +350,15 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.isUnlocked])
 
-  const startNode = useCallback(async (net?: { network?: string, seeds?: string[] }) => {
+  const startNode = useCallback(async (net?: { network?: string, seeds?: string[], chainEpoch?: string }) => {
     await invoke('start_node', {
       network: net?.network ?? 'mainnet',
       seeds: net?.seeds ?? [],
+      chainEpoch: net?.chainEpoch ?? null,
     })
   }, [])
 
-  const unlock = useCallback(async (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[] }) => {
+  const unlock = useCallback(async (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => {
     const info = await invoke<TauriWalletInfo>('open_wallet', {
       walletPath: await getWalletPath(),
       passphrase,
@@ -403,7 +404,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const createWallet = useCallback(async (passphrase: string, net?: { network?: string, seeds?: string[] }) => {
+  const createWallet = useCallback(async (passphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => {
     const info = await invoke<TauriWalletInfo>('create_wallet', {
       passphrase,
       walletPath: await getWalletPath(),

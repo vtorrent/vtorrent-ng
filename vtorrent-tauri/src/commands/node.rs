@@ -68,6 +68,71 @@ pub(crate) fn apply_testnet_profile(
     };
 }
 
+pub(crate) fn prepare_testnet_data_dir(
+    testnet_dir: &std::path::Path,
+    epoch: Option<&str>,
+) -> crate::error::Result<()> {
+    let Some(epoch) = epoch else {
+        std::fs::create_dir_all(testnet_dir).map_err(|e| {
+            crate::error::TauriError::Io(format!(
+                "Could not create testnet data directory {}: {e}",
+                testnet_dir.display()
+            ))
+        })?;
+        return Ok(());
+    };
+    let marker = testnet_dir.join("chain-epoch");
+    if testnet_dir.exists() {
+        let same_epoch = std::fs::read_to_string(&marker)
+            .map(|stored| stored.trim() == epoch)
+            .unwrap_or(false);
+        if same_epoch {
+            return Ok(());
+        }
+        let parent = testnet_dir.parent().ok_or_else(|| {
+            crate::error::TauriError::Io("testnet data directory has no parent".into())
+        })?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut backup = parent.join(format!("testnet-backup-{stamp}"));
+        let mut suffix = 1;
+        while backup.exists() {
+            backup = parent.join(format!("testnet-backup-{stamp}-{suffix}"));
+            suffix += 1;
+        }
+        std::fs::rename(testnet_dir, &backup).map_err(|e| {
+            crate::error::TauriError::Io(format!(
+                "Could not archive testnet data directory {}: {e}",
+                testnet_dir.display()
+            ))
+        })?;
+        tracing::warn!(
+            "Archived stale testnet chain at {} (epoch {epoch})",
+            backup.display()
+        );
+    }
+    std::fs::create_dir_all(testnet_dir).map_err(|e| {
+        crate::error::TauriError::Io(format!(
+            "Could not create fresh testnet data directory {}: {e}",
+            testnet_dir.display()
+        ))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(testnet_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    std::fs::write(&marker, epoch).map_err(|e| {
+        crate::error::TauriError::Io(format!(
+            "Could not write testnet epoch marker {}: {e}",
+            marker.display()
+        ))
+    })?;
+    Ok(())
+}
+
 pub(crate) fn wallet_btc_seed(wallet: &vtorrent_wallet::wallet::Wallet) -> Option<[u8; 64]> {
     use sha2::{Digest, Sha512};
     wallet
@@ -319,6 +384,7 @@ pub async fn start_node(
     state: tauri::State<'_, AppState>,
     network: Option<String>,
     seeds: Option<Vec<String>>,
+    chain_epoch: Option<String>,
 ) -> Result<NodeInfoResult> {
     use crate::state::NodeHandle;
     use vtorrent_node::node::{Node, NodeConfig};
@@ -346,6 +412,7 @@ pub async fn start_node(
     };
     if network_name == "vtorrent-regtest" {
         apply_testnet_profile(&mut config, seeds.unwrap_or_default());
+        prepare_testnet_data_dir(&config.data_dir, chain_epoch.as_deref())?;
     }
     let btc_network = if config.regtest {
         bitcoin::Network::Regtest
@@ -949,6 +1016,74 @@ pub async fn get_transactions(
 
 #[cfg(test)]
 mod tests;
+
+fn parse_faucet_url(url: &str) -> Result<reqwest::Url> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|e| TauriError::InvalidInput(format!("Invalid faucet URL: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(TauriError::InvalidInput(
+            "Faucet URL must use http or https".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn faucet_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| TauriError::NodeError(format!("Could not build faucet client: {e}")))
+}
+
+fn faucet_error(status: reqwest::StatusCode, body: &serde_json::Value) -> TauriError {
+    let message = body
+        .get("error")
+        .and_then(|error| error.as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| body.to_string());
+    TauriError::NodeError(format!(
+        "Testnet faucet rejected the request ({status}): {message}"
+    ))
+}
+
+/// Fetch the public faucet status without claiming.
+#[tauri::command]
+pub async fn testnet_faucet_status(faucet_url: String) -> Result<serde_json::Value> {
+    let url = parse_faucet_url(&faucet_url)?;
+    let response = faucet_client()?
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| TauriError::NodeError(format!("Faucet request failed: {e}")))?;
+    let status = response.status();
+    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+    if !status.is_success() {
+        return Err(faucet_error(status, &body));
+    }
+    Ok(body)
+}
+
+/// Claim the fixed public-testnet drip for `address`.
+#[tauri::command]
+pub async fn request_testnet_faucet(
+    faucet_url: String,
+    address: String,
+) -> Result<serde_json::Value> {
+    let url = parse_faucet_url(&faucet_url)?;
+    let response = faucet_client()?
+        .post(url)
+        .json(&serde_json::json!({ "address": address }))
+        .send()
+        .await
+        .map_err(|e| TauriError::NodeError(format!("Faucet request failed: {e}")))?;
+    let status = response.status();
+    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+    if !status.is_success() {
+        return Err(faucet_error(status, &body));
+    }
+    Ok(body)
+}
 
 /// Probe candidate seed peers with a short TCP connect; returns the reachable
 /// subset. This is reachability only (no handshake) — the node validates

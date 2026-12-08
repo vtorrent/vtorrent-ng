@@ -304,7 +304,7 @@ async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     std::fs::write(&pending, b"pending").unwrap();
 
     START_NODE_BTC_ONLY.store(true, Ordering::SeqCst);
-    let error = start_node(state.clone(), Some("testnet".into()), None)
+    let error = start_node(state.clone(), Some("testnet".into()), None, None)
         .await
         .expect_err("start_node must refuse a pending repair");
     assert!(
@@ -324,7 +324,7 @@ async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     crate::commands::wallet::repair_btc_state(state.clone(), "test-pass".into(), None, true)
         .unwrap();
     START_NODE_BTC_ONLY.store(true, Ordering::SeqCst);
-    let info = start_node(state.clone(), Some("testnet".into()), None)
+    let info = start_node(state.clone(), Some("testnet".into()), None, None)
         .await
         .unwrap();
     assert!(!info.running);
@@ -484,4 +484,67 @@ fn testnet_profile_uses_vtrp_and_is_unisolated() {
     assert!(!config.use_overlay);
     assert_eq!(config.data_dir, base.join("testnet"));
     assert_eq!(config.extra_seeds, vec!["seed.example:22526"]);
+}
+
+#[test]
+fn testnet_epoch_archives_stale_or_missing_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let testnet = dir.path().join("testnet");
+    std::fs::create_dir_all(&testnet).unwrap();
+    std::fs::write(testnet.join("old-chain.db"), b"old chain").unwrap();
+
+    prepare_testnet_data_dir(&testnet, Some("epoch-1")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(testnet.join("chain-epoch")).unwrap(),
+        "epoch-1"
+    );
+    let backups: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("testnet-backup-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(
+        std::fs::read(backups[0].path().join("old-chain.db")).unwrap(),
+        b"old chain"
+    );
+
+    prepare_testnet_data_dir(&testnet, Some("epoch-1")).unwrap();
+    let backups: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("testnet-backup-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1, "the same epoch must not archive again");
+
+    prepare_testnet_data_dir(&testnet, Some("epoch-2")).unwrap();
+    let backups: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("testnet-backup-")
+        })
+        .collect();
+    assert_eq!(
+        backups.len(),
+        2,
+        "a changed epoch must archive the old chain"
+    );
+    assert_eq!(
+        std::fs::read_to_string(testnet.join("chain-epoch")).unwrap(),
+        "epoch-2"
+    );
 }

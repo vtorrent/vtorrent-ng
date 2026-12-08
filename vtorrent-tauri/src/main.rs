@@ -33,6 +33,8 @@ fn main() {
             commands::get_node_info,
             commands::stop_node,
             commands::probe_seed_peers,
+            commands::testnet_faucet_status,
+            commands::request_testnet_faucet,
             // Transactions
             commands::get_transactions,
             commands::get_activity,
