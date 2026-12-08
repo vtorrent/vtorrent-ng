@@ -4498,3 +4498,8 @@ PQ consensus rules and the hybrid overlay discovery/hardening code.
 
 Any further shipping-daemon change restarts this window; documentation-only
 commits do not.
+
+First full observation at `2026-12-08T01:28:19Z` passed: 3/3 nodes at
+height 75 with the same tip, node2/node3 staking, BTC SPV synced at 979,222,
+Prometheus 3/3 with 45/45 expected samples and no gaps, 0 restarts. The
+initial +0h warning was only the 5-minute scrape warmup.
