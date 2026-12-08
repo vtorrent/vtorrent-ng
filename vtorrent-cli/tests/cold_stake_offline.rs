@@ -127,28 +127,26 @@ fn interactive_offline_spend_uses_the_actual_funding_output() {
         env!("CARGO_BIN_EXE_vtorrent-cli"), key_path.display(), hex::encode(&keys.script_pubkey),
         hex::encode(funding.txid()), attestation_path.display(), pinned, keys.spending_address,
     );
-    let mut child = Command::new("script")
-        .args(["-q", "-e", "-c", &without_funding_tx, "/dev/null"])
-        .stdin(Stdio::piped())
+    let result = Command::new("sh")
+        .args(["-c", &without_funding_tx])
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .output()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"YES\ntest-passphrase\n")
-        .unwrap();
-    let result = child.wait_with_output().unwrap();
-    let output = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        result.status.success(),
-        "attestation-only run failed: {output} {}",
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(output.contains("Funding output:"));
-    assert!(output.contains("raw_tx: "));
+    assert!(
+        !result.status.success(),
+        "an attestation-only spend must be refused"
+    );
+    assert!(
+        combined.contains("--funding-tx"),
+        "the refusal must name the required argument: {combined}"
+    );
 
     let rejected = Command::new(env!("CARGO_BIN_EXE_vtorrent-cli"))
         .args([

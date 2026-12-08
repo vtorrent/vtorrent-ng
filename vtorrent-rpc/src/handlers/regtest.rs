@@ -279,3 +279,37 @@ pub async fn mine_block(
         "included": included.iter().map(hex::encode).collect::<Vec<_>>(),
     })))
 }
+
+/// GET /api/v1/test/raw-tx/:txid
+///
+/// Test-only helper: returns the bincode-serialized transaction so an
+/// integration test can feed the exact funding transaction to the offline
+/// spend CLI. Compiled only with `test-util`; the release daemon has no such
+/// route.
+#[cfg(feature = "test-util")]
+pub async fn test_raw_transaction(
+    State(state): State<Arc<AppState>>,
+    Path(txid_hex): Path<String>,
+) -> RpcResult<Json<Value>> {
+    let txid = super::parse_hash32(&txid_hex, "transaction ID")?;
+    let tx = {
+        let chain = state.chain.lock().await;
+        match chain.get_transaction_owned(&txid) {
+            Some((tx, _, _)) => tx,
+            None => {
+                drop(chain);
+                let mempool = state.mempool.lock().await;
+                mempool
+                    .get_transaction(&txid)
+                    .cloned()
+                    .ok_or_else(|| RpcError::NotFound("transaction not found".into()))?
+            }
+        }
+    };
+    let raw = bincode::serialize(&tx)
+        .map_err(|e| RpcError::Internal(format!("serialize transaction: {e}")))?;
+    Ok(Json(json!({
+        "txid": hex::encode(txid),
+        "raw_tx": hex::encode(raw),
+    })))
+}

@@ -434,10 +434,11 @@ enum ColdStakeCommands {
         /// Funding output index.
         #[arg(long)]
         vout: u32,
-        /// Hex-encoded serialized funding transaction. Omit to take the output
-        /// value and script from the signed attestation instead.
+        /// Hex-encoded serialized funding transaction. Required: the CLI
+        /// derives the output value and script from this transaction rather
+        /// than trusting the attestation's amount.
         #[arg(long)]
-        funding_tx: Option<String>,
+        funding_tx: String,
         /// Signed funding attestation JSON from the node.
         #[arg(long)]
         attestation: String,
@@ -944,43 +945,24 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
                 let attestation =
                     vtorrent_core::attestation::FundingAttestation::parse(&attestation_bytes)
                         .map_err(|error| anyhow::anyhow!("invalid attestation: {error}"))?;
-                let input = match funding_tx {
-                    Some(funding_tx) => {
-                        anyhow::ensure!(
-                            funding_tx.len() <= 2 * vtorrent_node::consensus::MAX_BLOCK_SIZE,
-                            "funding transaction exceeds 2 MB"
-                        );
-                        let funding_bytes = hex::decode(funding_tx).map_err(|_| {
-                            anyhow::anyhow!("funding transaction must be hexadecimal")
-                        })?;
-                        anyhow::ensure!(
-                            funding_bytes.len() <= vtorrent_node::consensus::MAX_BLOCK_SIZE,
-                            "funding transaction exceeds 2 MB"
-                        );
-                        use bincode::Options;
-                        let funding: vtorrent_node::block::Transaction =
-                            bincode::DefaultOptions::new()
-                                .with_fixint_encoding()
-                                .with_limit(vtorrent_node::consensus::MAX_BLOCK_SIZE as u64)
-                                .reject_trailing_bytes()
-                                .deserialize(&funding_bytes)?;
-                        checked_cold_stake_funding(&funding, funding_txid, *vout, &script_pubkey)?
-                    }
-                    None => {
-                        anyhow::ensure!(
-                            attestation
-                                .script_pubkey
-                                .eq_ignore_ascii_case(&hex::encode(&script_pubkey)),
-                            "attestation script does not match --script"
-                        );
-                        vtorrent_wallet::tx_builder::P2csSpendInput {
-                            txid: funding_txid,
-                            vout: *vout,
-                            value_satoshis: attestation.value_satoshis,
-                            script_pubkey: script_pubkey.clone(),
-                        }
-                    }
-                };
+                anyhow::ensure!(
+                    funding_tx.len() <= 2 * vtorrent_node::consensus::MAX_BLOCK_SIZE,
+                    "funding transaction exceeds 2 MB"
+                );
+                let funding_bytes = hex::decode(funding_tx)
+                    .map_err(|_| anyhow::anyhow!("funding transaction must be hexadecimal"))?;
+                anyhow::ensure!(
+                    funding_bytes.len() <= vtorrent_node::consensus::MAX_BLOCK_SIZE,
+                    "funding transaction exceeds 2 MB"
+                );
+                use bincode::Options;
+                let funding: vtorrent_node::block::Transaction = bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .with_limit(vtorrent_node::consensus::MAX_BLOCK_SIZE as u64)
+                    .reject_trailing_bytes()
+                    .deserialize(&funding_bytes)?;
+                let input =
+                    checked_cold_stake_funding(&funding, funding_txid, *vout, &script_pubkey)?;
                 check_attestation(
                     &attestation,
                     attestor_pubkey,

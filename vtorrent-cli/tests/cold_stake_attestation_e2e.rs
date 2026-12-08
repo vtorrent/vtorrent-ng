@@ -301,38 +301,48 @@ async fn daemon_attestation_is_accepted_by_the_offline_cli() {
     let attestation_path = directory.join("attestation.json");
     std::fs::write(&attestation_path, serde_json::to_vec(&attestation).unwrap()).unwrap();
 
-    // 4. Spend offline with the CLI. The attestation-only path is used
-    //    deliberately: no --funding-tx, so the value and script come from the
-    //    signed attestation, which is the flow the design doc describes.
+    // 4. Fetch the exact funding transaction the daemon built. The CLI must
+    //    derive the output value and script from this transaction; the
+    //    attestation is accepted only when it matches.
+    let raw_funding = daemon.get(&format!("/api/v1/test/raw-tx/{txid}")).await["raw_tx"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 5. Spend offline with the CLI.
     let command = format!(
         "{} cold-stake spend --key-file {} --script {} --funding-txid {} --vout 0 \
-         --attestation {} --attestor-pubkey {} --network vtorrent-regtest \
+         --funding-tx {} --attestation {} --attestor-pubkey {} --network vtorrent-regtest \
          --min-confirmations 6 --to {} --amount-sat {} --fee-sat 10000 --max-fee-sat 10000 \
          --change {}",
         env!("CARGO_BIN_EXE_vtorrent-cli"),
         key_file,
         script_hex,
         txid,
+        raw_funding,
         attestation_path.display(),
         pinned,
         ADDRESS,
         COIN / 2,
         ADDRESS,
     );
-    let mut child = Command::new("script")
-        .args(["-q", "-e", "-c", &command, "/dev/null"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("YES\n{SPEND_PASS}\n").as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
+    fn run_with_confirmation(command: &str) -> std::process::Output {
+        let mut child = Command::new("script")
+            .args(["-q", "-e", "-c", command, "/dev/null"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("YES\n{SPEND_PASS}\n").as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+    let output = run_with_confirmation(&command);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -341,53 +351,45 @@ async fn daemon_attestation_is_accepted_by_the_offline_cli() {
     );
     assert!(
         stderr.contains("Funding output:") || stdout.contains("Funding output:"),
-        "CLI did not report the attested funding output: {stdout} {stderr}"
+        "CLI did not report the funding output: {stdout} {stderr}"
     );
-    // The test is only meaningful if a bad pin is rejected: run the same
-    // command against a different valid public key and require a refusal
-    // before any signing prompt.
+    // The test is only meaningful if a bad pin is rejected. Pipe the
+    // confirmation so a missing signature check cannot hide behind the
+    // interactive prompt failing on EOF.
     let wrong_pin = {
         let key = secp256k1::SecretKey::from_slice(&[9u8; 32]).unwrap();
         let secp = secp256k1::Secp256k1::new();
         hex::encode(secp256k1::PublicKey::from_secret_key(&secp, &key).serialize())
     };
-    let wrong_pin_run = Command::new(env!("CARGO_BIN_EXE_vtorrent-cli"))
-        .args([
-            "cold-stake",
-            "spend",
-            "--key-file",
-            &key_file,
-            "--script",
-            &script_hex,
-            "--funding-txid",
-            &txid,
-            "--vout",
-            "0",
-            "--attestation",
-            attestation_path.to_str().unwrap(),
-            "--attestor-pubkey",
-            &wrong_pin,
-            "--network",
-            "vtorrent-regtest",
-            "--min-confirmations",
-            "6",
-            "--to",
-            ADDRESS,
-            "--amount-sat",
-            &(COIN / 2).to_string(),
-            "--fee-sat",
-            "10000",
-            "--max-fee-sat",
-            "10000",
-            "--change",
-            ADDRESS,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let wrong_pin_command = format!(
+        "{} cold-stake spend --key-file {} --script {} --funding-txid {} --vout 0 \
+         --funding-tx {} --attestation {} --attestor-pubkey {} --network vtorrent-regtest \
+         --min-confirmations 6 --to {} --amount-sat {} --fee-sat 10000 --max-fee-sat 10000 \
+         --change {}",
+        env!("CARGO_BIN_EXE_vtorrent-cli"),
+        key_file,
+        script_hex,
+        txid,
+        raw_funding,
+        attestation_path.display(),
+        wrong_pin,
+        ADDRESS,
+        COIN / 2,
+        ADDRESS,
+    );
+    let wrong_pin_run = run_with_confirmation(&wrong_pin_command);
+    let wrong_output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&wrong_pin_run.stdout),
+        String::from_utf8_lossy(&wrong_pin_run.stderr)
+    );
     assert!(
         !wrong_pin_run.status.success(),
         "the CLI must refuse an attestation that does not verify against the pinned key"
+    );
+    assert!(
+        wrong_output.contains("signature"),
+        "the wrong-pin refusal must name the signature check: {wrong_output}"
     );
 
     let raw_tx = stdout
