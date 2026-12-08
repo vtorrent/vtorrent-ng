@@ -301,6 +301,13 @@ developing; the release waits for the window, nobody else does.
       See `docs/2026-11-25_ai-supplementary-review-pass15.md`. This window
       replaces `review-a0724dd`; do not count any earlier window.
 - [ ] **RC23 exact-image soak**: `docs/release-candidate-rc23.md` (window `2026-12-01T23:22:58Z` to `2026-12-08T23:22:58Z`).
+- [~] **PQ stage-5 168 h soak** — fleet `pq-stage5-ba16f3e`, image
+      `vtorrent/node:pq-stage5-ba16f3e` (ID
+      `sha256:f8d931c91910d2309d997fce47def5ed39a05333012c6b0f5436c89ad56d134d`),
+      code commit `ba16f3e`, window `2026-12-08T00:12:45Z` →
+      `2026-12-15T00:12:45Z`. Three isolated nodes, native PQ consensus,
+      two stakers, Prometheus 3/3, observation every 6 h plus an hourly
+      watchdog. See `docs/soak-log.md` 2026-12-08.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
       (`2026-09-29T13:36:22Z` → `2026-10-06T13:36:22Z`): node1 staked 1441
