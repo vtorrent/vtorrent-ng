@@ -253,6 +253,10 @@ pub fn build_router(state: AppState) -> Router {
     let public_routes = Router::new()
         .route("/api/v1/blockchain/utxo/:txid/:vout", get(get_txout))
         .route("/api/v1/claim/check", post(check_claim))
+        .route(
+            "/api/v1/testnet/faucet",
+            get(testnet_faucet_status).post(testnet_faucet),
+        )
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state.rate_limiter),
             ip_rate_limit,

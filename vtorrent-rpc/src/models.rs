@@ -908,6 +908,33 @@ pub struct FaucetRequest {
     pub amount_satoshis: Option<u64>,
 }
 
+/// Request for `POST /api/v1/testnet/faucet`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TestnetFaucetRequest {
+    pub address: String,
+}
+
+/// Response for `GET /api/v1/testnet/faucet`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TestnetFaucetStatus {
+    pub enabled: bool,
+    pub drip_satoshis: u64,
+    pub address_cooldown_secs: u64,
+    pub ip_cooldown_secs: u64,
+    pub global_limit: usize,
+    pub global_remaining: usize,
+}
+
+/// Response for `POST /api/v1/testnet/faucet`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TestnetFaucetResponse {
+    pub address: String,
+    pub amount_satoshis: u64,
+    pub txid: String,
+    pub block_height: u64,
+    pub cooldown_secs: u64,
+}
+
 /// Response for `POST /api/v1/faucet`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct FaucetResponse {

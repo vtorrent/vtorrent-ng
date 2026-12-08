@@ -56,6 +56,48 @@ pub type TorrentRemovalGuard =
 /// Shared slot for the optional removal guard.
 pub type TorrentRemovalGuardSlot = std::sync::Mutex<Option<TorrentRemovalGuard>>;
 
+/// Public-testnet faucet drip and policy.
+pub const TESTNET_FAUCET_DRIP: u64 = 100 * vtorrent_node::consensus::COIN;
+pub const TESTNET_FAUCET_ADDRESS_COOLDOWN_SECS: u64 = 6 * 60 * 60;
+pub const TESTNET_FAUCET_IP_COOLDOWN_SECS: u64 = 24 * 60 * 60;
+pub const TESTNET_FAUCET_GLOBAL_LIMIT: usize = 200;
+pub const TESTNET_FAUCET_GLOBAL_WINDOW_SECS: u64 = 24 * 60 * 60;
+
+/// In-memory public-testnet faucet cooldowns. The reverse proxy enforces the
+/// per-IP claim limit; the seed enforces address and global limits.
+#[derive(Default)]
+pub struct TestnetFaucetState {
+    pub addresses: std::collections::HashMap<String, tokio::time::Instant>,
+    pub global: Vec<tokio::time::Instant>,
+}
+
+impl TestnetFaucetState {
+    pub fn prune(&mut self, now: tokio::time::Instant) {
+        let address_window = std::time::Duration::from_secs(TESTNET_FAUCET_ADDRESS_COOLDOWN_SECS);
+        let global_window = std::time::Duration::from_secs(TESTNET_FAUCET_GLOBAL_WINDOW_SECS);
+        self.addresses
+            .retain(|_, last| now.duration_since(*last) < address_window);
+        self.global
+            .retain(|last| now.duration_since(*last) < global_window);
+    }
+
+    pub fn address_remaining_secs(&self, address: &str, now: tokio::time::Instant) -> Option<u64> {
+        self.addresses.get(address).map(|last| {
+            let elapsed = now.duration_since(*last).as_secs();
+            TESTNET_FAUCET_ADDRESS_COOLDOWN_SECS.saturating_sub(elapsed)
+        })
+    }
+
+    pub fn global_remaining(&self) -> usize {
+        TESTNET_FAUCET_GLOBAL_LIMIT.saturating_sub(self.global.len())
+    }
+
+    pub fn record(&mut self, address: String, now: tokio::time::Instant) {
+        self.addresses.insert(address, now);
+        self.global.push(now);
+    }
+}
+
 /// Shared application state for the RPC API server.
 ///
 /// `chain` and `mempool` use `Arc<Mutex<...>>` so they can be shared directly
@@ -215,6 +257,8 @@ pub struct AppState {
     /// draining the regtest faucet by repeated requests from the same address.
     pub faucet_cooldowns:
         Arc<tokio::sync::RwLock<std::collections::HashMap<String, std::time::Instant>>>,
+    /// Public-testnet faucet address/global cooldown state.
+    pub testnet_faucet_state: Arc<Mutex<TestnetFaucetState>>,
 }
 
 impl AppState {
@@ -289,6 +333,7 @@ impl AppState {
             mock_time: Arc::new(RwLock::new(None)),
             rate_limiter: crate::ratelimit::new_shared_limiter(),
             faucet_cooldowns: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            testnet_faucet_state: Arc::new(Mutex::new(TestnetFaucetState::default())),
         }
     }
 
@@ -364,6 +409,7 @@ impl AppState {
             mock_time: Arc::new(RwLock::new(None)),
             rate_limiter: crate::ratelimit::new_shared_limiter(),
             faucet_cooldowns: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            testnet_faucet_state: Arc::new(Mutex::new(TestnetFaucetState::default())),
         }
     }
 

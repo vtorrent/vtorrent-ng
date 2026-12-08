@@ -9,7 +9,10 @@ use std::sync::Arc;
 
 use crate::error::{RpcError, RpcResult};
 use crate::models::*;
-use crate::state::AppState;
+use crate::state::{
+    AppState, TESTNET_FAUCET_ADDRESS_COOLDOWN_SECS, TESTNET_FAUCET_DRIP,
+    TESTNET_FAUCET_GLOBAL_LIMIT, TESTNET_FAUCET_IP_COOLDOWN_SECS,
+};
 
 pub async fn faucet(
     State(state): State<Arc<AppState>>,
@@ -168,6 +171,102 @@ pub async fn debug_mocktime(
     };
     *state.mock_time.write().await = new_time;
     Ok(Json(json!({ "mock_time": new_time })))
+}
+
+/// GET /api/v1/testnet/faucet
+///
+/// Public status for the desktop testnet card. Never mints or consumes a
+/// cooldown.
+pub async fn testnet_faucet_status(
+    State(state): State<Arc<AppState>>,
+) -> RpcResult<Json<TestnetFaucetStatus>> {
+    if !state.public_testnet || !state.testnet_faucet {
+        return Err(RpcError::Forbidden(
+            "Testnet faucet is not enabled on this node".into(),
+        ));
+    }
+    let now = tokio::time::Instant::now();
+    let mut faucet = state.testnet_faucet_state.lock().await;
+    faucet.prune(now);
+    Ok(Json(TestnetFaucetStatus {
+        enabled: true,
+        drip_satoshis: TESTNET_FAUCET_DRIP,
+        address_cooldown_secs: TESTNET_FAUCET_ADDRESS_COOLDOWN_SECS,
+        ip_cooldown_secs: TESTNET_FAUCET_IP_COOLDOWN_SECS,
+        global_limit: TESTNET_FAUCET_GLOBAL_LIMIT,
+        global_remaining: faucet.global_remaining(),
+    }))
+}
+
+/// POST /api/v1/testnet/faucet
+///
+/// Fixed-drip public testnet faucet. The reverse proxy enforces the per-IP
+/// limit; this handler enforces the address cooldown and the global cap.
+pub async fn testnet_faucet(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TestnetFaucetRequest>,
+) -> RpcResult<Json<TestnetFaucetResponse>> {
+    if !state.public_testnet || !state.testnet_faucet {
+        return Err(RpcError::Forbidden(
+            "Testnet faucet is not enabled on this node".into(),
+        ));
+    }
+    let address = req.address.trim().to_string();
+    if address.is_empty() {
+        return Err(RpcError::BadRequest(
+            "Address is required — provide a VTR address".into(),
+        ));
+    }
+    let script = vtorrent_core::address::Address::parse(&address)
+        .map_err(|e| RpcError::BadRequest(format!("Invalid address: {e}")))?
+        .p2pkh_script_pubkey();
+
+    let now = tokio::time::Instant::now();
+    let mut faucet = state.testnet_faucet_state.lock().await;
+    faucet.prune(now);
+    if let Some(remaining) = faucet.address_remaining_secs(&address, now) {
+        return Err(RpcError::BadRequest(format!(
+            "Faucet cooldown: wait {remaining} more seconds before claiming again"
+        )));
+    }
+    if faucet.global_remaining() == 0 {
+        return Err(RpcError::BadRequest(
+            "Testnet faucet daily cap reached; try again later".into(),
+        ));
+    }
+
+    let (block, height) = {
+        let mut chain = state.chain.lock().await;
+        let mut mempool = state.mempool.lock().await;
+        vtorrent_node::testnet::build_testnet_block(
+            &mut chain,
+            &mut mempool,
+            &script,
+            TESTNET_FAUCET_DRIP,
+        )
+        .map_err(|error| match error {
+            vtorrent_node::testnet::TestnetBlockError::Supply => {
+                RpcError::BadRequest(error.to_string())
+            }
+            vtorrent_node::testnet::TestnetBlockError::Chain(message) => {
+                RpcError::Internal(format!("Faucet mint failed: {message}"))
+            }
+        })?
+    };
+    faucet.record(address.clone(), now);
+    let txid = hex::encode(block.transactions[0].txid());
+    drop(faucet);
+
+    if let Some(sender) = &state.block_submit {
+        let _ = sender.try_send(block);
+    }
+    Ok(Json(TestnetFaucetResponse {
+        address,
+        amount_satoshis: TESTNET_FAUCET_DRIP,
+        txid,
+        block_height: height as u64,
+        cooldown_secs: TESTNET_FAUCET_ADDRESS_COOLDOWN_SECS,
+    }))
 }
 
 /// POST /api/v1/blockchain/mine

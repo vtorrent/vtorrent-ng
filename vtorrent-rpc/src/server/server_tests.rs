@@ -1784,3 +1784,103 @@ async fn health_leaks_no_operational_detail() {
         "unexpected health fields: {keys:?}"
     );
 }
+
+fn testnet_state() -> AppState {
+    let chain = Arc::new(tokio::sync::Mutex::new(
+        vtorrent_node::chain::Chain::new_regtest_fast().unwrap(),
+    ));
+    let mempool = Arc::new(tokio::sync::Mutex::new(
+        vtorrent_node::mempool::Mempool::new(1_000),
+    ));
+    let mut state = AppState::new_with_shared(chain, mempool);
+    state.regtest = true;
+    state.public_testnet = true;
+    state.testnet_faucet = true;
+    state
+}
+
+#[tokio::test]
+async fn testnet_faucet_status_does_not_mint() {
+    let state = testnet_state();
+    let chain = state.chain.clone();
+    let app = build_router(state);
+    let (status, body) = get(app, "/api/v1/testnet/faucet").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["enabled"], true);
+    assert_eq!(
+        body["drip_satoshis"].as_u64().unwrap(),
+        100 * vtorrent_node::consensus::COIN
+    );
+    assert_eq!(body["global_remaining"].as_u64().unwrap(), 200);
+    assert_eq!(chain.lock().await.best_height(), 0);
+}
+
+#[tokio::test]
+async fn testnet_faucet_mints_once_per_address_and_respects_the_global_cap() {
+    let state = testnet_state();
+    let chain = state.chain.clone();
+    let app = build_router(state);
+    let address = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/testnet/faucet",
+        serde_json::json!({ "address": address }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["amount_satoshis"].as_u64().unwrap(),
+        100 * vtorrent_node::consensus::COIN
+    );
+    assert_eq!(body["block_height"].as_u64().unwrap(), 1);
+    assert_eq!(body["txid"].as_str().unwrap().len(), 64);
+    assert_eq!(chain.lock().await.best_height(), 1);
+
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/testnet/faucet",
+        serde_json::json!({ "address": address }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("cooldown"), "{body}");
+    assert_eq!(chain.lock().await.best_height(), 1);
+
+    let state = testnet_state();
+    {
+        let mut faucet = state.testnet_faucet_state.lock().await;
+        for _ in 0..crate::state::TESTNET_FAUCET_GLOBAL_LIMIT {
+            faucet.global.push(tokio::time::Instant::now());
+        }
+    }
+    let chain = state.chain.clone();
+    let app = build_router(state);
+    let (status, body) = post_json(
+        app,
+        "/api/v1/testnet/faucet",
+        serde_json::json!({ "address": "VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("daily cap"), "{body}");
+    assert_eq!(chain.lock().await.best_height(), 0);
+}
+
+#[tokio::test]
+async fn testnet_faucet_is_forbidden_outside_the_public_profile() {
+    let app = build_router(AppState::new());
+    let (status, _) = get(app, "/api/v1/testnet/faucet").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn testnet_faucet_stays_public_while_sensitive_routes_require_the_key() {
+    let mut state = testnet_state();
+    state.rpc_api_key = Some("s3cret".into());
+    let app = build_router(state);
+    let (status, _) = get(app.clone(), "/api/v1/testnet/faucet").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = get(app, "/api/v1/wallet/addresses").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
