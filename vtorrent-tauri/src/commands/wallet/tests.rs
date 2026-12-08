@@ -1626,6 +1626,52 @@ async fn lock_wallet_clears_session_cold_stake_scripts() {
     assert!(state.cold_stake_scripts.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn open_wallet_clears_prepared_sends() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = unique_wallet_dir("open-clears-sends");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wallet.vtr");
+    Wallet::create("pw").unwrap().save(&path).unwrap();
+    state.set_app_data_dir(dir.clone());
+    state.prepared_sends.lock().unwrap().insert(
+        "stale-quote".into(),
+        crate::state::PreparedSend {
+            tx: vtorrent_node::block::Transaction {
+                version: 1,
+                tx_type: vtorrent_node::block::TxType::Standard,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                lock_time: 0,
+                claim_address: None,
+                claim_signature: None,
+                auth: Vec::new(),
+            },
+            created_at: std::time::Instant::now(),
+            from_address: "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        },
+    );
+
+    let info = open_wallet(
+        state.clone(),
+        path.to_string_lossy().into_owned(),
+        "pw".into(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(info.is_unlocked);
+    assert!(
+        state.prepared_sends.lock().unwrap().is_empty(),
+        "opening a wallet must discard quotes signed by the previous session"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn open_wallet_rejects_a_symlink_outside_app_data() {

@@ -475,6 +475,59 @@ mod tests {
         assert!(matches!(event, PeerEvent::Disconnected { .. }));
         task.await.unwrap();
     }
+
+    #[tokio::test]
+    async fn public_testnet_and_legacy_testnet_handshakes_do_not_cross() {
+        use crate::message::{PUBLIC_TESTNET_NETWORK_MAGIC, TESTNET_NETWORK_MAGIC};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener_addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(listener_addr).await.unwrap();
+        let client_addr = client.local_addr().unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let (event_tx, mut events) = mpsc::channel(8);
+        let (cmd_tx, cmd_rx) = mpsc::channel(8);
+        let task = tokio::spawn(run_peer(
+            server,
+            client_addr,
+            PeerTaskConfig {
+                our_best_height: 0,
+                our_addr: listener_addr.to_string(),
+                event_tx,
+                cmd_rx,
+                sent_nonces: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
+                network_magic: PUBLIC_TESTNET_NETWORK_MAGIC,
+            },
+        ));
+
+        // A legacy-testnet peer frames its version with VTRT. The VTRP server
+        // must reject that frame and drop the connection before a handshake.
+        let mut framed = Framed::new(client, VtrCodec::new(TESTNET_NETWORK_MAGIC));
+        let version = VersionMsg::new(0, "127.0.0.1:0");
+        framed
+            .send(NetMessage::new(
+                "version",
+                bincode::serialize(&version).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let event = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, PeerEvent::Disconnected { .. }));
+
+        // And the legacy-testnet decoder must reject the VTRP version frame
+        // that the server sent before it saw ours.
+        let response = framed
+            .next()
+            .await
+            .expect("server version frame")
+            .expect_err("a VTRP frame must not decode with a VTRT codec");
+        assert!(response.to_string().contains("Invalid magic"), "{response}");
+        task.await.unwrap();
+        drop(cmd_tx);
+    }
 }
 
 #[cfg(test)]

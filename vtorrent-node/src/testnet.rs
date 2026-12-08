@@ -116,12 +116,122 @@ pub fn build_testnet_block(
 mod tests {
     use super::*;
     use crate::consensus::COIN;
+    use secp256k1::{Message, PublicKey, Secp256k1, SecretKey};
     use vtorrent_core::address::Address;
 
     fn test_script() -> Vec<u8> {
         Address::parse("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k")
             .unwrap()
             .p2pkh_script_pubkey()
+    }
+
+    fn key(byte: u8) -> SecretKey {
+        SecretKey::from_slice(&[byte; 32]).unwrap()
+    }
+
+    fn script_for(byte: u8) -> Vec<u8> {
+        let public = PublicKey::from_secret_key(&Secp256k1::new(), &key(byte));
+        Address::from_pubkey(&public, true, 70).p2pkh_script_pubkey()
+    }
+
+    fn sign(tx: &mut Transaction, utxo_script: &[u8], byte: u8) {
+        let secp = Secp256k1::new();
+        let mut signature = secp
+            .sign_ecdsa(
+                &Message::from_digest(tx.sighash(0, utxo_script)),
+                &key(byte),
+            )
+            .serialize_der()
+            .to_vec();
+        signature.push(1);
+        let mut script = vtorrent_script::Script::new();
+        script.push_data(&signature).unwrap();
+        script
+            .push_data(&PublicKey::from_secret_key(&secp, &key(byte)).serialize())
+            .unwrap();
+        tx.inputs[0].script_sig = script.as_bytes().to_vec();
+    }
+
+    #[test]
+    fn build_testnet_block_includes_mempool_transactions() {
+        let mut chain = Chain::new_regtest_fast().unwrap();
+        let funded_script = script_for(1);
+        let prev_hash = chain.best_hash().unwrap();
+        let parent = chain.get_header_at_height(0).unwrap();
+        let mut funding = Block {
+            header: BlockHeader {
+                version: 1,
+                prev_block_hash: prev_hash,
+                merkle_root: [0; 32],
+                utxo_root: [0; 32],
+                timestamp: 1_700_000_001,
+                bits: GENESIS_BITS,
+                nonce: 1,
+                stake_modifier: compute_stake_modifier(parent.stake_modifier, &prev_hash),
+            },
+            transactions: vec![Transaction {
+                version: 1,
+                tx_type: TxType::Coinbase,
+                inputs: vec![TxInput {
+                    prev_txid: [0; 32],
+                    prev_vout: u32::MAX,
+                    script_sig: vec![1],
+                    sequence: u32::MAX,
+                }],
+                outputs: vec![TxOutput {
+                    value: 10 * COIN,
+                    script_pubkey: funded_script.clone(),
+                }],
+                lock_time: 1,
+                claim_address: None,
+                claim_signature: None,
+                auth: Vec::new(),
+            }],
+        };
+        funding.header.merkle_root = funding.compute_merkle_root();
+        chain.add_block(funding).unwrap();
+        let funded = chain
+            .get_utxos_for_script(&funded_script)
+            .into_iter()
+            .next()
+            .expect("funding output")
+            .clone();
+
+        let mut spend = Transaction {
+            version: 1,
+            tx_type: TxType::Standard,
+            inputs: vec![TxInput {
+                prev_txid: funded.txid,
+                prev_vout: funded.vout,
+                script_sig: Vec::new(),
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOutput {
+                value: funded.value - 10_000,
+                script_pubkey: script_for(2),
+            }],
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        };
+        sign(&mut spend, &funded.script_pubkey, 1);
+        let spend_txid = spend.txid();
+
+        let mut mempool = Mempool::new(1_000);
+        mempool.admit_with_chain_fee(&chain, spend).unwrap();
+        assert_eq!(mempool.size(), 1);
+
+        let (block, height) =
+            build_testnet_block(&mut chain, &mut mempool, &test_script(), COIN).unwrap();
+        assert_eq!(height, 2);
+        assert_eq!(chain.best_height(), 2);
+        assert_eq!(block.transactions.len(), 2);
+        assert!(
+            block.transactions.iter().any(|tx| tx.txid() == spend_txid),
+            "the producer block must include the pending mempool spend"
+        );
+        assert!(mempool.get_transactions().is_empty());
     }
 
     #[test]
