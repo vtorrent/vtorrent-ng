@@ -311,7 +311,10 @@ changes.
 5. **Overlay** uses hybrid X25519 + ephemeral ML-KEM-768 for session
    confidentiality; the symmetric layer is unchanged, and peer authentication
    is still X25519. `overlay.key` stays the 32-byte X25519 secret; the V2
-   handshake is a hard cut with a one-byte CONFIRM_ACK.
+   handshake is a hard cut with a one-byte CONFIRM_ACK. When the responder's
+   ACK budget is exhausted it adds a stateless HMAC cookie challenge
+   (`0x09`/`0x0A`), so an unsolicited 65-byte PUNCH never earns the 1281-byte
+   ACK without proving return routability.
 
 Because the chain has **not launched**, genesis can define PQ as native: no
 migration window for existing holders, only the legacy-claim path stays ECDSA.

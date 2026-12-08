@@ -4,8 +4,14 @@
 ///
 /// 1. Both nodes discover their external address via STUN (see stun.rs)
 /// 2. Both nodes exchange their external endpoints via the rendezvous layer
-/// 3. Handshake (4 datagrams):
+/// 3. Handshake (4 datagrams on the fast path; 5 when a cookie challenge is
+///    required):
+///    - COOKIE_V2 (responder → initiator, only under ACK pressure):
+///      `[tag | cookie(16)]`. The cookie is a stateless HMAC over the source IP
+///      and a rotating epoch, proving return routability before the responder
+///      emits its 1281-byte ACK.
 ///    - PUNCH_V2 (initiator → responder): `[static_i(32) | eph_i(32)]`
+///      or `PUNCH_COOKIE_V2`: `[static_i(32) | eph_i(32) | cookie(16)]`
 ///    - PUNCH_ACK_V2 (responder → initiator):
 ///      `[eph_r(32) | mlkem_ek_r(1184) | mac1(32)]`
 ///      where mac1 proves the responder owns `static_r` and binds its
@@ -33,6 +39,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use hmac::{Hmac, Mac};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use sha2::Sha256;
 use tokio::net::UdpSocket;
 use tokio::sync::{broadcast, RwLock};
 use tokio::time::{sleep, timeout};
@@ -53,6 +63,15 @@ pub const TAG_PUNCH_V2: u8 = 0x05;
 pub(crate) const TAG_PUNCH_ACK_V2: u8 = 0x06;
 pub const TAG_PUNCH_CONFIRM_V2: u8 = 0x07;
 pub(crate) const TAG_CONFIRM_ACK: u8 = 0x08;
+/// Stateless return-routability challenge.
+pub(crate) const TAG_COOKIE_V2: u8 = 0x09;
+/// PUNCH_V2 carrying the echoed cookie.
+pub(crate) const TAG_PUNCH_COOKIE_V2: u8 = 0x0A;
+
+/// Cookie length (128-bit truncated HMAC).
+const COOKIE_LEN: usize = 16;
+/// Cookie epoch; current and previous epoch are accepted.
+const COOKIE_EPOCH_SECS: u64 = 60;
 
 /// Maximum number of PUNCH retries before giving up.
 const MAX_PUNCH_RETRIES: u32 = 10;
@@ -204,11 +223,15 @@ pub struct HolePuncher {
     evicted: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// Reflected-ACK budget for PUNCH floods.
     ack_throttle: std::sync::Mutex<AckThrottle>,
+    /// Per-process secret for stateless return-routability cookies.
+    cookie_secret: Zeroizing<[u8; 32]>,
 }
 
 impl HolePuncher {
     pub fn new(socket: Arc<UdpSocket>, local_keypair: NodeKeypair) -> Self {
         let (inbound_tx, _) = broadcast::channel(256);
+        let mut cookie_secret = [0u8; 32];
+        OsRng.fill_bytes(&mut cookie_secret);
         Self {
             socket,
             local_keypair,
@@ -217,6 +240,7 @@ impl HolePuncher {
             inbound_tx,
             evicted: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             ack_throttle: std::sync::Mutex::new(AckThrottle::new(tokio::time::Instant::now())),
+            cookie_secret: Zeroizing::new(cookie_secret),
         }
     }
 
@@ -225,6 +249,46 @@ impl HolePuncher {
             .lock()
             .map(|mut throttle| throttle.allow(ip, tokio::time::Instant::now()))
             .unwrap_or(false)
+    }
+
+    fn cookie_for(&self, ip: IpAddr, epoch: u64) -> [u8; COOKIE_LEN] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.cookie_secret[..])
+            .expect("HMAC accepts any key length");
+        mac.update(b"vt-overlay-cookie-v1");
+        match ip {
+            IpAddr::V4(v4) => {
+                mac.update(&[4]);
+                mac.update(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                mac.update(&[6]);
+                mac.update(&v6.octets());
+            }
+        }
+        mac.update(&epoch.to_le_bytes());
+        let tag = mac.finalize().into_bytes();
+        let mut cookie = [0u8; COOKIE_LEN];
+        cookie.copy_from_slice(&tag[..COOKIE_LEN]);
+        cookie
+    }
+
+    fn verify_cookie(&self, ip: IpAddr, cookie: &[u8; COOKIE_LEN]) -> bool {
+        let epoch = now_epoch();
+        [epoch, epoch.saturating_sub(1)]
+            .into_iter()
+            .any(|candidate| constant_time_eq(cookie, &self.cookie_for(ip, candidate)))
+    }
+
+    async fn send_cookie(&self, from: SocketAddr) -> Result<()> {
+        let cookie = self.cookie_for(from.ip(), now_epoch());
+        let mut pkt = Vec::with_capacity(1 + COOKIE_LEN);
+        pkt.push(TAG_COOKIE_V2);
+        pkt.extend_from_slice(&cookie);
+        self.socket
+            .send_to(&pkt, from)
+            .await
+            .map_err(OverlayError::Io)?;
+        Ok(())
     }
 
     /// Feed a received datagram into the fan-out channel. Called by the
@@ -352,14 +416,18 @@ impl HolePuncher {
         punch_pkt.extend_from_slice(&local_pub);
         punch_pkt.extend_from_slice(&eph_pub);
 
-        let socket = self.socket.clone();
-        let punch_pkt_clone = punch_pkt.clone();
-        let send_task = tokio::spawn(async move {
-            for _ in 0..MAX_PUNCH_RETRIES {
-                let _ = socket.send_to(&punch_pkt_clone, addr).await;
-                sleep(PUNCH_RETRY_INTERVAL).await;
-            }
-        });
+        // Send the first PUNCH immediately, then retry on an interval. A
+        // responder under ACK pressure replies with a small cookie challenge;
+        // the next packet echoes it to prove return routability before the
+        // 1281-byte ACK is emitted.
+        let _ = self.socket.send_to(&punch_pkt, addr).await;
+        let mut send_tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + PUNCH_RETRY_INTERVAL,
+            PUNCH_RETRY_INTERVAL,
+        );
+        send_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut sends = 1u32;
+        let mut cookie: Option<[u8; COOKIE_LEN]> = None;
 
         // Wait for an authenticated ACK via the fan-out channel (never read
         // the shared socket directly — that races the central receive loop).
@@ -379,67 +447,104 @@ impl HolePuncher {
                     OverlayError::Timeout
                 });
             }
-            match timeout(wait_until - now, rx.recv()).await {
-                Err(_) => {
-                    break Err(if saw_wrong_static {
-                        OverlayError::StaticKeyMismatch
-                    } else {
-                        OverlayError::Timeout
-                    });
-                }
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
-                Ok(Err(broadcast::error::RecvError::Closed)) => {
-                    break Err(OverlayError::HolePunch("packet channel closed".into()));
-                }
-                Ok(Ok((data, from))) => {
-                    if from != addr || data.len() != 1281 || data[0] != TAG_PUNCH_ACK_V2 {
+            tokio::select! {
+                _ = send_tick.tick() => {
+                    if sends >= MAX_PUNCH_RETRIES {
                         continue;
                     }
-                    let responder_static: [u8; 32] = data[1..33].try_into().unwrap();
-                    let eph_r: [u8; 32] = data[33..65].try_into().unwrap();
-                    let mlkem_ek = data[65..1249].to_vec();
-                    let mac1: [u8; 32] = data[1249..1281].try_into().unwrap();
-                    if responder_static == local_pub {
-                        tracing::warn!(
-                            %addr,
-                            "PUNCH_ACK_V2 carries our own static key; another node may share overlay.key"
-                        );
-                        continue;
-                    }
-                    if let Some(expected) = expected_static {
-                        if &responder_static != expected {
-                            saw_wrong_static = true;
-                            mismatch_deadline
-                                .get_or_insert(tokio::time::Instant::now() + MISMATCH_GRACE);
-                            continue;
+                    let pkt = match cookie {
+                        Some(c) => {
+                            let mut pkt = Vec::with_capacity(65 + COOKIE_LEN);
+                            pkt.push(TAG_PUNCH_COOKIE_V2);
+                            pkt.extend_from_slice(&local_pub);
+                            pkt.extend_from_slice(&eph_pub);
+                            pkt.extend_from_slice(&c);
+                            pkt
+                        }
+                        None => punch_pkt.clone(),
+                    };
+                    let _ = self.socket.send_to(&pkt, addr).await;
+                    sends += 1;
+                }
+                result = timeout(wait_until - now, rx.recv()) => {
+                    match result {
+                        Err(_) => {
+                            break Err(if saw_wrong_static {
+                                OverlayError::StaticKeyMismatch
+                            } else {
+                                OverlayError::Timeout
+                            });
+                        }
+                        Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                        Ok(Err(broadcast::error::RecvError::Closed)) => {
+                            break Err(OverlayError::HolePunch("packet channel closed".into()));
+                        }
+                        Ok(Ok((data, from))) => {
+                            if from != addr {
+                                continue;
+                            }
+                            if data.len() == 1 + COOKIE_LEN && data[0] == TAG_COOKIE_V2 {
+                                let mut challenged = [0u8; COOKIE_LEN];
+                                challenged.copy_from_slice(&data[1..]);
+                                if cookie.as_ref() != Some(&challenged) {
+                                    cookie = Some(challenged);
+                                    let mut pkt = Vec::with_capacity(65 + COOKIE_LEN);
+                                    pkt.push(TAG_PUNCH_COOKIE_V2);
+                                    pkt.extend_from_slice(&local_pub);
+                                    pkt.extend_from_slice(&eph_pub);
+                                    pkt.extend_from_slice(&challenged);
+                                    let _ = self.socket.send_to(&pkt, addr).await;
+                                }
+                                continue;
+                            }
+                            if data.len() != 1281 || data[0] != TAG_PUNCH_ACK_V2 {
+                                continue;
+                            }
+                            let responder_static: [u8; 32] = data[1..33].try_into().unwrap();
+                            let eph_r: [u8; 32] = data[33..65].try_into().unwrap();
+                            let mlkem_ek = data[65..1249].to_vec();
+                            let mac1: [u8; 32] = data[1249..1281].try_into().unwrap();
+                            if responder_static == local_pub {
+                                tracing::warn!(
+                                    %addr,
+                                    "PUNCH_ACK_V2 carries our own static key; another node may share overlay.key"
+                                );
+                                continue;
+                            }
+                            if let Some(expected) = expected_static {
+                                if &responder_static != expected {
+                                    saw_wrong_static = true;
+                                    mismatch_deadline
+                                        .get_or_insert(tokio::time::Instant::now() + MISMATCH_GRACE);
+                                    continue;
+                                }
+                            }
+                            let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
+                                &eph,
+                                &self.local_keypair,
+                                &eph_r,
+                                &responder_static,
+                            );
+                            if reject_degenerate_dh(&dh_ee, &dh_es, &dh_se).is_err() {
+                                continue;
+                            }
+                            let expected_mac1 = Self::mac1_v2(
+                                &dh_es,
+                                &local_pub,
+                                &eph_pub,
+                                &eph_r,
+                                &responder_static,
+                                &mlkem_ek,
+                            );
+                            if !constant_time_eq(&mac1, &expected_mac1) {
+                                continue;
+                            }
+                            break Ok((responder_static, eph_r, mlkem_ek, dh_ee, dh_es, dh_se));
                         }
                     }
-                    let (dh_ee, dh_es, dh_se) = initiator_handshake_dhs(
-                        &eph,
-                        &self.local_keypair,
-                        &eph_r,
-                        &responder_static,
-                    );
-                    if reject_degenerate_dh(&dh_ee, &dh_es, &dh_se).is_err() {
-                        continue;
-                    }
-                    let expected_mac1 = Self::mac1_v2(
-                        &dh_es,
-                        &local_pub,
-                        &eph_pub,
-                        &eph_r,
-                        &responder_static,
-                        &mlkem_ek,
-                    );
-                    if !constant_time_eq(&mac1, &expected_mac1) {
-                        continue;
-                    }
-                    break Ok((responder_static, eph_r, mlkem_ek, dh_ee, dh_es, dh_se));
                 }
             }
         };
-
-        send_task.abort();
 
         let (responder_static, eph_r, mlkem_ek, dh_ee, dh_es, dh_se) = ack_result?;
         reject_degenerate_dh(&dh_ee, &dh_es, &dh_se)?;
@@ -511,67 +616,99 @@ impl HolePuncher {
     /// session is only established when [`Self::handle_punch_confirm`] verifies
     /// the initiator's proof-of-possession of its claimed static key.
     pub async fn handle_punch(&self, from: SocketAddr, data: &[u8]) -> Result<()> {
-        if data.len() != 65 || data[0] != TAG_PUNCH_V2 {
-            return Err(OverlayError::HolePunch("invalid PUNCH_V2 packet".into()));
-        }
+        let (peer_static, peer_eph, cookie) = match data.first().copied() {
+            Some(TAG_PUNCH_V2) if data.len() == 65 => (
+                data[1..33].try_into().unwrap(),
+                data[33..65].try_into().unwrap(),
+                None,
+            ),
+            Some(TAG_PUNCH_COOKIE_V2) if data.len() == 65 + COOKIE_LEN => {
+                let mut cookie = [0u8; COOKIE_LEN];
+                cookie.copy_from_slice(&data[65..]);
+                (
+                    data[1..33].try_into().unwrap(),
+                    data[33..65].try_into().unwrap(),
+                    Some(cookie),
+                )
+            }
+            _ => return Err(OverlayError::HolePunch("invalid PUNCH packet".into())),
+        };
 
-        let peer_static: [u8; 32] = data[1..33].try_into().unwrap();
-        let peer_eph: [u8; 32] = data[33..65].try_into().unwrap();
         if peer_static == *self.local_keypair.public.as_bytes() {
             tracing::warn!(
                 %from,
-                "PUNCH_V2 carries our own static key; another node may share overlay.key"
+                "PUNCH carries our own static key; another node may share overlay.key"
             );
             return Err(OverlayError::HolePunch(
                 "refusing to punch ourselves".into(),
             ));
         }
+
+        // A cookie proves the source can receive at this address. It is
+        // verified statelessly, so an unsolicited PUNCH never earns a 1281-byte
+        // ACK unless the sender echoes a challenge minted for its IP.
+        let cookie_ok = match cookie {
+            Some(cookie) => {
+                if self.verify_cookie(from.ip(), &cookie) {
+                    true
+                } else {
+                    self.send_cookie(from).await?;
+                    return Ok(());
+                }
+            }
+            None => false,
+        };
         let key = (peer_static, peer_eph);
 
-        // Evict stale pending entries and enforce cap before creating one.
-        {
+        // Evict stale pending entries and enforce caps before doing keygen.
+        // An existing pending entry keeps its cached ACK so a lost ACK can be
+        // retried without a second ML-KEM encapsulation.
+        let cached_ack = {
             let mut pending = self.pending.write().await;
             pending.retain(|_, p| p.created_at.elapsed() < PENDING_TTL);
             if let Some(existing) = pending.get(&key) {
                 if existing.peer_addr != from {
                     return Ok(());
                 }
-                let ack = existing.ack.clone();
-                drop(pending);
-                if !self.allow_ack(from.ip()) {
-                    tracing::debug!(%from, "ACK rate limit reached; dropping PUNCH retry");
-                    return Err(OverlayError::HolePunch("ACK rate limited".into()));
-                }
-                self.socket
-                    .send_to(&ack, from)
-                    .await
-                    .map_err(OverlayError::Io)?;
-                return Ok(());
-            }
-            if pending
-                .values()
-                .filter(|pending| pending.peer_addr.ip() == from.ip())
-                .count()
-                >= MAX_PENDING_PER_IP
-            {
-                return Err(OverlayError::HolePunch(
-                    "too many pending handshakes from this address".into(),
-                ));
-            }
-            if pending.len() >= MAX_PENDING_HANDSHAKES {
-                if let Some(oldest) = pending
-                    .iter()
-                    .min_by_key(|(_, p)| p.created_at)
-                    .map(|(k, _)| *k)
+                Some(existing.ack.clone())
+            } else {
+                if pending
+                    .values()
+                    .filter(|pending| pending.peer_addr.ip() == from.ip())
+                    .count()
+                    >= MAX_PENDING_PER_IP
                 {
-                    pending.remove(&oldest);
+                    return Err(OverlayError::HolePunch(
+                        "too many pending handshakes from this address".into(),
+                    ));
                 }
+                if pending.len() >= MAX_PENDING_HANDSHAKES {
+                    if let Some(oldest) = pending
+                        .iter()
+                        .min_by_key(|(_, p)| p.created_at)
+                        .map(|(k, _)| *k)
+                    {
+                        pending.remove(&oldest);
+                    }
+                }
+                None
             }
+        };
+
+        // A valid cookie already proves return routability, so it bypasses the
+        // reflection budget. Pending-entry caps still bound keygen work.
+        if !cookie_ok && !self.allow_ack(from.ip()) {
+            tracing::debug!(%from, "ACK budget exhausted; issuing cookie challenge");
+            self.send_cookie(from).await?;
+            return Ok(());
         }
 
-        if !self.allow_ack(from.ip()) {
-            tracing::debug!(%from, "ACK rate limit reached; dropping PUNCH");
-            return Err(OverlayError::HolePunch("ACK rate limited".into()));
+        if let Some(ack) = cached_ack {
+            self.socket
+                .send_to(&ack, from)
+                .await
+                .map_err(OverlayError::Io)?;
+            return Ok(());
         }
 
         // Generate our ephemeral X25519 and ML-KEM keys, compute the
@@ -844,6 +981,14 @@ impl HolePuncher {
     }
 }
 
+fn now_epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        / COOKIE_EPOCH_SECS
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -905,7 +1050,7 @@ mod tests {
                 let data = &buf[..n];
                 hp.ingest(data, from);
                 match data[0] {
-                    TAG_PUNCH_V2 => {
+                    TAG_PUNCH_V2 | TAG_PUNCH_COOKIE_V2 => {
                         if let Err(e) = hp.handle_punch(from, data).await {
                             eprintln!("handle_punch error: {}", e);
                         }
@@ -1026,6 +1171,107 @@ mod tests {
             .await
             .is_err());
         assert!(hp.pending.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cookies_are_bound_to_the_source_ip_and_epoch() {
+        let hp_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let hp = HolePuncher::new(hp_sock, NodeKeypair::generate());
+        let ip: IpAddr = "198.51.100.7".parse().unwrap();
+        let other: IpAddr = "198.51.100.8".parse().unwrap();
+        let epoch = now_epoch();
+        let cookie = hp.cookie_for(ip, epoch);
+        assert!(hp.verify_cookie(ip, &cookie));
+        assert!(hp.verify_cookie(ip, &hp.cookie_for(ip, epoch.saturating_sub(1))));
+        assert!(!hp.verify_cookie(other, &cookie));
+        assert!(!hp.verify_cookie(ip, &[0u8; COOKIE_LEN]));
+    }
+
+    #[tokio::test]
+    async fn invalid_cookie_earns_only_a_fresh_challenge() {
+        let hp_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let peer_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer_sock.local_addr().unwrap();
+        let hp = HolePuncher::new(hp_sock, NodeKeypair::generate());
+        let initiator = NodeKeypair::generate();
+        let eph = EphemeralKeypair::generate();
+        let mut punch = Vec::with_capacity(65 + COOKIE_LEN);
+        punch.push(TAG_PUNCH_COOKIE_V2);
+        punch.extend_from_slice(initiator.public.as_bytes());
+        punch.extend_from_slice(&eph.public_bytes());
+        punch.extend_from_slice(&[0u8; COOKIE_LEN]);
+
+        hp.handle_punch(peer_addr, &punch).await.unwrap();
+        let mut buf = [0u8; 2048];
+        let (n, _) = peer_sock.recv_from(&mut buf).await.unwrap();
+        assert_eq!(
+            n,
+            1 + COOKIE_LEN,
+            "invalid cookie must yield a 17-byte challenge"
+        );
+        assert_eq!(buf[0], TAG_COOKIE_V2);
+        assert!(
+            hp.pending.read().await.is_empty(),
+            "an unverified cookie must not create state"
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_completes_after_cookie_challenge() {
+        // Mirror the overlay receive path, including the cookie tag.
+        async fn central_loop(hp: Arc<HolePuncher>, sock: Arc<UdpSocket>) {
+            let mut buf = [0u8; 65536];
+            loop {
+                let (n, from) = match sock.recv_from(&mut buf).await {
+                    Ok(r) => r,
+                    Err(_) => break,
+                };
+                let data = &buf[..n];
+                hp.ingest(data, from);
+                match data[0] {
+                    TAG_PUNCH_V2 | TAG_PUNCH_COOKIE_V2 => {
+                        let _ = hp.handle_punch(from, data).await;
+                    }
+                    TAG_PUNCH_CONFIRM_V2 => {
+                        let _ = hp.handle_punch_confirm(from, data).await;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let addr_b = sock_b.local_addr().unwrap();
+        let kp_a = NodeKeypair::generate();
+        let kp_b = NodeKeypair::generate();
+        let id_a = kp_a.node_id();
+        let id_b = kp_b.node_id();
+        let hp_a = Arc::new(HolePuncher::new(sock_a.clone(), kp_a));
+        let hp_b = Arc::new(HolePuncher::new(sock_b.clone(), kp_b));
+
+        // Force the responder over its no-cookie ACK budget.
+        let source_ip = sock_a.local_addr().unwrap().ip();
+        for _ in 0..ACK_BURST_PER_IP as usize {
+            assert!(hp_b.allow_ack(source_ip));
+        }
+        assert!(!hp_b.allow_ack(source_ip));
+
+        let loop_a = tokio::spawn(central_loop(hp_a.clone(), sock_a.clone()));
+        let loop_b = tokio::spawn(central_loop(hp_b.clone(), sock_b.clone()));
+
+        hp_a.punch(&Endpoint::new(id_b.clone(), addr_b))
+            .await
+            .expect("cookie challenge must complete the handshake");
+        assert!(hp_a.is_connected(&id_b).await);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !hp_b.is_connected(&id_a).await {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        loop_a.abort();
+        loop_b.abort();
     }
 
     #[tokio::test]

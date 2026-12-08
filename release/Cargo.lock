@@ -5915,6 +5915,7 @@ version = "2.0.0"
 dependencies = [
  "chacha20poly1305",
  "hex",
+ "hmac",
  "ml-kem",
  "rand 0.8.8",
  "serde",

@@ -33,8 +33,9 @@ thiserror         = "1"
 # Logging
 tracing           = "0.1"
 
-# SHA2 for node ID derivation
+# SHA2 for node ID derivation and HMAC cookies
 sha2              = { workspace = true }
+hmac              = { workspace = true }
 
 [dev-dependencies]
 tokio             = { version = "1", features = ["full", "test-util"] }

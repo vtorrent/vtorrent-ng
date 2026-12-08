@@ -145,11 +145,17 @@ Resolved after the review:
   logs a warning naming the source address, so a fleet that accidentally
   shares a key is visible in the log instead of only appearing as rejected
   handshakes. A test covers the PUNCH path.
+- **Stateless ACK cookie.** When the no-cookie ACK budget is exhausted, the
+  responder mints a 16-byte HMAC cookie over the source IP and a rotating
+  60-second epoch and sends a 17-byte `COOKIE_V2` challenge. The initiator
+  echoes it in `PUNCH_COOKIE_V2` (tag `0x0A`); a valid cookie bypasses the
+  reflection budget, while an invalid or expired one earns a fresh challenge.
+  The four-datagram fast path is unchanged when under budget, so normal
+  handshakes add no round trip. Tests cover IP/epoch binding, invalid-cookie
+  state, and a full handshake after a forced challenge.
 
 Still deferred:
 
-- The ACK budget is a throttle, not a stateless cookie; a cookie round would
-  add a fifth handshake datagram and another hard-cut protocol change.
 - The fleet image must not bake a shared `overlay.key`; the warning is a
   detection aid, not a prevention mechanism.
 - `decode_for_peer` remains bounded by `MAX_PAYLOAD_SIZE` for all other
@@ -157,7 +163,7 @@ Still deferred:
 
 ## Verification
 
-- `cargo test -p vtorrent-overlay --lib` → 48 passed.
+- `cargo test -p vtorrent-overlay --lib` → 51 passed.
 - `cargo test -p vtorrent-p2p --lib dht` → 15 passed.
 - `cargo test -p vtorrent-node --lib overlay` → 12 passed.
 - `cargo test --workspace --all-features` → exit 0.
