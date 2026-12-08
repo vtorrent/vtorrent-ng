@@ -31,6 +31,7 @@ mod incentive_intents;
 mod incentive_journal;
 mod incentive_ledger;
 mod sync_status;
+mod testnet;
 
 #[cfg(feature = "test-util")]
 async fn pause_reorg_write(requested: Option<usize>, completed: usize) {
@@ -458,6 +459,26 @@ async fn main() -> anyhow::Result<()> {
     rpc_state.regtest = profile.regtest;
     rpc_state.public_testnet = profile.public_testnet;
     rpc_state.testnet_faucet = cli.testnet_faucet;
+    if cli.testnet_producer {
+        let address = cli.testnet_producer_address.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("--testnet-producer requires --testnet-producer-address")
+        })?;
+        let script = vtorrent_core::address::Address::parse(address)
+            .map_err(|error| anyhow::anyhow!("invalid --testnet-producer-address: {error}"))?
+            .p2pkh_script_pubkey();
+        testnet::spawn_producer(
+            rpc_state.chain.clone(),
+            rpc_state.mempool.clone(),
+            rpc_state.block_submit.clone(),
+            script,
+            testnet::PRODUCER_INTERVAL,
+        );
+        tracing::info!(
+            "Public-testnet producer enabled: every {:?} to {}",
+            testnet::PRODUCER_INTERVAL,
+            address
+        );
+    }
     rpc_state.network = if profile.public_testnet || profile.regtest {
         "vtorrent-regtest".to_string()
     } else if config.testnet {

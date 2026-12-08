@@ -200,76 +200,25 @@ pub async fn mine_block(
         .map_err(|e| RpcError::BadRequest(format!("Invalid address: {e}")))?
         .p2pkh_script_pubkey();
 
-    let (block, height, included) = {
+    let (block, height) = {
         let mut chain = state.chain.lock().await;
         let mut mempool = state.mempool.lock().await;
-        if chain.total_supply().saturating_add(amount) > vtorrent_node::consensus::MAX_SUPPLY {
-            return Err(RpcError::BadRequest(
-                "Mining would exceed maximum supply".into(),
-            ));
-        }
-        let height = chain.best_height() + 1;
-        let prev_hash = chain
-            .best_hash()
-            .ok_or_else(|| RpcError::Internal("Chain has no tip".into()))?;
-        let parent = chain
-            .get_header_at_height(chain.best_height())
-            .ok_or_else(|| RpcError::Internal("Parent header missing".into()))?;
-        let timestamp = (vtorrent_core::time::now_secs().min(u64::from(u32::MAX)) as u32)
-            .max(parent.timestamp.saturating_add(1));
-        let coinbase = vtorrent_node::block::Transaction {
-            version: 1,
-            tx_type: vtorrent_node::block::TxType::Coinbase,
-            inputs: vec![vtorrent_node::block::TxInput {
-                prev_txid: [0; 32],
-                prev_vout: u32::MAX,
-                script_sig: vec![height as u8],
-                sequence: u32::MAX,
-            }],
-            outputs: vec![vtorrent_node::block::TxOutput {
-                value: amount,
-                script_pubkey: script,
-            }],
-            lock_time: height,
-            claim_address: None,
-            claim_signature: None,
-            auth: Vec::new(),
-        };
-        let txs = mempool.get_transactions();
-        let included: Vec<[u8; 32]> = txs.iter().map(|tx| tx.txid()).collect();
-        let mut transactions = vec![coinbase];
-        transactions.extend(txs);
-        let mut block = vtorrent_node::block::Block {
-            header: vtorrent_node::block::BlockHeader {
-                version: 1,
-                prev_block_hash: prev_hash,
-                merkle_root: [0; 32],
-                utxo_root: [0; 32],
-                timestamp,
-                bits: vtorrent_node::genesis::GENESIS_BITS,
-                nonce: height,
-                stake_modifier: vtorrent_node::consensus::compute_stake_modifier(
-                    parent.stake_modifier,
-                    &prev_hash,
-                ),
-            },
-            transactions,
-        };
-        block.header.merkle_root = block.compute_merkle_root();
-        match chain.add_block(block.clone()) {
-            Ok(vtorrent_node::chain::BlockAcceptance::MainChain { .. }) => {}
-            Ok(_) => {
-                return Err(RpcError::Internal(
-                    "Test miner produced a non-main-chain block".into(),
-                ))
-            }
-            Err(e) => return Err(RpcError::Internal(format!("Mining failed: {e}"))),
-        }
-        for txid in &included {
-            mempool.remove_transaction(txid);
-        }
-        (block, height, included)
+        vtorrent_node::testnet::build_testnet_block(&mut chain, &mut mempool, &script, amount)
+            .map_err(|error| match error {
+                vtorrent_node::testnet::TestnetBlockError::Supply => {
+                    RpcError::BadRequest(error.to_string())
+                }
+                vtorrent_node::testnet::TestnetBlockError::Chain(message) => {
+                    RpcError::Internal(format!("Mining failed: {message}"))
+                }
+            })?
     };
+    let included: Vec<[u8; 32]> = block
+        .transactions
+        .iter()
+        .skip(1)
+        .map(|tx| tx.txid())
+        .collect();
 
     if let Some(sender) = &state.block_submit {
         let _ = sender.try_send(block);

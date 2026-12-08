@@ -13,3 +13,4 @@ pub mod mempool;
 #[path = "node/mod.rs"]
 pub mod node;
 pub mod staking;
+pub mod testnet;
