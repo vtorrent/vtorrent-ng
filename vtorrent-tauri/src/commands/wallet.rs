@@ -1261,6 +1261,9 @@ pub async fn send_vtr(
     if amount_satoshis == 0 {
         return Err(TauriError::InvalidInput("Amount must be non-zero".into()));
     }
+    // A direct send bypasses the reviewed-quote transaction, so any quote
+    // prepared earlier must not remain broadcastable after it succeeds.
+    let direct_send = quote_id.is_none();
     let passphrase = zeroize::Zeroizing::new(passphrase);
     let wallet_path = state.wallet_path.lock().unwrap().clone();
     let (wifs, addresses, pq_scripts, pq_keys, from_address) = {
@@ -1451,6 +1454,10 @@ pub async fn send_vtr(
                 crate::activity_journal::record_failed(state.inner(), &message);
                 TauriError::NodeError(message)
             })?;
+    }
+
+    if direct_send {
+        state.prepared_sends.lock().unwrap().clear();
     }
 
     // Relay the transaction to peers. The RPC path uses the same channel; the

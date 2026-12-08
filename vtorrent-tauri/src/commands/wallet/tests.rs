@@ -1672,6 +1672,76 @@ async fn open_wallet_clears_prepared_sends() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn direct_send_clears_prepared_sends() {
+    use crate::state::{NodeHandle, PreparedSend};
+    use std::sync::Arc;
+    use vtorrent_node::chain::Chain;
+    use vtorrent_node::consensus::COIN;
+    use vtorrent_node::mempool::Mempool;
+    use vtorrent_rpc::state::AppState as RpcAppState;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let wallet = Wallet::create("pw").unwrap();
+    let address = wallet.default_address().unwrap().to_string();
+    *state.wallet.lock().unwrap() = Some(wallet);
+
+    let mut chain = Chain::new_regtest().unwrap();
+    chain.mint_to_address(&address, 10 * COIN).unwrap();
+    let chain = Arc::new(tokio::sync::Mutex::new(chain));
+    let mempool = Arc::new(tokio::sync::Mutex::new(Mempool::new(10_000)));
+    let mut rpc = RpcAppState::new_with_shared(chain, mempool);
+    let (sender, mut submitted) = tokio::sync::mpsc::channel(1);
+    rpc.tx_submit = Some(sender);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".to_string(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop: tokio::sync::watch::channel(false).0,
+    });
+
+    state.prepared_sends.lock().unwrap().insert(
+        "stale-quote".into(),
+        PreparedSend {
+            tx: vtorrent_node::block::Transaction {
+                version: 1,
+                tx_type: vtorrent_node::block::TxType::Standard,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                lock_time: 0,
+                claim_address: None,
+                claim_signature: None,
+                auth: Vec::new(),
+            },
+            created_at: std::time::Instant::now(),
+            from_address: address.clone(),
+        },
+    );
+
+    let recipient = Wallet::create("other")
+        .unwrap()
+        .default_address()
+        .unwrap()
+        .to_string();
+    let txid = send_vtr(state.clone(), recipient, COIN, None, "pw".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(txid.len(), 64);
+    assert!(
+        state.prepared_sends.lock().unwrap().is_empty(),
+        "a direct send must discard quotes prepared before it"
+    );
+    assert!(
+        submitted.try_recv().is_ok(),
+        "the direct transaction must be relayed"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn open_wallet_rejects_a_symlink_outside_app_data() {
