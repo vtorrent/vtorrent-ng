@@ -373,7 +373,7 @@ export default function DashboardPage() {
   }, [])
 
   const navigate = useNavigate()
-  const { keys, defaultAddress, totalBalance, legacyImportCount, generateAddress } = useWallet()
+  const { keys, defaultAddress, defaultPqAddress, totalBalance, legacyImportCount, generateAddress } = useWallet()
   const { network } = useNetwork()
   const testnetConfig = useTestnetConfig()
   const [copied, setCopied] = useState('')
@@ -412,6 +412,7 @@ export default function DashboardPage() {
         config={testnetConfig}
         node={nodeInfo}
         defaultAddress={defaultAddress}
+        defaultPqAddress={defaultPqAddress}
       />
       {expiring.length > 0 && (
         <div className="card border-amber-500/40 bg-amber-900/10">

@@ -155,11 +155,12 @@ run with `TRUST_PROXY=1`.
 
 - `GET /api/v1/testnet/faucet` returns the drip and remaining global claims
   without minting.
-- `POST /api/v1/testnet/faucet` with `{"address":"V…"}` mints 100 VTR.
+- `POST /api/v1/testnet/faucet` with `{"address":"V…"}` or
+  `{"address":"Q…"}` mints 100 VTR.
 - Per-address cooldown 6 hours; global cap 200 claims/24 hours; proxy per-IP
   limit 3/24 hours.
-- The drip pays a `V…` address only. Convert to `Q…` in the desktop for PQ
-  testing.
+- The drip pays `V…` P2PKH or `Q…` P2PQH addresses. The desktop card offers
+  **Get test VTR** and **Get test PQ VTR**.
 - Cooldown maps are in memory; restarting the faucet seed resets them.
 
 ## Desktop configuration
@@ -176,8 +177,8 @@ The desktop bundles `vtorrent-ui/public/testnet.json`:
 ```
 
 Replace it before packaging. The desktop fetches `/testnet.json`, joins the
-seeds, and shows the **Public testnet (VTRP)** card with **Get test VTR**. The
-custom-seed field remains an override.
+seeds, and shows the **Public testnet (VTRP)** card with **Get test VTR** (V…)
+and **Get test PQ VTR** (Q…). The custom-seed field remains an override.
 
 The app stores testnet state under `<data-dir>/testnet`. On start it compares
 `chain_epoch` with `<data-dir>/testnet/chain-epoch`. A missing marker (the old
@@ -209,6 +210,6 @@ producer to confirm the send.
 ## Limitations
 
 - One producer/faucet seed is a single point of failure.
-- No Q-address faucet; no block explorer.
+- No block explorer.
 - Cooldown state is in memory and resets on restart.
 - The testnet is worthless and must never be presented as mainnet.

@@ -16,6 +16,7 @@ interface TestnetStatusCardProps {
   config: TestnetConfig
   node: NodeInfo | null
   defaultAddress: string | null
+  defaultPqAddress?: string | null
 }
 
 export default function TestnetStatusCard({
@@ -23,6 +24,7 @@ export default function TestnetStatusCard({
   config,
   node,
   defaultAddress,
+  defaultPqAddress,
 }: TestnetStatusCardProps) {
   const [status, setStatus] = useState<TestnetFaucetStatus | null>(null)
   const [statusError, setStatusError] = useState<string | null>(null)
@@ -64,13 +66,13 @@ export default function TestnetStatusCard({
 
   if (network !== 'testnet') return null
 
-  const claimDrip = async () => {
-    if (!config.faucetUrl || !defaultAddress) return
+  const claimDrip = async (address: string | null | undefined) => {
+    if (!config.faucetUrl || !address) return
     setBusy(true)
     setClaim(null)
     setClaimError(null)
     try {
-      const result = await requestTestnetFaucet(config.faucetUrl, defaultAddress)
+      const result = await requestTestnetFaucet(config.faucetUrl, address)
       setClaim(result)
     } catch (reason: unknown) {
       setClaimError(reason instanceof Error ? reason.message : String(reason))
@@ -109,11 +111,21 @@ export default function TestnetStatusCard({
       <button
         data-testid="testnet-faucet-claim"
         className="btn-secondary text-xs"
-        onClick={claimDrip}
+        onClick={() => claimDrip(defaultAddress)}
         disabled={busy || !config.faucetUrl || !defaultAddress}
       >
         {busy ? 'Claiming…' : 'Get test VTR'}
       </button>
+      {defaultPqAddress && (
+        <button
+          data-testid="testnet-faucet-claim-pq"
+          className="btn-secondary text-xs ml-2"
+          onClick={() => claimDrip(defaultPqAddress)}
+          disabled={busy || !config.faucetUrl}
+        >
+          {busy ? 'Claiming…' : 'Get test PQ VTR'}
+        </button>
+      )}
       {claim && (
         <p data-testid="testnet-faucet-result" className="text-xs text-emerald-400 break-all">
           Claimed {formatVTR(claim.amount_satoshis)} · txid {claim.txid} · block {claim.block_height}

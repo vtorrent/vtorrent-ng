@@ -222,14 +222,22 @@ pub async fn testnet_faucet(
             "Address is required — provide a VTR address".into(),
         ));
     }
-    let script = match vtorrent_core::address::validate_p2pkh(&address) {
-        Ok(address) => address.p2pkh_script_pubkey(),
+    let parsed = match vtorrent_core::address::validate_vtr_address(&address) {
+        Ok(address) => address,
         Err(error) => {
             state
                 .testnet_faucet_rejections_invalid
                 .fetch_add(1, Ordering::Relaxed);
             return Err(RpcError::BadRequest(format!("Invalid address: {error}")));
         }
+    };
+    let script = if parsed.version == vtorrent_core::address::PQ_ADDRESS_VERSION {
+        vtorrent_script::build_p2pqh(&parsed.hash)
+            .map_err(|error| RpcError::Internal(format!("PQ address script failed: {error}")))?
+            .as_bytes()
+            .to_vec()
+    } else {
+        parsed.p2pkh_script_pubkey()
     };
 
     let client_ip = if state.testnet_faucet_trust_proxy {

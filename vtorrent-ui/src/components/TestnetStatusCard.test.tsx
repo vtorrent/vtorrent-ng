@@ -109,12 +109,35 @@ describe('TestnetStatusCard', () => {
     expect(await screen.findByTestId('testnet-faucet-error')).toHaveTextContent('cooldown')
   })
 
+  it('claims the drip to the PQ address when requested', async () => {
+    backend.claim.mockResolvedValue({
+      address: 'Qpq',
+      amount_satoshis: 10_000_000_000,
+      txid: 'def456',
+      block_height: 1,
+      cooldown_secs: 21_600,
+    })
+    render(
+      <TestnetStatusCard
+        network="testnet"
+        config={config}
+        node={node}
+        defaultAddress="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
+        defaultPqAddress="QpqAddressForTest"
+      />,
+    )
+    fireEvent.click(await screen.findByTestId('testnet-faucet-claim-pq'))
+    expect(backend.claim).toHaveBeenCalledWith(config.faucetUrl, 'QpqAddressForTest')
+    expect(await screen.findByTestId('testnet-faucet-result')).toHaveTextContent('def456')
+  })
+
   it('is hidden on mainnet', () => {
     render(
       <TestnetStatusCard network="mainnet" config={config} node={node} defaultAddress="V1" />,
     )
     expect(screen.queryByTestId('testnet-status-card')).not.toBeInTheDocument()
     expect(screen.queryByTestId('testnet-faucet-claim')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('testnet-faucet-claim-pq')).not.toBeInTheDocument()
   })
   it('reports an unconfigured faucet instead of checking forever', () => {
     render(

@@ -1924,13 +1924,35 @@ async fn testnet_faucet_stays_public_while_sensitive_routes_require_the_key() {
 }
 
 #[tokio::test]
-async fn testnet_faucet_rejects_a_q_address_without_minting() {
+async fn testnet_faucet_mints_to_a_q_address_in_one_block() {
     let state = testnet_state();
     let chain = state.chain.clone();
     let app = build_router(state);
-    let q_address = vtorrent_pq::PqKeypair::from_seed([1u8; 32])
-        .address()
-        .encode();
+    let pq = vtorrent_pq::PqKeypair::from_seed([1u8; 32]);
+    let q_address = pq.address().encode();
+    let expected_script = vtorrent_script::build_p2pqh(&pq.address().hash)
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/testnet/faucet",
+        serde_json::json!({ "address": q_address.clone() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["block_height"].as_u64().unwrap(), 1);
+    {
+        let chain = chain.lock().await;
+        assert_eq!(chain.best_height(), 1);
+        let block = chain.get_block_at_height(1).expect("faucet block");
+        assert_eq!(
+            block.transactions[0].outputs[0].script_pubkey,
+            expected_script
+        );
+    }
+
     let (status, body) = post_json(
         app,
         "/api/v1/testnet/faucet",
@@ -1938,8 +1960,8 @@ async fn testnet_faucet_rejects_a_q_address_without_minting() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.to_string().contains("Invalid address"), "{body}");
-    assert_eq!(chain.lock().await.best_height(), 0);
+    assert!(body.to_string().contains("cooldown"), "{body}");
+    assert_eq!(chain.lock().await.best_height(), 1);
 }
 
 fn v_address(seed: u8) -> String {
