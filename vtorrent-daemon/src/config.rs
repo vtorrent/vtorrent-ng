@@ -123,6 +123,25 @@ pub struct Cli {
     #[arg(long, default_value_t = false)]
     pub regtest_fast_stake: bool,
 
+    /// Run the public testnet profile: regtest fast-stake consensus over the
+    /// VTRP magic, unisolated P2P, explicit seeds only, no DHT/GitHub/DNS or
+    /// overlay. Coins are worthless.
+    #[arg(long, default_value_t = false, conflicts_with = "testnet")]
+    pub public_testnet: bool,
+
+    /// Expose the public testnet faucet route. Requires --public-testnet.
+    #[arg(long, default_value_t = false, requires = "public_testnet")]
+    pub testnet_faucet: bool,
+
+    /// Run the public-testnet block producer. Requires --public-testnet.
+    #[arg(long, default_value_t = false, requires = "public_testnet")]
+    pub testnet_producer: bool,
+
+    /// Coinbase address for the public-testnet producer. Requires
+    /// --testnet-producer.
+    #[arg(long, value_name = "V...", requires = "testnet_producer")]
+    pub testnet_producer_address: Option<String>,
+
     /// Number of most-recent block bodies retained in memory.
     ///
     /// Bounds the node's in-memory chain footprint. Older block bodies are
@@ -296,21 +315,26 @@ fn read_secret_file(path: &std::path::Path, label: &str) -> anyhow::Result<Strin
 /// This runs before any network connections are established, catching
 /// configuration errors early with clear messages.
 pub fn validate_startup_config(cli: &Cli, data_dir: &std::path::Path) -> anyhow::Result<()> {
-    use vtorrent_core::network::{mainnet, testnet};
+    use vtorrent_core::network::{mainnet, public_testnet, testnet};
     use vtorrent_node::consensus::{
         BLOCK_REWARD, MAX_STAKE_AGE, MAX_SUPPLY, MIN_STAKE_AGE, MIN_STAKE_AMOUNT,
         REGTEST_FAST_MAX_STAKE_AGE, REGTEST_FAST_MIN_STAKE_AGE, TARGET_BLOCK_TIME,
     };
 
-    if cli.regtest_fast_stake && !cli.regtest {
+    if cli.regtest_fast_stake && !cli.regtest && !cli.public_testnet {
         anyhow::bail!("--regtest-fast-stake requires --regtest");
+    }
+    if cli.testnet_producer && cli.testnet_producer_address.is_none() {
+        anyhow::bail!("--testnet-producer requires --testnet-producer-address");
     }
 
     // ── 1. Network magic consistency ──────────────────────────────────────────
     //
     // The compiled P2P magic (vtorrent_p2p::message::NETWORK_MAGIC) must match
     // the expected magic for the chosen network mode.
-    let expected_magic = if cli.regtest {
+    let expected_magic = if cli.public_testnet {
+        public_testnet::NETWORK_MAGIC
+    } else if cli.regtest {
         // Regtest uses mainnet magic (same chain, local faucet).
         mainnet::NETWORK_MAGIC
     } else if cli.testnet {
@@ -322,7 +346,9 @@ pub fn validate_startup_config(cli: &Cli, data_dir: &std::path::Path) -> anyhow:
     tracing::info!(
         "Network magic validated: {:02x?} ({})",
         expected_magic,
-        if cli.regtest {
+        if cli.public_testnet {
+            "public testnet (VTRP)"
+        } else if cli.regtest {
             "regtest"
         } else if cli.testnet {
             "testnet"
@@ -428,6 +454,34 @@ pub fn validate_startup_config(cli: &Cli, data_dir: &std::path::Path) -> anyhow:
     Ok(())
 }
 
+/// The network/bootstrap fields implied by the CLI flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkProfile {
+    pub public_testnet: bool,
+    pub testnet: bool,
+    pub regtest: bool,
+    pub regtest_fast_stake: bool,
+    pub isolated: bool,
+    pub use_dht: bool,
+    pub bootstrap_enabled: bool,
+    pub use_overlay: bool,
+}
+
+pub fn network_profile(cli: &Cli) -> NetworkProfile {
+    let public_testnet = cli.public_testnet;
+    let isolated = (cli.isolated || cli.regtest) && !public_testnet;
+    NetworkProfile {
+        public_testnet,
+        testnet: cli.testnet && !public_testnet,
+        regtest: cli.regtest || public_testnet,
+        regtest_fast_stake: cli.regtest_fast_stake || public_testnet,
+        isolated,
+        use_dht: !cli.no_dht && !public_testnet,
+        bootstrap_enabled: !cli.no_bootstrap && !public_testnet,
+        use_overlay: !isolated && !public_testnet,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,5 +552,34 @@ mod tests {
         assert!(parse_checkpoint("42").is_err());
         assert!(parse_checkpoint("height:abcd").is_err());
         assert!(parse_checkpoint("42:00").is_err());
+    }
+    #[test]
+    fn public_testnet_profile_is_unisolated_and_bootstrap_free() {
+        let cli = Cli::parse_from(["vtorrent-daemon", "--public-testnet"]);
+        let profile = network_profile(&cli);
+        assert!(profile.public_testnet);
+        assert!(!profile.testnet);
+        assert!(profile.regtest);
+        assert!(profile.regtest_fast_stake);
+        assert!(!profile.isolated);
+        assert!(!profile.use_dht);
+        assert!(!profile.bootstrap_enabled);
+        assert!(!profile.use_overlay);
+    }
+
+    #[test]
+    fn legacy_profiles_keep_their_isolation_and_magic_behavior() {
+        let regtest = Cli::parse_from(["vtorrent-daemon", "--regtest"]);
+        let profile = network_profile(&regtest);
+        assert!(profile.regtest);
+        assert!(profile.isolated);
+        assert!(!profile.use_overlay);
+        assert!(!profile.public_testnet);
+
+        let testnet = Cli::parse_from(["vtorrent-daemon", "--testnet"]);
+        let profile = network_profile(&testnet);
+        assert!(profile.testnet);
+        assert!(!profile.public_testnet);
+        assert!(!profile.regtest);
     }
 }

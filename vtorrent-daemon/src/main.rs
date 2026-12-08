@@ -210,7 +210,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // ── Resolve data directory ────────────────────────────────────────────────
-    let data_dir = cli.data_dir.unwrap_or_else(|| {
+    let data_dir = cli.data_dir.clone().unwrap_or_else(|| {
         std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
             .map(PathBuf::from)
@@ -264,7 +264,10 @@ async fn main() -> anyhow::Result<()> {
         transport.i2p_enabled = true;
         transport.i2p_sam_addr = sam_addr.clone();
     }
-    let isolated = cli.isolated || cli.regtest;
+    let profile = crate::config::network_profile(&cli);
+    if profile.public_testnet {
+        tracing::warn!("PUBLIC TESTNET — worthless coins (VTRP)");
+    }
     let config = NodeConfig {
         listen_addr: cli.listen.clone(),
         staking_enabled,
@@ -272,21 +275,23 @@ async fn main() -> anyhow::Result<()> {
         staking_wif: cli.staking_wif.clone(),
         max_mempool: 10_000,
         extra_seeds: cli.seeds.clone(),
-        use_dht: !cli.no_dht,
+        use_dht: profile.use_dht,
         // Regtest shares the mainnet magic and port, so an un-isolated regtest
         // node can reach production seeds, ingest their peer view, and gossip
         // locally-minted non-PoS blocks to the live network. Force isolation
-        // in regtest mode (mirrors the faucet: local-only by design).
-        isolated,
+        // in regtest mode (mirrors the faucet: local-only by design). The
+        // public testnet opts out explicitly with its own VTRP magic.
+        isolated: profile.isolated,
         public_addr: cli.public_addr.as_deref().and_then(|a| a.parse().ok()),
         data_dir: data_dir.clone(),
-        use_overlay: !isolated,
-        bootstrap_enabled: !cli.no_bootstrap,
+        use_overlay: profile.use_overlay,
+        bootstrap_enabled: profile.bootstrap_enabled,
         overlay_port: cli.overlay_port,
         overlay_advertised_addr: cli.overlay_addr,
-        testnet: cli.testnet,
-        regtest: cli.regtest,
-        regtest_fast_stake: cli.regtest_fast_stake,
+        testnet: profile.testnet,
+        public_testnet: profile.public_testnet,
+        regtest: profile.regtest,
+        regtest_fast_stake: profile.regtest_fast_stake,
         transport,
         load_persisted_checkpoint: true,
     };
@@ -450,8 +455,10 @@ async fn main() -> anyhow::Result<()> {
     // Share the ban manager so the authed unban endpoint works.
     rpc_state.ban_manager = Some(node.ban_manager_handle());
     rpc_state.rpc_api_key = cli.rpc_api_key.clone();
-    rpc_state.regtest = cli.regtest;
-    rpc_state.network = if cli.regtest {
+    rpc_state.regtest = profile.regtest;
+    rpc_state.public_testnet = profile.public_testnet;
+    rpc_state.testnet_faucet = cli.testnet_faucet;
+    rpc_state.network = if profile.public_testnet || profile.regtest {
         "vtorrent-regtest".to_string()
     } else if config.testnet {
         "vtorrent-testnet".to_string()
@@ -1092,7 +1099,9 @@ async fn main() -> anyhow::Result<()> {
     );
     tracing::info!(
         "  Network:         {}",
-        if config.regtest {
+        if config.public_testnet {
+            "public testnet (VTRP)"
+        } else if config.regtest {
             "regtest"
         } else if config.testnet {
             "testnet"

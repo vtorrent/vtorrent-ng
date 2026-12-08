@@ -199,6 +199,10 @@ pub struct AppState {
     pub cold_stake_attestor_key_path: Option<PathBuf>,
     /// Regtest mode: enables the faucet endpoint and relaxed staking.
     pub regtest: bool,
+    /// Public-testnet profile (`VTRP`, unisolated P2P, explicit seeds only).
+    pub public_testnet: bool,
+    /// Whether this node exposes the public testnet faucet route.
+    pub testnet_faucet: bool,
     /// Human-readable network label (e.g. "vtorrent-mainnet", "vtorrent-testnet",
     /// "vtorrent-regtest"). Set by the daemon from its config.
     pub network: String,
@@ -279,6 +283,8 @@ impl AppState {
             rpc_api_key: None,
             cold_stake_attestor_key_path: None,
             regtest: false,
+            public_testnet: false,
+            testnet_faucet: false,
             network: "vtorrent-mainnet".to_string(),
             mock_time: Arc::new(RwLock::new(None)),
             rate_limiter: crate::ratelimit::new_shared_limiter(),
@@ -352,6 +358,8 @@ impl AppState {
             rpc_api_key: None,
             cold_stake_attestor_key_path: None,
             regtest: false,
+            public_testnet: false,
+            testnet_faucet: false,
             network: "vtorrent-mainnet".to_string(),
             mock_time: Arc::new(RwLock::new(None)),
             rate_limiter: crate::ratelimit::new_shared_limiter(),

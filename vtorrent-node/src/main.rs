@@ -137,6 +137,7 @@ async fn main() -> anyhow::Result<()> {
         overlay_port: 22526,
         overlay_advertised_addr: None,
         testnet: cli.testnet,
+        public_testnet: false,
         regtest: false,
         regtest_fast_stake: false,
         transport,

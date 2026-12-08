@@ -65,6 +65,17 @@ pub mod mainnet {
     pub const MAX_STAKE_AGE: u64 = 6 * 24 * 60 * 60;
 }
 
+/// Public testnet parameters (regtest fast-stake chain over a distinct magic).
+pub mod public_testnet {
+    pub const PUBKEY_ADDRESS_PREFIX: u8 = 70;
+    pub const SECRET_KEY_PREFIX: u8 = 198;
+    pub const NETWORK_MAGIC: [u8; 4] = [0x56, 0x54, 0x52, 0x50]; // "VTRP"
+    pub const P2P_PORT: u16 = 22526;
+    pub const RPC_PORT: u16 = 22525;
+    pub const MAX_SUPPLY: u64 = 20_000_000 * 100_000_000;
+    pub const COIN: u64 = 100_000_000;
+}
+
 /// Testnet parameters.
 pub mod testnet {
     pub const PUBKEY_ADDRESS_PREFIX: u8 = 111;

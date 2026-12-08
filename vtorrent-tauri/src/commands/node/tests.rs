@@ -468,3 +468,20 @@ async fn resume_pq_staking_uses_a_stored_cold_stake_hot_seed() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn testnet_profile_uses_vtrp_and_is_unisolated() {
+    let mut config = vtorrent_node::node::NodeConfig::default();
+    let base = config.data_dir.clone();
+    apply_testnet_profile(&mut config, vec!["seed.example:22526".into()]);
+    assert!(config.public_testnet);
+    assert!(!config.testnet);
+    assert!(config.regtest);
+    assert!(config.regtest_fast_stake);
+    assert!(!config.isolated);
+    assert!(!config.use_dht);
+    assert!(!config.bootstrap_enabled);
+    assert!(!config.use_overlay);
+    assert_eq!(config.data_dir, base.join("testnet"));
+    assert_eq!(config.extra_seeds, vec!["seed.example:22526"]);
+}

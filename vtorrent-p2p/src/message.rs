@@ -9,6 +9,8 @@ pub const NETWORK_MAGIC: [u8; 4] = [0x56, 0x54, 0x52, 0x58]; // "VTRX"
 
 /// Network magic bytes for vTorrent-NG testnet.
 pub const TESTNET_NETWORK_MAGIC: [u8; 4] = [0x56, 0x54, 0x52, 0x54]; // "VTRT"
+/// Public-testnet magic, distinct from VTRX and VTRT.
+pub const PUBLIC_TESTNET_NETWORK_MAGIC: [u8; 4] = [0x56, 0x54, 0x52, 0x50]; // "VTRP"
 
 /// Maximum allowed message payload size (4 MB).
 ///

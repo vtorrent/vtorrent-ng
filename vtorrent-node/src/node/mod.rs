@@ -38,7 +38,10 @@ use vtorrent_overlay::{Overlay, OverlayConfig, OverlayEvent};
 
 use vtorrent_p2p::{
     compact::CompactBlockPeerState,
-    message::{encode_v2, is_v2_peer, CmpctBlockMsg, InvItem, InvMsg, InvType, NetMessage},
+    message::{
+        encode_v2, is_v2_peer, CmpctBlockMsg, InvItem, InvMsg, InvType, NetMessage, NETWORK_MAGIC,
+        PUBLIC_TESTNET_NETWORK_MAGIC, TESTNET_NETWORK_MAGIC,
+    },
     peer_manager::{PeerManager, DEFAULT_PORT, TARGET_OUTBOUND},
 };
 
@@ -152,10 +155,13 @@ pub struct NodeConfig {
     pub overlay_port: u16,
     /// Advertised overlay address; bypasses STUN for LAN/container tests.
     pub overlay_advertised_addr: Option<std::net::SocketAddr>,
-    /// When `true`, the node operates on testnet:
+    /// When `true`, the node operates on the legacy testnet:
     /// - PEX accepts private/RFC1918 addresses
     /// - Looser validation rules may apply in future
     pub testnet: bool,
+    /// When `true`, the node uses the public-testnet VTRP magic with the
+    /// regtest fast-stake chain. PEX still accepts public addresses.
+    pub public_testnet: bool,
     /// When `true`, the node operates in regtest mode:
     /// - A faucet RPC endpoint mints coins to arbitrary addresses
     pub regtest: bool,
@@ -335,6 +341,7 @@ impl Default for NodeConfig {
             overlay_port: 22526,
             overlay_advertised_addr: None,
             testnet: false,
+            public_testnet: false,
             regtest: false,
             regtest_fast_stake: false,
             transport: TransportConfig::default(),
@@ -452,6 +459,16 @@ pub struct Node {
 
 use overlay::*;
 
+fn configured_network_magic(config: &NodeConfig) -> [u8; 4] {
+    if config.public_testnet {
+        PUBLIC_TESTNET_NETWORK_MAGIC
+    } else if config.testnet {
+        TESTNET_NETWORK_MAGIC
+    } else {
+        NETWORK_MAGIC
+    }
+}
+
 impl Node {
     /// Create a new node.
     pub fn new(config: NodeConfig) -> Result<Self> {
@@ -465,9 +482,10 @@ impl Node {
         apply_persisted_checkpoint(&config, &mut chain)?;
         let best_height = chain.best_height();
         let mempool = Mempool::new(config.max_mempool);
-        let mut peer_manager = PeerManager::with_transport_config(
+        let mut peer_manager = PeerManager::with_transport_config_magic(
             best_height,
             &config.listen_addr,
+            configured_network_magic(&config),
             config.testnet,
             config.transport.clone(),
         );
@@ -551,9 +569,10 @@ impl Node {
         apply_persisted_checkpoint(&config, &mut chain)?;
         let best_height = chain.best_height();
         let mempool = Mempool::new(config.max_mempool);
-        let mut peer_manager = PeerManager::with_transport_config(
+        let mut peer_manager = PeerManager::with_transport_config_magic(
             best_height,
             &config.listen_addr,
+            configured_network_magic(&config),
             config.testnet,
             config.transport.clone(),
         );

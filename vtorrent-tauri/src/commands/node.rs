@@ -45,6 +45,29 @@ fn resolve_network(network: Option<&str>) -> &'static str {
     }
 }
 
+pub(crate) fn apply_testnet_profile(
+    config: &mut vtorrent_node::node::NodeConfig,
+    seeds: Vec<String>,
+) {
+    config.public_testnet = true;
+    config.testnet = false;
+    config.regtest = true;
+    config.regtest_fast_stake = true;
+    config.isolated = false;
+    config.use_dht = false;
+    config.bootstrap_enabled = false;
+    config.use_overlay = false;
+    config.data_dir = config.data_dir.join("testnet");
+    config.extra_seeds = if seeds.is_empty() {
+        DEFAULT_TESTNET_SEEDS
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        seeds
+    };
+}
+
 pub(crate) fn wallet_btc_seed(wallet: &vtorrent_wallet::wallet::Wallet) -> Option<[u8; 64]> {
     use sha2::{Digest, Sha512};
     wallet
@@ -322,22 +345,7 @@ pub async fn start_node(
         ..NodeConfig::default()
     };
     if network_name == "vtorrent-regtest" {
-        // Soak recipe: regtest consensus chain, MAINNET P2P magic (the soak
-        // fleet runs without --testnet), isolated (no mainnet DHT/DNS), and
-        // explicit seeds only.
-        config.regtest = true;
-        config.regtest_fast_stake = true;
-        config.isolated = true;
-        config.data_dir = config.data_dir.join("testnet");
-        let seeds = seeds.unwrap_or_default();
-        config.extra_seeds = if seeds.is_empty() {
-            DEFAULT_TESTNET_SEEDS
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
-        } else {
-            seeds
-        };
+        apply_testnet_profile(&mut config, seeds.unwrap_or_default());
     }
     let btc_network = if config.regtest {
         bitcoin::Network::Regtest

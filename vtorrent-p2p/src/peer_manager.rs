@@ -188,6 +188,30 @@ impl PeerManager {
         testnet: bool,
         transport_config: TransportConfig,
     ) -> Self {
+        let network_magic = if testnet {
+            TESTNET_NETWORK_MAGIC
+        } else {
+            NETWORK_MAGIC
+        };
+        Self::with_transport_config_magic(
+            best_height,
+            listen_addr,
+            network_magic,
+            testnet,
+            transport_config,
+        )
+    }
+
+    /// Construct with an explicit P2P magic. `testnet` still controls the
+    /// address-book private-address policy; the magic is independent so the
+    /// public testnet can use VTRP while accepting public addresses.
+    pub fn with_transport_config_magic(
+        best_height: u32,
+        listen_addr: &str,
+        network_magic: [u8; 4],
+        testnet: bool,
+        transport_config: TransportConfig,
+    ) -> Self {
         // Bounded so a flooding peer cannot pin unbounded memory: worst case
         // is `capacity × MAX_PAYLOAD_SIZE`. The per-peer read task blocks on
         // send when full, applying TCP backpressure to the offender.
@@ -221,11 +245,7 @@ impl PeerManager {
             sent_version_nonces: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
-            network_magic: if testnet {
-                TESTNET_NETWORK_MAGIC
-            } else {
-                NETWORK_MAGIC
-            },
+            network_magic,
             dial_tx,
             dial_rx,
             pending_dials: HashMap::new(),
@@ -1303,5 +1323,20 @@ mod disconnect_liveness_tests {
         // reach the third seed.
         assert_eq!(DNS_SEEDS.len(), 3);
         assert!(DNS_SEEDS.contains(&"seed3.vtorrent.org"));
+    }
+
+    #[test]
+    fn public_testnet_magic_is_distinct_and_used() {
+        use crate::message::{NETWORK_MAGIC, PUBLIC_TESTNET_NETWORK_MAGIC, TESTNET_NETWORK_MAGIC};
+        assert_ne!(PUBLIC_TESTNET_NETWORK_MAGIC, NETWORK_MAGIC);
+        assert_ne!(PUBLIC_TESTNET_NETWORK_MAGIC, TESTNET_NETWORK_MAGIC);
+        let manager = PeerManager::with_transport_config_magic(
+            0,
+            "127.0.0.1:0",
+            PUBLIC_TESTNET_NETWORK_MAGIC,
+            false,
+            TransportConfig::default(),
+        );
+        assert_eq!(manager.network_magic, PUBLIC_TESTNET_NETWORK_MAGIC);
     }
 }
