@@ -334,11 +334,13 @@ developing; the release waits for the window, nobody else does.
       Critical attestation-only value path, fixed in `bdfa797` by requiring
       `--funding-tx`, and the E2E now reconstructs the daemon's real funding
       transaction from the transaction lookup response and asserts its txid.
-- [ ] **PQ cold-stake withdrawal path**: create/import/fund/reveal are shipped
-      and `build_p2pqcs_spend` is library-tested, but no CLI or Tauri command
-      can spend a P2PQCS output. Add an offline CLI spend (reusing the P2CS
-      attestation flow) or a desktop command, plus a daemon-backed E2E like the
-      P2CS one. This is a launch-scope decision from the 2026-12-08 review.
+- [~] **PQ cold-stake withdrawal path**: `vtorrent-cli cold-stake spend-pq`
+      loads the encrypted PQ spending seed, verifies the derived `Q…` address,
+      accepts raw or P2SH-wrapped P2PQCS outputs, and signs the cold branch
+      offline. `cold_stake_pq_offline.rs` verifies the signed transaction with
+      the script engine and refuses a mismatched key. A daemon-backed
+      funding-to-spend E2E remains a follow-up because the daemon RPC does not
+      expose PQ cold-stake funding. See the 2026-12-08 cold-stake review.
 - [x] **Atomic swap E2E on testnet**: 2026-08-24 via compose stack — full
       VTR↔BTC cycle against BTC regtest: VTR HTLC funded (match), BTC HTLC
       funded and confirmed (P2WSH, block 127), taker claimed VTR revealing

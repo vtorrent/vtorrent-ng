@@ -47,12 +47,17 @@ mod format;
 
 use client::RpcClient;
 
-fn checked_cold_stake_funding(
+struct FundingOutput {
+    value_satoshis: u64,
+    script_pubkey: Vec<u8>,
+}
+
+fn checked_funding_output(
     funding: &vtorrent_node::block::Transaction,
     expected_txid: [u8; 32],
     vout: u32,
     expected_script: &[u8],
-) -> Result<vtorrent_wallet::tx_builder::P2csSpendInput> {
+) -> anyhow::Result<FundingOutput> {
     anyhow::ensure!(
         funding.txid() == expected_txid,
         "funding transaction ID does not match"
@@ -65,11 +70,102 @@ fn checked_cold_stake_funding(
         output.script_pubkey == expected_script,
         "funding output script does not match"
     );
+    Ok(FundingOutput {
+        value_satoshis: output.value,
+        script_pubkey: output.script_pubkey.clone(),
+    })
+}
+
+#[cfg(test)]
+fn checked_cold_stake_funding(
+    funding: &vtorrent_node::block::Transaction,
+    expected_txid: [u8; 32],
+    vout: u32,
+    expected_script: &[u8],
+) -> Result<vtorrent_wallet::tx_builder::P2csSpendInput> {
+    let output = checked_funding_output(funding, expected_txid, vout, expected_script)?;
     Ok(vtorrent_wallet::tx_builder::P2csSpendInput {
         txid: expected_txid,
         vout,
-        value_satoshis: output.value,
-        script_pubkey: output.script_pubkey.clone(),
+        value_satoshis: output.value_satoshis,
+        script_pubkey: output.script_pubkey,
+    })
+}
+
+struct ColdStakeSpendTerms {
+    funding_txid: [u8; 32],
+    vout: u32,
+    output: FundingOutput,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_cold_stake_spend(
+    script: &str,
+    funding_txid: &str,
+    vout: u32,
+    funding_tx: &str,
+    attestation_path: &str,
+    attestor_pubkey: &str,
+    network: &str,
+    min_confirmations: u32,
+) -> anyhow::Result<ColdStakeSpendTerms> {
+    let script_pubkey =
+        hex::decode(script).map_err(|_| anyhow::anyhow!("script must be hexadecimal"))?;
+    let txid_bytes = hex::decode(funding_txid)
+        .map_err(|_| anyhow::anyhow!("funding_txid must be hexadecimal"))?;
+    let funding_txid: [u8; 32] = txid_bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("funding_txid must be exactly 32 bytes"))?;
+
+    let attestation_bytes = std::fs::read(attestation_path)
+        .map_err(|error| anyhow::anyhow!("cannot read attestation: {error}"))?;
+    let attestation = vtorrent_core::attestation::FundingAttestation::parse(&attestation_bytes)
+        .map_err(|error| anyhow::anyhow!("invalid attestation: {error}"))?;
+
+    anyhow::ensure!(
+        funding_tx.len() <= 2 * vtorrent_node::consensus::MAX_BLOCK_SIZE,
+        "funding transaction exceeds 2 MB"
+    );
+    let funding_bytes = hex::decode(funding_tx)
+        .map_err(|_| anyhow::anyhow!("funding transaction must be hexadecimal"))?;
+    anyhow::ensure!(
+        funding_bytes.len() <= vtorrent_node::consensus::MAX_BLOCK_SIZE,
+        "funding transaction exceeds 2 MB"
+    );
+    use bincode::Options;
+    let funding: vtorrent_node::block::Transaction = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(vtorrent_node::consensus::MAX_BLOCK_SIZE as u64)
+        .reject_trailing_bytes()
+        .deserialize(&funding_bytes)?;
+    let output = checked_funding_output(&funding, funding_txid, vout, &script_pubkey)?;
+
+    check_attestation(
+        &attestation,
+        attestor_pubkey,
+        network,
+        &hex::encode(funding_txid),
+        vout,
+        output.value_satoshis,
+        &hex::encode(&output.script_pubkey),
+        min_confirmations,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default(),
+    )?;
+    eprintln!("{}", attestation_summary(&attestation));
+    eprintln!(
+        "Funding output: {}:{} ({} sat)",
+        hex::encode(funding_txid),
+        vout,
+        output.value_satoshis
+    );
+
+    Ok(ColdStakeSpendTerms {
+        funding_txid,
+        vout,
+        output,
     })
 }
 
@@ -110,6 +206,78 @@ fn attestation_summary(attestation: &vtorrent_core::attestation::FundingAttestat
         attestation.issued_at,
         attestation.expires_at
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn confirm_cold_stake_spend(
+    funding_txid: [u8; 32],
+    vout: u32,
+    value_satoshis: u64,
+    to: &str,
+    amount_sat: u64,
+    fee_sat: u64,
+    max_fee_sat: u64,
+    change: Option<&str>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(fee_sat <= max_fee_sat, "fee exceeds the approved maximum");
+    anyhow::ensure!(
+        fee_sat <= value_satoshis / 10,
+        "fee exceeds 10% of the funding output"
+    );
+    let change_value = value_satoshis
+        .checked_sub(
+            amount_sat
+                .checked_add(fee_sat)
+                .ok_or_else(|| anyhow::anyhow!("amount plus fee overflows"))?,
+        )
+        .ok_or_else(|| anyhow::anyhow!("amount and fee exceed funding output"))?;
+    eprintln!(
+        "Spending {}:{} ({} sat) -> {to}; amount: {amount_sat} sat; fee: {fee_sat} sat; change: {change_value} sat to {}",
+        hex::encode(funding_txid),
+        vout,
+        value_satoshis,
+        change.unwrap_or("none")
+    );
+    eprintln!("Funding transaction identity is verified. The attestation covers confirmation and unspent status as of its issue time.");
+    eprint!("Type YES to sign: ");
+    use std::io::Write;
+    std::io::stderr().flush()?;
+    let mut confirmation = String::new();
+    std::io::stdin().read_line(&mut confirmation)?;
+    anyhow::ensure!(confirmation.trim() == "YES", "signing not confirmed");
+    Ok(())
+}
+
+fn print_cold_stake_spend(
+    tx: &vtorrent_node::block::Transaction,
+    json: bool,
+) -> anyhow::Result<()> {
+    let raw = bincode::serialize(tx)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "txid": hex::encode(tx.txid()),
+                "raw_tx": hex::encode(&raw),
+                "lock_time": tx.lock_time,
+            }))?
+        );
+    } else {
+        println!(
+            "{} {}",
+            "Cold-stake spend txid:".cyan().bold(),
+            hex::encode(tx.txid())
+        );
+        println!("raw_tx: {}", hex::encode(&raw));
+        if tx.lock_time != 0 {
+            println!(
+                "The transaction is valid once the chain reaches locktime {}.",
+                tx.lock_time
+            );
+        }
+        println!("Broadcast with POST /api/v1/blockchain/broadcast using the raw_tx field.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -428,6 +596,62 @@ enum ColdStakeCommands {
         /// P2CS scriptPubKey (120 hex characters).
         #[arg(long)]
         script: String,
+        /// Funding transaction id (64 hex characters).
+        #[arg(long)]
+        funding_txid: String,
+        /// Funding output index.
+        #[arg(long)]
+        vout: u32,
+        /// Hex-encoded serialized funding transaction. Required: the CLI
+        /// derives the output value and script from this transaction rather
+        /// than trusting the attestation's amount.
+        #[arg(long)]
+        funding_tx: String,
+        /// Signed funding attestation JSON from the node.
+        #[arg(long)]
+        attestation: String,
+        /// Public key of the attestor node, compressed hex.
+        #[arg(long)]
+        attestor_pubkey: String,
+        /// Node network the attestation must name.
+        #[arg(long, default_value = "vtorrent-mainnet")]
+        network: String,
+        /// Confirmations the attestation must report.
+        #[arg(long, default_value_t = 6)]
+        min_confirmations: u32,
+        /// Destination address.
+        #[arg(long)]
+        to: String,
+        /// Amount to send in satoshis.
+        #[arg(long)]
+        amount_sat: u64,
+        /// Fee in satoshis.
+        #[arg(long)]
+        fee_sat: u64,
+        /// Maximum fee the operator authorizes, in satoshis.
+        #[arg(long)]
+        max_fee_sat: u64,
+        /// Change address. Omit only when amount plus fee equals the input value.
+        #[arg(long)]
+        change: Option<String>,
+        /// Transaction locktime; must be at least the script's locktime.
+        #[arg(long, default_value = "0")]
+        lock_time: u32,
+    },
+    /// Build and sign an offline P2PQCS spend with an exported PQ spending key.
+    ///
+    /// Runs without a node. The cold ML-DSA spending seed is read from the
+    /// encrypted PQ export and never leaves this process.
+    SpendPq {
+        /// Encrypted PQ spending-key file from the PQ cold-stake flow.
+        #[arg(long)]
+        key_file: String,
+        /// P2PQCS scriptPubKey, raw or P2SH-wrapped (hex).
+        #[arg(long)]
+        script: String,
+        /// P2PQCS redeem script when --script is P2SH-wrapped (hex).
+        #[arg(long)]
+        redeem_script: Option<String>,
         /// Funding transaction id (64 hex characters).
         #[arg(long)]
         funding_txid: String,
@@ -932,79 +1156,32 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
                 change,
                 lock_time,
             } => {
-                let script_pubkey = hex::decode(script)
-                    .map_err(|_| anyhow::anyhow!("script must be hexadecimal"))?;
-                let txid_bytes = hex::decode(funding_txid)
-                    .map_err(|_| anyhow::anyhow!("funding_txid must be hexadecimal"))?;
-                let funding_txid: [u8; 32] = txid_bytes
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("funding_txid must be exactly 32 bytes"))?;
-
-                let attestation_bytes = std::fs::read(attestation)
-                    .map_err(|error| anyhow::anyhow!("cannot read attestation: {error}"))?;
-                let attestation =
-                    vtorrent_core::attestation::FundingAttestation::parse(&attestation_bytes)
-                        .map_err(|error| anyhow::anyhow!("invalid attestation: {error}"))?;
-                anyhow::ensure!(
-                    funding_tx.len() <= 2 * vtorrent_node::consensus::MAX_BLOCK_SIZE,
-                    "funding transaction exceeds 2 MB"
-                );
-                let funding_bytes = hex::decode(funding_tx)
-                    .map_err(|_| anyhow::anyhow!("funding transaction must be hexadecimal"))?;
-                anyhow::ensure!(
-                    funding_bytes.len() <= vtorrent_node::consensus::MAX_BLOCK_SIZE,
-                    "funding transaction exceeds 2 MB"
-                );
-                use bincode::Options;
-                let funding: vtorrent_node::block::Transaction = bincode::DefaultOptions::new()
-                    .with_fixint_encoding()
-                    .with_limit(vtorrent_node::consensus::MAX_BLOCK_SIZE as u64)
-                    .reject_trailing_bytes()
-                    .deserialize(&funding_bytes)?;
-                let input =
-                    checked_cold_stake_funding(&funding, funding_txid, *vout, &script_pubkey)?;
-                check_attestation(
-                    &attestation,
+                let terms = prepare_cold_stake_spend(
+                    script,
+                    funding_txid,
+                    *vout,
+                    funding_tx,
+                    attestation,
                     attestor_pubkey,
                     network,
-                    &hex::encode(funding_txid),
-                    *vout,
-                    input.value_satoshis,
-                    &hex::encode(&input.script_pubkey),
                     *min_confirmations,
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or_default(),
                 )?;
-                eprintln!("{}", attestation_summary(&attestation));
-                anyhow::ensure!(*fee_sat <= *max_fee_sat, "fee exceeds the approved maximum");
-                anyhow::ensure!(
-                    *fee_sat <= input.value_satoshis / 10,
-                    "fee exceeds 10% of the funding output"
-                );
-                let change_value = input
-                    .value_satoshis
-                    .checked_sub(
-                        amount_sat
-                            .checked_add(*fee_sat)
-                            .ok_or_else(|| anyhow::anyhow!("amount plus fee overflows"))?,
-                    )
-                    .ok_or_else(|| anyhow::anyhow!("amount and fee exceed funding output"))?;
-                eprintln!(
-                    "Funding output: {}:{} ({} sat)",
-                    hex::encode(funding_txid),
-                    vout,
-                    input.value_satoshis
-                );
-                eprintln!("Destination: {to}; amount: {amount_sat} sat; fee: {fee_sat} sat; change: {change_value} sat to {}", change.as_deref().unwrap_or("none"));
-                eprintln!("Funding transaction identity is verified. The attestation covers confirmation and unspent status as of its issue time.");
-                eprint!("Type YES to sign: ");
-                use std::io::Write;
-                std::io::stderr().flush()?;
-                let mut confirmation = String::new();
-                std::io::stdin().read_line(&mut confirmation)?;
-                anyhow::ensure!(confirmation.trim() == "YES", "signing not confirmed");
+                let input = vtorrent_wallet::tx_builder::P2csSpendInput {
+                    txid: terms.funding_txid,
+                    vout: terms.vout,
+                    value_satoshis: terms.output.value_satoshis,
+                    script_pubkey: terms.output.script_pubkey.clone(),
+                };
+                confirm_cold_stake_spend(
+                    terms.funding_txid,
+                    terms.vout,
+                    terms.output.value_satoshis,
+                    to,
+                    *amount_sat,
+                    *fee_sat,
+                    *max_fee_sat,
+                    change.as_deref(),
+                )?;
 
                 let mut passphrase = rpassword::prompt_password("Spending-key file passphrase: ")
                     .unwrap_or_default();
@@ -1024,33 +1201,89 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
                     change.as_deref(),
                     *lock_time,
                 )?;
-                let raw = bincode::serialize(&tx)?;
-                if cli.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "txid": hex::encode(tx.txid()),
-                            "raw_tx": hex::encode(&raw),
-                            "lock_time": tx.lock_time,
-                        }))?
-                    );
-                } else {
-                    println!(
-                        "{} {}",
-                        "Cold-stake spend txid:".cyan().bold(),
-                        hex::encode(tx.txid())
-                    );
-                    println!("raw_tx: {}", hex::encode(&raw));
-                    if tx.lock_time != 0 {
-                        println!(
-                            "The transaction is valid once the chain reaches locktime {}.",
-                            tx.lock_time
-                        );
-                    }
-                    println!(
-                        "Broadcast with POST /api/v1/blockchain/broadcast using the raw_tx field."
-                    );
-                }
+                print_cold_stake_spend(&tx, cli.json)?;
+            }
+            ColdStakeCommands::SpendPq {
+                key_file,
+                script,
+                redeem_script,
+                funding_txid,
+                vout,
+                funding_tx,
+                attestation,
+                attestor_pubkey,
+                network,
+                min_confirmations,
+                to,
+                amount_sat,
+                fee_sat,
+                max_fee_sat,
+                change,
+                lock_time,
+            } => {
+                let terms = prepare_cold_stake_spend(
+                    script,
+                    funding_txid,
+                    *vout,
+                    funding_tx,
+                    attestation,
+                    attestor_pubkey,
+                    network,
+                    *min_confirmations,
+                )?;
+                let redeem_script = match redeem_script {
+                    Some(redeem_script) => Some(
+                        hex::decode(redeem_script)
+                            .map_err(|_| anyhow::anyhow!("redeem script must be hexadecimal"))?,
+                    ),
+                    None => None,
+                };
+                let input = vtorrent_wallet::tx_builder::P2pqcsSpendInput {
+                    txid: terms.funding_txid,
+                    vout: terms.vout,
+                    value_satoshis: terms.output.value_satoshis,
+                    script_pubkey: terms.output.script_pubkey.clone(),
+                    redeem_script,
+                };
+                confirm_cold_stake_spend(
+                    terms.funding_txid,
+                    terms.vout,
+                    terms.output.value_satoshis,
+                    to,
+                    *amount_sat,
+                    *fee_sat,
+                    *max_fee_sat,
+                    change.as_deref(),
+                )?;
+
+                let mut passphrase =
+                    rpassword::prompt_password("PQ spending-key file passphrase: ")
+                        .unwrap_or_default();
+                let export = vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key(
+                    std::path::Path::new(key_file),
+                    &passphrase,
+                )?;
+                passphrase.zeroize();
+                let seed_bytes = hex::decode(export.seed.as_str())
+                    .map_err(|_| anyhow::anyhow!("PQ spending seed is not hexadecimal"))?;
+                let seed: [u8; vtorrent_pq::SEED_LEN] = seed_bytes
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("PQ spending seed must be 32 bytes"))?;
+                let spending_key = vtorrent_pq::PqKeypair::from_seed(seed);
+                anyhow::ensure!(
+                    spending_key.address().encode() == export.spending_address,
+                    "PQ spending key does not match the exported spending address"
+                );
+                let tx = vtorrent_wallet::tx_builder::build_p2pqcs_spend(
+                    &input,
+                    &spending_key,
+                    to,
+                    *amount_sat,
+                    *fee_sat,
+                    change.as_deref(),
+                    *lock_time,
+                )?;
+                print_cold_stake_spend(&tx, cli.json)?;
             }
         },
         Commands::Claim { action } => match action {

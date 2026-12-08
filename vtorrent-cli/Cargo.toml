@@ -32,6 +32,7 @@ vtorrent-node = { path = "../vtorrent-node" }
 vtorrent-script = { path = "../vtorrent-script" }
 vtorrent-wallet = { path = "../vtorrent-wallet" }
 vtorrent-core = { path = "../vtorrent-core" }
+vtorrent-pq = { path = "../vtorrent-pq" }
 
 # Terminal output
 colored = "2"

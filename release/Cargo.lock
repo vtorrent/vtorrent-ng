@@ -5785,6 +5785,7 @@ dependencies = [
  "tokio",
  "vtorrent-core",
  "vtorrent-node",
+ "vtorrent-pq",
  "vtorrent-script",
  "vtorrent-store",
  "vtorrent-wallet",

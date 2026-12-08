@@ -14,11 +14,9 @@ version and unknown-field checks fail closed; high-S signatures are rejected.
 The P2CS offline spend now derives its value from the real funding transaction,
 and the E2E exercises that path against a live daemon.
 
-One scope gap remains: **P2PQCS withdrawal has no production caller**. PQ
-cold-stake contracts can be created, imported, and funded by the desktop app,
-and `build_p2pqcs_spend` is implemented and unit-tested, but neither the CLI nor
-the Tauri command surface can spend one. That is a separate release decision,
-not a P2CS attestation defect.
+Both the P2CS and P2PQCS withdrawal paths now have shipped offline callers. The
+remaining PQ evidence gap is a daemon-backed funding-to-spend E2E; the CLI test
+signs and script-verifies the exact cold-branch transaction offline.
 
 ## Findings and disposition
 
@@ -58,13 +56,22 @@ because the required argument was missing, not because the signature failed.
 pipes `YES` plus the spending passphrase, then asserts the output names the
 signature check.
 
-### Important, open — PQ cold-stake withdrawal is library-only
+### Important — PQ cold-stake withdrawal had no shipped caller (fixed)
 
-`vtorrent_wallet::tx_builder::build_p2pqcs_spend` is exercised only by unit
-tests. `vtorrent-cli cold-stake spend` is P2CS-only, and the Tauri command list
-has create/import/fund/reveal commands but no spend command. A holder of a
-P2PQCS contract can therefore fund it but cannot withdraw with shipped tooling.
-This is tracked separately in `docs/mainnet-readiness.md`.
+`build_p2pqcs_spend` was exercised only by unit tests; the CLI was P2CS-only and
+the Tauri command list had create/import/fund/reveal but no spend command. A
+P2PQCS holder could fund a contract but not withdraw with shipped tooling.
+
+**Fixed:** `vtorrent-cli cold-stake spend-pq` loads the encrypted PQ spending
+seed, rebuilds the cold ML-DSA key, refuses unless the key derives the exported
+`Q…` address, and signs the cold branch with `build_p2pqcs_spend`. It accepts a
+raw P2PQCS output or a P2SH-wrapped one with `--redeem-script`, and reuses the
+same funding-transaction and attestation checks as the P2CS path.
+`cold_stake_pq_offline.rs` exercises both the successful spend (including
+script-engine verification of the cold branch) and the key/address mismatch
+refusal. A daemon-backed funding-to-spend E2E remains a follow-up because the
+daemon RPC does not expose PQ cold-stake funding; the offline test covers the
+exact signed transaction and script.
 
 ### Minor, open — attestation cross-field consistency
 
@@ -92,7 +99,8 @@ true.
 - `cargo test -p vtorrent-cli --test cold_stake_attestation_e2e` — **PASS**
   (24.1 s debug) against the real daemon funding transaction.
 - Release-mode E2E on the fixed code — **PASS** (3.23 s).
-- `cargo test -p vtorrent-cli` — **PASS**.
+- `cargo test -p vtorrent-cli` — **PASS**, including the two new PQ offline
+  tests in debug and release mode.
 - `cargo fmt --all -- --check` and `cargo clippy -p vtorrent-cli -p vtorrent-rpc
   --all-targets --all-features -- -D warnings` — clean.
 - A clean `--no-cache` Docker build from `c0cdd27` produced the **identical**
@@ -103,6 +111,6 @@ true.
 
 ## Merge recommendation
 
-Merge the P2CS CLI hardening. Keep the PQ withdrawal gap open as a launch-scope
-decision before the release tag. The remaining Minors do not block the P2CS
-path and should follow the window rather than restart it.
+Merge the P2CS CLI hardening and the PQ withdrawal command. The remaining
+Minors do not block either offline path and should follow the window rather
+than restart it.
