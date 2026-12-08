@@ -327,7 +327,7 @@ mod cold_stake_review_tests {
             block_height: 100,
             confirmations,
             tip_hash: "44".repeat(32),
-            tip_height: 105,
+            tip_height: 100 + confirmations.saturating_sub(1),
             mempool_spend: false,
             issued_at: now,
             expires_at,

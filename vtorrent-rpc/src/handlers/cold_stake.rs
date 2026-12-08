@@ -10,15 +10,18 @@ use crate::models::FundingAttestationRequest;
 use crate::state::AppState;
 use vtorrent_core::attestation::FundingAttestation;
 
-fn refusal_reason(refusal: crate::cold_stake_attestation::AttestationRefusal) -> &'static str {
+fn refusal_reason(refusal: crate::cold_stake_attestation::AttestationRefusal) -> String {
     use crate::cold_stake_attestation::AttestationRefusal;
     match refusal {
-        AttestationRefusal::UnknownTransaction => "transaction is unknown",
-        AttestationRefusal::NotConfirmed => "transaction is only in the mempool",
-        AttestationRefusal::MissingOutput => "output index does not exist",
-        AttestationRefusal::NotUnspent => "output is not in the active unspent set",
-        AttestationRefusal::MempoolSpend => "a mempool transaction spends the output",
-        AttestationRefusal::TooFewConfirmations { .. } => "not enough confirmations",
+        AttestationRefusal::UnknownTransaction => "transaction is unknown".into(),
+        AttestationRefusal::NotConfirmed => "transaction is only in the mempool".into(),
+        AttestationRefusal::MissingOutput => "output index does not exist".into(),
+        AttestationRefusal::NotUnspent => "output is not in the active unspent set".into(),
+        AttestationRefusal::MempoolSpend => "a mempool transaction spends the output".into(),
+        AttestationRefusal::TooFewConfirmations {
+            confirmations,
+            required,
+        } => format!("{confirmations} of {required} confirmations"),
     }
 }
 
@@ -145,6 +148,28 @@ mod tests {
         attestation.verify_signature(pinned).unwrap();
         assert_eq!(attestation.txid, hex::encode(txid));
         assert_eq!(attestation.confirmations, 6);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_endpoint_names_the_confirmation_counts_in_a_refusal() {
+        let mut chain = Chain::new_regtest().unwrap();
+        let txid = chain.mint_to_address(ADDRESS, 100_000_000).unwrap();
+        let mut state = AppState::new();
+        *state.chain.try_lock().unwrap() = chain;
+        let (dir, path) = temp_path();
+        state.cold_stake_attestor_key_path = Some(path);
+        let error = get_funding_attestation(
+            State(Arc::new(state)),
+            Json(FundingAttestationRequest {
+                txid: hex::encode(txid),
+                vout: 0,
+            }),
+        )
+        .await
+        .unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("1 of 6 confirmations"), "{text}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

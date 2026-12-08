@@ -11,6 +11,10 @@ pub const ATTESTATION_DOMAIN: &[u8] = b"vtorrent-cold-stake-funding-attestation-
 pub const ATTESTATION_VERSION: u8 = 1;
 /// Clock skew tolerated between the issuing node and the offline signer.
 pub const MAX_CLOCK_SKEW_SECONDS: u64 = 300;
+/// Upper bound on the validity window an attestation may claim. The issuing
+/// node uses one hour; twenty-four hours leaves operational headroom without
+/// letting a stale confirmation state stay acceptable indefinitely.
+pub const MAX_ATTESTATION_TTL_SECONDS: u64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +55,23 @@ pub enum AttestationError {
     Field(&'static str),
     #[error("attestation records a mempool spend of the funding outpoint")]
     MempoolSpend,
+    #[error(
+        "attestation tip height {tip_height} is below the funding block height {block_height}"
+    )]
+    TipBelowFunding { tip_height: u32, block_height: u32 },
+    #[error(
+        "attestation confirms {confirmations} blocks but tip {tip_height} and funding height {block_height} imply {expected}"
+    )]
+    ConfirmationMismatch {
+        confirmations: u32,
+        tip_height: u32,
+        block_height: u32,
+        expected: u64,
+    },
+    #[error("attestation expires_at {expires_at} precedes issued_at {issued_at}")]
+    ExpiryBeforeIssue { issued_at: u64, expires_at: u64 },
+    #[error("attestation TTL {ttl} seconds exceeds the maximum {max}")]
+    TtlTooLong { ttl: u64, max: u64 },
     #[error("attestation confirms only {confirmations} blocks; {required} required")]
     TooFewConfirmations { confirmations: u32, required: u32 },
 }
@@ -191,6 +212,34 @@ impl FundingAttestation {
         }
         if self.mempool_spend {
             return Err(AttestationError::MempoolSpend);
+        }
+        if self.tip_height < self.block_height {
+            return Err(AttestationError::TipBelowFunding {
+                tip_height: self.tip_height,
+                block_height: self.block_height,
+            });
+        }
+        let expected = u64::from(self.tip_height) - u64::from(self.block_height) + 1;
+        if u64::from(self.confirmations) != expected {
+            return Err(AttestationError::ConfirmationMismatch {
+                confirmations: self.confirmations,
+                tip_height: self.tip_height,
+                block_height: self.block_height,
+                expected,
+            });
+        }
+        if self.expires_at < self.issued_at {
+            return Err(AttestationError::ExpiryBeforeIssue {
+                issued_at: self.issued_at,
+                expires_at: self.expires_at,
+            });
+        }
+        let ttl = self.expires_at - self.issued_at;
+        if ttl > MAX_ATTESTATION_TTL_SECONDS {
+            return Err(AttestationError::TtlTooLong {
+                ttl,
+                max: MAX_ATTESTATION_TTL_SECONDS,
+            });
         }
         if self.confirmations < min_confirmations {
             return Err(AttestationError::TooFewConfirmations {
@@ -453,6 +502,7 @@ mod tests {
             Err(AttestationError::MempoolSpend)
         );
         let mut shallow = sample();
+        shallow.tip_height = 104;
         shallow.confirmations = 5;
         assert_eq!(
             shallow.check_policy(&shallow.network, 6, shallow.issued_at),
@@ -470,6 +520,67 @@ mod tests {
                 now: after
             })
         );
+    }
+
+    #[test]
+    fn policy_rejects_inconsistent_tip_and_confirmation_fields() {
+        let mut below = sample();
+        below.tip_height = below.block_height - 1;
+        assert_eq!(
+            below.check_policy(&below.network, 0, below.issued_at),
+            Err(AttestationError::TipBelowFunding {
+                tip_height: 99,
+                block_height: 100
+            })
+        );
+
+        let mut mismatch = sample();
+        mismatch.confirmations += 1;
+        assert_eq!(
+            mismatch.check_policy(&mismatch.network, 0, mismatch.issued_at),
+            Err(AttestationError::ConfirmationMismatch {
+                confirmations: 7,
+                tip_height: 105,
+                block_height: 100,
+                expected: 6
+            })
+        );
+
+        let mut same_block = sample();
+        same_block.tip_height = same_block.block_height;
+        same_block.confirmations = 1;
+        assert!(same_block
+            .check_policy(&same_block.network, 0, same_block.issued_at)
+            .is_ok());
+    }
+
+    #[test]
+    fn policy_rejects_an_out_of_range_ttl() {
+        let mut inverted = sample();
+        inverted.expires_at = inverted.issued_at - 1;
+        assert_eq!(
+            inverted.check_policy(&inverted.network, 0, inverted.issued_at),
+            Err(AttestationError::ExpiryBeforeIssue {
+                issued_at: inverted.issued_at,
+                expires_at: inverted.expires_at
+            })
+        );
+
+        let mut long = sample();
+        long.expires_at = long.issued_at + MAX_ATTESTATION_TTL_SECONDS + 1;
+        assert_eq!(
+            long.check_policy(&long.network, 0, long.issued_at),
+            Err(AttestationError::TtlTooLong {
+                ttl: MAX_ATTESTATION_TTL_SECONDS + 1,
+                max: MAX_ATTESTATION_TTL_SECONDS
+            })
+        );
+
+        let mut at_limit = sample();
+        at_limit.expires_at = at_limit.issued_at + MAX_ATTESTATION_TTL_SECONDS;
+        assert!(at_limit
+            .check_policy(&at_limit.network, 0, at_limit.issued_at)
+            .is_ok());
     }
 
     #[test]

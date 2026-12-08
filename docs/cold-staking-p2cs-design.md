@@ -92,9 +92,11 @@ result with the startup log.
 Copy `attestation.json` and the pinned public key to the offline machine. The
 signer refuses unless the attestation verifies against that pinned key, matches
 the attested terms, names the expected `--network`, reports at least
-`--min-confirmations` (default 6), records no mempool spend, and has not
-expired. It prints the attested height, confirmations, block hash, tip height,
-and issue time before asking for confirmation.
+`--min-confirmations` (default 6), records no mempool spend, has internally
+consistent `tip_height`/`block_height`/`confirmations`, claims a validity window
+of at most 24 hours, and has not expired. It prints the attested height,
+confirmations, block hash, tip height, and issue time before asking for
+confirmation.
 
 The attestation proves what one node saw at its issue time. A compromised node
 can lie, a node behind the tip reports a stale view, and a reorg after signing

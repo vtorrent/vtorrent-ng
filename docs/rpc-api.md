@@ -220,8 +220,12 @@ and free of mempool spends. Used by the offline cold-stake signer.
 The response is the attestation JSON, which the offline signer verifies. The
 node refuses with 400 and a reason when the transaction is unknown, only in the
 mempool, has no such output, is not in the active unspent set, is spent by a
-mempool transaction, or has fewer than 6 confirmations. The endpoint requires
-the API key and does not require an unlocked wallet.
+mempool transaction, or has fewer than 6 confirmations; the refusal names the
+observed and required confirmation counts. The signed fields are also
+cross-checked: the tip must not precede the funding block, `confirmations` must
+equal `tip_height - block_height + 1`, and the validity window must not exceed
+24 hours. The endpoint requires the API key and does not require an unlocked
+wallet.
 
 The signing key lives at `<data-dir>/cold-stake-attestor.key` with mode 0600. It
 only signs attestations and cannot move funds. A valid attestation proves what
