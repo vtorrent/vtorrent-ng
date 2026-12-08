@@ -1,9 +1,9 @@
 # PQ cold-stake design (stage 3)
 
 **Status: implemented 2026-12-06.** Consensus, producer, wallet key lifecycle,
-offline raw/P2SH spending, the desktop create/import/list/fund/delegate flow,
-P2PQCS cold-spending-key governance votes, and SPV verification of P2PQCS stake
-proofs are complete.**
+offline raw/P2SH spending via `vtorrent-cli cold-stake spend-pq`, the desktop
+create/import/list/fund/delegate flow, P2PQCS cold-spending-key governance
+votes, and SPV verification of P2PQCS stake proofs are complete.
 
 The ECDSA P2CS script is in `docs/cold-staking-p2cs-design.md`. This document
 defines its ML-DSA replacement.
