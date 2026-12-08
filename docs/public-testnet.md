@@ -42,6 +42,44 @@ is published through a reverse proxy that allows only the faucet path.
 
 The retired soak fleet is not reused.
 
+## Docker bundle
+
+`docker/testnet/public/` packages the three-seed topology:
+
+- `seed1` (faucet + producer), `seed2`, `seed3` followers.
+- `caddy` exposes only `/api/v1/testnet/faucet`; seed RPC stays on the compose
+  network and is API-key gated.
+- P2P is published on `SEED1/2/3_P2P_PORT` (22526/22527/22528 by default).
+
+```bash
+cd docker/testnet/public
+cp .env.example .env
+# set TESTNET_IMAGE, PUBLIC_IP, PUBLIC_HOST, PRODUCER_ADDRESS, ports, binds
+mkdir -p secrets
+head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > secrets/rpc-api-key
+chmod 600 secrets/rpc-api-key
+docker compose --env-file .env up -d
+```
+
+Build the image from the release commit first:
+
+```bash
+git archive HEAD | docker build -f docker/Dockerfile -t vtorrent/node:testnet-f13c233 -
+```
+
+The tested bundle image is
+`vtorrent/node:testnet-f13c233` (`sha256:0ce64b92e1bb653c49422c3ce9eef127582d76b30a3a9b871aa61fc9567003b5`),
+daemon `8c5c42695b40ed04463e732f886d3583b89d95ce31656269957a28e9d1031115`.
+`scripts/smoke/public-testnet-compose.sh` passes on it.
+
+Copy `testnet.json.example` to `vtorrent-ui/public/testnet.json`, replace the
+seed host/ports, faucet URL, epoch, and reset date, then build the desktop app.
+The compose smoke runs a throwaway copy of the bundle:
+
+```bash
+bash scripts/smoke/public-testnet-compose.sh
+```
+
 ## Reverse proxy allowlist
 
 The seed RPC stays on loopback. Caddy example for

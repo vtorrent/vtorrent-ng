@@ -1,0 +1,10 @@
+{
+  "chain_epoch": "2026-12-08",
+  "reset_at": "2026-12-15T00:00:00Z",
+  "seeds": [
+    "testnet.example.org:22526",
+    "testnet.example.org:22527",
+    "testnet.example.org:22528"
+  ],
+  "faucet_url": "https://testnet.example.org/api/v1/testnet/faucet"
+}

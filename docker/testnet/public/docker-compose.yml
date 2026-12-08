@@ -1,0 +1,123 @@
+# Public testnet: one faucet/producer seed, two followers, and a faucet proxy.
+#
+# Copy .env.example to .env, set PUBLIC_IP/PUBLIC_HOST/PRODUCER_ADDRESS, create
+# secrets/rpc-api-key, then:
+#   docker compose --env-file .env up -d
+#
+# The seed RPCs are never published. Caddy exposes only
+# /api/v1/testnet/faucet and forwards X-Forwarded-For, so seed1 runs with
+# --testnet-faucet-trust-proxy.
+
+name: vtorrent-public-testnet
+
+x-seed-base: &seed-base
+  image: ${TESTNET_IMAGE:?set TESTNET_IMAGE}
+  user: "0:0"
+  restart: unless-stopped
+  networks:
+    - vtr-public-testnet
+  volumes:
+    - ./secrets/rpc-api-key:/run/vtorrent/rpc-api-key:ro
+
+services:
+  seed1:
+    <<: *seed-base
+    container_name: vtr-testnet-seed1
+    command:
+      - --public-testnet
+      - --testnet-faucet
+      - --testnet-faucet-trust-proxy
+      - --testnet-producer
+      - --testnet-producer-address
+      - ${PRODUCER_ADDRESS:?set PRODUCER_ADDRESS}
+      - --listen
+      - 0.0.0.0:22526
+      - --public-addr
+      - ${PUBLIC_IP:?set PUBLIC_IP}:${SEED1_P2P_PORT:-22526}
+      - --rpc-addr
+      - 0.0.0.0:22525
+      - --rpc-api-key-file
+      - /run/vtorrent/rpc-api-key
+      - --data-dir
+      - /data
+      - --log-level
+      - ${LOG_LEVEL:-info}
+    ports:
+      - "${P2P_BIND:-0.0.0.0}:${SEED1_P2P_PORT:-22526}:22526/tcp"
+      - "${P2P_BIND:-0.0.0.0}:${SEED1_P2P_PORT:-22526}:22526/udp"
+    volumes:
+      - ./secrets/rpc-api-key:/run/vtorrent/rpc-api-key:ro
+      - ./data/seed1:/data
+
+  seed2:
+    <<: *seed-base
+    container_name: vtr-testnet-seed2
+    depends_on:
+      - seed1
+    command:
+      - --public-testnet
+      - --seed
+      - seed1:22526
+      - --listen
+      - 0.0.0.0:22526
+      - --public-addr
+      - ${PUBLIC_IP:?set PUBLIC_IP}:${SEED2_P2P_PORT:-22527}
+      - --rpc-addr
+      - 0.0.0.0:22525
+      - --rpc-api-key-file
+      - /run/vtorrent/rpc-api-key
+      - --data-dir
+      - /data
+      - --log-level
+      - ${LOG_LEVEL:-info}
+    ports:
+      - "${P2P_BIND:-0.0.0.0}:${SEED2_P2P_PORT:-22527}:22526/tcp"
+      - "${P2P_BIND:-0.0.0.0}:${SEED2_P2P_PORT:-22527}:22526/udp"
+    volumes:
+      - ./secrets/rpc-api-key:/run/vtorrent/rpc-api-key:ro
+      - ./data/seed2:/data
+
+  seed3:
+    <<: *seed-base
+    container_name: vtr-testnet-seed3
+    depends_on:
+      - seed1
+    command:
+      - --public-testnet
+      - --seed
+      - seed1:22526
+      - --listen
+      - 0.0.0.0:22526
+      - --public-addr
+      - ${PUBLIC_IP:?set PUBLIC_IP}:${SEED3_P2P_PORT:-22528}
+      - --rpc-addr
+      - 0.0.0.0:22525
+      - --rpc-api-key-file
+      - /run/vtorrent/rpc-api-key
+      - --data-dir
+      - /data
+      - --log-level
+      - ${LOG_LEVEL:-info}
+    ports:
+      - "${P2P_BIND:-0.0.0.0}:${SEED3_P2P_PORT:-22528}:22526/tcp"
+      - "${P2P_BIND:-0.0.0.0}:${SEED3_P2P_PORT:-22528}:22526/udp"
+    volumes:
+      - ./secrets/rpc-api-key:/run/vtorrent/rpc-api-key:ro
+      - ./data/seed3:/data
+
+  caddy:
+    image: caddy:2
+    container_name: vtr-testnet-faucet
+    restart: unless-stopped
+    depends_on:
+      - seed1
+    ports:
+      - "${FAUCET_BIND:-127.0.0.1}:${FAUCET_PORT:-8080}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - vtr-public-testnet
+
+networks:
+  vtr-public-testnet:
+    driver: bridge

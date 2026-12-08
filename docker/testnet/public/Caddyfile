@@ -1,0 +1,8 @@
+# Expose only the public faucet route. All other RPC paths return 404.
+:80 {
+    @faucet path /api/v1/testnet/faucet
+    handle @faucet {
+        reverse_proxy seed1:22525
+    }
+    respond 404
+}
