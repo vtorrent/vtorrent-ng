@@ -4518,3 +4518,8 @@ daemon binary
 `2b77f84fbafbcfc73d552e8d1942df93ad2cb186df3800701f1076a8dd017f2e`, matching
 the running `pq-stage5-ba16f3e` image. The 168-hour window therefore remains
 valid; only `vtorrent-cli`, tests, and docs changed.
+
+Follow-up `218e9da` added the offline PQ withdrawal command
+(`cold-stake spend-pq`) and its script-verifying E2E. It is CLI-only; a clean
+`--no-cache` build from that commit again produced the **identical** daemon
+binary `2b77f84f…`, so the window still stands.
