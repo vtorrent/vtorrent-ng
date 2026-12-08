@@ -332,8 +332,8 @@ developing; the release waits for the window, nobody else does.
       test cannot pass by accepting anything. **Independent review completed
       2026-12-08** (`docs/2026-12-08_cold-stake-workflow-review.md`); it found a
       Critical attestation-only value path, fixed in `bdfa797` by requiring
-      `--funding-tx`, and the E2E now uses the daemon's real funding
-      transaction via a `test-util`-only raw-tx route.
+      `--funding-tx`, and the E2E now reconstructs the daemon's real funding
+      transaction from the transaction lookup response and asserts its txid.
 - [ ] **PQ cold-stake withdrawal path**: create/import/fund/reveal are shipped
       and `build_p2pqcs_spend` is library-tested, but no CLI or Tauri command
       can spend a P2PQCS output. Add an offline CLI spend (reusing the P2CS

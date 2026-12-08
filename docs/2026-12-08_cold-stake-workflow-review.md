@@ -42,11 +42,11 @@ The readiness text said the CLI derives the value from a transaction matching
 the requested txid, but the daemon-backed E2E omitted `--funding-tx` and used
 the attestation-only fallback.
 
-**Fixed in `bdfa797`:** a `test-util`-only route,
-`GET /api/v1/test/raw-tx/:txid`, returns the bincode-serialized transaction from
-the chain or mempool. The E2E now fetches the daemon's real funding transaction,
-passes it to the CLI, and completes the same fund → attest → offline sign →
-broadcast → mine assertion. The route is compiled out of the release daemon.
+**Fixed in `bdfa797`:** the E2E reconstructs the funding transaction from the
+existing `GET /api/v1/blockchain/tx/:txid` lookup response, asserts the
+reconstructed txid, and passes the serialized transaction to the CLI. It then
+completes the same fund → attest → offline sign → broadcast → mine assertion.
+No daemon route or release-daemon code was added for the test.
 
 ### Important — the wrong-pin subtest was a false positive
 

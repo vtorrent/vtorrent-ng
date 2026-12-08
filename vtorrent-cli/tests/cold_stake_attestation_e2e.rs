@@ -301,13 +301,49 @@ async fn daemon_attestation_is_accepted_by_the_offline_cli() {
     let attestation_path = directory.join("attestation.json");
     std::fs::write(&attestation_path, serde_json::to_vec(&attestation).unwrap()).unwrap();
 
-    // 4. Fetch the exact funding transaction the daemon built. The CLI must
-    //    derive the output value and script from this transaction; the
-    //    attestation is accepted only when it matches.
-    let raw_funding = daemon.get(&format!("/api/v1/test/raw-tx/{txid}")).await["raw_tx"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    // 4. Reconstruct the exact serialized funding transaction from the
+    //    daemon's lookup response. The CLI must derive the output value and
+    //    script from this transaction; the attestation is accepted only when
+    //    it matches.
+    let lookup = daemon.get(&format!("/api/v1/blockchain/tx/{txid}")).await;
+    let decoded_txid: [u8; 32] = hex::decode(&txid).unwrap().try_into().unwrap();
+    let funding_tx = vtorrent_node::block::Transaction {
+        version: lookup["version"].as_u64().unwrap() as u32,
+        tx_type: vtorrent_node::block::TxType::Standard,
+        inputs: lookup["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|input| vtorrent_node::block::TxInput {
+                prev_txid: hex::decode(input["prev_txid"].as_str().unwrap())
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+                prev_vout: input["prev_vout"].as_u64().unwrap() as u32,
+                script_sig: hex::decode(input["script_sig"].as_str().unwrap()).unwrap(),
+                sequence: input["sequence"].as_u64().unwrap() as u32,
+            })
+            .collect(),
+        outputs: lookup["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|output| vtorrent_node::block::TxOutput {
+                value: output["value_satoshis"].as_u64().unwrap(),
+                script_pubkey: hex::decode(output["script_pubkey"].as_str().unwrap()).unwrap(),
+            })
+            .collect(),
+        lock_time: lookup["lock_time"].as_u64().unwrap() as u32,
+        claim_address: lookup["claim_address"].as_str().map(str::to_owned),
+        claim_signature: None,
+        auth: Vec::new(),
+    };
+    assert_eq!(
+        funding_tx.txid(),
+        decoded_txid,
+        "reconstructed funding transaction must match the requested txid"
+    );
+    let raw_funding = hex::encode(bincode::serialize(&funding_tx).unwrap());
 
     // 5. Spend offline with the CLI.
     let command = format!(

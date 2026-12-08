@@ -237,9 +237,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/debug/mocktime", post(debug_mocktime))
         .route("/api/v1/peers/unban", post(unban_peer));
     #[cfg(feature = "test-util")]
-    let protected = protected
-        .route("/api/v1/blockchain/mine", post(mine_block))
-        .route("/api/v1/test/raw-tx/:txid", get(test_raw_transaction));
+    let protected = protected.route("/api/v1/blockchain/mine", post(mine_block));
     // Order matters: `auth` must be the outer layer so unauthenticated
     // requests are rejected before they can consume one of the 5 global
     // concurrency permits (otherwise 5 keyless requests starve the
