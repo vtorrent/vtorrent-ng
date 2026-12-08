@@ -1025,6 +1025,54 @@ export async function fundPqColdStake(
   })
 }
 
+/** A reviewed P2PQCS withdrawal quote. Tauri-only. */
+export interface PqColdStakeSpendQuote {
+  quoteId: string
+  utxoTxid: string
+  utxoVout: number
+  availableSatoshis: number
+  amountSatoshis: number
+  feeSatoshis: number
+  changeSatoshis: number
+  changeAddress: string | null
+  lockTime: number
+  network: string
+}
+
+/** Build a P2PQCS withdrawal quote from the contract's largest UTXO. Tauri-only. */
+export async function quotePqColdStakeSpend(
+  scriptPubkey: string,
+  toAddress: string,
+  amountSatoshis: number,
+  feeSatoshis: number,
+  changeAddress?: string,
+): Promise<PqColdStakeSpendQuote> {
+  if (!isTauri()) throw new Error('PQ cold-stake withdrawal requires the desktop app')
+  return camel(
+    await tauriInvoke<PqColdStakeSpendQuote>('quote_pq_cold_stake_spend', {
+      scriptPubkey,
+      toAddress,
+      amountSatoshis,
+      feeSatoshis,
+      changeAddress: changeAddress || null,
+    })
+  ) as PqColdStakeSpendQuote
+}
+
+/** Sign and broadcast a reviewed P2PQCS withdrawal. Tauri-only. */
+export async function spendPqColdStake(
+  quoteId: string,
+  spendingKeyPath: string,
+  spendingKeyPassphrase: string,
+): Promise<string> {
+  if (!isTauri()) throw new Error('PQ cold-stake withdrawal requires the desktop app')
+  return tauriInvoke<string>('spend_pq_cold_stake', {
+    quoteId,
+    spendingKeyPath,
+    spendingKeyPassphrase,
+  })
+}
+
 // ─── Governance ──────────────────────────────────────────────────────────────
 
 export interface GovernanceParams {

@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ColdStakeKeys, PqColdStakeKeys } from '../hooks/useNode'
+import type { ColdStakeKeys, PqColdStakeKeys, PqColdStakeSpendQuote } from '../hooks/useNode'
 import StakingPage from './StakingPage'
 
 const backend = vi.hoisted(() => ({
@@ -13,6 +13,8 @@ const backend = vi.hoisted(() => ({
   contracts: vi.fn<() => Promise<PqColdStakeKeys[]>>(),
   revealPq: vi.fn<(script: string) => Promise<PqColdStakeKeys>>(),
   fundPq: vi.fn<(script: string, amount: number, passphrase?: string, otp?: string) => Promise<string>>(),
+  quotePq: vi.fn<() => Promise<PqColdStakeSpendQuote>>(),
+  spendPq: vi.fn<() => Promise<string>>(),
   start: vi.fn<(address: string, wif?: string, seed?: string) => Promise<unknown>>(),
   desktop: vi.fn<() => boolean>(),
 }))
@@ -29,11 +31,13 @@ vi.mock('../hooks/useNode', () => ({
   getPqColdStakeContracts: backend.contracts,
   revealPqColdStakePackage: backend.revealPq,
   fundPqColdStake: backend.fundPq,
+  quotePqColdStakeSpend: backend.quotePq,
+  spendPqColdStake: backend.spendPq,
   getTransaction: vi.fn(),
 }))
 
 vi.mock('../hooks/useWallet', () => ({
-  useWallet: () => ({ keys: [], totalBalance: 0 }),
+  useWallet: () => ({ keys: [], totalBalance: 0, defaultAddress: 'VDefaultAddress' }),
   formatVTR: (satoshis: number) => `${satoshis / 100_000_000} VTR`,
 }))
 
@@ -247,4 +251,28 @@ describe('cold-stake panel', () => {
       screen.getByPlaceholderText('Export passphrase for the spending-key file (min 8 characters)'),
     ).toBeInTheDocument()
   })
+  it('reviews and broadcasts a PQ cold-stake withdrawal', async () => {
+    backend.desktop.mockReturnValue(true)
+    backend.contracts.mockResolvedValue([pqKeys])
+    backend.quotePq.mockResolvedValue({
+      quoteId: 'quote-1', utxoTxid: 'ab'.repeat(32), utxoVout: 0,
+      availableSatoshis: 100_000_000, amountSatoshis: 99_990_000,
+      feeSatoshis: 10_000, changeSatoshis: 0, changeAddress: null,
+      lockTime: 0, network: 'vtorrent-regtest',
+    })
+    backend.spendPq.mockResolvedValue('spend-txid')
+
+    render(<StakingPage />)
+    await screen.findByTestId(`pq-withdraw-${pqKeys.scriptHash}`)
+    fireEvent.click(screen.getByTestId(`pq-withdraw-${pqKeys.scriptHash}`))
+    fireEvent.change(screen.getByTestId('pq-withdraw-amount'), { target: { value: '99990000' } })
+    fireEvent.click(screen.getByTestId('pq-withdraw-review'))
+    await screen.findByTestId('pq-withdraw-quote')
+    fireEvent.change(screen.getByTestId('pq-withdraw-key-path'), { target: { value: '/tmp/key' } })
+    fireEvent.change(screen.getByTestId('pq-withdraw-key-passphrase'), { target: { value: 'pass' } })
+    fireEvent.click(screen.getByTestId('pq-withdraw-confirm'))
+    await screen.findByTestId('pq-withdraw-txid')
+    expect(backend.spendPq).toHaveBeenCalledWith('quote-1', '/tmp/key', 'pass')
+  })
+
 })

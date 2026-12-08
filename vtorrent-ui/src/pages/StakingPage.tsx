@@ -13,6 +13,7 @@ import {
 } from '../hooks/useNode'
 import { stakingStartError } from '../utils/stakingOps'
 import HealthStrip from '../components/staking/HealthStrip'
+import PqWithdrawPanel from '../components/PqWithdrawPanel'
 import ReadinessCard from '../components/staking/ReadinessCard'
 import RewardHistory from '../components/staking/RewardHistory'
 
@@ -335,6 +336,8 @@ function DetailRow({ label, value, hint }: DetailRowProps) {
 // ─── Cold staking (P2CS) ───────────────────────────────────────────────────────
 
 function ColdStakePanel() {
+  const { defaultAddress } = useWallet()
+  const [withdrawContract, setWithdrawContract] = useState<PqColdStakeKeys | null>(null)
   const [role, setRole] = useState<'owner' | 'delegate'>('owner')
   const [scheme, setScheme] = useState<'pq' | 'ecdsa'>('pq')
   const [keys, setKeys] = useState<ColdStakeKeys | null>(null)
@@ -815,6 +818,7 @@ function ColdStakePanel() {
                   <div className="flex flex-wrap gap-2">
                     <button className="btn-secondary text-xs" onClick={() => startExisting(contract)}>Start staking</button>
                     <button className="btn-secondary text-xs" onClick={() => selectContract(contract)}>Fund</button>
+                    <button data-testid={`pq-withdraw-${contract.scriptHash}`} className="btn-secondary text-xs" onClick={() => setWithdrawContract(contract)}>Withdraw</button>
                     {contract.hasStakingKey && (
                       <button className="btn-secondary text-xs" onClick={() => showPackage(contract)}>Show package</button>
                     )}
@@ -822,6 +826,15 @@ function ColdStakePanel() {
                 </div>
               ))}
             </div>
+
+            {withdrawContract && (
+              <PqWithdrawPanel
+                contract={withdrawContract}
+                defaultAddress={defaultAddress}
+                onDone={() => { void refreshContracts() }}
+                onClose={() => setWithdrawContract(null)}
+              />
+            )}
 
             <div className="mt-4 space-y-2 text-xs">
               <h3 className="text-white font-semibold">Import spending-key file</h3>
