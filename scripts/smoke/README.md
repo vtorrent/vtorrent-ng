@@ -106,14 +106,15 @@ docker exec vtr-btc-regtest bitcoin-cli -regtest -rpcuser=user -rpcpassword=pass
 ## Test key material
 
 The VTR smoke tests use deterministic, regtest-only keys (defined in
-`lib.sh`). They are not secret and must never be used on mainnet.
+`lib.sh`). They are not secret and must never be used on mainnet. `TAKER_PQ_ADDR`
+is the `Q…` claim key derived from `TAKER_WIF`; the DEX match request must send
+it because the PQ swap path requires both taker addresses.
 
-## Flaky in CI: `vtr-swap.sh`
+## `vtr-swap.sh`
 
-Locally it passes repeatedly. On the GitHub runner the `dex/match` call exits
-non-zero about half the time, before the HTLC funding txid is printed. The
-script pipes that call to `/dev/null`, so the response body is lost; capture it
-before investigating further.
+The match request now includes `taker_pq_address`. Without it the handler
+rejects the request before funding the HTLC, which is the failure that used to
+surface as a non-zero `dex/match` exit.
 
 ## Known broken: `vtr-refund.sh`
 

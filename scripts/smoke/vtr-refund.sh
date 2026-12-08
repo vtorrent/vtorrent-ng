@@ -27,7 +27,7 @@ echo "order id: $ORDER_ID"
 
 echo "=== match (fund VTR HTLC) ==="
 rpc POST http://127.0.0.1:22525/api/v1/dex/match \
-    "{\"order_id\":\"$ORDER_ID\",\"taker_address\":\"$TAKER_ADDR\",\"passphrase\":\"testpass\"}" > /dev/null
+    "{\"order_id\":\"$ORDER_ID\",\"taker_address\":\"$TAKER_ADDR\",\"taker_pq_address\":\"$TAKER_PQ_ADDR\",\"passphrase\":\"testpass\"}" > /dev/null
 
 echo "=== confirm the HTLC funding ==="
 mine_blocks http://127.0.0.1:22525 2

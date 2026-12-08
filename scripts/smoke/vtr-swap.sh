@@ -30,7 +30,7 @@ echo "order id: $ORDER_ID"
 
 echo "=== match (fund VTR HTLC) ==="
 MATCH=$(rpc POST http://127.0.0.1:22525/api/v1/dex/match \
-    "{\"order_id\":\"$ORDER_ID\",\"taker_address\":\"$TAKER_ADDR\",\"passphrase\":\"testpass\"}")
+    "{\"order_id\":\"$ORDER_ID\",\"taker_address\":\"$TAKER_ADDR\",\"taker_pq_address\":\"$TAKER_PQ_ADDR\",\"passphrase\":\"testpass\"}")
 FUNDING_TXID=$(jq_field "$MATCH" funding_txid)
 echo "funding txid: $FUNDING_TXID"
 

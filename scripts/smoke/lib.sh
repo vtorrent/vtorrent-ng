@@ -19,6 +19,8 @@ MAKER_WIF="WKDp3QTHd1wVakAcMe3MgHo4zz791x3x34awrvUpY5ojoqPWdFfS"
 MAKER_ADDR="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
 TAKER_WIF="WHorCxM7fSQDwTd6W19pdTjSH2nAHrgwEULonwbkDkDw7TdSxTVU"
 TAKER_ADDR="VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh"
+# Q… claim key derived from TAKER_WIF (the same derivation the daemon uses).
+TAKER_PQ_ADDR="QejevRZD5h2GQ7kGxgCEUv76weKQ3akJ13"
 
 # PIDs of daemons started by this script, cleaned up on exit.
 declare -a DAEMON_PIDS=()
