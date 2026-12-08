@@ -71,12 +71,12 @@ docker compose --env-file .env up -d
 Build the image from the release commit first:
 
 ```bash
-git archive HEAD | docker build -f docker/Dockerfile -t vtorrent/node:testnet-f0bd435 -
+git archive HEAD | docker build -f docker/Dockerfile -t vtorrent/node:testnet-a7e42f4 -
 ```
 
 The tested bundle image is
-`vtorrent/node:testnet-f0bd435` (`sha256:bc858370fb2f050f34362eb3eb8c7875e40b149d771bd524406a949e38a88580`),
-daemon `1758f121ddd5edb7f8311163bdbdaa57d17d1852b46f4ad0e8f39f76d55e3bf6`.
+`vtorrent/node:testnet-a7e42f4` (`sha256:bccf12681d928aef0fb2b2699ba5d7ace6daa2a64dd8bef298d2ff57df410702`),
+daemon `e1acf3a3d7d26e046e7aed4fd97850e7c6c0c73490cf7ad1300ca93287232bcc`.
 `scripts/smoke/public-testnet-compose.sh` passes on it.
 
 Copy `testnet.json.example` to `vtorrent-ui/public/testnet.json`, replace the
