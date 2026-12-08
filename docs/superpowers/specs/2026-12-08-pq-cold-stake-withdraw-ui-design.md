@@ -1,7 +1,7 @@
 # Desktop PQ cold-stake withdrawal
 
-**Status: proposed 2026-12-08.** Adds a Withdraw action for P2PQCS contracts to
-the Staking page. The offline `vtorrent-cli cold-stake spend-pq` path stays
+**Status: implemented 2026-12-08.** Adds a Withdraw action for P2PQCS contracts
+to the Staking page. The offline `vtorrent-cli cold-stake spend-pq` path stays
 unchanged; this is the online desktop path.
 
 ## Intent
@@ -135,3 +135,11 @@ available alongside the CLI.
 - One output per withdrawal: accepted for this slice.
 - File path is requested on each withdrawal because the wallet does not store
   it.
+
+## Verification
+
+- `cargo test -p vtorrent-tauri --features test-util pq_cold_stake` — 21 passed.
+- `cargo test -p vtorrent-tauri --features test-util` — full Tauri suite passed.
+- `cargo clippy -p vtorrent-tauri --features test-util --all-targets -- -D
+  warnings` and `cargo fmt --all -- --check` — clean.
+- UI `pnpm test` — 84 passed; lint and `tsc --noEmit` clean.

@@ -338,11 +338,17 @@ developing; the release waits for the window, nobody else does.
       loads the encrypted PQ spending seed, verifies the derived `Q…` address,
       accepts raw or P2SH-wrapped P2PQCS outputs, and signs the cold branch
       offline. `cold_stake_pq_offline.rs` verifies raw and P2SH-wrapped spends
-      with the script engine and refuses a mismatched key. The Tauri test
+      with the script engine and refuses a mismatched key. The desktop now has
+      the online two-step path: `quote_pq_cold_stake_spend` selects the largest
+      contract output and stores a five-minute quote;
+      `spend_pq_cold_stake` rechecks the outpoint, signs with the encrypted
+      spending key, admits, and relays. The Staking page's `PqWithdrawPanel`
+      drives the review/sign flow, and the UI test covers the quote and confirm
+      invocations. The Tauri test
       `pq_cold_stake_funding_can_be_spent_on_chain` funds a P2PQCS output
       through `fund_pq_cold_stake`, confirms it, spends it with the cold key,
       and verifies `Chain::add_block` accepts the spend and consumes the UTXO.
-      See the 2026-12-08 cold-stake review.
+      See the 2026-12-08 cold-stake review and withdrawal design.
 - [x] **Atomic swap E2E on testnet**: 2026-08-24 via compose stack — full
       VTR↔BTC cycle against BTC regtest: VTR HTLC funded (match), BTC HTLC
       funded and confirmed (P2WSH, block 127), taker claimed VTR revealing

@@ -181,8 +181,9 @@ Read these before trusting the release with meaningful value.
 - **The proof service can briefly delay the node event loop** while it reconstructs a proof.
 - **No independent human security review was commissioned.** The review behind the fixes above was
   AI-authored and is disclosed as such; the maintainer accepted the residual risk for this release.
-- **PQ cold-stake withdrawal is CLI-only.** The desktop funds and delegates P2PQCS contracts but has
-  no withdrawal button; use `vtorrent-cli cold-stake spend-pq` with the encrypted spending seed.
+- **PQ cold-stake withdrawal has two paths.** The desktop withdraws from a raw P2PQCS contract with
+  the running local node, a reviewed quote, and the encrypted spending-key file. P2SH-wrapped
+  contracts and fully offline signing use `vtorrent-cli cold-stake spend-pq`.
 - **Overlay confidentiality is post-quantum; overlay identity is not.** Sessions use hybrid
   X25519 + ML-KEM-768, but peer authentication still relies on X25519, so an active impersonation
   of a known node is out of scope.

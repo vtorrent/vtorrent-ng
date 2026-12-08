@@ -1,8 +1,9 @@
 # PQ cold-stake Tauri/UI design
 
-**Status: proposed 2026-12-06.** Scope: the desktop commands and Staking page
-needed to create, import, fund, and delegate an ML-DSA P2PQCS cold-stake
-contract. The wallet/offline-spend slice is already implemented.
+**Status: implemented 2026-12-06; withdrawal addendum 2026-12-08.** Scope: the
+desktop commands and Staking page needed to create, import, fund, delegate, and
+withdraw from an ML-DSA P2PQCS cold-stake contract. The wallet/offline-spend
+slice was already implemented.
 
 ## Intent
 
@@ -29,11 +30,24 @@ toggle.
 - The cold spending seed never crosses IPC. Only the hot staking seed and the
   encrypted export path do.
 
+## Withdrawal addendum (2026-12-08)
+
+The desktop now offers an online withdrawal for a raw P2PQCS contract. The
+local node selects the contract's largest unspent output and validates the
+entered amount, fee, change, and contract locktime. A five-minute quote records
+the exact outpoint and terms; the user reviews available/amount/fee/change,
+then supplies the encrypted spending-key file and its passphrase. The backend
+rechecks the outpoint, signs the cold branch, admits the transaction to the
+mempool, and relays it. The spending seed never crosses IPC. The CLI remains the
+offline and P2SH-wrapped path.
+
 ## Non-goals
 
 - The web/RPC hot-wallet path. The RPC explicitly rejects `Q…` staking today.
   PQ cold-stake UI actions are Tauri-only; web mode reports that the desktop app
   is required.
+- Multi-input or P2SH-wrapped desktop withdrawal. The desktop spends one raw
+  P2PQCS output per withdrawal; the CLI retains the offline and P2SH paths.
 - Persisting an imported session-only hot key. It is re-pasted after restart.
 - P2PQCS governance vote ownership and SPV proof verification.
 - Changing P2PQCS consensus, script, or producer rules.
