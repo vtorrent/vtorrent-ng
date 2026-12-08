@@ -4465,3 +4465,36 @@ two-container smoke passes on this image. The 168-hour soak remains unstarted.
 Surfaces a poisoned known endpoint in ~1 s instead of the 5 s punch timeout and
 warns when a PUNCH or ACK carries our own static key (shared `overlay.key`). The
 two-container smoke passes. The 168-hour soak remains unstarted.
+
+## 2026-12-08 — PQ stage-5 168-hour window started
+
+Fleet `pq-stage5-ba16f3e` started at `2026-12-08T00:12:45Z`; the 168-hour
+window runs to `2026-12-15T00:12:45Z`. This is the first window on the native
+PQ consensus rules and the hybrid overlay discovery/hardening code.
+
+- Image `vtorrent/node:pq-stage5-ba16f3e`
+  (`sha256:f8d931c91910d2309d997fce47def5ed39a05333012c6b0f5436c89ad56d134d`),
+  daemon
+  `2b77f84fbafbcfc73d552e8d1942df93ad2cb186df3800701f1076a8dd017f2e`,
+  code commit `ba16f3e`.
+- Three nodes on a private Docker network, `--regtest --testnet
+  --regtest-fast-stake --isolated --no-dht`; node1 is the faucet/seed, node2 and
+  node3 stake. Allocator variables pinned (`MALLOC_ARENA_MAX=2`,
+  `MALLOC_MMAP_THRESHOLD_=131072`, `MALLOC_TRIM_THRESHOLD_=131072`).
+- RPC `127.0.0.1:25951-25953`; Prometheus `127.0.0.1:25973` scraping all three
+  `candidateN:22525` targets.
+- Evidence: `/tmp/opencode/pq-stage5-ba16f3e/` (`deployment.txt`,
+  `observations.md`, `cron.log`, `watchdog.log`); secrets in
+  `target/pq-stage5-ba16f3e-secrets/`.
+- Isolation check at startup: no hardcoded public seed dials and no overlay
+  startup lines in any node log.
+- Initial state: height 4, 3/3 tip agreement, node2/node3 staking on, node1
+  staking off, restarts 0, Prometheus 3/3 up after warmup. The first observation
+  was taken before the 5-minute scrape window filled, so its range warning is
+  expected.
+- Observation cron: `58 */6 * * *` via `scripts/soak-observe-candidate.sh`;
+  watchdog `17 * * * *` via `scripts/soak-watchdog.sh`; ntfy topic
+  `vtorrent-seeds-4254e0588837`.
+
+Any further shipping-daemon change restarts this window; documentation-only
+commits do not.
