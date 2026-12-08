@@ -4503,3 +4503,18 @@ First full observation at `2026-12-08T01:28:19Z` passed: 3/3 nodes at
 height 75 with the same tip, node2/node3 staking, BTC SPV synced at 979,222,
 Prometheus 3/3 with 45/45 expected samples and no gaps, 0 restarts. The
 initial +0h warning was only the 5-minute scrape warmup.
+
+### Cold-stake CLI hardening (daemon unchanged)
+
+The independent cold-stake review found a Critical attestation-only value path
+in the offline CLI. Commit `bdfa797` requires `--funding-tx` and derives the
+output value/script from that transaction, so a lying attestor cannot understate
+the output and have the difference paid as fee. The daemon-backed E2E now
+reconstructs the real funding transaction from the transaction lookup response
+and asserts its txid; the wrong-pin subtest now asserts the signature refusal.
+
+A clean `--no-cache` image build from `c0cdd27` produced the identical release
+daemon binary
+`2b77f84fbafbcfc73d552e8d1942df93ad2cb186df3800701f1076a8dd017f2e`, matching
+the running `pq-stage5-ba16f3e` image. The 168-hour window therefore remains
+valid; only `vtorrent-cli`, tests, and docs changed.

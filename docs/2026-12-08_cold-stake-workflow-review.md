@@ -95,9 +95,11 @@ true.
 - `cargo test -p vtorrent-cli` — **PASS**.
 - `cargo fmt --all -- --check` and `cargo clippy -p vtorrent-cli -p vtorrent-rpc
   --all-targets --all-features -- -D warnings` — clean.
-- Release daemon hash from the fixed commit must equal the soak image's
-  `2b77f84f…`; the test-util route and CLI changes are compiled out of the
-  release daemon. The result is recorded in `docs/soak-log.md`.
+- A clean `--no-cache` Docker build from `c0cdd27` produced the **identical**
+  release daemon binary
+  `2b77f84fbafbcfc73d552e8d1942df93ad2cb186df3800701f1076a8dd017f2e`,
+  matching the running soak image. The CLI/tests/docs changes do not touch the
+  daemon source, so the 168-hour window remains valid on `ba16f3e`.
 
 ## Merge recommendation
 
