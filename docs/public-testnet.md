@@ -71,13 +71,15 @@ docker compose --env-file .env up -d
 Build the image from the release commit first:
 
 ```bash
-git archive HEAD | docker build -f docker/Dockerfile -t vtorrent/node:testnet-a7e42f4 -
+git archive HEAD | docker build -f docker/Dockerfile -t vtorrent/node:testnet-41516db -
 ```
 
 The tested bundle image is
-`vtorrent/node:testnet-a7e42f4` (`sha256:bccf12681d928aef0fb2b2699ba5d7ace6daa2a64dd8bef298d2ff57df410702`),
-daemon `e1acf3a3d7d26e046e7aed4fd97850e7c6c0c73490cf7ad1300ca93287232bcc`.
-`scripts/smoke/public-testnet-compose.sh` passes on it.
+`vtorrent/node:testnet-41516db` (`sha256:8e02accab5ecc4c783a5edb4a4e4cbb665471184432092ac5f6fd2fe48826731`),
+built from commit `41516db`, daemon
+`6329d6b5749c2652d9416aa86fd89a9e322801e7a4387448312ee967f51816ec`. Both
+`scripts/smoke/public-testnet.sh` and `public-testnet-compose.sh` pass on it,
+including a `V…` and `Q…` faucet claim and a mixed 150 VTR send.
 
 Copy `testnet.json.example` to `vtorrent-ui/public/testnet.json`, replace the
 seed host/ports, faucet URL, epoch, and reset date, then build the desktop app.
@@ -210,9 +212,10 @@ cargo build -p vtorrent-daemon
 bash scripts/smoke/public-testnet.sh
 ```
 
-The smoke starts a faucet/producer seed and a follower, claims a drip, syncs it,
-imports the funded test wallet, sends from the follower, and waits for the
-producer to confirm the send.
+The smoke starts a faucet/producer seed and a follower, claims a V… drip and a
+Q… drip, syncs them to the follower, imports the funded test wallet, sends
+150 VTR (forcing a mixed V…/Q… spend), and waits for the producer to confirm the
+send.
 
 ## Limitations
 

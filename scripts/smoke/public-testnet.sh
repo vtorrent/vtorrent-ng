@@ -18,6 +18,7 @@ FOLLOWER_RPC=26953
 FOLLOWER_P2P=26954
 WIF="WKDp3QTHd1wVakAcMe3MgHo4zz791x3x34awrvUpY5ojoqPWdFfS"
 ADDRESS="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
+Q_ADDRESS="QhcsVJb6dbxxYNMdropi6b1r1oktLpANrG"
 DEST="VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh"
 PASS="smoke-pass"
 
@@ -85,6 +86,19 @@ for _ in $(seq 1 30); do
 done
 [ "$(height "$FOLLOWER_RPC")" -ge "$mint_height" ] || { echo "FAIL: follower did not sync the faucet block" >&2; exit 1; }
 
+q_faucet=$(curl -sf -X POST "http://127.0.0.1:$SEED_RPC/api/v1/testnet/faucet" \
+    -H 'content-type: application/json' \
+    -d "{\"address\":\"$Q_ADDRESS\"}")
+q_mint_height=$(printf '%s' "$q_faucet" | sed -n 's/.*"block_height":\([0-9]*\).*/\1/p')
+[ -n "$q_mint_height" ] || { echo "FAIL: Q faucet response: $q_faucet" >&2; exit 1; }
+echo "faucet minted a Q drip at height $q_mint_height"
+
+for _ in $(seq 1 30); do
+    [ "$(height "$FOLLOWER_RPC")" -ge "$q_mint_height" ] && break
+    sleep 1
+done
+[ "$(height "$FOLLOWER_RPC")" -ge "$q_mint_height" ] || { echo "FAIL: follower did not sync the Q faucet block" >&2; exit 1; }
+
 curl -sf -X POST "http://127.0.0.1:$FOLLOWER_RPC/api/v1/wallet/import" \
     -H 'content-type: application/json' \
     -d "{\"wif\":\"$WIF\",\"passphrase\":\"$PASS\",\"overwrite\":true}" >/dev/null
@@ -92,9 +106,17 @@ curl -sf -X POST "http://127.0.0.1:$FOLLOWER_RPC/api/v1/wallet/unlock" \
     -H 'content-type: application/json' \
     -d "{\"passphrase\":\"$PASS\",\"timeout_secs\":600}" >/dev/null
 
+addresses=$(curl -sf "http://127.0.0.1:$FOLLOWER_RPC/api/v1/wallet/addresses")
+if ! printf '%s' "$addresses" | grep -q "\"address\":\"$Q_ADDRESS\".*\"balance\":10000000000"; then
+    echo "FAIL: Q balance missing after the faucet claim: $addresses" >&2
+    exit 1
+fi
+
+# 150 VTR cannot be covered by either 100 VTR drip alone, so the send must
+# spend the V P2PKH output and the Q P2PQH output together.
 sent=$(curl -sf -X POST "http://127.0.0.1:$FOLLOWER_RPC/api/v1/wallet/send" \
     -H 'content-type: application/json' \
-    -d "{\"to_address\":\"$DEST\",\"amount_satoshis\":100000000,\"passphrase\":\"$PASS\"}")
+    -d "{\"to_address\":\"$DEST\",\"amount_satoshis\":150000000,\"passphrase\":\"$PASS\"}")
 send_txid=$(printf '%s' "$sent" | sed -n 's/.*"txid":"\([0-9a-f]*\)".*/\1/p')
 [ -n "$send_txid" ] || { echo "FAIL: send response: $sent" >&2; exit 1; }
 echo "follower sent $send_txid"
