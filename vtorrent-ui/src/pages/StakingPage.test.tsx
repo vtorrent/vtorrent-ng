@@ -69,6 +69,16 @@ const pqKeys: PqColdStakeKeys = {
   createdAt: 1,
 }
 
+const otherPqKeys: PqColdStakeKeys = {
+  ...pqKeys,
+  scriptPubkey: '63' + 'aa'.repeat(59),
+  scriptHash: '34'.repeat(20),
+  stakingAddress: 'QOtherStakingAddress',
+  spendingAddress: 'QOtherSpendingAddress',
+  label: 'Other',
+  createdAt: 2,
+}
+
 function chooseLegacy() {
   fireEvent.click(screen.getByTestId('cold-stake-scheme-ecdsa'))
 }
@@ -266,13 +276,69 @@ describe('cold-stake panel', () => {
     await screen.findByTestId(`pq-withdraw-${pqKeys.scriptHash}`)
     fireEvent.click(screen.getByTestId(`pq-withdraw-${pqKeys.scriptHash}`))
     fireEvent.change(screen.getByTestId('pq-withdraw-amount'), { target: { value: '99990000' } })
+    fireEvent.change(screen.getByTestId('pq-withdraw-change'), { target: { value: '' } })
     fireEvent.click(screen.getByTestId('pq-withdraw-review'))
     await screen.findByTestId('pq-withdraw-quote')
+    expect(backend.quotePq).toHaveBeenCalledWith(
+      pqKeys.scriptPubkey,
+      'VDefaultAddress',
+      99_990_000,
+      10_000,
+      'VDefaultAddress',
+    )
     fireEvent.change(screen.getByTestId('pq-withdraw-key-path'), { target: { value: '/tmp/key' } })
     fireEvent.change(screen.getByTestId('pq-withdraw-key-passphrase'), { target: { value: 'pass' } })
     fireEvent.click(screen.getByTestId('pq-withdraw-confirm'))
     await screen.findByTestId('pq-withdraw-txid')
     expect(backend.spendPq).toHaveBeenCalledWith('quote-1', '/tmp/key', 'pass')
+  })
+
+  it('resets the quote when another contract is selected', async () => {
+    backend.desktop.mockReturnValue(true)
+    backend.contracts.mockResolvedValue([pqKeys, otherPqKeys])
+    backend.quotePq.mockResolvedValue({
+      quoteId: 'quote-1', utxoTxid: 'ab'.repeat(32), utxoVout: 0,
+      availableSatoshis: 100_000_000, amountSatoshis: 99_990_000,
+      feeSatoshis: 10_000, changeSatoshis: 0, changeAddress: null,
+      lockTime: 0, network: 'vtorrent-regtest',
+    })
+
+    render(<StakingPage />)
+    await screen.findByTestId(`pq-withdraw-${pqKeys.scriptHash}`)
+    fireEvent.click(screen.getByTestId(`pq-withdraw-${pqKeys.scriptHash}`))
+    fireEvent.change(screen.getByTestId('pq-withdraw-amount'), { target: { value: '99990000' } })
+    fireEvent.click(screen.getByTestId('pq-withdraw-review'))
+    await screen.findByTestId('pq-withdraw-quote')
+
+    fireEvent.click(screen.getByTestId(`pq-withdraw-${otherPqKeys.scriptHash}`))
+    await screen.findByText('Withdraw from Other')
+    expect(screen.queryByTestId('pq-withdraw-quote')).not.toBeInTheDocument()
+  })
+
+  it('clears a consumed quote after a failed confirmation', async () => {
+    backend.desktop.mockReturnValue(true)
+    backend.contracts.mockResolvedValue([pqKeys])
+    backend.quotePq.mockResolvedValue({
+      quoteId: 'quote-1', utxoTxid: 'ab'.repeat(32), utxoVout: 0,
+      availableSatoshis: 100_000_000, amountSatoshis: 99_990_000,
+      feeSatoshis: 10_000, changeSatoshis: 0, changeAddress: null,
+      lockTime: 0, network: 'vtorrent-regtest',
+    })
+    backend.spendPq.mockRejectedValue(new Error('spending key passphrase is incorrect'))
+
+    render(<StakingPage />)
+    await screen.findByTestId(`pq-withdraw-${pqKeys.scriptHash}`)
+    fireEvent.click(screen.getByTestId(`pq-withdraw-${pqKeys.scriptHash}`))
+    fireEvent.change(screen.getByTestId('pq-withdraw-amount'), { target: { value: '99990000' } })
+    fireEvent.click(screen.getByTestId('pq-withdraw-review'))
+    await screen.findByTestId('pq-withdraw-quote')
+    fireEvent.change(screen.getByTestId('pq-withdraw-key-path'), { target: { value: '/tmp/key' } })
+    fireEvent.change(screen.getByTestId('pq-withdraw-key-passphrase'), { target: { value: 'wrong' } })
+    fireEvent.click(screen.getByTestId('pq-withdraw-confirm'))
+
+    await screen.findByTestId('pq-withdraw-error')
+    expect(screen.queryByTestId('pq-withdraw-quote')).not.toBeInTheDocument()
+    expect(screen.getByTestId('pq-withdraw-review')).not.toBeDisabled()
   })
 
 })

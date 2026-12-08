@@ -138,8 +138,9 @@ available alongside the CLI.
 
 ## Verification
 
-- `cargo test -p vtorrent-tauri --features test-util pq_cold_stake` — 21 passed.
-- `cargo test -p vtorrent-tauri --features test-util` — full Tauri suite passed.
+- `cargo test -p vtorrent-tauri --features test-util` — full Tauri suite passed,
+  including the quote/spend, spent-outpoint, wrong-key, expired-quote, locktime,
+  and quote-lifecycle tests.
 - `cargo clippy -p vtorrent-tauri --features test-util --all-targets -- -D
   warnings` and `cargo fmt --all -- --check` — clean.
-- UI `pnpm test` — 84 passed; lint and `tsc --noEmit` clean.
+- UI `pnpm test` — 86 passed; lint and `tsc --noEmit` clean.

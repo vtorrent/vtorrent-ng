@@ -1053,6 +1053,11 @@ pub async fn quote_pq_cold_stake_spend(
     if amount_satoshis == 0 {
         return Err(TauriError::InvalidInput("Amount must be non-zero".into()));
     }
+    if amount_satoshis < DUST_SATOSHIS {
+        return Err(TauriError::InvalidInput(format!(
+            "Amount {amount_satoshis} sat is below the {DUST_SATOSHIS} sat dust threshold"
+        )));
+    }
     if fee_satoshis < MIN_ABSOLUTE_FEE_SATS {
         return Err(TauriError::InvalidInput(format!(
             "Fee must be at least {MIN_ABSOLUTE_FEE_SATS} sat"
@@ -1094,6 +1099,12 @@ pub async fn quote_pq_cold_stake_spend(
         )));
     }
     let change = utxo.value - total;
+    if change > 0 && change_address.is_none() {
+        return Err(TauriError::InvalidInput(
+            "A change address is required when amount plus fee does not equal the funding output"
+                .into(),
+        ));
+    }
     if change > 0 && change < DUST_SATOSHIS {
         return Err(TauriError::InvalidInput(format!(
             "Change {change} sat is below the {DUST_SATOSHIS} sat dust threshold"

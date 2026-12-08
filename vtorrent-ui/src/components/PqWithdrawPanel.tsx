@@ -46,7 +46,7 @@ export default function PqWithdrawPanel({
         to.trim(),
         Number(amount),
         Number(fee),
-        change.trim() || undefined,
+        change.trim() || defaultAddress || undefined,
       )
       setQuote(result)
     } catch (reason) {
@@ -66,6 +66,9 @@ export default function PqWithdrawPanel({
       setKeyPass('')
       onDone()
     } catch (reason) {
+      setQuote(null)
+      setTxid(null)
+      setKeyPass('')
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
       setBusy(false)

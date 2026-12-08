@@ -829,6 +829,7 @@ function ColdStakePanel() {
 
             {withdrawContract && (
               <PqWithdrawPanel
+                key={withdrawContract.scriptPubkey}
                 contract={withdrawContract}
                 defaultAddress={defaultAddress}
                 onDone={() => { void refreshContracts() }}

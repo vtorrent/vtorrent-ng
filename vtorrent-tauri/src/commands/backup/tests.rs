@@ -46,6 +46,24 @@ fn backup_is_wallet_only_and_restores_into_an_empty_directory() {
     assert_eq!(preview.files, vec![WALLET_ENTRY.to_string()]);
 
     state.set_app_data_dir(target.clone());
+    state.prepared_pq_spends.lock().unwrap().insert(
+        "quote".into(),
+        crate::state::PreparedPqSpend {
+            input: vtorrent_wallet::tx_builder::P2pqcsSpendInput {
+                txid: [0; 32],
+                vout: 0,
+                value_satoshis: 1,
+                script_pubkey: Vec::new(),
+                redeem_script: None,
+            },
+            to_address: "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+            amount_satoshis: 1,
+            fee_satoshis: 1_000,
+            change_address: None,
+            lock_time: 0,
+            created_at: std::time::Instant::now(),
+        },
+    );
     restore_backup(
         state.clone(),
         backup_base64,
@@ -56,6 +74,7 @@ fn backup_is_wallet_only_and_restores_into_an_empty_directory() {
         None,
     )
     .unwrap();
+    assert!(state.prepared_pq_spends.lock().unwrap().is_empty());
     assert!(target.join(WALLET_ENTRY).exists());
     assert!(!target.join("wallet.swaps/order.json").exists());
     assert!(!target.join("wallet.cold_stake.json").exists());

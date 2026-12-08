@@ -2621,7 +2621,7 @@ async fn pq_cold_stake_quote_rejects_over_budget_and_subdust_change() {
         "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
         99_989_999,
         10_000,
-        None,
+        Some("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into()),
     )
     .await
     .unwrap_err();
@@ -3135,6 +3135,71 @@ async fn setup_funded_pq_contract(
     }
 
     (dir, keys, funding_tx, vout, chain)
+}
+
+#[tokio::test]
+async fn pq_cold_stake_quote_rejects_terms_the_spend_cannot_execute() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let (dir, keys, _funding, _vout, _chain) =
+        setup_funded_pq_contract(state.clone(), "pq-quote-unspendable", 0).await;
+
+    let error = quote_pq_cold_stake_spend(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        99_980_000,
+        10_000,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("change address"), "{error}");
+
+    let error = quote_pq_cold_stake_spend(
+        state,
+        keys.script_pubkey,
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        500,
+        10_000,
+        Some("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into()),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("dust"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn lock_wallet_clears_prepared_pq_spends() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    state.prepared_pq_spends.lock().unwrap().insert(
+        "quote".into(),
+        crate::state::PreparedPqSpend {
+            input: vtorrent_wallet::tx_builder::P2pqcsSpendInput {
+                txid: [0; 32],
+                vout: 0,
+                value_satoshis: 1,
+                script_pubkey: Vec::new(),
+                redeem_script: None,
+            },
+            to_address: "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+            amount_satoshis: 1,
+            fee_satoshis: 1_000,
+            change_address: None,
+            lock_time: 0,
+            created_at: std::time::Instant::now(),
+        },
+    );
+    lock_wallet(state.clone()).await.unwrap();
+    assert!(state.prepared_pq_spends.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
