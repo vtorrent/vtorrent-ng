@@ -14,9 +14,8 @@ version and unknown-field checks fail closed; high-S signatures are rejected.
 The P2CS offline spend now derives its value from the real funding transaction,
 and the E2E exercises that path against a live daemon.
 
-Both the P2CS and P2PQCS withdrawal paths now have shipped offline callers. The
-remaining PQ evidence gap is a daemon-backed funding-to-spend E2E; the CLI test
-signs and script-verifies the exact cold-branch transaction offline.
+Both the P2CS and P2PQCS withdrawal paths now have shipped offline callers and
+daemon-backed funding-to-spend coverage.
 
 ## Findings and disposition
 
@@ -69,9 +68,10 @@ raw P2PQCS output or a P2SH-wrapped one with `--redeem-script`, and reuses the
 same funding-transaction and attestation checks as the P2CS path.
 `cold_stake_pq_offline.rs` exercises both the successful spend (including
 script-engine verification of the cold branch) and the key/address mismatch
-refusal. A daemon-backed funding-to-spend E2E remains a follow-up because the
-daemon RPC does not expose PQ cold-stake funding; the offline test covers the
-exact signed transaction and script.
+refusal. The Tauri test `pq_cold_stake_funding_can_be_spent_on_chain` adds the
+daemon-backed leg: it funds a P2PQCS output through `fund_pq_cold_stake`,
+confirms it, spends it with the cold key, and verifies `Chain::add_block`
+accepts the spend and consumes the UTXO.
 
 ### Minor, open — attestation cross-field consistency
 

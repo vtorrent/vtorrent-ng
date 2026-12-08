@@ -2045,6 +2045,256 @@ async fn fund_pq_cold_stake_builds_a_p2pqcs_output_from_a_q_utxo() {
 }
 
 #[tokio::test]
+async fn pq_cold_stake_funding_can_be_spent_on_chain() {
+    use crate::state::NodeHandle;
+    use std::sync::Arc;
+    use vtorrent_node::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
+    use vtorrent_node::chain::Chain;
+    use vtorrent_node::consensus::{compute_stake_modifier, COIN};
+    use vtorrent_node::genesis::GENESIS_BITS;
+    use vtorrent_node::mempool::Mempool;
+    use vtorrent_rpc::state::AppState as RpcAppState;
+    use vtorrent_wallet::pq_cold_stake_export::load_pq_spending_key;
+    use vtorrent_wallet::tx_builder::{build_p2pqcs_spend, P2pqcsSpendInput};
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = unique_wallet_dir("pq-cold-spend");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wallet_path = dir.join("wallet.vtr");
+    *state.wallet_path.lock().unwrap() = Some(wallet_path);
+    let wallet = Wallet::create("pw").unwrap();
+    let default_address = wallet.default_address().unwrap().to_string();
+    let q_address = wallet.pq_addresses()[0].to_string();
+    let q_key = wallet.pq_keypair_for_address(&q_address).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+
+    let default_script =
+        vtorrent_wallet::tx_builder::p2pkh_script_pubkey(&default_address).unwrap();
+    let q_script = vtorrent_script::build_p2pqh(&q_key.address().hash)
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let mut chain = Chain::new_regtest().unwrap();
+    let genesis = chain.best_hash().unwrap();
+    let mut funding = Block {
+        header: BlockHeader {
+            version: 1,
+            prev_block_hash: genesis,
+            merkle_root: [0; 32],
+            utxo_root: [0; 32],
+            timestamp: 1_700_000_001,
+            bits: GENESIS_BITS,
+            nonce: 1,
+            stake_modifier: compute_stake_modifier(0, &genesis),
+        },
+        transactions: vec![Transaction {
+            version: 1,
+            tx_type: TxType::Coinbase,
+            inputs: vec![TxInput {
+                prev_txid: [0; 32],
+                prev_vout: u32::MAX,
+                script_sig: vec![1],
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOutput {
+                value: 10 * COIN,
+                script_pubkey: q_script,
+            }],
+            lock_time: 1,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        }],
+    };
+    funding.header.merkle_root = funding.compute_merkle_root();
+    chain.add_block(funding).unwrap();
+    let chain = Arc::new(tokio::sync::Mutex::new(chain));
+    let mempool = Arc::new(tokio::sync::Mutex::new(Mempool::new(10_000)));
+    let mut rpc = RpcAppState::new_with_shared(chain, mempool);
+    let (sender, mut submitted) = tokio::sync::mpsc::channel(1);
+    rpc.tx_submit = Some(sender);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".to_string(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop: tokio::sync::watch::channel(false).0,
+    });
+
+    let keys = create_pq_cold_stake(state.clone(), 0, None, "spending-pass".into(), None)
+        .await
+        .unwrap();
+    let script = hex::decode(&keys.script_pubkey).unwrap();
+    let txid = fund_pq_cold_stake(
+        state.clone(),
+        keys.script_pubkey.clone(),
+        COIN,
+        "pw".into(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let (chain_arc, funding_tx, vout) = {
+        let node = state.node.lock().await;
+        let handle = node.as_ref().unwrap();
+        let funding_txid: [u8; 32] = hex::decode(&txid).unwrap().try_into().unwrap();
+        let mempool = handle.rpc_state.mempool.lock().await;
+        let tx = mempool
+            .get_transaction(&funding_txid)
+            .expect("funding tx in mempool")
+            .clone();
+        let vout = tx
+            .outputs
+            .iter()
+            .position(|output| output.value == COIN && output.script_pubkey == script)
+            .expect("P2PQCS funding output") as u32;
+        (handle.rpc_state.chain.clone(), tx, vout)
+    };
+    let funding_txid: [u8; 32] = hex::decode(&txid).unwrap().try_into().unwrap();
+    assert_eq!(funding_tx.txid(), funding_txid);
+    assert!(
+        !funding_tx.auth.is_empty(),
+        "the Q input must carry an ML-DSA witness"
+    );
+
+    // Confirm the funding transaction, then spend the P2PQCS output with the
+    // cold key in the next block. Chain::add_block runs the consensus script
+    // check, so a bad cold-branch signature cannot be accepted.
+    {
+        let mut chain = chain_arc.lock().await;
+        let previous = chain.best_hash().unwrap();
+        let modifier = chain.get_block(&previous).unwrap().header.stake_modifier;
+        let mut confirmation = Block {
+            header: BlockHeader {
+                version: 1,
+                prev_block_hash: previous,
+                merkle_root: [0; 32],
+                utxo_root: [0; 32],
+                timestamp: 1_700_000_002,
+                bits: GENESIS_BITS,
+                nonce: 2,
+                stake_modifier: compute_stake_modifier(modifier, &previous),
+            },
+            transactions: vec![
+                Transaction {
+                    version: 1,
+                    tx_type: TxType::Coinbase,
+                    inputs: vec![TxInput {
+                        prev_txid: [0; 32],
+                        prev_vout: u32::MAX,
+                        script_sig: vec![1],
+                        sequence: u32::MAX,
+                    }],
+                    outputs: vec![TxOutput {
+                        value: 50 * COIN,
+                        script_pubkey: default_script.clone(),
+                    }],
+                    lock_time: 2,
+                    claim_address: None,
+                    claim_signature: None,
+                    auth: Vec::new(),
+                },
+                funding_tx.clone(),
+            ],
+        };
+        confirmation.header.merkle_root = confirmation.compute_merkle_root();
+        chain.add_block(confirmation).unwrap();
+        let confirmed = chain
+            .get_utxo(&funding_tx.txid(), vout)
+            .expect("confirmed P2PQCS output");
+        assert_eq!(confirmed.value, COIN);
+    }
+
+    let export = load_pq_spending_key(
+        std::path::Path::new(keys.spending_key_file.as_ref().unwrap()),
+        "spending-pass",
+    )
+    .unwrap();
+    let seed: [u8; vtorrent_pq::SEED_LEN] = hex::decode(export.seed.as_str())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let cold = vtorrent_pq::PqKeypair::from_seed(seed);
+    assert_eq!(cold.address().encode(), keys.spending_address);
+    let input = P2pqcsSpendInput {
+        txid: funding_tx.txid(),
+        vout,
+        value_satoshis: COIN,
+        script_pubkey: script.clone(),
+        redeem_script: None,
+    };
+    let spend = build_p2pqcs_spend(
+        &input,
+        &cold,
+        &default_address,
+        COIN - 10_000,
+        10_000,
+        None,
+        0,
+    )
+    .unwrap();
+
+    {
+        let mut chain = chain_arc.lock().await;
+        let previous = chain.best_hash().unwrap();
+        let modifier = chain.get_block(&previous).unwrap().header.stake_modifier;
+        let mut spend_block = Block {
+            header: BlockHeader {
+                version: 1,
+                prev_block_hash: previous,
+                merkle_root: [0; 32],
+                utxo_root: [0; 32],
+                timestamp: 1_700_000_003,
+                bits: GENESIS_BITS,
+                nonce: 3,
+                stake_modifier: compute_stake_modifier(modifier, &previous),
+            },
+            transactions: vec![
+                Transaction {
+                    version: 1,
+                    tx_type: TxType::Coinbase,
+                    inputs: vec![TxInput {
+                        prev_txid: [0; 32],
+                        prev_vout: u32::MAX,
+                        script_sig: vec![1],
+                        sequence: u32::MAX,
+                    }],
+                    outputs: vec![TxOutput {
+                        value: 50 * COIN,
+                        script_pubkey: default_script,
+                    }],
+                    lock_time: 3,
+                    claim_address: None,
+                    claim_signature: None,
+                    auth: Vec::new(),
+                },
+                spend.clone(),
+            ],
+        };
+        spend_block.header.merkle_root = spend_block.compute_merkle_root();
+        chain.add_block(spend_block).unwrap();
+        assert!(
+            chain.get_utxo(&funding_tx.txid(), vout).is_none(),
+            "the P2PQCS output must be spent on chain"
+        );
+        assert!(
+            chain.get_transaction_owned(&spend.txid()).is_some(),
+            "the cold-branch spend must be in the chain"
+        );
+    }
+    let relayed = submitted
+        .try_recv()
+        .expect("PQ funding submitted for peer relay");
+    assert_eq!(relayed.txid(), funding_tx.txid());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn fund_pq_cold_stake_rejects_a_foreign_script() {
     use vtorrent_node::consensus::COIN;
 
