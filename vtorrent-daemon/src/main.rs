@@ -338,7 +338,7 @@ async fn main() -> anyhow::Result<()> {
             #[cfg(feature = "test-util")]
             {
                 if let Some(height) = governance_activation {
-                    if cli.regtest_fast_stake {
+                    if profile.regtest_fast_stake {
                         block_store.load_into_fast_regtest_chain_with_cache_and_governance(
                             cli.block_body_cache,
                             height,
@@ -352,8 +352,8 @@ async fn main() -> anyhow::Result<()> {
                 } else {
                     load_chain_from_store(
                         &block_store,
-                        cli.regtest,
-                        cli.regtest_fast_stake,
+                        profile.regtest,
+                        profile.regtest_fast_stake,
                         cli.block_body_cache,
                     )
                 }
@@ -362,8 +362,8 @@ async fn main() -> anyhow::Result<()> {
             {
                 load_chain_from_store(
                     &block_store,
-                    cli.regtest,
-                    cli.regtest_fast_stake,
+                    profile.regtest,
+                    profile.regtest_fast_stake,
                     cli.block_body_cache,
                 )
             }

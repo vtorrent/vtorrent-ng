@@ -1,0 +1,132 @@
+# Public testnet
+
+**Status:** launch kit implemented 2026-12-08. The testnet is the regtest
+fast-stake chain over the distinct `VTRP` magic. **Coins are worthless.**
+
+## Chain profile
+
+- P2P magic `VTRP`; mainnet `VTRX` and legacy testnet `VTRT` cannot peer with it.
+- Regtest fast-stake consensus with the deterministic regtest genesis.
+- P2P is unisolated but explicit-seed only: DHT, GitHub bootstrap, DNS seeds, and
+  the overlay are disabled.
+- One seed exposes the faucet and runs the 5-second block producer; the other
+  seeds are followers. A single producer prevents competing mints.
+
+## Seed deployment
+
+Build the daemon on each host, then start the faucet/producer seed:
+
+```bash
+FAUCET=1 \
+PRODUCER_ADDRESS=VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k \
+LISTEN=0.0.0.0:22526 \
+RPC_ADDR=127.0.0.1:22525 \
+DATA_DIR=/var/lib/vtorrent-testnet \
+scripts/start-public-testnet.sh
+```
+
+Start the followers:
+
+```bash
+SEEDS=seed1.example.org:22526 \
+LISTEN=0.0.0.0:22526 \
+RPC_ADDR=127.0.0.1:22525 \
+DATA_DIR=/var/lib/vtorrent-testnet \
+scripts/start-public-testnet.sh
+```
+
+Open P2P `22526/tcp` and `22526/udp`. Do **not** expose the RPC port; the faucet
+is published through a reverse proxy that allows only the faucet path.
+
+The retired soak fleet is not reused.
+
+## Reverse proxy allowlist
+
+The seed RPC stays on loopback. Caddy example for
+`https://seed1.example.org/api/v1/testnet/faucet`:
+
+```caddy
+seed1.example.org {
+    @faucet path /api/v1/testnet/faucet
+    handle @faucet {
+        reverse_proxy 127.0.0.1:22525
+    }
+    respond 404
+}
+```
+
+nginx equivalent:
+
+```nginx
+location = /api/v1/testnet/faucet {
+    proxy_pass http://127.0.0.1:22525;
+    proxy_set_header Host $host;
+}
+location / { return 404; }
+```
+
+The proxy must apply the per-IP claim limit (3 per 24 hours) because the seed
+sees the proxy address. The seed enforces the per-address 6-hour cooldown and the
+global 200-claims-per-24-hours cap.
+
+## Faucet
+
+- `GET /api/v1/testnet/faucet` returns the drip and remaining global claims
+  without minting.
+- `POST /api/v1/testnet/faucet` with `{"address":"V…"}` mints 100 VTR.
+- Per-address cooldown 6 hours; global cap 200 claims/24 hours; proxy per-IP
+  limit 3/24 hours.
+- The drip pays a `V…` address only. Convert to `Q…` in the desktop for PQ
+  testing.
+- Cooldown maps are in memory; restarting the faucet seed resets them.
+
+## Desktop configuration
+
+The desktop bundles `vtorrent-ui/public/testnet.json`:
+
+```json
+{
+  "chain_epoch": "2026-12-15T00:00:00Z",
+  "reset_at": "2026-12-15T00:00:00Z",
+  "seeds": ["seed1.example.org:22526"],
+  "faucet_url": "https://seed1.example.org/api/v1/testnet/faucet"
+}
+```
+
+Replace it before packaging. The desktop fetches `/testnet.json`, joins the
+seeds, and shows the **Public testnet (VTRP)** card with **Get test VTR**. The
+custom-seed field remains an override.
+
+The app stores testnet state under `<data-dir>/testnet`. On start it compares
+`chain_epoch` with `<data-dir>/testnet/chain-epoch`. A missing marker (the old
+soak chain) or a changed epoch archives the directory to
+`testnet-backup-<timestamp>` and starts a fresh chain. The old data is preserved.
+
+## Reset
+
+1. Bump `chain_epoch` and `reset_at` in `testnet.json`.
+2. Stop the seeds, wipe their testnet data directories, and restart.
+3. Publish the updated desktop resource.
+4. Announce the reset. Desktop clients archive their stale chain automatically
+   on the next testnet start.
+
+A reset invalidates balances and open contracts; users start a new wallet or
+rescan.
+
+## Smoke
+
+```bash
+cargo build -p vtorrent-daemon
+bash scripts/smoke/public-testnet.sh
+```
+
+The smoke starts a faucet/producer seed and a follower, claims a drip, syncs it,
+imports the funded test wallet, sends from the follower, and waits for the
+producer to confirm the send.
+
+## Limitations
+
+- One producer/faucet seed is a single point of failure.
+- No Q-address faucet; no block explorer.
+- Cooldown state is in memory and resets on restart.
+- The testnet is worthless and must never be presented as mainnet.

@@ -79,6 +79,14 @@ Order gossip is signed by the maker over the full terms and bound to a determini
 Receivers verify before the order reaches the book, and locally placed orders now actually reach
 peers.
 
+### Public testnet
+
+A self-service VTRP public testnet ships alongside mainnet: regtest fast-stake
+consensus, a seed-hosted 100 VTR faucet, a 5-second block producer, and a desktop
+**Get test VTR** card. Testnet coins are worthless. The desktop separates
+testnet state and archives a stale chain when the published epoch changes.
+See `docs/public-testnet.md`.
+
 ### Safer networking
 
 - Only self-dialed peers count toward the outbound target, so an inbound flood cannot suppress peer

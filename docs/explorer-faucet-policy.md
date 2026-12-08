@@ -28,5 +28,9 @@ There will be **no mainnet faucet**. Rationale:
 - A faucet on a PoS chain with a hard-capped supply (20M VTR) is a permanent
   drain and an attack surface (sybil farming of claim-free coins).
 
-**Testnet faucets** remain available in regtest mode for development:
-`POST /api/v1/faucet` (`--regtest` flag required). See `docs/rpc-api.md`.
+**Testnet faucets** are separate from mainnet policy. A public VTRP testnet
+seed exposes a fixed 100 VTR drip at `GET/POST /api/v1/testnet/faucet`, with a
+per-address 6-hour cooldown, a global 200-claims/24-hour cap, and a per-IP limit
+enforced by the reverse proxy. The local development faucet remains
+`POST /api/v1/faucet` (`--regtest` required). See `docs/public-testnet.md` and
+`docs/rpc-api.md`.

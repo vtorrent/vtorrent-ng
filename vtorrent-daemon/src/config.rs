@@ -389,7 +389,7 @@ pub fn validate_startup_config(cli: &Cli, data_dir: &std::path::Path) -> anyhow:
         .as_deref()
         .is_some_and(|key| !key.is_empty())
         || cli.rpc_api_key_file.is_some();
-    let mainnet = !cli.regtest && !cli.testnet;
+    let mainnet = !cli.regtest && !cli.testnet && !cli.public_testnet;
     if (!rpc_is_loopback || mainnet) && !has_rpc_key {
         anyhow::bail!(
             "an RPC API key is required on mainnet and whenever --rpc-addr is not bound to loopback; use --rpc-api-key-file"
