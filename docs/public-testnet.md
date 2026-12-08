@@ -48,7 +48,8 @@ The retired soak fleet is not reused.
 
 - `seed1` (faucet + producer), `seed2`, `seed3` followers.
 - `caddy` exposes only `/api/v1/testnet/faucet`; seed RPC stays on the compose
-  network and is API-key gated.
+  network and is API-key gated. The bundled Caddyfile listens on `:80`; replace
+  it with the public domain for automatic TLS and publish 80/443.
 - P2P is published on `SEED1/2/3_P2P_PORT` (22526/22527/22528 by default).
 
 ```bash

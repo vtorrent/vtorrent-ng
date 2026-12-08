@@ -1,4 +1,7 @@
 # Expose only the public faucet route. All other RPC paths return 404.
+#
+# Local/staging: keep :80. For a public domain, replace :80 with the domain
+# (Caddy obtains TLS automatically) and publish 80/443 in docker-compose.yml.
 :80 {
     @faucet path /api/v1/testnet/faucet
     handle @faucet {
