@@ -330,8 +330,10 @@ developing; the release waits for the window, nobody else does.
       spend` verify and sign offline, broadcasts the CLI's raw transaction,
       mines it, and asserts the P2CS output is spent on chain. It also runs the
       same command against a different pinned key and requires a refusal, so the
-      test cannot pass by accepting anything. Independent review of the workflow
-      remains part of the review gate.
+      test cannot pass by accepting anything. **Reverified 2026-12-08** on code
+      commit `ba16f3e`: the debug E2E passed in 22.8 s and the release-mode E2E
+      passed in 1.25 s. Independent review of the workflow remains part of the
+      review gate.
 - [x] **Atomic swap E2E on testnet**: 2026-08-24 via compose stack — full
       VTR↔BTC cycle against BTC regtest: VTR HTLC funded (match), BTC HTLC
       funded and confirmed (P2WSH, block 127), taker claimed VTR revealing
