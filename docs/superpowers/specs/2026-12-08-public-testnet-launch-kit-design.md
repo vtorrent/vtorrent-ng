@@ -60,8 +60,9 @@ desktop users, adds a faucet, and gives the testnet a usable onboarding path.
 - **Daemon flags:** `--public-testnet` sets the profile above and requires no
   other testnet flags. `--regtest` alone remains isolated. `--testnet` alone
   keeps the legacy mainnet-genesis testnet behavior. `--testnet-faucet`
-  exposes the faucet route; `--testnet-producer` runs the block producer.
-  The faucet seed runs both; follower seeds run neither.
+  exposes the faucet route; `--testnet-producer` runs the block producer;
+  `--testnet-producer-address V…` is the coinbase destination and is required
+  with the producer. The faucet seed runs all three; follower seeds run none.
 - **Data directory:** the desktop uses `<data-dir>/testnet`, as today, so
   mainnet and testnet state never mix.
 - **Startup:** log a loud `PUBLIC TESTNET — worthless coins` warning and the
