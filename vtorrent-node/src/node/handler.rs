@@ -88,6 +88,11 @@ fn queue_orphan(
         };
         if let Some(removed) = node.orphan_blocks.remove(&oldest) {
             node.orphan_bytes = node.orphan_bytes.saturating_sub(removed.size_bytes);
+            tracing::debug!(
+                "Orphan pool full; evicting {} (remaining {})",
+                hex::encode(oldest),
+                node.orphan_blocks.len()
+            );
         }
     }
 
@@ -205,7 +210,7 @@ pub(crate) async fn handle_inv(
                         continue;
                     }
                     let chain = node.chain.lock().await;
-                    if chain.get_block(&item.hash).is_none() {
+                    if chain.get_header(&item.hash).is_none() {
                         want.push(item.clone());
                     }
                 }
@@ -739,7 +744,7 @@ pub(crate) async fn handle_getblocktxn(
         // through serialization would stall block processing.
         let block = {
             let chain = node.chain.lock().await;
-            chain.get_block(&req.block_hash).cloned()
+            chain.get_block_owned(&req.block_hash)
         };
         if let Some(block) = block {
             if let Some(payload) = blocktxn_payload(&block, req.block_hash, &req.indexes) {
@@ -979,7 +984,7 @@ pub(crate) async fn handle_getdata(
                         {
                             None
                         } else {
-                            chain.get_block(&item.hash).cloned()
+                            chain.get_block_owned(&item.hash)
                         }
                     };
                     if let Some(block) = maybe_block {
@@ -1169,6 +1174,16 @@ pub(crate) async fn handle_headers(
             return Ok(());
         }
         tracing::debug!("headers: received {} headers from {}", count, peer_addr);
+        if let (Some(first), Some(last)) = (resp.headers.first(), resp.headers.last()) {
+            let first_hdr = bincode::deserialize::<BlockHeader>(&first.header).ok();
+            let last_hdr = bincode::deserialize::<BlockHeader>(&last.header).ok();
+            tracing::debug!(
+                first = ?first_hdr.as_ref().map(|h| hex::encode(h.hash())),
+                first_prev = ?first_hdr.as_ref().map(|h| hex::encode(h.prev_block_hash)),
+                last = ?last_hdr.as_ref().map(|h| hex::encode(h.hash())),
+                "headers: batch bounds"
+            );
+        }
 
         let decoded: Vec<BlockHeader> = resp
             .headers
@@ -1198,6 +1213,12 @@ pub(crate) async fn handle_headers(
         };
 
         if !want.is_empty() {
+            tracing::debug!(
+                want = want.len(),
+                first = %hex::encode(want[0].hash),
+                last = %hex::encode(want[want.len() - 1].hash),
+                "headers: requesting bodies"
+            );
             for chunk in chunk_getdata(want) {
                 let payload = encode_for_peer(
                     &vtorrent_p2p::message::GetDataMsg { items: chunk },
@@ -2015,6 +2036,80 @@ mod tests {
             .await
             .unwrap();
         assert!(!node.peer_manager.is_banned(peer(8)).await);
+    }
+
+    struct MapBodySource {
+        blocks: HashMap<[u8; 32], Block>,
+    }
+
+    impl crate::chain::BlockBodySource for MapBodySource {
+        fn block_body(&self, hash: &[u8; 32]) -> Option<Block> {
+            self.blocks.get(hash).cloned()
+        }
+        fn block_body_at_height(&self, _height: u32) -> Option<Block> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn getdata_serves_a_pruned_main_chain_body_from_the_store() {
+        let mut node = test_node();
+        let mut blocks = HashMap::new();
+        let pruned_hash;
+        {
+            let mut chain = node.chain.lock().await;
+            chain.set_max_reorg_depth(2);
+            chain.set_block_body_cache(4);
+            let mut prev = chain.best_hash().unwrap();
+            let mut modifier = chain.get_header(&prev).unwrap().stake_modifier;
+            let mut hashes = vec![prev];
+            for height in 1..=10 {
+                let block = coinbase_block(prev, modifier, height);
+                prev = block.hash();
+                modifier = block.header.stake_modifier;
+                hashes.push(prev);
+                blocks.insert(prev, block.clone());
+                chain.add_block(block).unwrap();
+            }
+            pruned_hash = hashes[5];
+            assert!(
+                chain.get_block(&pruned_hash).is_none(),
+                "the old body must be pruned from memory"
+            );
+            assert!(
+                chain.get_header(&pruned_hash).is_some(),
+                "the header must be retained"
+            );
+            chain.set_body_source(std::sync::Arc::new(MapBodySource { blocks }));
+        }
+
+        let addr = peer(34);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        node.peer_manager
+            .register_virtual_peer(addr, "/vTorrent:test/".into(), tx)
+            .unwrap();
+        let msg = v2_msg(
+            "getdata",
+            &GetDataMsg {
+                items: vec![InvItem {
+                    inv_type: InvType::Block,
+                    hash: pruned_hash,
+                }],
+            },
+        );
+        handle_getdata(&mut node, addr, &msg, PROTOCOL_VERSION)
+            .await
+            .unwrap();
+
+        let command = rx.try_recv().expect("a response message");
+        let vtorrent_p2p::peer::PeerCommand::Send(sent) = command else {
+            panic!("expected the served block to be sent");
+        };
+        assert_eq!(
+            sent.command_str(),
+            "block",
+            "a pruned body must be served from the store, not answered with notfound"
+        );
     }
 
     #[tokio::test]
