@@ -30,10 +30,12 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 now="$(date +%s)"
 elapsed=$((now - window_start))
 fail=0
+early=0
 declare -a notes=()
 
 if (( elapsed < required )); then
     if [[ "${SOAK_ALLOW_EARLY:-0}" == "1" ]]; then
+        early=1
         notes+=("early finalization allowed: ${elapsed}s elapsed of ${required}s")
     else
         notes+=("window is not complete: ${elapsed}s elapsed of ${required}s")
@@ -93,7 +95,11 @@ if ! "$repo_root/scripts/soak-observe-candidate.sh" "$window_start"; then
 fi
 
 mkdir -p "$evidence"
-signoff="$evidence/signoff.md"
+if [[ "$early" == "1" ]]; then
+    signoff="$evidence/signoff-dry-run.md"
+else
+    signoff="$evidence/signoff.md"
+fi
 {
     echo "# Soak sign-off — ${name}"
     echo
@@ -118,7 +124,10 @@ signoff="$evidence/signoff.md"
         done
         echo
     fi
-    if [[ "$fail" -eq 0 ]]; then
+    if [[ "$fail" -eq 0 && "$early" == "1" ]]; then
+        echo "**Result: DRY RUN PASS.** All current checks pass, but the window is"
+        echo "not complete; this file is not a soak sign-off."
+    elif [[ "$fail" -eq 0 ]]; then
         echo "**Result: PASS.** The exact image ran for the required window with"
         echo "continuous observation, no restarts, agreed tips, and verified content."
     else
