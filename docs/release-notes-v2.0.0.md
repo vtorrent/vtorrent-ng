@@ -1,11 +1,11 @@
 # vTorrent 2.0.0 Release Notes
 
-**Status: post-quantum release candidate. Not yet published.** These notes describe candidate
-code commit `ba16f3e` (later commits are CLI, tests, and docs; the daemon binary is unchanged),
-image `vtorrent/node:pq-stage5-ba16f3e` (daemon `2b77f84f…`, rust 1.92.0). The first
-`pq-stage5-ba16f3e` soak window was retired on 2026-12-08 to make room for more feature work; a
-fresh 168-hour window on the final daemon is still required. Update the SHA, image digest, and
-checksums at tag time.
+**Status: final release candidate. Not yet published.** These notes describe
+code commit `1bf9b3b`, image `vtorrent/node:release-1bf9b3b`
+(`sha256:8d2328c…`), daemon `6329d6b…`, `btc-state-stage` `fc54c01…`, rust
+1.92.0. The final 168-hour soak is running from `2026-12-09T01:04:40Z` to
+`2026-12-16T01:04:40Z`; the first `pq-stage5-ba16f3e` window was retired on
+2026-12-08. Update the SHA, image digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
 
@@ -85,8 +85,10 @@ A self-service VTRP public testnet ships alongside mainnet: regtest fast-stake
 consensus, a seed-hosted 100 VTR faucet that pays `V…` or `Q…` addresses, a
 5-second block producer, and a desktop card with **Get test VTR** and
 **Get test PQ VTR**. The RPC hot wallet spends both its `V…` and `Q…` outputs.
-Testnet coins are worthless. The desktop separates testnet state and archives a
-stale chain when the published epoch changes. See `docs/public-testnet.md`.
+It is live at `seed3.vtorrent.org:23526-23528` with the faucet at
+`https://seed3.vtorrent.org/api/v1/testnet/faucet`. Testnet coins are
+worthless. The desktop separates testnet state and archives a stale chain when
+the published epoch changes. See `docs/public-testnet.md`.
 
 ### Safer networking
 
@@ -169,10 +171,29 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: a 168-hour three-node window with the exact daemon binary, BTC SPV enabled, checked every
-  six hours for tip agreement, restarts, and scrape coverage. The first PQ window was retired
-  before sign-off when feature work resumed; a fresh window is required on the final daemon.
-  See `docs/soak-log.md` and `/tmp/opencode/pq-stage5-ba16f3e/`.
+- Soak: the final 168-hour three-node window on
+  `vtorrent/node:release-1bf9b3b` (daemon `6329d6b…`) runs from
+  `2026-12-09T01:04:40Z` to `2026-12-16T01:04:40Z`, with BTC mainnet SPV on
+  all nodes, checked every six hours for tip agreement, restarts, and scrape
+  coverage. The first PQ window was retired before sign-off when feature work
+  resumed. See `docs/soak-log.md` and `target/soak-release-1bf9b3b/`.
+
+### Final candidate changes
+
+- The public testnet faucet pays `Q…` P2PQH addresses, and the desktop card has
+  **Get test PQ VTR**. The RPC hot wallet now spends both its `V…` and `Q…`
+  UTXOs, reports the Q balance, and returns Q change to a Q recipient.
+- Cold-stake funding attestations now reject inconsistent
+  `tip_height`/`confirmations`/TTL fields, and the RPC refusal names the
+  observed and required confirmation counts.
+- The producer watchdog persists its first height baseline, so a stall is
+  actually detected.
+- `btc-state-stage` holds writer locks on the legacy source, staged output, and
+  archive, and has real SIGKILL tests at each publication/archival step. It is
+  shipped in the release image. Mainnet promotion requires the recorded review
+  and `--confirm-mainnet-review`; migration is not automatic.
+- The public testnet is live on `vtr-seed3` (see above); the mainnet seed
+  service on `22526` is untouched.
 
 ## Known limitations
 
@@ -196,7 +217,8 @@ Read these before trusting the release with meaningful value.
 - **Overlay confidentiality is post-quantum; overlay identity is not.** Sessions use hybrid
   X25519 + ML-KEM-768, but peer authentication still relies on X25519, so an active impersonation
   of a known node is out of scope.
-- **Windows installed-app journey was not exercised**; Linux and Intel macOS were.
+- **Installed-app journeys on this final candidate are still pending.** Earlier
+  candidates exercised Linux and Intel macOS; Windows has never been exercised.
 - **State rent has never been active on a public chain.** It is implemented and tested on regtest
   only.
 - **`bincode` 1.x** is pinned and unmaintained. It is part of the consensus byte format, so changing
@@ -216,6 +238,13 @@ genesis, and minimum block spacing only slows that down.
 
 There is no earlier mainnet chain. Existing vTorrent holders recover their balance by importing the
 legacy `wallet.dat` or by submitting a claim for their snapshot address.
+
+A daemon or desktop data directory from a pre-v3 BTC build may contain
+`btc_utxos.json` or `btc_utxos-<network>.json`. The wallet refuses to open that
+state until it is migrated with `btc-state-stage` (stage → archive → promote).
+Mainnet promotion additionally requires the recorded review and
+`--confirm-mainnet-review`. See `docs/btc-legacy-migration.md`; this is an
+operator/advanced recovery path, not an automatic migration.
 
 ## Reporting a problem
 
