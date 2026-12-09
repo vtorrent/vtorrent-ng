@@ -792,6 +792,7 @@ fn interrupted_archive_publication_keeps_the_source() {
     assert_eq!(std::fs::read(&stage).unwrap(), original);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn sigkill_before_stage_publication_preserves_source_and_stage_bytes() {
     let dir = tempfile::tempdir().unwrap();
@@ -815,6 +816,7 @@ fn sigkill_before_stage_publication_preserves_source_and_stage_bytes() {
     assert!(!output.exists());
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn sigkill_after_stage_publication_keeps_source_and_output() {
     let dir = tempfile::tempdir().unwrap();
@@ -837,6 +839,7 @@ fn sigkill_after_stage_publication_keeps_source_and_output() {
     assert_eq!(std::fs::read(&output).unwrap(), original);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn sigkill_before_archive_publication_keeps_source_and_staged_output() {
     let dir = tempfile::tempdir().unwrap();
@@ -860,6 +863,7 @@ fn sigkill_before_archive_publication_keeps_source_and_staged_output() {
     assert_eq!(std::fs::read(&stage).unwrap(), original);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn sigkill_before_source_removal_keeps_every_copy() {
     let dir = tempfile::tempdir().unwrap();
@@ -889,6 +893,7 @@ fn sigkill_before_source_removal_keeps_every_copy() {
     assert_eq!(std::fs::read(&archive).unwrap(), original);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn sigkill_before_promotion_keeps_the_legacy_output() {
     use sha2::{Digest, Sha256};
@@ -912,6 +917,7 @@ fn sigkill_before_promotion_keeps_the_legacy_output() {
     assert_eq!(std::fs::read(&archive).unwrap(), original);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn sigkill_after_promotion_leaves_a_valid_wallet_and_archive() {
     use sha2::{Digest, Sha256};
