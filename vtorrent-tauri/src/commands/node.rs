@@ -425,6 +425,12 @@ pub async fn start_node(
         load_persisted_checkpoint: true,
         ..NodeConfig::default()
     };
+    #[cfg(test)]
+    if let Ok(base) = std::env::var("VTORRENT_TEST_NODE_DATA_DIR") {
+        if !base.trim().is_empty() {
+            config.data_dir = std::path::PathBuf::from(base);
+        }
+    }
     if network_name == "vtorrent-regtest" {
         apply_testnet_profile(&mut config, seeds.unwrap_or_default());
         prepare_testnet_data_dir(&config.data_dir, chain_epoch.as_deref())?;
@@ -453,6 +459,12 @@ pub async fn start_node(
             mempool_size: 0,
             uptime_secs: 0,
         });
+    }
+    #[cfg(test)]
+    if let Ok(listen_addr) = std::env::var("VTORRENT_TEST_NODE_LISTEN") {
+        if !listen_addr.trim().is_empty() {
+            config.listen_addr = listen_addr;
+        }
     }
     std::fs::create_dir_all(&config.data_dir).map_err(|e| {
         TauriError::Io(format!(

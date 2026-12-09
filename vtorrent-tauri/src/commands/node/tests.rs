@@ -597,3 +597,204 @@ fn faucet_error_uses_the_rpc_message_not_the_json_wrapper() {
     assert!(text.contains("Faucet cooldown"), "{text}");
     assert!(!text.contains("\"code\""), "{text}");
 }
+
+/// Backend journey for the testnet card: create the wallet, start the public
+/// testnet node, claim the faucet over HTTP, quote/send, and confirm the send.
+///
+/// The faucet is a local HTTP endpoint that mints into the embedded node's
+/// chain, mirroring the seed's behavior without a second daemon. The node
+/// binds an ephemeral P2P port and a temporary data directory.
+///
+/// The journey stops at a confirmed send: staking needs the 60-second regtest
+/// fast maturity, so staking and cold-stake keep their dedicated tests.
+#[tokio::test]
+async fn desktop_journey_create_join_faucet_send() {
+    use crate::commands::wallet::{create_wallet, quote_vtr, send_vtr};
+    use axum::{extract::State as AxumState, http::StatusCode, routing::get, Json, Router};
+    use serde_json::json;
+    use std::sync::Arc;
+    use tauri::Manager;
+    use tokio::sync::Mutex;
+    use vtorrent_node::chain::Chain;
+    use vtorrent_node::consensus::COIN;
+    use vtorrent_node::mempool::Mempool;
+
+    #[derive(Clone)]
+    struct FaucetState {
+        chain: Arc<Mutex<Chain>>,
+        mempool: Arc<Mutex<Mempool>>,
+    }
+
+    async fn faucet_status() -> Json<serde_json::Value> {
+        Json(json!({
+            "enabled": true,
+            "drip_satoshis": 100u64 * COIN,
+            "address_cooldown_secs": 21_600,
+            "ip_cooldown_secs": 86_400,
+            "global_limit": 200,
+            "global_remaining": 199,
+        }))
+    }
+
+    async fn faucet_claim(
+        AxumState(state): AxumState<FaucetState>,
+        Json(request): Json<serde_json::Value>,
+    ) -> (StatusCode, Json<serde_json::Value>) {
+        let address = request["address"].as_str().unwrap_or_default().to_string();
+        let script = match vtorrent_wallet::tx_builder::output_script_for_address(&address) {
+            Ok(script) => script,
+            Err(error) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "message": error.to_string() })),
+                )
+            }
+        };
+        let mut chain = state.chain.lock().await;
+        let mut mempool = state.mempool.lock().await;
+        match vtorrent_node::testnet::build_testnet_block(
+            &mut chain,
+            &mut mempool,
+            &script,
+            100 * COIN,
+        ) {
+            Ok((block, height)) => {
+                let txid = hex::encode(block.transactions[0].txid());
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "address": address,
+                        "amount_satoshis": 100u64 * COIN,
+                        "txid": txid,
+                        "block_height": height,
+                        "cooldown_secs": 21_600,
+                    })),
+                )
+            }
+            Err(error) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "message": error.to_string() })),
+            ),
+        }
+    }
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap().keep();
+    state.set_app_data_dir(dir.clone());
+    let passphrase = "journey-passphrase";
+    let info = create_wallet(
+        state.clone(),
+        passphrase.into(),
+        dir.join("wallet.vtr").to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let address = info.default_address.expect("wallet address");
+
+    // Keep the node out of ~/.vtorrent and off the daemon's fixed P2P port.
+    std::env::set_var("VTORRENT_TEST_NODE_DATA_DIR", dir.join("node"));
+    std::env::set_var("VTORRENT_TEST_NODE_LISTEN", "127.0.0.1:0");
+    let node = start_node(
+        state.clone(),
+        Some("testnet".into()),
+        Some(vec!["127.0.0.1:9".into()]),
+        Some("journey-epoch".into()),
+    )
+    .await
+    .expect("testnet node starts");
+    std::env::remove_var("VTORRENT_TEST_NODE_DATA_DIR");
+    std::env::remove_var("VTORRENT_TEST_NODE_LISTEN");
+    assert!(node.running);
+
+    let (chain, mempool) = {
+        let guard = state.node.lock().await;
+        let handle = guard.as_ref().expect("node handle");
+        (
+            handle.rpc_state.chain.clone(),
+            handle.rpc_state.mempool.clone(),
+        )
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let faucet_addr = listener.local_addr().unwrap();
+    let router = Router::new()
+        .route(
+            "/api/v1/testnet/faucet",
+            get(faucet_status).post(faucet_claim),
+        )
+        .with_state(FaucetState {
+            chain: chain.clone(),
+            mempool: mempool.clone(),
+        });
+    let faucet = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let faucet_url = format!("http://{faucet_addr}/api/v1/testnet/faucet");
+
+    let status = testnet_faucet_status(faucet_url.clone()).await.unwrap();
+    assert_eq!(status["enabled"].as_bool(), Some(true));
+    let claim = request_testnet_faucet(faucet_url, address.clone())
+        .await
+        .unwrap();
+    assert_eq!(claim["amount_satoshis"].as_u64().unwrap(), 100 * COIN);
+
+    let recipient = vtorrent_wallet::wallet::Wallet::create("recipient-pass")
+        .unwrap()
+        .default_address()
+        .unwrap()
+        .to_string();
+    let amount = 10 * COIN;
+    let quote = quote_vtr(state.clone(), recipient.clone(), amount)
+        .await
+        .expect("quote builds against the faucet output");
+    let txid = send_vtr(
+        state.clone(),
+        recipient,
+        amount,
+        Some(quote.quote_id),
+        passphrase.into(),
+        None,
+    )
+    .await
+    .expect("reviewed send broadcasts");
+    assert_eq!(txid.len(), 64);
+    {
+        let mempool = mempool.lock().await;
+        assert!(
+            mempool
+                .get_transactions()
+                .iter()
+                .any(|tx| hex::encode(tx.txid()) == txid),
+            "the send must enter the node mempool"
+        );
+    }
+
+    let producer_script = vtorrent_wallet::tx_builder::output_script_for_address(&address).unwrap();
+    let height = {
+        let mut chain = chain.lock().await;
+        let mut mempool = mempool.lock().await;
+        vtorrent_node::testnet::build_testnet_block(
+            &mut chain,
+            &mut mempool,
+            &producer_script,
+            COIN,
+        )
+        .unwrap()
+        .1
+    };
+    {
+        let chain = chain.lock().await;
+        let txid_bytes: [u8; 32] = hex::decode(&txid).unwrap().try_into().unwrap();
+        assert!(
+            chain.get_transaction_owned(&txid_bytes).is_some(),
+            "the producer block must confirm the send at height {height}"
+        );
+    }
+
+    stop_node(state.clone()).await.unwrap();
+    faucet.abort();
+    let _ = std::fs::remove_dir_all(dir);
+}
