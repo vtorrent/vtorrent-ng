@@ -37,8 +37,8 @@ if [ -f "$STATE_FILE" ]; then
     read -r last_height last_seen < "$STATE_FILE" || true
 fi
 if ! [[ "$last_height" =~ ^[0-9]+$ ]] || ! [[ "$last_seen" =~ ^[0-9]+$ ]]; then
-    last_height="$height"
-    last_seen="$now"
+    printf '%s %s\n' "$height" "$now" > "$STATE_FILE"
+    exit 0
 fi
 
 if [ "$height" -gt "$last_height" ]; then
