@@ -1,0 +1,76 @@
+# Final release candidate — v2.0.0
+
+Status: candidate; not tagged or published. The 168-hour soak is running.
+
+## Source and toolchain
+
+| Item | Value |
+|---|---|
+| Daemon source commit | `1bf9b3b` (`1bf9b3ba7ff9838f3f51aa4510e85e23839c29d4`) |
+| Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
+| Workspace lock | tracked at `release/Cargo.lock` |
+| Docker bases | pinned by digest in `docker/Dockerfile` |
+
+Commits after `1bf9b3b` are tests, scripts, soak records, and docs; they do not
+change the daemon or the shipped migration tool.
+
+## Artifact
+
+- Image: `vtorrent/node:release-1bf9b3b`
+- Image digest:
+  `sha256:8d2328c29d11e0e432808335f8af85fe727e279adaddcc654f5a1057e4189934`
+- Daemon:
+  `6329d6b5749c2652d9416aa86fd89a9e322801e7a4387448312ee967f51816ec`
+- `btc-state-stage`:
+  `fc54c01dacdaa65398b1142b2bf452d8db455a9cb68ce03a0b2cf8346c1da49e`
+
+The daemon digest is identical to `release-734618e`; the later change was the
+`--confirm-mainnet-review` migration assertion in `btc-state-stage` only.
+
+## 168-hour soak
+
+- Fleet: `release-1bf9b3b`
+- Window: `2026-12-09T01:04:40Z` → `2026-12-16T01:04:40Z`
+- Three isolated nodes (`--regtest --testnet --regtest-fast-stake --isolated
+  --no-dht`); node1 faucet/seed, node2/node3 staking.
+- BTC mainnet SPV on all three; all reached 979,353 headers and `synced: true`.
+- Prometheus `127.0.0.1:25973`, 3/3 targets.
+- Evidence: `target/soak-release-1bf9b3b/`; secrets:
+  `target/release-1bf9b3b-secrets/`.
+- Observation cron every 6 hours, watchdog hourly; the first observation at
+  `2026-12-09T01:17:15Z` passed with 3/3 tip agreement, 0 restarts, and full
+  scrape coverage.
+
+## Public testnet
+
+- Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
+  `vtorrent/node:testnet-41516db` (daemon `6329d6b…`).
+- Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
+  `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
+- The mainnet seed service on `22526` is untouched.
+- Desktop config: `vtorrent-ui/public/testnet.json` (epoch `2026-12-09`,
+  reset `2027-01-08`).
+
+## Verification evidence
+
+- `btc_state_stage`: 28 passed, including real SIGKILL tests at every
+  stage/archive/promote publication step and lock contention.
+- `btc_legacy_guard`: 7 passed.
+- Workspace `cargo clippy --workspace --all-targets --all-features -D warnings`
+  and `cargo fmt --check`: clean.
+- UI: `pnpm test` 94 passed, `pnpm lint`, `pnpm exec tsc --noEmit`, and
+  `pnpm build` clean.
+- Playwright: 8 passed, 1 skipped (`cold-stake.spec.ts` needs live app IPC).
+- Public testnet host and compose smokes passed, including V+Q faucet claims
+  and a mixed 150 VTR send.
+- Reproducibility: `--no-cache` rebuild from `1bf9b3b` required before tag.
+
+## Remaining gates
+
+- Run installed-app journeys on the final tag: Linux first, then Intel macOS and
+  Windows if hosts are available. Windows has never been exercised.
+- Record the mainnet BTC-migration review if a funded legacy wallet will be
+  migrated; otherwise keep the explicit review flag unused for v2.0.0.
+- Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization
+  and Windows Authenticode certificates.
+- Freeze the tree, re-run the full workspace gate, tag, and publish the release.
