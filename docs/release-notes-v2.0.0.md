@@ -217,8 +217,10 @@ Read these before trusting the release with meaningful value.
 - **Overlay confidentiality is post-quantum; overlay identity is not.** Sessions use hybrid
   X25519 + ML-KEM-768, but peer authentication still relies on X25519, so an active impersonation
   of a known node is out of scope.
-- **Installed-app journeys on this final candidate are still pending.** Earlier
-  candidates exercised Linux and Intel macOS; Windows has never been exercised.
+- **Installed-app click-through journeys on this final candidate are still
+  pending.** The Linux `.deb` was built and the bundled app rendered its
+  welcome screen under Xvfb; earlier candidates exercised Linux and Intel
+  macOS click-through. Windows has never been exercised.
 - **State rent has never been active on a public chain.** It is implemented and tested on regtest
   only.
 - **`bincode` 1.x** is pinned and unmaintained. It is part of the consensus byte format, so changing

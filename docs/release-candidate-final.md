@@ -53,6 +53,12 @@ The daemon digest is identical to `release-734618e`; the later change was the
 
 ## Verification evidence
 
+- Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
+  (13.92 MiB, SHA-256
+  `93403f745595ef6ab04308908b41d790b9f8abe67d9177a0ae778932b3c7de75`),
+  built from the final source with the live `testnet.json`. The bundled binary
+  launched under Xvfb with an isolated `HOME`/XDG data directory and rendered
+  the full welcome screen; no wallet data was touched.
 - `btc_state_stage`: 28 passed, including real SIGKILL tests at every
   stage/archive/promote publication step and lock contention.
 - `btc_legacy_guard`: 7 passed.
@@ -75,8 +81,10 @@ The daemon digest is identical to `release-734618e`; the later change was the
 
 ## Remaining gates
 
-- Run installed-app journeys on the final tag: Linux first, then Intel macOS and
-  Windows if hosts are available. Windows has never been exercised.
+- Run installed-app click-through journeys on the final tag: Linux
+  create/join/faucet/send first, then Intel macOS and Windows if hosts are
+  available. The Linux welcome screen has launched and rendered; Windows has
+  never been exercised.
 - Record the mainnet BTC-migration review if a funded legacy wallet will be
   migrated; otherwise keep the explicit review flag unused for v2.0.0.
 - Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization
