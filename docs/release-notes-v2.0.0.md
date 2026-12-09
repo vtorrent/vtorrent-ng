@@ -205,7 +205,8 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   lagging store can reconcile its tail; the daemon warns below 4×.
 - The installed desktop, a Linux headless client, a 1 mbit throttled client,
   and two macOS Docker nodes all sync from height 1 to the live public-testnet
-  tip with zero bans or orphan churn.
+  tip with zero bans; the throttled client showed only minor out-of-order
+  orphan messages.
 - The public testnet is live on `vtr-seed3` (see above); the mainnet seed
   service on `22526` is untouched.
 
