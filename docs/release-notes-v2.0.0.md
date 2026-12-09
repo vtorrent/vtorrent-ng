@@ -1,8 +1,8 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate, blocked on desktop sync. Not yet
-published.** These notes describe code commit `36b9772`, image
-`vtorrent/node:release-36b9772` (`sha256:aee5dfa…`), daemon `c3c2f2e…`,
+published.** These notes describe code commit `922833b`, image
+`vtorrent/node:release-922833b` (`sha256:44b3bb4…`), daemon `840904d…`,
 `btc-state-stage` `fc54c01…`, rust 1.92.0. No 168-hour window is running: the
 previous windows were retired when the P2P sync fixes landed, and the installed
 desktop app still stalls at height 1 with queued P2P data. Update the SHA, image
@@ -174,7 +174,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   recovered and converged on the same tip.
 - Soak: **no active 168-hour window.** The `release-1bf9b3b` and
   `release-42814bd` windows were retired when the P2P sync fixes landed; the
-  final candidate `vtorrent/node:release-36b9772` waits for the desktop-sync
+  final candidate `vtorrent/node:release-922833b` waits for the desktop-sync
   blocker. See `docs/soak-log.md` 2026-12-09.
 
 ### Final candidate changes
@@ -191,6 +191,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   archive, and has real SIGKILL tests at each publication/archival step. It is
   shipped in the release image. Mainnet promotion requires the recorded review
   and `--confirm-mainnet-review`; migration is not automatic.
+- A syncing node no longer relays historical blocks, floods stake-proof
+  requests, charges `getdata` to the control budget, or chases tip-block invs
+  while far behind. The installed desktop still stalls at height 1 on a
+  parent-unknown chain; that is the open blocker.
 - The public testnet is live on `vtr-seed3` (see above); the mainnet seed
   service on `22526` is untouched.
 

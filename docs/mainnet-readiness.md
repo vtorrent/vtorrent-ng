@@ -312,9 +312,9 @@ developing; the release waits for the window, nobody else does.
       by the installed-app journey. The `release-1bf9b3b` window was retired at
       height 109 and `release-42814bd` at height 38 when P2P sync fixes landed;
       neither counts. No window is running. Candidate image
-      `vtorrent/node:release-36b9772`
-      (`sha256:aee5dfaef9c32983677bdfc672db289c6aa45ba15d86a62f449b033f59afa015`),
-      daemon `c3c2f2e…`, code `36b9772`. Fix and re-test the desktop sync, then
+      `vtorrent/node:release-922833b`
+      (`sha256:44b3bb453a90ddb82ba060b529d4d1ed2452b65aa6ff7b67bae9fdc2136854ea`),
+      daemon `840904d…`, code `922833b`. Fix and re-test the desktop sync, then
       start the 168-hour clock. See `docs/soak-log.md` 2026-12-09.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
@@ -492,9 +492,9 @@ developing; the release waits for the window, nobody else does.
       publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
       `docs/btc-legacy-migration.md`. Mainnet promotion requires the explicit
       `--confirm-mainnet-review` assertion after the review record exists.
-      Candidate image `vtorrent/node:release-36b9772`
-      (`sha256:aee5dfaef9c32983677bdfc672db289c6aa45ba15d86a62f449b033f59afa015`),
-      daemon `c3c2f2e…`, `btc-state-stage` `fc54c01…`.
+      Candidate image `vtorrent/node:release-922833b`
+      (`sha256:44b3bb453a90ddb82ba060b529d4d1ed2452b65aa6ff7b67bae9fdc2136854ea`),
+      daemon `840904d…`, `btc-state-stage` `fc54c01…`.
 - [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a
       scan with no successful batch for 30 minutes instead of elapsed time, so a
       long initial scan that keeps progressing stays quiet. `promtool` covers
