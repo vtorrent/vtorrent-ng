@@ -13,6 +13,10 @@ use crate::{
     message::{decode_v2, NetMessage, PingMsg, VersionMsg, PROTOCOL_VERSION},
 };
 
+/// Time allowed for the version/verack exchange before dropping the peer.
+/// Slow NAT paths need more than the old 10 s; 30 s still bounds the slot.
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Events emitted by a peer connection to the node.
 #[derive(Debug)]
 pub enum PeerEvent {
@@ -151,7 +155,7 @@ pub async fn run_peer(stream: TcpStream, addr: SocketAddr, config: PeerTaskConfi
     // The handshake must complete within this window or the connection is
     // dropped. Use a fixed deadline (not a re-created sleep) so a peer cannot
     // reset the timer by trickling messages.
-    let handshake_deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(10);
+    let handshake_deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
 
     // Post-handshake idle timeout: a connected peer must send *something*
     // (ping, message, or complete handshake) within this window. Without it
