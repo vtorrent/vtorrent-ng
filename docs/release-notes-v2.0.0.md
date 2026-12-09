@@ -1,11 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
-**Status: final release candidate; the installed desktop journey passes. Not yet
-published.** These notes describe code commit `3671a77`, image
-`vtorrent/node:release-3671a77` (`sha256:247b5f03…`), daemon `66c3cff…`,
-`btc-state-stage` `094744f…`, rust 1.92.0. The 168-hour soak starts on this
-image after the final workspace gate. Update the SHA, image digest, and
-checksums at tag time.
+**Status: final release candidate; the installed desktop journey passes and the
+168-hour soak is running. Not yet published.** These notes describe code
+commit `3671a77`, image `vtorrent/node:release-3671a77`
+(`sha256:247b5f03…`), daemon `66c3cff…`, `btc-state-stage` `094744f…`, rust
+1.92.0. Update the SHA, image digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
 

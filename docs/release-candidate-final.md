@@ -1,8 +1,8 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate built and installed-app verified; the 168-hour soak starts
-on `release-3671a77` after the final workspace gate.** The desktop sync blocker
-is fixed and the Linux join journey passes.
+Status: **candidate built, installed-app verified, and the 168-hour soak is
+running on `release-3671a77`.** The desktop sync blocker is fixed and the Linux
+join journey passes.
 
 ## Source and toolchain
 
