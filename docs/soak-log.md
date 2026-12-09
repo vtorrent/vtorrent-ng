@@ -4636,5 +4636,10 @@ Evidence on the final image:
   the dashboard showed 200 VTR at height 3,016 with three peers.
 - The public-testnet seeds run `release-3671a77`; all three tips agree.
 
-The 168-hour window starts on `release-3671a77` only after the full workspace
-gate passes.
+The 168-hour window started on `release-3671a77` at
+`2026-12-09T05:22:25Z` after the full workspace gate passed (tests, fmt,
+clippy). Fleet name `release-3671a77`, RPC base `25950`, evidence under
+`/tmp/opencode/release-3671a77`; the first observation at
+`2026-12-09T05:29:07Z` showed tip agreement at height 8, Prometheus targets
+`3/3`, no missing samples, and zero restarts. The window ends at
+`2026-12-16T05:22:25Z`.

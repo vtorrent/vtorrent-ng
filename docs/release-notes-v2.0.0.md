@@ -171,9 +171,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **starting on `release-3671a77` after the final workspace gate.** The
-  `release-1bf9b3b` and `release-42814bd` windows were retired when the P2P sync
-  fixes landed. See `docs/soak-log.md` 2026-12-09.
+- Soak: **168-hour window running on `release-3671a77`**, started
+  `2026-12-09T05:22:25Z` and ending `2026-12-16T05:22:25Z`. The
+  `release-1bf9b3b` and `release-42814bd` windows were retired when the P2P
+  sync fixes landed. See `docs/soak-log.md` 2026-12-09.
 
 ### Final candidate changes
 

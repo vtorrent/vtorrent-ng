@@ -32,17 +32,22 @@ scripts, soak records, and docs.
 
 ## 168-hour soak
 
-**No window is running yet.** The previous windows were retired, not signed
-off:
+**Running on `release-3671a77`.** Window start `2026-12-09T05:22:25Z`, window
+end `2026-12-16T05:22:25Z`. Fleet `release-3671a77` (RPC base `25950`),
+evidence at `/tmp/opencode/release-3671a77`, Prometheus at
+`http://127.0.0.1:23973`. The first observation at `2026-12-09T05:29:07Z`
+showed tip agreement at height 8, Prometheus targets `3/3`, no missing
+samples, and zero restarts.
+
+The previous windows were retired, not signed off:
 
 - `release-1bf9b3b` — retired at height 109 after 1 h 50 m because the sync
   relay/proof flood fix landed.
 - `release-42814bd` — retired at height 38 because the `getdata` budget fix
   landed.
 
-The final window starts on `release-3671a77` only after the full workspace gate
-passes. No shipping-daemon change may land after that start; test, docs, script,
-and UI changes do not reset the clock.
+No shipping-daemon change may land after this start; test, docs, script, and UI
+changes do not reset the clock.
 
 ## Desktop journey
 
@@ -90,7 +95,10 @@ about 60 s with zero `notfound` and zero rejected blocks.
   daemon; no `notfound` responses, no rejected blocks.
 - `btc_state_stage`: 28 passed, including real SIGKILL tests and locks.
 - `btc_legacy_guard`: 7 passed.
-- Node and P2P regression tests for the two sync fixes pass; clippy is clean.
+- Full workspace gate on `3671a77`: `cargo test --workspace --all-features`
+  passed, `cargo fmt --all -- --check` passed, and workspace clippy passed with
+  `-D warnings`.
+- Node and P2P regression tests for the two sync fixes pass.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean; Playwright 8 passed,
   1 skipped.
 - Public testnet host and compose smokes passed, including V+Q claims and a
