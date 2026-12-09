@@ -4567,3 +4567,26 @@ PQ, cold-stake attestation, Q-wallet, and migration hardening changes.
 
 Any further shipping-daemon change restarts this window; test, docs, script,
 and UI changes do not.
+
+## 2026-12-09 — windows retired; final window blocked
+
+The installed-desktop testnet journey found two real P2P sync defects:
+
+- A catching-up node relayed every historical block and requested a stake
+  proof for every PoS block, exceeding a seed's 500-message/10 s control
+  budget. `42814bd` suppresses both more than 100 blocks behind the network
+  tip.
+- The same node sent 1,537 `getdata` sync requests; the seed still charged
+  them to the control budget and banned the honest peer. `36b9772` charges
+  `getdata` to the 5,000-message data budget, still bounded by the egress byte
+  budget.
+
+The `release-1bf9b3b` window was retired at height 109 after 1 h 50 m when the
+first finding landed. The `release-42814bd` window was retired at height 38
+when the second finding landed. Neither window counts.
+
+**The final window is not running.** On `release-36b9772` the fixed desktop app
+creates a wallet and claims the live faucet, but its node stalls at height 1
+with connected peers and queued P2P data. Do not start the 168-hour clock until
+that desktop-sync blocker is fixed and re-tested. Candidate image:
+`vtorrent/node:release-36b9772`, daemon `c3c2f2e…`, tool `fc54c01…`.
