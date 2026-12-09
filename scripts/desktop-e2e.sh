@@ -25,6 +25,14 @@ if ss -ltn 2>/dev/null | grep -q ':22526 '; then
     exit 1
 fi
 
+for tool in tauri-driver WebKitWebDriver; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "error: $tool not found on PATH" >&2
+        echo "       install: apt-get install webkitgtk-webdriver; cargo install tauri-driver --locked" >&2
+        exit 1
+    fi
+done
+
 rm -rf "$HOME_DIR"
 mkdir -p "$HOME_DIR/.config" "$HOME_DIR/.local/share" "$HOME_DIR/.cache"
 XVFB_PID=""
