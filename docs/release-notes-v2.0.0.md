@@ -173,13 +173,13 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **no active 168-hour window.** The `release-c3227f2` window was
-  retired at `18:28:16Z` when the macOS nodes exposed the stale handshake
-  height; the earlier `release-d19ab32`, `release-3671a77`,
-  `release-fcebc1f`, `release-1bf9b3b`, and `release-42814bd` windows were
-  retired as the P2P sync and storage fixes landed. The window restarts on
-  `release-efe8a63` after the final workspace gate. See `docs/soak-log.md`
-  2026-12-09.
+- Soak: **168-hour window running on `release-efe8a63`**, started
+  `2026-12-09T19:42:37Z` and ending `2026-12-16T19:42:37Z`. The
+  `release-c3227f2` window was retired at `18:28:16Z` when the macOS nodes
+  exposed the stale handshake height; the earlier `release-d19ab32`,
+  `release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
+  `release-42814bd` windows were retired as the P2P sync and storage fixes
+  landed. See `docs/soak-log.md` 2026-12-09.
 
 ### Final candidate changes
 

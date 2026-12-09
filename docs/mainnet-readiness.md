@@ -308,17 +308,18 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **no active window; the `efe8a63` gate
-      is running.** The `release-c3227f2` window was retired at
-      `2026-12-09T18:28:16Z` when the macOS stale-handshake-height bug was
-      found; the earlier `release-d19ab32`, `release-3671a77`,
-      `release-fcebc1f`, `release-1bf9b3b`, and `release-42814bd` windows were
-      retired for the same class of sync/storage fixes. None count. Candidate
-      image `vtorrent/node:release-efe8a63`
+- [~] **Final daemon 168 h soak** — **running on `efe8a63`**.
+      Window `2026-12-09T19:42:37Z` → `2026-12-16T19:42:37Z`; fleet
+      `release-efe8a63`, evidence `/tmp/opencode/release-efe8a63`. The
+      `release-c3227f2` window was retired at `18:28:16Z` when the macOS
+      stale-handshake-height bug was found; the earlier `release-d19ab32`,
+      `release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
+      `release-42814bd` windows were retired for the same class of
+      sync/storage fixes. None count. Candidate image
+      `vtorrent/node:release-efe8a63`
       (`sha256:f697f348a8a1b3a89e1c4d3d200409cea83f2af1bdc105450b746e14c2687436`),
-      daemon `50cd03ee…`, code `efe8a63`. The window starts after the gate;
-      no shipping-daemon change may land during it. See
-      `docs/soak-log.md` 2026-12-09.
+      daemon `50cd03ee…`, code `efe8a63`. No shipping-daemon change may land
+      during the window. See `docs/soak-log.md` 2026-12-09.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
       (`2026-09-29T13:36:22Z` → `2026-10-06T13:36:22Z`): node1 staked 1441

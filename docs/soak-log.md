@@ -4769,3 +4769,20 @@ production rate, so the gap could not close.
 response is harmless. A regression test covers our height being above the
 recorded network height. No 168-hour window is running; the next candidate is
 `efe8a63`.
+
+## 2026-12-09 — final window on `efe8a63`
+
+The `efe8a63` workspace gate passed (tests, fmt, clippy). The 168-hour window
+started at `2026-12-09T19:42:37Z` and ends at `2026-12-16T19:42:37Z`; fleet
+`release-efe8a63` (RPC base `25950`), evidence
+`/tmp/opencode/release-efe8a63`, Prometheus `127.0.0.1:23973`.
+
+The first observation at `2026-12-09T19:48:19Z` showed tip agreement at height
+7, Prometheus targets `3/3`, all three nodes BTC-synced at 979,464, no missing
+samples, zero restarts, and RSS ~130–138 MiB.
+
+The stale-height fix was verified on macOS: two fresh `efe8a63` nodes passed
+the handshake height and finished at **13,555** against a live seed tip of
+**13,556**, both `syncing=false`. The 256 kbit Linux client reached 9,014
+blocks in 600 s with zero bans, zero `exceeded`, zero orphan messages, and
+zero qdisc drops; the barrier test resumed at 6,933 from a 6,932 pre-stop tip.

@@ -1,8 +1,8 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `efe8a63` is built; the full workspace gate is running and
-no 168-hour window is active.** The previous `c3227f2` window was retired for
-the stale-handshake-height fix.
+Status: **candidate `efe8a63` is built, the full workspace gate passed, and the
+168-hour soak is running.** The stale-handshake-height fix is verified on
+Linux and macOS.
 
 ## Source and toolchain
 
@@ -39,17 +39,19 @@ stale).
 
 ## 168-hour soak
 
-**No window is running.** The `release-c3227f2` window started at
-`18:19:28Z` and was retired at `18:28:16Z`: the macOS nodes finished a long
-sync at 12,500 while the public seeds had advanced to 12,726. The sync ticker
-was gated on the height advertised at handshake time (12,350), so it stopped
-short and followed only new invs at production rate. `efe8a63` polls
-`getheaders` unconditionally on the tip cadence.
+**Running on `release-efe8a63`.** Window start `2026-12-09T19:42:37Z`, window
+end `2026-12-16T19:42:37Z`. Fleet `release-efe8a63` (RPC base `25950`),
+evidence at `/tmp/opencode/release-efe8a63`, Prometheus at
+`http://127.0.0.1:23973`. The first observation at `2026-12-09T19:48:19Z`
+showed tip agreement at height 7, Prometheus targets `3/3`, all three nodes
+BTC-synced at 979,464, no missing samples, and zero restarts.
 
-Earlier `release-d19ab32`, `release-3671a77`, `release-fcebc1f`,
-`release-1bf9b3b`, and `release-42814bd` windows were retired for the same
-class of sync/storage fixes. The next window starts on `release-efe8a63` only
-after the full workspace gate passes.
+The `release-c3227f2` window was retired at `18:28:16Z` when the macOS nodes
+exposed the stale handshake height. Earlier `release-d19ab32`,
+`release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
+`release-42814bd` windows were retired for the same class of fixes.
+
+No shipping-daemon change may land after this start.
 
 ## Desktop journey
 
@@ -71,9 +73,11 @@ The app writes `<app-data>/vtorrent.log` with node/sync lines. Runner:
 - **256 kbit client:** reached 9,014 blocks in 600 s with zero bans, zero
   `exceeded`, zero orphan messages, and zero qdisc drops; throughput-bound,
   not stalled.
-- **macOS stale-height finding:** the `c3227f2` macOS nodes stopped at 12,500
-  while the seeds were at 12,726. `efe8a63` removes the stale-handshake gate;
-  two fresh macOS nodes are re-syncing the final image.
+- **macOS stale-height finding and fix:** the `c3227f2` nodes stopped at
+  12,500 while the seeds were at 12,726. On `efe8a63`, two fresh macOS nodes
+  passed the handshake height and finished at **13,555** against a live seed
+  tip of **13,556**, both `syncing=false`; the unconditional poll closed the
+  gap.
 - **Content identity:** daemon and `btc-state-stage` hashes inside the macOS
   image match the candidate; image IDs differ across Docker stores, so
   `scripts/verify-release-image.sh` checks content.
@@ -91,7 +95,8 @@ The app writes `<app-data>/vtorrent.log` with node/sync lines. Runner:
 
 ## Verification evidence
 
-- Full workspace gate on `c3227f2` passed; the `efe8a63` gate is running.
+- Full workspace gate on `efe8a63` passed: tests, `cargo fmt --check`, and
+  workspace clippy with `-D warnings`.
 - Node library: 341 tests, including the persistence barrier and stale-height
   regression tests; clippy is clean.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean.
@@ -107,11 +112,9 @@ plus platform and entrypoint; Docker image IDs are informational.**
 
 ## Remaining gates
 
-- Pass the `efe8a63` workspace gate, then start and complete the 168-hour
-  soak; sign off with `scripts/soak-finalize.sh`.
-- Confirm the fresh macOS nodes catch up to the live tip (the stale-height
-  regression); run the installed-app journeys on Intel macOS and Windows if
-  hosts are available.
+- Complete the 168-hour soak; sign off with `scripts/soak-finalize.sh`.
+- The macOS nodes caught up to the live tip; run the installed-app journeys on
+  Intel macOS and Windows if hosts are available.
 - Record the mainnet BTC-migration review if a funded legacy wallet will be
   migrated; otherwise keep the review flag unused for v2.0.0.
 - Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization
