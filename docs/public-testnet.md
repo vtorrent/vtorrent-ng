@@ -68,6 +68,10 @@ chmod 600 secrets/rpc-api-key
 docker compose --env-file .env up -d
 ```
 
+For a public TLS deployment, copy `Caddyfile.tls.example` to `Caddyfile`, set
+`PUBLIC_HOST` to the real domain, and add `-f docker-compose.tls.yml` to the
+compose command. That overlay publishes `443` so Caddy can complete ACME.
+
 Build the image from the release commit first:
 
 ```bash

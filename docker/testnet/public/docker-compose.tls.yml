@@ -1,0 +1,12 @@
+# TLS overlay for a public deployment.
+#
+#   cp Caddyfile.tls.example Caddyfile     # set the real domain
+#   docker compose -f docker-compose.yml -f docker-compose.tls.yml \
+#     --env-file .env up -d
+#
+# The base compose publishes only port 80 for the local/staging smoke. This
+# overlay publishes 443 so Caddy can complete ACME and serve HTTPS.
+services:
+  caddy:
+    ports:
+      - "${FAUCET_BIND:-0.0.0.0}:${FAUCET_TLS_PORT:-443}:443"
