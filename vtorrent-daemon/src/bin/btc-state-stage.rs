@@ -260,6 +260,30 @@ fn fsync_parent(path: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Debug-build failpoint for real process-kill tests. The marker file is
+/// written before the process parks, so the test knows the exact publication
+/// step to interrupt. Release builds compile this away.
+#[cfg(debug_assertions)]
+fn test_pause(point: &str) -> anyhow::Result<()> {
+    if std::env::var("VTORRENT_BTC_STAGE_TEST_PAUSE")
+        .ok()
+        .as_deref()
+        != Some(point)
+    {
+        return Ok(());
+    }
+    let marker = std::env::var("VTORRENT_BTC_STAGE_TEST_MARKER")?;
+    fs::write(&marker, point.as_bytes())?;
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn test_pause(_point: &str) -> anyhow::Result<()> {
+    Ok(())
+}
+
 fn validate_scoped_output(
     path: &std::path::Path,
     label: &str,
@@ -300,22 +324,29 @@ fn stage(
     validate_in_data_dir(&data_dir, &output)?;
     validate_scoped_output(&output, label, &expected_id)?;
     require_regular_file(&source)?;
+    let _source_lock = vtorrent_btc::utxo::lock_state_path(&source)
+        .map_err(|error| anyhow::anyhow!("legacy state is in use: {error}"))?;
+    let _output_lock = vtorrent_btc::utxo::lock_state_path(&output)
+        .map_err(|error| anyhow::anyhow!("destination state is in use: {error}"))?;
     let original = fs::read(&source)?;
     let _: vtorrent_btc::utxo::UtxoSet = serde_json::from_slice(&original)?;
     let stage_path = output.with_extension("json.recovery-stage");
     let mut file = open_private_new(&stage_path)?;
     file.write_all(&original)?;
     file.sync_all()?;
+    test_pause("stage-before-publish")?;
     if fs::read(&stage_path)? != original || fs::read(&source)? != original {
         anyhow::bail!("source or staged bytes changed; inspect the retained stage file");
     }
     fs::hard_link(&stage_path, &output)?;
     fsync_parent(&output)?;
+    test_pause("stage-after-publish")?;
     if fs::read(&source)? != original {
         anyhow::bail!("source changed during publication; do not use the staged output");
     }
     fs::remove_file(&stage_path)?;
     fsync_parent(&output)?;
+    test_pause("stage-before-provenance")?;
     write_provenance(&output, label, &expected_id, &sha256_hex(&original))?;
     eprintln!("Staged bytes only. The original remains in place; the operator must verify ownership, isolation, backups, and recovery before use.");
     Ok(())
@@ -345,6 +376,10 @@ fn archive_legacy(
         anyhow::bail!("--archive must differ from --source and --output");
     }
     require_regular_file(&source)?;
+    let _source_lock = vtorrent_btc::utxo::lock_state_path(&source)
+        .map_err(|error| anyhow::anyhow!("legacy state is in use: {error}"))?;
+    let _output_lock = vtorrent_btc::utxo::lock_state_path(&output)
+        .map_err(|error| anyhow::anyhow!("staged state is in use: {error}"))?;
     let original = fs::read(&source)?;
     let _: vtorrent_btc::utxo::UtxoSet = serde_json::from_slice(&original)?;
     validate_scoped_output(&output, label, &expected_id)?;
@@ -358,11 +393,13 @@ fn archive_legacy(
     let mut file = open_private_new(&stage_path)?;
     file.write_all(&original)?;
     file.sync_all()?;
+    test_pause("archive-before-publish")?;
     if fs::read(&stage_path)? != original {
         anyhow::bail!("archived copy changed before publication; inspect the stage file");
     }
     fs::hard_link(&stage_path, &archive)?;
     fsync_parent(&archive)?;
+    test_pause("archive-after-publish")?;
     if fs::read(&archive)? != original || fs::read(&output)? != original {
         anyhow::bail!(
             "verification failed after archive publication; the legacy filename was not removed"
@@ -376,8 +413,10 @@ fn archive_legacy(
     fs::remove_file(&stage_path)?;
     fsync_parent(&archive)?;
     write_provenance(&archive, label, &expected_id, &digest)?;
+    test_pause("archive-before-source-removal")?;
     fs::remove_file(&source)?;
     fsync_parent(&source)?;
+    test_pause("archive-before-finish")?;
     eprintln!("Archived exact legacy bytes. The active legacy filename is gone; verify the archive before starting the wallet.");
     Ok(())
 }
@@ -416,7 +455,9 @@ fn promote(
     validate_scoped_output(&output, label, &expected_id)?;
     require_regular_file(&archive)?;
     require_regular_file(&output)?;
-    let _lock = vtorrent_btc::utxo::lock_state_path(&output)
+    let _archive_lock = vtorrent_btc::utxo::lock_state_path(&archive)
+        .map_err(|error| anyhow::anyhow!("archive is in use: {error}"))?;
+    let _output_lock = vtorrent_btc::utxo::lock_state_path(&output)
         .map_err(|error| anyhow::anyhow!("wallet state is in use: {error}"))?;
     let original = fs::read(&output)?;
     if fs::read(&archive)? != original {
@@ -437,12 +478,15 @@ fn promote(
         anyhow::bail!("staged copy is already in wallet format {version}; nothing to promote");
     }
     let set = vtorrent_btc::utxo::UtxoSet::from_verified_legacy_bytes(&original)?;
+    test_pause("promote-before-replace")?;
     set.replace_for_confirmed_promotion(&output)?;
+    test_pause("promote-after-replace")?;
     vtorrent_btc::utxo::UtxoSet::validate_wallet_state(&output)
         .map_err(|error| anyhow::anyhow!("promoted copy did not pass the wallet guard: {error}"))?;
     if fs::read(&archive)? != original {
         anyhow::bail!("archive changed during promotion; inspect both files before use");
     }
+    test_pause("promote-before-finish")?;
     eprintln!("Promoted the staged copy to wallet format (sha256 {digest}). The archive still holds the exact legacy bytes. The operator assertions were not verified by this tool; independent review of the wallet and swaps is still required.");
     Ok(())
 }

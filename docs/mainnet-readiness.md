@@ -484,14 +484,13 @@ developing; the release waits for the window, nobody else does.
       exposure because the URL only permits pinging this check. No rotation is
       required. The host-to-host SSH alternative (`deadman.sh`) remains documented
       but unused.
-- [ ] **BTC daemon wallet migration** — the seed-scoped wallet path does not
-      load the former `btc_utxos-<network>.json` file. Establish a safe migration
-      and recovery procedure for existing state, including swap metadata, before
-      upgrading funded wallets. Startup guards refuse to open a BTC wallet when
-      `btc_utxos.json` or `btc_utxos-<network>.json` exists. An experimental
-      `btc-state-stage` binary stages and archives both names with a
-      seed-derived destination, but it does not prove ownership or stop other
-      writers and has not had real interruption testing or independent review.
+- [~] **BTC daemon wallet migration** — the seed-scoped wallet path does not
+      load the former `btc_utxos-<network>.json` file. `btc-state-stage` now
+      locks the legacy source and destination, ships in the release image, and
+      has real SIGKILL interruption tests at each stage/archive/promote
+      publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
+      `docs/btc-legacy-migration.md`. Mainnet promotion remains hard-disabled
+      pending independent review of ownership/writer isolation.
 - [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a
       scan with no successful batch for 30 minutes instead of elapsed time, so a
       long initial scan that keeps progressing stays quiet. `promtool` covers

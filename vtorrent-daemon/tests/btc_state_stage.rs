@@ -1,6 +1,10 @@
 #![cfg(unix)]
 
-use std::process::Command;
+use std::{
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 fn write_seed(dir: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -10,9 +14,10 @@ fn write_seed(dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
-fn run(source: &std::path::Path, output: &std::path::Path) -> std::process::Output {
+fn stage_command(source: &std::path::Path, output: &std::path::Path) -> Command {
     let seed = write_seed(source.parent().unwrap());
-    Command::new(env!("CARGO_BIN_EXE_btc-state-stage"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_btc-state-stage"));
+    command
         .args([
             "stage",
             "--data-dir",
@@ -26,9 +31,68 @@ fn run(source: &std::path::Path, output: &std::path::Path) -> std::process::Outp
             "--network",
             "regtest",
         ])
-        .args(["--confirm-isolated", "--confirm-owner"])
-        .output()
-        .unwrap()
+        .args(["--confirm-isolated", "--confirm-owner"]);
+    command
+}
+
+fn archive_command(
+    dir: &std::path::Path,
+    source: &std::path::Path,
+    archive: &std::path::Path,
+    output: &std::path::Path,
+) -> Command {
+    let seed = write_seed(dir);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_btc-state-stage"));
+    command
+        .args([
+            "archive",
+            "--data-dir",
+            dir.to_str().unwrap(),
+            "--source",
+            source.to_str().unwrap(),
+            "--archive",
+            archive.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--seed-file",
+            seed.to_str().unwrap(),
+            "--network",
+            "regtest",
+        ])
+        .args(["--confirm-isolated", "--confirm-owner"]);
+    command
+}
+
+fn run(source: &std::path::Path, output: &std::path::Path) -> std::process::Output {
+    stage_command(source, output).output().unwrap()
+}
+
+fn spawn_paused(mut command: Command, dir: &std::path::Path, point: &str) -> Child {
+    let marker = dir.join(format!("{point}.marker"));
+    command
+        .env("VTORRENT_BTC_STAGE_TEST_PAUSE", point)
+        .env("VTORRENT_BTC_STAGE_TEST_MARKER", &marker)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "tool did not reach {point}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+fn sigkill(mut child: Child) {
+    child.kill().unwrap();
+    child.wait().unwrap();
 }
 
 #[test]
@@ -726,4 +790,150 @@ fn interrupted_archive_publication_keeps_the_source() {
     assert_eq!(std::fs::read(&output).unwrap(), original);
     assert_eq!(std::fs::read(&archive).unwrap(), original);
     assert_eq!(std::fs::read(&stage).unwrap(), original);
+}
+
+#[test]
+fn sigkill_before_stage_publication_preserves_source_and_stage_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("btc_utxos-regtest.json");
+    let output = dir.path().join("btc_utxos-regtest-62d04ad2793b8849.json");
+    let original = b"{\"utxos\":[],\"next_index\":7}";
+    std::fs::write(&source, original).unwrap();
+    let child = spawn_paused(
+        stage_command(&source, &output),
+        dir.path(),
+        "stage-before-publish",
+    );
+    sigkill(child);
+
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(!output.exists());
+    let stage = output.with_extension("json.recovery-stage");
+    assert_eq!(std::fs::read(&stage).unwrap(), original);
+    assert!(!run(&source, &output).status.success());
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(!output.exists());
+}
+
+#[test]
+fn sigkill_after_stage_publication_keeps_source_and_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("btc_utxos-regtest.json");
+    let output = dir.path().join("btc_utxos-regtest-62d04ad2793b8849.json");
+    let original = b"{\"utxos\":[],\"next_index\":7}";
+    std::fs::write(&source, original).unwrap();
+    let child = spawn_paused(
+        stage_command(&source, &output),
+        dir.path(),
+        "stage-after-publish",
+    );
+    sigkill(child);
+
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert_eq!(std::fs::read(&output).unwrap(), original);
+    let stage = output.with_extension("json.recovery-stage");
+    assert_eq!(std::fs::read(&stage).unwrap(), original);
+    assert!(!run(&source, &output).status.success());
+    assert_eq!(std::fs::read(&output).unwrap(), original);
+}
+
+#[test]
+fn sigkill_before_archive_publication_keeps_source_and_staged_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("btc_utxos-regtest.json");
+    let output = dir.path().join("btc_utxos-regtest-62d04ad2793b8849.json");
+    let archive = dir.path().join("legacy-btc-state.json");
+    let original = b"{\"utxos\":[],\"next_index\":7}";
+    std::fs::write(&source, original).unwrap();
+    assert!(run(&source, &output).status.success());
+    let child = spawn_paused(
+        archive_command(dir.path(), &source, &archive, &output),
+        dir.path(),
+        "archive-before-publish",
+    );
+    sigkill(child);
+
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert_eq!(std::fs::read(&output).unwrap(), original);
+    assert!(!archive.exists());
+    let stage = archive.with_extension("json.archive-stage");
+    assert_eq!(std::fs::read(&stage).unwrap(), original);
+}
+
+#[test]
+fn sigkill_before_source_removal_keeps_every_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("btc_utxos-regtest.json");
+    let output = dir.path().join("btc_utxos-regtest-62d04ad2793b8849.json");
+    let archive = dir.path().join("legacy-btc-state.json");
+    let original = b"{\"utxos\":[],\"next_index\":7}";
+    std::fs::write(&source, original).unwrap();
+    assert!(run(&source, &output).status.success());
+    let child = spawn_paused(
+        archive_command(dir.path(), &source, &archive, &output),
+        dir.path(),
+        "archive-before-source-removal",
+    );
+    sigkill(child);
+
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert_eq!(std::fs::read(&output).unwrap(), original);
+    assert_eq!(std::fs::read(&archive).unwrap(), original);
+    assert!(archive.with_extension("json.provenance").exists());
+
+    let retry = archive_command(dir.path(), &source, &archive, &output)
+        .output()
+        .unwrap();
+    assert!(!retry.status.success());
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert_eq!(std::fs::read(&archive).unwrap(), original);
+}
+
+#[test]
+fn sigkill_before_promotion_keeps_the_legacy_output() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("btc_utxos-regtest-62d04ad2793b8849.json");
+    let archive = dir.path().join("legacy-btc-state.json");
+    let original = b"{\"utxos\":[],\"next_index\":7}";
+    std::fs::write(&output, original).unwrap();
+    std::fs::write(&archive, original).unwrap();
+    let digest = hex::encode(Sha256::digest(original));
+    write_archive_provenance(&archive, &digest);
+    let child = spawn_paused(
+        promote_command(dir.path(), &archive, &output),
+        dir.path(),
+        "promote-before-replace",
+    );
+    sigkill(child);
+
+    assert_eq!(std::fs::read(&output).unwrap(), original);
+    assert_eq!(std::fs::read(&archive).unwrap(), original);
+}
+
+#[test]
+fn sigkill_after_promotion_leaves_a_valid_wallet_and_archive() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("btc_utxos-regtest-62d04ad2793b8849.json");
+    let archive = dir.path().join("legacy-btc-state.json");
+    let original = b"{\"utxos\":[],\"next_index\":7}";
+    std::fs::write(&output, original).unwrap();
+    std::fs::write(&archive, original).unwrap();
+    let digest = hex::encode(Sha256::digest(original));
+    write_archive_provenance(&archive, &digest);
+    let child = spawn_paused(
+        promote_command(dir.path(), &archive, &output),
+        dir.path(),
+        "promote-after-replace",
+    );
+    sigkill(child);
+
+    assert_eq!(std::fs::read(&archive).unwrap(), original);
+    let promoted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+    assert_eq!(promoted["journal_version"], 3);
+    vtorrent_btc::utxo::UtxoSet::validate_wallet_state(&output).unwrap();
 }

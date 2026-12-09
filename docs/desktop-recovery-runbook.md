@@ -29,7 +29,10 @@ running process.
 
 Older installations may still have a network-only `btc_utxos-<network>.json`
 file. It is wallet state too; do not rename or migrate it as part of this
-procedure, and include it in the snapshot and decisions.
+procedure, and include it in the snapshot and decisions. The separate
+legacy-file migration tool and procedure are in
+`docs/btc-legacy-migration.md`; it is approved for regtest/testnet only and
+mainnet promotion remains disabled.
 
 ## Preconditions
 

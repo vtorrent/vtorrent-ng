@@ -38,7 +38,7 @@ COPY vtorrent-btc ./vtorrent-btc
 COPY vtorrent-tauri ./vtorrent-tauri
 COPY vtorrent-wallet-service ./vtorrent-wallet-service
 
-RUN cargo build --release --locked -p vtorrent-daemon
+RUN cargo build --release --locked -p vtorrent-daemon --bins
 
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -53,6 +53,9 @@ WORKDIR /home/vtorrent
 VOLUME /home/vtorrent/.vtorrent
 
 COPY --from=builder /build/target/release/vtorrent-daemon /usr/local/bin/vtorrent-daemon
+# Experimental legacy BTC-state migration tool. Mainnet promotion remains
+# hard-disabled in the binary until the procedure passes independent review.
+COPY --from=builder /build/target/release/btc-state-stage /usr/local/bin/btc-state-stage
 
 EXPOSE 22525 22526/tcp 22526/udp
 
