@@ -4755,3 +4755,17 @@ Both macOS Docker nodes were refreshed to `release-c3227f2` and reached the
 live tip (12,351/12,361) with three peers, zero bans, and zero `exceeded`
 messages; the fast sync produced 134 out-of-order orphan messages, all
 resolved.
+
+## 2026-12-09 — c3227f2 window retired; stale handshake height
+
+The `release-c3227f2` window started at `18:19:28Z` and was retired at
+`18:28:16Z`: the two macOS nodes finished a long sync at 12,500 while the
+public seeds had advanced to 12,726. The nodes reported `syncing=false`
+because the sync ticker was gated on the height advertised at handshake time
+(12,350); blocks produced during the sync were only followed through invs at
+production rate, so the gap could not close.
+
+`efe8a63` polls `getheaders` unconditionally on the tip cadence; an empty
+response is harmless. A regression test covers our height being above the
+recorded network height. No 168-hour window is running; the next candidate is
+`efe8a63`.
