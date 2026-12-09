@@ -6087,6 +6087,7 @@ dependencies = [
  "tokio-util",
  "totp-rs",
  "tracing",
+ "tracing-subscriber",
  "vtorrent-btc",
  "vtorrent-core",
  "vtorrent-migrate",
