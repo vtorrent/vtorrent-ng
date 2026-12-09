@@ -118,6 +118,7 @@ services:
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - vtr-testnet-prometheus:/prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=30d
@@ -134,9 +135,16 @@ services:
       - "${FAUCET_BIND:-127.0.0.1}:${FAUCET_PORT:-8080}:80"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - vtr-testnet-caddy-data:/data
+      - vtr-testnet-caddy-config:/config
     networks:
       - vtr-public-testnet
 
 networks:
   vtr-public-testnet:
     driver: bridge
+
+volumes:
+  vtr-testnet-prometheus:
+  vtr-testnet-caddy-data:
+  vtr-testnet-caddy-config:
