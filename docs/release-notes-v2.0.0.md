@@ -1,8 +1,7 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; Linux and macOS cross-host verification
-passes and the 168-hour soak restarts after the final workspace gate. Not yet
-published.** These notes describe code commit `c3227f2`, image
+passes and the 168-hour soak is running. Not yet published.** These notes describe code commit `c3227f2`, image
 `vtorrent/node:release-c3227f2` (`sha256:cf917307…`), daemon `20c51a7…`,
 `btc-state-stage` `27701cef…`, rust 1.92.0. Update the SHA, image digest, and
 checksums at tag time.
@@ -174,13 +173,13 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **no active 168-hour window.** The `release-d19ab32` window was
-  retired at `2026-12-09T16:56:16Z` when the persistence-barrier and
-  500-header changes landed; the earlier `release-3671a77`,
-  `release-fcebc1f`, `release-1bf9b3b`, and `release-42814bd` windows were
-  retired as the P2P sync and storage fixes landed. The window restarts on
-  `release-c3227f2` after the final workspace gate. See `docs/soak-log.md`
-  2026-12-09.
+- Soak: **168-hour window running on `release-c3227f2`**, started
+  `2026-12-09T18:19:28Z` and ending `2026-12-16T18:19:28Z`. The
+  `release-d19ab32` window was retired at `16:56:16Z` when the
+  persistence-barrier and 500-header changes landed; the earlier
+  `release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
+  `release-42814bd` windows were retired as the P2P sync and storage fixes
+  landed. See `docs/soak-log.md` 2026-12-09.
 
 ### Final candidate changes
 

@@ -1,9 +1,8 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `c3227f2` is built and cross-checked; the full workspace
-gate is running and the 168-hour soak restarts after it.** The previous
-`d19ab32` window was retired for the store-backpressure and header-batch
-changes.
+Status: **candidate `c3227f2` is built, the full workspace gate passed, and
+the 168-hour soak is running.** The previous `d19ab32` window was retired for
+the store-backpressure and header-batch changes.
 
 ## Source and toolchain
 
@@ -39,14 +38,19 @@ barrier + 500-header batches).
 
 ## 168-hour soak
 
-**No window is running.** The `release-d19ab32` window was retired at
-`2026-12-09T16:56:16Z` when the persistence-barrier and 500-header changes
-landed; it does not count. Earlier `release-3671a77`, `release-fcebc1f`,
-`release-1bf9b3b`, and `release-42814bd` windows were retired for the same
-class of sync/storage fixes.
+**Running on `release-c3227f2`.** Window start `2026-12-09T18:19:28Z`, window
+end `2026-12-16T18:19:28Z`. Fleet `release-c3227f2` (RPC base `25950`),
+evidence at `/tmp/opencode/release-c3227f2`, Prometheus at
+`http://127.0.0.1:23973`. The first observation at `2026-12-09T18:25:29Z`
+showed tip agreement at height 7, Prometheus targets `3/3`, all three nodes
+BTC-synced at 979,455, no missing samples, and zero restarts.
 
-The next window starts on `release-c3227f2` only after the full workspace gate
-passes. No shipping-daemon change may land after that start.
+The `release-d19ab32` window was retired at `2026-12-09T16:56:16Z` when the
+persistence-barrier and 500-header changes landed; earlier `release-3671a77`,
+`release-fcebc1f`, `release-1bf9b3b`, and `release-42814bd` windows were
+retired for the same class of sync/storage fixes.
+
+No shipping-daemon change may land after this start.
 
 ## Desktop journey
 
@@ -73,8 +77,10 @@ The claim is confirmed on-chain. The app writes
 - **Normal Linux client:** the `d19ab32` image synced to the live tip with
   zero bans/exceeded/orphans; the `c3227f2` change is the same path plus the
   persistence barrier.
-- **macOS Docker nodes:** two Intel/Colima nodes are running `release-c3227f2`
-  and syncing from a fresh volume; they are extra public-testnet peers.
+- **macOS Docker nodes:** two Intel/Colima nodes ran `release-c3227f2` from
+  fresh volumes and reached the live tip (12,351/12,361) with three peers,
+  zero bans, zero `exceeded`, and 134 out-of-order orphan messages (all
+  resolved).
 - **Content identity:** the daemon and `btc-state-stage` hashes inside the
   macOS image match the candidate; image IDs differ across Docker stores, so
   `scripts/verify-release-image.sh` checks content.
@@ -92,7 +98,8 @@ The claim is confirmed on-chain. The app writes
 
 ## Verification evidence
 
-- Full workspace gate on `d19ab32` passed; the `c3227f2` gate is running.
+- Full workspace gate on `c3227f2` passed: tests, `cargo fmt --check`, and
+  workspace clippy with `-D warnings`.
 - Node library: 340 tests, including the new persistence-barrier wait/mark
   test; clippy is clean.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean.
@@ -109,9 +116,8 @@ stores rewrite image IDs on `save`/`load`; the binary digests match.
 
 ## Remaining gates
 
-- Pass the `c3227f2` workspace gate, then start and complete the 168-hour
-  soak; sign off with `scripts/soak-finalize.sh`.
-- Confirm both macOS Docker nodes reach the live tip on `c3227f2`; run the
+- Complete the 168-hour soak; sign off with `scripts/soak-finalize.sh`.
+- The macOS Docker nodes already reached the `c3227f2` tip; run the
   installed-app journeys on Intel macOS and Windows if hosts are available.
 - Record the mainnet BTC-migration review if a funded legacy wallet will be
   migrated; otherwise keep the review flag unused for v2.0.0.

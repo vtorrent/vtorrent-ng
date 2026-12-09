@@ -308,17 +308,17 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **no active window; the `c3227f2` gate is
-      running.** The `release-d19ab32` window was retired at
-      `2026-12-09T16:56:16Z` when the persistence barrier and 500-header
-      changes landed; the earlier `release-3671a77`, `release-fcebc1f`,
-      `release-1bf9b3b`, and `release-42814bd` windows were retired for the
-      same class of sync/storage fixes. None count. Candidate image
-      `vtorrent/node:release-c3227f2`
+- [~] **Final daemon 168 h soak** — **running on `c3227f2`**.
+      Window `2026-12-09T18:19:28Z` → `2026-12-16T18:19:28Z`; fleet
+      `release-c3227f2`, evidence `/tmp/opencode/release-c3227f2`. The
+      `release-d19ab32` window was retired at `16:56:16Z` when the persistence
+      barrier and 500-header changes landed; the earlier
+      `release-3671a77`/`release-fcebc1f`/`release-1bf9b3b`/`release-42814bd`
+      windows were retired for the same class of sync/storage fixes. None
+      count. Candidate image `vtorrent/node:release-c3227f2`
       (`sha256:cf9173078f755e5447127187391ddfcef4befa3eeebc8dd8963e21a30395eaa4`),
-      daemon `20c51a7…`, code `c3227f2`. The window starts after the gate;
-      no shipping-daemon change may land during it. See
-      `docs/soak-log.md` 2026-12-09.
+      daemon `20c51a7…`, code `c3227f2`. No shipping-daemon change may land
+      during the window. See `docs/soak-log.md` 2026-12-09.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
       (`2026-09-29T13:36:22Z` → `2026-10-06T13:36:22Z`): node1 staked 1441

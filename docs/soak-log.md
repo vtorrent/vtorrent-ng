@@ -4739,3 +4739,19 @@ Evidence:
 
 The full `c3227f2` workspace gate is running. No 168-hour window is active;
 the next one starts after the gate.
+
+## 2026-12-09 — final window on `c3227f2`
+
+The `c3227f2` workspace gate passed (tests, fmt, clippy). The 168-hour window
+started at `2026-12-09T18:19:28Z` and ends at `2026-12-16T18:19:28Z`; fleet
+`release-c3227f2` (RPC base `25950`), evidence
+`/tmp/opencode/release-c3227f2`, Prometheus `127.0.0.1:23973`.
+
+The first observation at `2026-12-09T18:25:29Z` showed tip agreement at height
+7, Prometheus targets `3/3`, no missing samples, zero restarts, and all three
+nodes BTC-synced at 979,455. RSS was ~130–148 MiB.
+
+Both macOS Docker nodes were refreshed to `release-c3227f2` and reached the
+live tip (12,351/12,361) with three peers, zero bans, and zero `exceeded`
+messages; the fast sync produced 134 out-of-order orphan messages, all
+resolved.
