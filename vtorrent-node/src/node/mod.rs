@@ -79,11 +79,17 @@ pub(crate) enum OverlayIngress {
 /// window before it is banned. Protects the node's event loop from flood DoS.
 pub const MAX_MSGS_PER_WINDOW: u64 = 500;
 
-/// Maximum number of bulk-data (`block`/`tx`) messages per window. Sync
-/// bursts legitimately exceed the control budget (a 500-block getdata round
-/// streams back-to-back), so data payloads get 10x headroom. Each payload is
-/// still size-capped and fully validated, with violations banned as usual.
-pub const MAX_DATA_MSGS_PER_WINDOW: u64 = 5000;
+/// Maximum number of bulk-data (`block`/`tx`) messages per window. The byte
+/// budget below is the primary bound; this caps floods of tiny messages.
+/// Sync bursts legitimately arrive in large numbers, so this is deliberately
+/// far above the control budget.
+pub const MAX_DATA_MSGS_PER_WINDOW: u64 = 50_000;
+
+/// Maximum bulk-data bytes a single peer may send within one rate-limit
+/// window. A 64-block sync window is ~16 KiB on this testnet and up to
+/// ~128 MiB with full 2 MB blocks; 128 MiB admits a legitimate full window
+/// while bounding a flood far below the old 5,000 × 2 MB message-count cap.
+pub const MAX_DATA_BYTES_PER_WINDOW: u64 = 128 * 1024 * 1024;
 
 /// Rate-limit window length in seconds.
 pub const MSG_WINDOW_SECS: u64 = 10;
@@ -408,6 +414,8 @@ pub struct Node {
     pub(crate) peer_msg_counts: std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
     /// Per-peer bulk-data (`block`/`tx`) counts for the higher data budget.
     pub(crate) peer_data_msg_counts: std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
+    /// Per-peer bulk-data bytes for the bulk byte budget.
+    pub(crate) peer_data_bytes: std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
     /// Per-peer `overlayaddr` counts for the dedicated PEX budget.
     pub(crate) peer_overlay_addr_counts:
         std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
@@ -541,6 +549,7 @@ impl Node {
             peer_ping_nonces: std::collections::HashMap::new(),
             peer_msg_counts: std::collections::HashMap::new(),
             peer_data_msg_counts: std::collections::HashMap::new(),
+            peer_data_bytes: std::collections::HashMap::new(),
             peer_overlay_addr_counts: std::collections::HashMap::new(),
             peer_versions: std::collections::HashMap::new(),
             order_book: None,
@@ -628,6 +637,7 @@ impl Node {
             peer_ping_nonces: std::collections::HashMap::new(),
             peer_msg_counts: std::collections::HashMap::new(),
             peer_data_msg_counts: std::collections::HashMap::new(),
+            peer_data_bytes: std::collections::HashMap::new(),
             peer_overlay_addr_counts: std::collections::HashMap::new(),
             peer_versions: std::collections::HashMap::new(),
             order_book: None,

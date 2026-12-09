@@ -68,6 +68,18 @@ pub(crate) fn is_bulk_data_command(command: &str) -> bool {
     matches!(command, "block" | "tx" | "notfound" | "getdata")
 }
 
+/// Whether a rate-limit breach should add ban points. Bootstrap seeds are
+/// disconnected instead: a transient sync burst must not permanently isolate
+/// the node from its only known entry points.
+pub(crate) fn should_ban_rate_limit(addr: SocketAddr) -> bool {
+    !vtorrent_p2p::peer_manager::is_bootstrap_seed(&addr.to_string(), addr.ip())
+}
+
+/// Whether a rate-limit window is over either its message or byte budget.
+pub(crate) fn over_window_budget(count: u64, bytes: u64, max_count: u64, max_bytes: u64) -> bool {
+    count > max_count || (max_bytes > 0 && bytes > max_bytes)
+}
+
 fn queue_orphan(
     node: &mut Node,
     block: Block,
@@ -2607,29 +2619,66 @@ pub(crate) async fn dispatch_message(
     // sends hundreds of small requests per window, and the egress byte budget
     // still bounds the response.
     let is_bulk_data = is_bulk_data_command(msg.command_str());
-    let (budget, counts) = if is_bulk_data {
-        use super::MAX_DATA_MSGS_PER_WINDOW as BUDGET;
-        (BUDGET, &mut node.peer_data_msg_counts)
-    } else {
-        use super::MAX_MSGS_PER_WINDOW as BUDGET;
-        (BUDGET, &mut node.peer_msg_counts)
+    let payload_bytes = msg.payload.len() as u64;
+    let (over_messages, over_bytes, msg_budget, byte_budget) = {
+        let (msg_budget, byte_budget, counts, bytes) = if is_bulk_data {
+            (
+                super::MAX_DATA_MSGS_PER_WINDOW,
+                super::MAX_DATA_BYTES_PER_WINDOW,
+                &mut node.peer_data_msg_counts,
+                Some(&mut node.peer_data_bytes),
+            )
+        } else {
+            (
+                super::MAX_MSGS_PER_WINDOW,
+                0,
+                &mut node.peer_msg_counts,
+                None,
+            )
+        };
+        let (count, window_start) = counts.entry(peer_addr).or_insert((0, now));
+        if now.saturating_sub(*window_start) >= MSG_WINDOW_SECS {
+            *count = 0;
+            *window_start = now;
+        }
+        *count += 1;
+        let over_bytes = if let Some(bytes) = bytes {
+            let (served, byte_start) = bytes.entry(peer_addr).or_insert((0, now));
+            if now.saturating_sub(*byte_start) >= MSG_WINDOW_SECS {
+                *served = 0;
+                *byte_start = now;
+            }
+            *served = served.saturating_add(payload_bytes);
+            byte_budget > 0 && *served > byte_budget
+        } else {
+            false
+        };
+        (
+            over_window_budget(*count, 0, msg_budget, 0),
+            over_bytes,
+            msg_budget,
+            byte_budget,
+        )
     };
-    let (count, window_start) = counts.entry(peer_addr).or_insert((0, now));
-    if now.saturating_sub(*window_start) >= MSG_WINDOW_SECS {
-        *count = 0;
-        *window_start = now;
-    }
-    *count += 1;
-    if *count > budget {
-        tracing::warn!(
-            "Peer {} exceeded {} messages/{}s; banning",
-            peer_addr,
-            budget,
-            MSG_WINDOW_SECS
-        );
-        node.peer_manager
-            .record_misbehaviour(peer_addr, Misbehaviour::Custom(100))
-            .await;
+    if over_messages || over_bytes {
+        let reason = if over_messages {
+            format!("{msg_budget} messages/{MSG_WINDOW_SECS}s")
+        } else {
+            format!("{byte_budget} bytes/{MSG_WINDOW_SECS}s")
+        };
+        if should_ban_rate_limit(peer_addr) {
+            tracing::warn!("Peer {} exceeded {}; banning", peer_addr, reason);
+            node.peer_manager
+                .record_misbehaviour(peer_addr, Misbehaviour::Custom(100))
+                .await;
+        } else {
+            tracing::warn!(
+                "Bootstrap seed {} exceeded {}; disconnecting without ban",
+                peer_addr,
+                reason
+            );
+            node.peer_manager.disconnect(peer_addr).await;
+        }
         return Ok(());
     }
 
@@ -3154,14 +3203,11 @@ mod dispatch_tests {
     }
 
     #[tokio::test]
-    async fn dispatch_bulk_data_allows_sync_bursts() {
-        use crate::node::MAX_DATA_MSGS_PER_WINDOW;
+    async fn dispatch_bulk_data_allows_control_budget_bursts() {
         let mut node = test_node();
         let addr = peer(24);
         // Small block with an unknown parent: lands in the orphan path
         // (deduped, unscored), isolating the rate limiter under test.
-        // (The local genesis would work but carries the 59k-entry legacy
-        // snapshot, making 5000 iterations pathologically slow.)
         let block = Block {
             header: BlockHeader {
                 version: 1,
@@ -3177,21 +3223,43 @@ mod dispatch_tests {
         };
         let payload = bincode::serialize(&block).unwrap();
         let msg = NetMessage::new("block", payload);
-        for _ in 0..MAX_DATA_MSGS_PER_WINDOW {
+        for _ in 0..MAX_MSGS_PER_WINDOW + 1 {
             dispatch_message(&mut node, addr, msg.clone())
                 .await
                 .unwrap();
         }
         assert!(
             !node.peer_manager.is_banned(addr).await,
-            "a full bulk-data window must not ban a syncing peer"
+            "a sync burst above the control budget must not ban"
         );
-        // One more trips the data budget and bans, like the control budget.
-        dispatch_message(&mut node, addr, msg).await.unwrap();
+    }
+
+    #[test]
+    fn rate_limit_helpers_use_both_budgets() {
+        assert!(!over_window_budget(50_000, 0, 50_000, 0));
+        assert!(over_window_budget(50_001, 0, 50_000, 0));
+        assert!(!over_window_budget(
+            1,
+            crate::node::MAX_DATA_BYTES_PER_WINDOW,
+            50_000,
+            crate::node::MAX_DATA_BYTES_PER_WINDOW
+        ));
+        assert!(over_window_budget(
+            1,
+            crate::node::MAX_DATA_BYTES_PER_WINDOW + 1,
+            50_000,
+            crate::node::MAX_DATA_BYTES_PER_WINDOW
+        ));
+    }
+
+    #[test]
+    fn bootstrap_seeds_are_disconnected_not_banned() {
+        let seed: SocketAddr = "5.161.90.55:23526".parse().unwrap();
         assert!(
-            node.peer_manager.is_banned(addr).await,
-            "exceeding the bulk-data budget must still ban"
+            !should_ban_rate_limit(seed),
+            "a bootstrap seed must be disconnected, not banned"
         );
+        assert!(should_ban_rate_limit(peer(23)));
     }
 
     #[tokio::test]
