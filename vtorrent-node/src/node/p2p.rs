@@ -3,8 +3,9 @@
 
 use vtorrent_p2p::{
     message::{
-        decode_for_peer, encode_for_peer, encode_v2, is_v2_peer, GetHeadersMsg, NetMessage,
-        PingMsg, NODE_NETWORK, NODE_TORRENT, PROTOCOL_VERSION,
+        decode_for_peer, encode_for_peer, encode_v2, is_v2_peer, GetDataMsg, GetHeadersMsg,
+        InvItem, InvType, NetMessage, PingMsg, LEGACY_PROTOCOL_VERSION, NODE_NETWORK, NODE_TORRENT,
+        PROTOCOL_VERSION,
     },
     peer_manager::{PeerManager, TARGET_OUTBOUND},
 };
@@ -102,6 +103,75 @@ impl super::Node {
     ///
     /// Connected peers use the current bincode wire protocol. Unknown commands
     /// are ignored for forward-compatible command additions.
+    /// Request the next 64-block body window from the queued headers.
+    ///
+    /// The queue was filled by one 2,000-header response, so a slow link does
+    /// not need to re-fetch headers for every window. When the queue empties,
+    /// fall back to a new `getheaders` broadcast. A window that does not
+    /// complete within `SYNC_WINDOW_TIMEOUT` is discarded and the headers are
+    /// requested again from the current tip.
+    pub(crate) async fn request_next_window(&mut self) {
+        const BLOCK_FETCH_WINDOW: usize = 64;
+
+        if let Some((_, started)) = self.sync_window {
+            if started.elapsed() < super::SYNC_WINDOW_TIMEOUT {
+                return;
+            }
+            self.sync_window = None;
+            self.pending_headers.clear();
+            self.pending_peer = None;
+        }
+        let Some(peer) = self.pending_peer else {
+            Box::pin(self.request_blocks_from_peers()).await;
+            return;
+        };
+
+        let mut hashes = Vec::with_capacity(BLOCK_FETCH_WINDOW);
+        while hashes.len() < BLOCK_FETCH_WINDOW {
+            match self.pending_headers.pop_front() {
+                Some(hash) => hashes.push(hash),
+                None => break,
+            }
+        }
+        if hashes.is_empty() {
+            self.pending_peer = None;
+            Box::pin(self.request_blocks_from_peers()).await;
+            return;
+        }
+
+        let last = *hashes.last().expect("non-empty window");
+        self.sync_window = Some((last, std::time::Instant::now()));
+        tracing::debug!(
+            want = hashes.len(),
+            first = %hex::encode(hashes[0]),
+            last = %hex::encode(last),
+            "sync: requesting next body window"
+        );
+        let items = hashes
+            .into_iter()
+            .map(|hash| InvItem {
+                inv_type: InvType::Block,
+                hash,
+            })
+            .collect();
+        let peer_version = self
+            .peer_versions
+            .get(&peer)
+            .copied()
+            .unwrap_or(LEGACY_PROTOCOL_VERSION);
+        let payload = encode_for_peer(&GetDataMsg { items }, peer_version);
+        if !self
+            .peer_manager
+            .send_to(peer, NetMessage::new("getdata", payload))
+            .await
+        {
+            self.sync_window = None;
+            self.pending_headers.clear();
+            self.pending_peer = None;
+            Box::pin(self.request_blocks_from_peers()).await;
+        }
+    }
+
     pub(crate) async fn request_blocks_from_peers(&mut self) {
         if let Some((_, started)) = self.sync_window {
             if started.elapsed() < super::SYNC_WINDOW_TIMEOUT {
@@ -110,6 +180,12 @@ impl super::Node {
             }
             tracing::debug!("Sync window timed out; requesting a fresh one");
             self.sync_window = None;
+            self.pending_headers.clear();
+            self.pending_peer = None;
+        }
+        if !self.pending_headers.is_empty() && self.pending_peer.is_some() {
+            Box::pin(self.request_next_window()).await;
+            return;
         }
         let our_height = {
             let chain = self.chain.lock().await;

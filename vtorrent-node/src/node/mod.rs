@@ -426,6 +426,12 @@ pub struct Node {
     /// batches from other peers are ignored until it completes or times out,
     /// which avoids downloading the same window from every seed.
     pub(crate) sync_window: Option<([u8; 32], std::time::Instant)>,
+    /// Unknown, contiguous block hashes from the last accepted header batch.
+    /// Consumed 64 at a time so a slow link does not re-fetch 2,000 headers
+    /// for every body window.
+    pub(crate) pending_headers: std::collections::VecDeque<[u8; 32]>,
+    /// Peer that supplied `pending_headers`.
+    pub(crate) pending_peer: Option<std::net::SocketAddr>,
     /// Per-peer `overlayaddr` counts for the dedicated PEX budget.
     pub(crate) peer_overlay_addr_counts:
         std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
@@ -561,6 +567,8 @@ impl Node {
             peer_data_msg_counts: std::collections::HashMap::new(),
             peer_data_bytes: std::collections::HashMap::new(),
             sync_window: None,
+            pending_headers: std::collections::VecDeque::new(),
+            pending_peer: None,
             peer_overlay_addr_counts: std::collections::HashMap::new(),
             peer_versions: std::collections::HashMap::new(),
             order_book: None,
@@ -650,6 +658,8 @@ impl Node {
             peer_data_msg_counts: std::collections::HashMap::new(),
             peer_data_bytes: std::collections::HashMap::new(),
             sync_window: None,
+            pending_headers: std::collections::VecDeque::new(),
+            pending_peer: None,
             peer_overlay_addr_counts: std::collections::HashMap::new(),
             peer_versions: std::collections::HashMap::new(),
             order_book: None,

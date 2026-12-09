@@ -434,7 +434,7 @@ pub(crate) async fn handle_block(
                     }
                     if node.sync_window.is_some_and(|(end, _)| end == hash) {
                         node.sync_window = None;
-                        node.request_blocks_from_peers().await;
+                        node.request_next_window().await;
                     }
                 }
                 Err(e) => {
@@ -1218,16 +1218,12 @@ pub(crate) async fn handle_headers(
             node.sync_window = None;
         }
 
-        // Fetch only a bounded, contiguous window of bodies per header batch.
-        // Requesting the whole 2,000-header batch put up to 6,000 block messages
-        // in flight (three peers); a slow client then exceeded its own
-        // 5,000-message/10 s data budget, banned its bootstrap seeds, and
-        // stranded itself. The sync ticker requests the next window after this
-        // one is applied.
-        const BLOCK_FETCH_WINDOW: usize = 64;
-        let want: Vec<InvItem> = {
+        // Collect every unknown, contiguous header from this batch. Bodies
+        // are consumed 64 at a time from this queue; a slow link must not
+        // re-fetch 2,000 headers for every 64-block window.
+        let pending: Vec<[u8; 32]> = {
             let chain = node.chain.lock().await;
-            let mut want = Vec::with_capacity(BLOCK_FETCH_WINDOW);
+            let mut pending = Vec::new();
             let mut expected_prev: Option<[u8; 32]> = None;
             for hdr in &decoded {
                 let hash = hdr.hash();
@@ -1242,36 +1238,17 @@ pub(crate) async fn handle_headers(
                     break;
                 }
                 if !chain.is_on_main_chain(&hash) && chain.get_block(&hash).is_none() {
-                    want.push(InvItem {
-                        inv_type: InvType::Block,
-                        hash,
-                    });
-                    if want.len() >= BLOCK_FETCH_WINDOW {
-                        break;
-                    }
+                    pending.push(hash);
                 }
                 expected_prev = Some(hash);
             }
-            want
+            pending
         };
 
-        if !want.is_empty() {
-            node.sync_window = Some((want[want.len() - 1].hash, std::time::Instant::now()));
-            tracing::debug!(
-                want = want.len(),
-                first = %hex::encode(want[0].hash),
-                last = %hex::encode(want[want.len() - 1].hash),
-                "headers: requesting bodies"
-            );
-            for chunk in chunk_getdata(want) {
-                let payload = encode_for_peer(
-                    &vtorrent_p2p::message::GetDataMsg { items: chunk },
-                    peer_version,
-                );
-                node.peer_manager
-                    .send_to(peer_addr, NetMessage::new("getdata", payload))
-                    .await;
-            }
+        if !pending.is_empty() {
+            node.pending_headers = pending.into();
+            node.pending_peer = Some(peer_addr);
+            node.request_next_window().await;
         }
     }
     Ok(())
@@ -2196,6 +2173,19 @@ mod tests {
             rx.try_recv().is_err(),
             "a second header batch must not duplicate the in-flight window"
         );
+
+        // The rest of the batch is queued: completing the window asks for the
+        // next 64 bodies without another getheaders round.
+        node.sync_window = None;
+        node.request_next_window().await;
+        let vtorrent_p2p::peer::PeerCommand::Send(next) = rx.try_recv().expect("next body window")
+        else {
+            panic!("expected the next getdata request");
+        };
+        let next_req: GetDataMsg = decode_for_peer(&next.payload, PROTOCOL_VERSION).unwrap();
+        assert_eq!(next_req.items.len(), 64);
+        assert_eq!(next_req.items[0].hash, headers[64].hash());
+        assert_eq!(next_req.items[63].hash, headers[127].hash());
     }
 
     #[tokio::test]
