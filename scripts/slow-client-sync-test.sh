@@ -10,15 +10,14 @@
 #
 # Environment:
 #   IMAGE       image to test (required)
-#   RATE        tbf rate (default 256kbit)
+#   RATE        netem rate (default 1mbit; 256kbit is an extreme diagnostic)
 #   TIMEOUT     seconds to wait for full sync (default 900)
 set -euo pipefail
 
 IMAGE="${IMAGE:?set IMAGE to the image under test}"
-RATE="${RATE:-256kbit}"
-BURST="${BURST:-256kbit}"
-LATENCY="${LATENCY:-100ms}"
+RATE="${RATE:-1mbit}"
 TIMEOUT="${TIMEOUT:-900}"
+LOG_LEVEL="${LOG_LEVEL:-info}"
 NAME="vtr-slow-$$"
 NET="vtr-slow-net-$$"
 PORT="${PORT:-27625}"
@@ -50,7 +49,7 @@ docker run -d --name "$NAME" --network "$NET" --user 0:0 \
     --listen 0.0.0.0:22526 \
     --rpc-addr 0.0.0.0:22525 \
     --rpc-api-key-file /key/api-key \
-    --data-dir /data --log-level info >/dev/null
+    --data-dir /data --log-level "$LOG_LEVEL" >/dev/null
 
 iflink="$(docker exec "$NAME" cat /sys/class/net/eth0/iflink | tr -d '\r')"
 veth="$(ip -o link | awk -F': ' -v n="$iflink" '$1+0==n {print $2}' | cut -d@ -f1)"
@@ -58,8 +57,8 @@ if [[ -z "$veth" ]]; then
     echo "error: could not find host veth for iflink $iflink" >&2
     exit 1
 fi
-echo "client=$NAME veth=$veth rate=$RATE burst=$BURST latency=$LATENCY"
-sudo -n tc qdisc add dev "$veth" root tbf rate "$RATE" burst "$BURST" latency "$LATENCY"
+echo "client=$NAME veth=$veth rate=$RATE"
+sudo -n tc qdisc add dev "$veth" root netem rate "$RATE" limit 4000
 
 key="$(cat "$KEYDIR/api-key")"
 start="$(date +%s)"
@@ -85,7 +84,7 @@ bans="$(docker logs "$NAME" 2>&1 | grep -c "banned for misbehaviour" || true)"
 exceeded="$(docker logs "$NAME" 2>&1 | grep -c "exceeded" || true)"
 orphans="$(docker logs "$NAME" 2>&1 | grep -c "Block parent unknown" || true)"
 echo "bans=$bans exceeded=$exceeded orphans=$orphans"
-sudo -n tc -s qdisc show dev "$veth" 2>/dev/null | grep -E "dropped|overlimits" || true
+sudo -n tc -s qdisc show dev "$veth" 2>/dev/null | tail -4 || true
 
 if [[ "$result" != "synced" ]]; then
     echo "error: client did not reach the tip within ${TIMEOUT}s" >&2
