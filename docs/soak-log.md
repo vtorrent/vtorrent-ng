@@ -4705,5 +4705,7 @@ Verification on the same image:
 - 1 mbit throttled client: tip 7,333 in 227 s, zero bans/exceeded, 20 orphan
   messages.
 - Two macOS Docker nodes: both at tip 7,474, three peers, zero bans.
-- Installed `.deb` (`727f50f…`): fresh wallet synced to 7,430 with three
-  peers; `<app-data>/vtorrent.log` captured the node sync.
+- Installed `.deb` (`57ec3bf…`): fresh wallet synced to 7,430 with three
+  peers; `<app-data>/vtorrent.log` captured the node sync. The WebDriver E2E
+  then claimed 100 VTR through the real faucet button (`84d4fcca…`, block
+  11,567, confirmed on-chain).
