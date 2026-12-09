@@ -200,13 +200,14 @@ async fn main() -> anyhow::Result<()> {
     // ── Validate startup configuration (before any network connections) ───────
     validate_startup_config(&cli, &data_dir)?;
 
-    if cli.block_body_cache < EVENT_CHANNEL_CAPACITY {
+    if cli.block_body_cache < EVENT_CHANNEL_CAPACITY * 4 {
         tracing::warn!(
             block_body_cache = cli.block_body_cache,
             event_channel_capacity = EVENT_CHANNEL_CAPACITY,
-            "block-body cache is smaller than the event-bridge buffer; a max-lag \
+            "block-body cache is below 4x the event-bridge buffer; a lagging \
              store reconciliation may not find the tail resident and will abort. \
-             Raise --block-body-cache."
+             Use --block-body-cache {} or larger.",
+            EVENT_CHANNEL_CAPACITY * 4
         );
     }
 
