@@ -1,0 +1,29 @@
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+export const config = {
+  runner: 'local',
+  hostname: '127.0.0.1',
+  port: 4444,
+  path: '/',
+  specs: ['./e2e/desktop.spec.js'],
+  maxInstances: 1,
+  capabilities: [
+    {
+      maxInstances: 1,
+      'tauri:options': {
+        application: path.resolve(__dirname, '../target/release/vtorrent-tauri'),
+      },
+    },
+  ],
+  logLevel: 'warn',
+  framework: 'mocha',
+  reporters: ['spec'],
+  mochaOpts: {
+    timeout: 300000,
+  },
+  waitforTimeout: 15000,
+  connectionRetryTimeout: 120000,
+}

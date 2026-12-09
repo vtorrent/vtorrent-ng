@@ -47,6 +47,7 @@ export default function NetworkPicker({ network, onChange, seeds, onSeedsChange 
           <button
             key={n}
             type="button"
+            data-testid={`network-${n}`}
             onClick={() => onChange(n)}
             className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize transition-all duration-150 ${
               network === n

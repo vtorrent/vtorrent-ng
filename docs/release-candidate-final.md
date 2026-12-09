@@ -33,8 +33,9 @@ desktop log file), `dd5cdad` (4× event-buffer body cache), and `d19ab32`
   `315388ad440c3d40ac65a14e36dfdafddcf31c4ddfa6a0c7d22af912260e4874`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
   (14.49 MiB, SHA-256
-  `727f50f11257061952ef27a3d80cbc6bf94469b67135dea295dbd0ab465440c7`),
-  built from `d19ab32` with the live `testnet.json`.
+  `57ec3bf625f403772b14b80a5fac807168e8227d39b966f0b380532835596d90`),
+  built from `d19ab32` with the live `testnet.json` and the stable
+  network-picker test ids.
 
 ## 168-hour soak
 
@@ -69,10 +70,15 @@ from the live faucet, and 200 VTR shown on the dashboard.
 
 The `d19ab32` rebuild (SHA-256 above) created a fresh testnet wallet in an
 isolated `HOME`, synced to the live tip (7,430) with three peers, and wrote
-`<app-data>/vtorrent.log` with node/sync lines. The Xvfb pointer mapping was
-unreliable again for the main-content faucet button, so the claim buttons were
-not re-driven; the claim path is unchanged from `3671a77` where both claims
-passed. The new log file is the durable diagnostic from this run.
+`<app-data>/vtorrent.log` with node/sync lines.
+
+The WebDriver E2E (`scripts/desktop-e2e.sh`, Tauri driver + WebKitWebDriver +
+WDIO) then created another fresh testnet wallet through the DOM, waited for
+the dashboard testnet card, clicked the real **Get test VTR** button, and
+claimed 100 VTR: txid
+`84d4fccac6c6291e64567521826e31a1df373180039f65d47e099efb601d7e7c`,
+block 11,567. This replaces the old Xvfb click caveat; the same spec is the
+durable Linux UI journey.
 
 ## Cross-host verification
 
@@ -110,10 +116,22 @@ passed. The new log file is the durable diagnostic from this run.
 - `btc_legacy_guard`: 7 passed.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean; Playwright 8 passed,
   1 skipped.
+- Desktop WebDriver E2E: 1 passing; it creates a testnet wallet and claims
+  100 VTR through the real faucet button (block 11,567). Run with
+  `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 - Public testnet host and compose smokes passed, including V+Q claims and a
   mixed 150 VTR send.
 - Release tooling: `scripts/verify-release-image.sh` passes for the candidate;
   `scripts/soak-finalize.sh` and the stricter observation script are in place.
+
+## Artifact identity
+
+**Decision: the release identity is the daemon and `btc-state-stage` SHA-256
+plus platform and entrypoint; Docker image IDs are informational.** Docker
+stores rewrite image IDs on `save`/`load` (the same binaries loaded on macOS
+received a different ID), while the binary digests matched exactly.
+`scripts/verify-release-image.sh` enforces the content contract; image-ID
+reproducibility is not a release gate.
 
 ## Remaining gates
 
@@ -124,6 +142,4 @@ passed. The new log file is the durable diagnostic from this run.
   migrated; otherwise keep the review flag unused for v2.0.0.
 - Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization
   and Windows Authenticode certificates.
-- Decide whether image-ID reproducibility is required in addition to the
-  binary digests.
 - Freeze the tree, re-run the full workspace gate, tag, and publish.

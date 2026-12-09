@@ -85,3 +85,21 @@ The faucet buttons were not re-driven in this run because the Xvfb pointer
 mapping was unreliable; the claim path is unchanged from the `3671a77` build
 above. The same image passed a 1 mbit throttled Linux client (tip 7,333 in
 227 s, zero bans) and two macOS Docker nodes (tip 7,474, zero bans).
+
+## WebDriver E2E — DOM-level claim on `d19ab32`
+
+The xdotool click limitation is superseded by
+`scripts/desktop-e2e.sh` (Tauri driver + WebKitWebDriver + WebdriverIO). The
+spec creates a fresh testnet wallet, waits for the dashboard testnet card,
+clicks the real **Get test VTR** button through the DOM, and waits for the
+claim result or error.
+
+Result on the `d19ab32` build:
+
+```
+desktop faucet result: Claimed 100 VTR · txid 84d4fcca… · block 11567
+```
+
+The claim was confirmed on-chain by the public seed RPC (coinbase at height
+11,567). The same run also writes `<app-data>/vtorrent.log`; the harness is
+documented in `docs/desktop-e2e.md`.
