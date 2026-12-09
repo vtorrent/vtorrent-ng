@@ -102,6 +102,10 @@ const SYNC_INTERVAL_SECS: u64 = 30;
 /// applies so steady-state chatter is unchanged.
 const FAST_SYNC_INTERVAL_SECS: u64 = 3;
 
+/// How long to wait for the last block of an in-flight sync window before
+/// clearing it and requesting a fresh window.
+const SYNC_WINDOW_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Sync tick interval for the given sync state. Pure helper for tests.
 pub(crate) fn sync_interval_secs(behind: bool) -> u64 {
     if behind {
@@ -416,6 +420,12 @@ pub struct Node {
     pub(crate) peer_data_msg_counts: std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
     /// Per-peer bulk-data bytes for the bulk byte budget.
     pub(crate) peer_data_bytes: std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
+    /// End hash and start time of the sync window currently in flight.
+    ///
+    /// Only one 64-block body window is requested at a time. Extra header
+    /// batches from other peers are ignored until it completes or times out,
+    /// which avoids downloading the same window from every seed.
+    pub(crate) sync_window: Option<([u8; 32], std::time::Instant)>,
     /// Per-peer `overlayaddr` counts for the dedicated PEX budget.
     pub(crate) peer_overlay_addr_counts:
         std::collections::HashMap<std::net::SocketAddr, (u64, u64)>,
@@ -550,6 +560,7 @@ impl Node {
             peer_msg_counts: std::collections::HashMap::new(),
             peer_data_msg_counts: std::collections::HashMap::new(),
             peer_data_bytes: std::collections::HashMap::new(),
+            sync_window: None,
             peer_overlay_addr_counts: std::collections::HashMap::new(),
             peer_versions: std::collections::HashMap::new(),
             order_book: None,
@@ -638,6 +649,7 @@ impl Node {
             peer_msg_counts: std::collections::HashMap::new(),
             peer_data_msg_counts: std::collections::HashMap::new(),
             peer_data_bytes: std::collections::HashMap::new(),
+            sync_window: None,
             peer_overlay_addr_counts: std::collections::HashMap::new(),
             peer_versions: std::collections::HashMap::new(),
             order_book: None,

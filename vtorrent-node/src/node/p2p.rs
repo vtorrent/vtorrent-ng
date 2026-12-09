@@ -103,6 +103,14 @@ impl super::Node {
     /// Connected peers use the current bincode wire protocol. Unknown commands
     /// are ignored for forward-compatible command additions.
     pub(crate) async fn request_blocks_from_peers(&mut self) {
+        if let Some((_, started)) = self.sync_window {
+            if started.elapsed() < super::SYNC_WINDOW_TIMEOUT {
+                tracing::trace!("Sync window in flight; skipping header broadcast");
+                return;
+            }
+            tracing::debug!("Sync window timed out; requesting a fresh one");
+            self.sync_window = None;
+        }
         let our_height = {
             let chain = self.chain.lock().await;
             chain.best_height()

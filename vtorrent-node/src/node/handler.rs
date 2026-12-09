@@ -432,6 +432,10 @@ pub(crate) async fn handle_block(
                         ))
                         .await?;
                     }
+                    if node.sync_window.is_some_and(|(end, _)| end == hash) {
+                        node.sync_window = None;
+                        node.request_blocks_from_peers().await;
+                    }
                 }
                 Err(e) => {
                     tracing::warn!("Rejected block from {}: {}", peer_addr, e);
@@ -1203,6 +1207,17 @@ pub(crate) async fn handle_headers(
             .filter_map(|h| bincode::deserialize::<BlockHeader>(&h.header).ok())
             .collect();
 
+        // One body window at a time. Three seeds answer the same getheaders
+        // broadcast; without this guard each one would download the same
+        // 64 blocks. A stalled window is retried after the timeout.
+        if let Some((_, started)) = node.sync_window {
+            if started.elapsed() < super::SYNC_WINDOW_TIMEOUT {
+                tracing::debug!("headers: sync window in flight; ignoring extra batch");
+                return Ok(());
+            }
+            node.sync_window = None;
+        }
+
         // Fetch only a bounded, contiguous window of bodies per header batch.
         // Requesting the whole 2,000-header batch put up to 6,000 block messages
         // in flight (three peers); a slow client then exceeded its own
@@ -1241,6 +1256,7 @@ pub(crate) async fn handle_headers(
         };
 
         if !want.is_empty() {
+            node.sync_window = Some((want[want.len() - 1].hash, std::time::Instant::now()));
             tracing::debug!(
                 want = want.len(),
                 first = %hex::encode(want[0].hash),
@@ -2169,6 +2185,49 @@ mod tests {
         assert!(
             rx.try_recv().is_err(),
             "the remaining headers wait for the next sync round"
+        );
+
+        // A second seed answers the same broadcast; its batch must not start a
+        // duplicate download while this window is in flight.
+        handle_headers(&mut node, addr, &headers_msg(&headers), PROTOCOL_VERSION)
+            .await
+            .unwrap();
+        assert!(
+            rx.try_recv().is_err(),
+            "a second header batch must not duplicate the in-flight window"
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_window_skips_fresh_broadcasts_and_retries_stale() {
+        let mut node = test_node();
+        let addr = peer(38);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        node.peer_manager
+            .register_virtual_peer(addr, "/vTorrent:test/".into(), tx)
+            .unwrap();
+
+        node.sync_window = Some(([0x11; 32], std::time::Instant::now()));
+        node.request_blocks_from_peers().await;
+        assert!(
+            rx.try_recv().is_err(),
+            "a fresh window must suppress additional getheaders broadcasts"
+        );
+
+        node.sync_window = Some((
+            [0x11; 32],
+            std::time::Instant::now() - std::time::Duration::from_secs(31),
+        ));
+        node.request_blocks_from_peers().await;
+        let vtorrent_p2p::peer::PeerCommand::Send(sent) =
+            rx.try_recv().expect("getheaders after timeout")
+        else {
+            panic!("expected a getheaders broadcast");
+        };
+        assert_eq!(sent.command_str(), "getheaders");
+        assert!(
+            node.sync_window.is_none(),
+            "a stale window must be cleared before the retry"
         );
     }
 
