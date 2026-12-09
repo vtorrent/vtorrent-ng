@@ -56,6 +56,7 @@ The daemon digest is identical to `release-734618e`; the later change was the
 - `btc_state_stage`: 28 passed, including real SIGKILL tests at every
   stage/archive/promote publication step and lock contention.
 - `btc_legacy_guard`: 7 passed.
+- Full gate: `cargo test --workspace --all-features` passed with zero failures.
 - Workspace `cargo clippy --workspace --all-targets --all-features -D warnings`
   and `cargo fmt --check`: clean.
 - UI: `pnpm test` 94 passed, `pnpm lint`, `pnpm exec tsc --noEmit`, and
