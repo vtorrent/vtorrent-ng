@@ -489,9 +489,9 @@ developing; the release waits for the window, nobody else does.
       locks the legacy source and destination, ships in the release image, and
       has real SIGKILL interruption tests at each stage/archive/promote
       publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
-      `docs/btc-legacy-migration.md`. Mainnet promotion remains hard-disabled
-      pending independent review of ownership/writer isolation. Candidate
-      image `vtorrent/node:release-734618e`
+      `docs/btc-legacy-migration.md`. Mainnet promotion requires the explicit
+      `--confirm-mainnet-review` assertion after the review record exists.
+      Candidate image `vtorrent/node:release-734618e`
       (`sha256:262f892803df4ad6e0514dac0d234bf29af922b8f2bff36260cab5b8c8b32c86`),
       daemon `6329d6b…`, `btc-state-stage` `95767e…`.
 - [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a

@@ -90,6 +90,10 @@ enum Command {
         /// SHA-256 of the exact archived file you reviewed.
         #[arg(long)]
         confirm_archive_sha256: String,
+        /// Assert the independent review of the mainnet migration procedure
+        /// and tests is recorded. Required for --network mainnet.
+        #[arg(long)]
+        confirm_mainnet_review: bool,
     },
 }
 
@@ -432,6 +436,7 @@ fn promote(
     owner: bool,
     recovery_preconditions: bool,
     confirm_archive_sha256: String,
+    mainnet_review: bool,
 ) -> anyhow::Result<()> {
     if !isolated || !owner || !recovery_preconditions {
         anyhow::bail!(
@@ -445,9 +450,9 @@ fn promote(
         "regtest" => "regtest",
         _ => anyhow::bail!("--network must be mainnet or regtest"),
     };
-    if label == "mainnet" {
+    if label == "mainnet" && !mainnet_review {
         anyhow::bail!(
-            "mainnet legacy promotion is disabled until the recovery procedure and writer isolation are independently reviewed; use the archived copy for manual recovery"
+            "mainnet legacy promotion requires --confirm-mainnet-review after the independent review of this procedure and its tests is recorded"
         );
     }
     validate_in_data_dir(&data_dir, &archive)?;
@@ -539,6 +544,7 @@ fn main() -> anyhow::Result<()> {
             confirm_owner,
             confirm_recovery_preconditions,
             confirm_archive_sha256,
+            confirm_mainnet_review,
         } => promote(
             data_dir,
             archive,
@@ -549,6 +555,7 @@ fn main() -> anyhow::Result<()> {
             confirm_owner,
             confirm_recovery_preconditions,
             confirm_archive_sha256,
+            confirm_mainnet_review,
         ),
     }
 }

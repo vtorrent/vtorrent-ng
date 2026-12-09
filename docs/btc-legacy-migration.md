@@ -1,8 +1,9 @@
 # Legacy BTC wallet migration
 
-Status: **regtest/testnet only.** Mainnet promotion is hard-disabled in
-`btc-state-stage` until the procedure and writer isolation pass independent
-review. This document does not approve mainnet migration.
+Status: **regtest/testnet supported; mainnet requires a recorded review.**
+`btc-state-stage promote --network mainnet` requires the explicit
+`--confirm-mainnet-review` assertion. The flag is an operator assertion, not
+proof that the review happened.
 
 ## What this recovers
 
@@ -130,7 +131,7 @@ sha256sum "$ARCHIVE"
 Compare it with the `source_sha256` in `$ARCHIVE.json.provenance` and with the
 copy in the reviewed backup.
 
-### 4. Promote (regtest only today)
+### 4. Promote (regtest/testnet; mainnet requires the review flag)
 
 ```bash
 btc-state-stage promote \
@@ -144,10 +145,26 @@ btc-state-stage promote \
   --confirm-archive-sha256 <digest-from-step-3>
 ```
 
+For mainnet, use `--network mainnet` and add `--confirm-mainnet-review` only
+after the review record exists:
+
+```bash
+btc-state-stage promote \
+  --data-dir "$DATA" \
+  --archive "$ARCHIVE" \
+  --output "$OUTPUT" \
+  --seed-file "$SEED" \
+  --network mainnet \
+  --confirm-isolated --confirm-owner \
+  --confirm-recovery-preconditions \
+  --confirm-archive-sha256 <digest-from-step-3> \
+  --confirm-mainnet-review
+```
+
 `promote` re-reads the archive, verifies the digest, converts the exact staged
 bytes to wallet format, writes through an exclusive temporary, and reopens the
-result through the wallet guard. The archive is never modified. It refuses
-mainnet, already-promoted files, and a wrong digest.
+result through the wallet guard. The archive is never modified. It refuses an
+already-promoted file, a wrong digest, and mainnet without the review flag.
 
 ### 5. Start and verify
 
@@ -176,8 +193,8 @@ is not a held lock; the OS releases the lock when the process exits.
 
 ## What is not approved
 
-- Mainnet promotion. The binary refuses it until the procedure and writer
-  isolation are independently reviewed.
+- Mainnet promotion without a recorded independent review of this procedure and
+  its tests. The `--confirm-mainnet-review` flag is an operator assertion.
 - Migration while any writer may still be active.
 - Deleting or rewriting the archive.
 - Treating a successful load or empty balance as proof of complete recovery.

@@ -275,6 +275,16 @@ fn promote_command(
     archive: &std::path::Path,
     output: &std::path::Path,
 ) -> std::process::Command {
+    promote_command_for(dir, archive, output, "regtest", false)
+}
+
+fn promote_command_for(
+    dir: &std::path::Path,
+    archive: &std::path::Path,
+    output: &std::path::Path,
+    network: &str,
+    mainnet_review: bool,
+) -> std::process::Command {
     use sha2::{Digest, Sha256};
     let seed = write_seed(dir);
     let digest = hex::encode(Sha256::digest(std::fs::read(archive).unwrap()));
@@ -290,24 +300,31 @@ fn promote_command(
         "--seed-file",
         seed.to_str().unwrap(),
         "--network",
-        "regtest",
+        network,
         "--confirm-isolated",
         "--confirm-owner",
         "--confirm-recovery-preconditions",
         "--confirm-archive-sha256",
         &digest,
     ]);
+    if mainnet_review {
+        command.arg("--confirm-mainnet-review");
+    }
     command
 }
 
 fn write_archive_provenance(archive: &std::path::Path, digest: &str) {
+    write_archive_provenance_for(archive, "regtest", digest);
+}
+
+fn write_archive_provenance_for(archive: &std::path::Path, label: &str, digest: &str) {
     use std::os::unix::fs::PermissionsExt;
 
     let path = archive.with_extension("json.provenance");
     std::fs::write(
         &path,
         serde_json::json!({
-            "label": "regtest",
+            "label": label,
             "wallet_id": "62d04ad2793b8849",
             "source_sha256": digest,
         })
@@ -432,7 +449,7 @@ fn promote_refuses_a_different_reviewed_digest() {
 }
 
 #[test]
-fn mainnet_promotion_is_disabled_pending_review() {
+fn mainnet_promotion_requires_the_review_assertion() {
     use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("btc_utxos-mainnet-62d04ad2793b8849.json");
@@ -465,9 +482,38 @@ fn mainnet_promotion_is_disabled_pending_review() {
         .unwrap();
     assert!(!result.status.success());
     assert!(
-        String::from_utf8_lossy(&result.stderr).contains("mainnet legacy promotion is disabled")
+        String::from_utf8_lossy(&result.stderr).contains("--confirm-mainnet-review"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
     assert_eq!(std::fs::read(&output).unwrap(), original);
+}
+
+#[test]
+fn mainnet_promotion_with_the_review_assertion_promotes() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("btc_utxos-mainnet-62d04ad2793b8849.json");
+    let archive = dir.path().join("legacy-btc-state.json");
+    let original = b"{\"utxos\":[],\"next_index\":7}";
+    std::fs::write(&output, original).unwrap();
+    std::fs::write(&archive, original).unwrap();
+    let digest = hex::encode(Sha256::digest(original));
+    write_archive_provenance_for(&archive, "mainnet", &digest);
+    let result = promote_command_for(dir.path(), &archive, &output, "mainnet", true)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), original);
+    let promoted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+    assert_eq!(promoted["journal_version"], 3);
+    vtorrent_btc::utxo::UtxoSet::validate_wallet_state(&output).unwrap();
 }
 
 #[test]

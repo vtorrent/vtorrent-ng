@@ -31,8 +31,9 @@ Older installations may still have a network-only `btc_utxos-<network>.json`
 file. It is wallet state too; do not rename or migrate it as part of this
 procedure, and include it in the snapshot and decisions. The separate
 legacy-file migration tool and procedure are in
-`docs/btc-legacy-migration.md`; it is approved for regtest/testnet only and
-mainnet promotion remains disabled.
+`docs/btc-legacy-migration.md`; it is approved for regtest/testnet, and mainnet
+promotion requires the recorded review plus the explicit
+`--confirm-mainnet-review` flag.
 
 ## Preconditions
 
@@ -52,8 +53,9 @@ All of these must hold:
    every pending send. Check the app's activity view and, if the node is
    available, `/api/v1/btc/pending-sends`.
 6. No swap order is active, or the operator can account for every order.
-7. The wallet seed is known. Never re-attest a seed that may have history. Mainnet
-   legacy BTC promotion stays disabled; this runbook does not approve it.
+7. The wallet seed is known. Never re-attest a seed that may have history.
+   Mainnet legacy BTC promotion requires the recorded review and the explicit
+   `--confirm-mainnet-review` flag; this runbook does not approve it.
 
 ## Procedure
 
