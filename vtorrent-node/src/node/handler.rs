@@ -61,6 +61,13 @@ pub(crate) fn should_relay_block(block_height: u32, network_best_height: u32) ->
     block_height.saturating_add(RELAY_TIP_LAG) >= network_best_height
 }
 
+/// Commands that may legitimately arrive in bulk. `getdata` is a sync request
+/// whose responses are already bounded by the per-peer egress byte budget;
+/// charging it to the small control budget bans honest catching-up peers.
+pub(crate) fn is_bulk_data_command(command: &str) -> bool {
+    matches!(command, "block" | "tx" | "notfound" | "getdata")
+}
+
 fn queue_orphan(
     node: &mut Node,
     block: Block,
@@ -2339,8 +2346,11 @@ pub(crate) async fn dispatch_message(
     let now = super::now_secs();
     // `notfound` is a protocol-generated response to a getdata batch and can
     // legitimately arrive hundreds at a time; count it against the larger
-    // data budget rather than the control budget.
-    let is_bulk_data = matches!(msg.command_str(), "block" | "tx" | "notfound");
+    // data budget rather than the control budget. `getdata` is the sync
+    // request that produces the bulk payloads; a catching-up peer legitimately
+    // sends hundreds of small requests per window, and the egress byte budget
+    // still bounds the response.
+    let is_bulk_data = is_bulk_data_command(msg.command_str());
     let (budget, counts) = if is_bulk_data {
         use super::MAX_DATA_MSGS_PER_WINDOW as BUDGET;
         (BUDGET, &mut node.peer_data_msg_counts)
@@ -3075,6 +3085,23 @@ mod deserialize_limit_tests {
         assert!(should_relay_block(1_600, 1_600));
         // No peers / equal height.
         assert!(should_relay_block(0, 0));
+    }
+
+    #[test]
+    fn getdata_uses_the_data_budget_not_the_control_budget() {
+        for command in ["block", "tx", "notfound", "getdata"] {
+            assert!(is_bulk_data_command(command), "{command}");
+        }
+        for command in [
+            "version",
+            "verack",
+            "inv",
+            "getheaders",
+            "getblocks",
+            "ping",
+        ] {
+            assert!(!is_bulk_data_command(command), "{command}");
+        }
     }
 }
 
