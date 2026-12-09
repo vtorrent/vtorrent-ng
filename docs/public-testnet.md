@@ -81,13 +81,31 @@ built from commit `41516db`, daemon
 `scripts/smoke/public-testnet.sh` and `public-testnet-compose.sh` pass on it,
 including a `V…` and `Q…` faucet claim and a mixed 150 VTR send.
 
-Copy `testnet.json.example` to `vtorrent-ui/public/testnet.json`, replace the
-seed host/ports, faucet URL, epoch, and reset date, then build the desktop app.
+`vtorrent-ui/public/testnet.json` is filled for the live deployment. For a
+different deployment, copy `testnet.json.example` and replace the seed
+host/ports, faucet URL, epoch, and reset date, then rebuild the desktop app.
 The compose smoke runs a throwaway copy of the bundle:
 
 ```bash
 bash scripts/smoke/public-testnet-compose.sh
 ```
+
+## Live deployment (2026-12-09)
+
+- Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`). The mainnet seed
+  service on `22526` is untouched.
+- Compose project `vtorrent-public-testnet` under
+  `/opt/vtorrent-public-testnet`, image `vtorrent/node:testnet-41516db`.
+- Seeds: `seed3.vtorrent.org:23526` (faucet/producer), `:23527` and `:23528`
+  (followers). P2P is TCP+UDP; RPC stays internal.
+- Faucet: `https://seed3.vtorrent.org/api/v1/testnet/faucet` (Caddy TLS,
+  only this route). Prometheus: `127.0.0.1:19090`.
+- Desktop `testnet.json`: epoch `2026-12-09T00:00:00Z`, reset
+  `2027-01-08T00:00:00Z`.
+- Watchdog: `/etc/cron.d/vtr-testnet-watchdog` runs the producer watchdog every
+  minute.
+- Verified at launch: all three tips agree, `V…` and `Q…` claims mint, and a
+  follower import/send of 150 VTR is confirmed by the producer.
 
 ## Monitoring and producer watchdog
 

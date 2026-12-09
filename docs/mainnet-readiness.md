@@ -304,9 +304,10 @@ developing; the release waits for the window, nobody else does.
 - [x] **Public testnet launch kit**: VTRP profile, seed-hosted faucet (V… and
       Q… drips), 5-second producer, desktop join/faucet, chain-epoch reset,
       proxy allowlist, runbook, and two-node smoke. See
-      `docs/public-testnet.md` and `scripts/smoke/public-testnet.sh`. The first
-      public deployment is an operator step; the app ships with an empty
-      `testnet.json` until the seed addresses and faucet URL are known.
+      `docs/public-testnet.md` and `scripts/smoke/public-testnet.sh`. The
+      public testnet is live at `seed3.vtorrent.org:23526-23528` with the
+      faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
+      2026-12-09); `testnet.json` carries the seeds and URL.
 - [ ] **PQ stage-5 168 h soak** — the first window on
       `vtorrent/node:pq-stage5-ba16f3e` (code `ba16f3e`) was **retired
       2026-12-08T02:43:45Z**, not signed off, because feature work resumed

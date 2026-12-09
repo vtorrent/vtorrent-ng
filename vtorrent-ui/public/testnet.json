@@ -1,6 +1,10 @@
 {
-  "chain_epoch": "",
-  "reset_at": "",
-  "seeds": [],
-  "faucet_url": ""
+  "chain_epoch": "2026-12-09T00:00:00Z",
+  "reset_at": "2027-01-08T00:00:00Z",
+  "seeds": [
+    "seed3.vtorrent.org:23526",
+    "seed3.vtorrent.org:23527",
+    "seed3.vtorrent.org:23528"
+  ],
+  "faucet_url": "https://seed3.vtorrent.org/api/v1/testnet/faucet"
 }
