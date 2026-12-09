@@ -308,17 +308,17 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **running on `c3227f2`**.
-      Window `2026-12-09T18:19:28Z` → `2026-12-16T18:19:28Z`; fleet
-      `release-c3227f2`, evidence `/tmp/opencode/release-c3227f2`. The
-      `release-d19ab32` window was retired at `16:56:16Z` when the persistence
-      barrier and 500-header changes landed; the earlier
-      `release-3671a77`/`release-fcebc1f`/`release-1bf9b3b`/`release-42814bd`
-      windows were retired for the same class of sync/storage fixes. None
-      count. Candidate image `vtorrent/node:release-c3227f2`
-      (`sha256:cf9173078f755e5447127187391ddfcef4befa3eeebc8dd8963e21a30395eaa4`),
-      daemon `20c51a7…`, code `c3227f2`. No shipping-daemon change may land
-      during the window. See `docs/soak-log.md` 2026-12-09.
+- [~] **Final daemon 168 h soak** — **no active window; the `efe8a63` gate
+      is running.** The `release-c3227f2` window was retired at
+      `2026-12-09T18:28:16Z` when the macOS stale-handshake-height bug was
+      found; the earlier `release-d19ab32`, `release-3671a77`,
+      `release-fcebc1f`, `release-1bf9b3b`, and `release-42814bd` windows were
+      retired for the same class of sync/storage fixes. None count. Candidate
+      image `vtorrent/node:release-efe8a63`
+      (`sha256:f697f348a8a1b3a89e1c4d3d200409cea83f2af1bdc105450b746e14c2687436`),
+      daemon `50cd03ee…`, code `efe8a63`. The window starts after the gate;
+      no shipping-daemon change may land during it. See
+      `docs/soak-log.md` 2026-12-09.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
       (`2026-09-29T13:36:22Z` → `2026-10-06T13:36:22Z`): node1 staked 1441
@@ -495,9 +495,9 @@ developing; the release waits for the window, nobody else does.
       publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
       `docs/btc-legacy-migration.md`. Mainnet promotion requires the explicit
       `--confirm-mainnet-review` assertion after the review record exists.
-      Candidate image `vtorrent/node:release-c3227f2`
-      (`sha256:cf9173078f755e5447127187391ddfcef4befa3eeebc8dd8963e21a30395eaa4`),
-      daemon `20c51a7…`, `btc-state-stage` `27701cef…`.
+      Candidate image `vtorrent/node:release-efe8a63`
+      (`sha256:f697f348a8a1b3a89e1c4d3d200409cea83f2af1bdc105450b746e14c2687436`),
+      daemon `50cd03ee…`, `btc-state-stage` `27701cef…`.
 - [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a
       scan with no successful batch for 30 minutes instead of elapsed time, so a
       long initial scan that keeps progressing stays quiet. `promtool` covers

@@ -123,3 +123,19 @@ client reached 6,932, was stopped gracefully, and restarted with
 tip. A 256 kbit throttled client reached 9,014 blocks in 600 s with zero bans,
 zero `exceeded`, zero orphan messages, and zero qdisc drops (throughput-bound,
 not stalled).
+
+## `efe8a63` — stale-height fix rebuild
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`eb6ba93153e5e1f2879b40117d5a549baef7e14a1a266bffb9b33665a2be8329`, built
+from `efe8a63`.
+
+The WebDriver E2E created a fresh testnet wallet and claimed 100 VTR through
+the real faucet button:
+
+```
+Claimed 100 VTR · txid a060c3e1… · block 12943
+```
+
+The `efe8a63` change is the unconditional tip poll that closes the
+stale-handshake-height gap found on the macOS nodes.
