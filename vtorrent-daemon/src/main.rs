@@ -270,6 +270,7 @@ async fn main() -> anyhow::Result<()> {
     if profile.public_testnet {
         tracing::warn!("PUBLIC TESTNET — worthless coins (VTRP)");
     }
+    let persistence_barrier = vtorrent_node::node::PersistenceBarrier::new();
     let config = NodeConfig {
         listen_addr: cli.listen.clone(),
         staking_enabled,
@@ -296,6 +297,7 @@ async fn main() -> anyhow::Result<()> {
         regtest_fast_stake: profile.regtest_fast_stake,
         transport,
         load_persisted_checkpoint: true,
+        persistence_barrier: Some(persistence_barrier.clone()),
     };
 
     // ── Build the P2P Node ────────────────────────────────────────────────────
@@ -711,6 +713,7 @@ async fn main() -> anyhow::Result<()> {
 
         let rpc_broadcaster = rpc_state.events.clone();
         let store_for_bridge = Arc::clone(&block_store);
+        let bridge_barrier = persistence_barrier.clone();
         let block_body_cache = cli.block_body_cache;
         #[cfg(feature = "test-util")]
         let reorg_pause = match std::env::var("VTR_TEST_REORG_PAUSE_AFTER") {
@@ -767,6 +770,7 @@ async fn main() -> anyhow::Result<()> {
                                     e
                                 );
                             } else {
+                                bridge_barrier.mark(*height);
                                 tracing::debug!("Persisted block at height {}", height);
                             }
                             // ── Auto-feed SPV chain ───────────────────────────
@@ -932,6 +936,9 @@ async fn main() -> anyhow::Result<()> {
                                         completed += 1;
                                         pause_reorg_write(reorg_pause, completed).await;
                                     }
+                                }
+                                if let Some(fb) = applied_fork_blocks.last() {
+                                    bridge_barrier.mark(fb.height);
                                 }
                                 // The SPV chain must follow the reorg too:
                                 // without these headers, the next NewBlock's

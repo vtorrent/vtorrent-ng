@@ -142,6 +142,7 @@ async fn main() -> anyhow::Result<()> {
         regtest_fast_stake: false,
         transport,
         load_persisted_checkpoint: true,
+        persistence_barrier: None,
     };
 
     let mut node = Node::new(config.clone())?;

@@ -421,8 +421,10 @@ pub async fn start_node(
         }
     }
 
+    let persistence_barrier = vtorrent_node::node::PersistenceBarrier::new();
     let mut config = NodeConfig {
         load_persisted_checkpoint: true,
+        persistence_barrier: Some(persistence_barrier.clone()),
         ..NodeConfig::default()
     };
     #[cfg(test)]
@@ -610,6 +612,7 @@ pub async fn start_node(
         let peer_count = Arc::clone(&rpc_state.peer_count);
         let best_peer_height = Arc::clone(&rpc_state.best_peer_height);
         let store = Arc::clone(&block_store);
+        let bridge_barrier = persistence_barrier.clone();
         let chain = Arc::clone(&rpc_state.chain);
         tokio::spawn(async move {
             loop {
@@ -635,6 +638,8 @@ pub async fn start_node(
                                     height,
                                     e
                                 );
+                            } else {
+                                bridge_barrier.mark(*height);
                             }
                         }
                         vtorrent_node::events::NodeEvent::Reorg {
@@ -670,6 +675,9 @@ pub async fn start_node(
                                         e
                                     );
                                 }
+                            }
+                            if let Some(fb) = applied_fork_blocks.last() {
+                                bridge_barrier.mark(fb.height);
                             }
                         }
                         vtorrent_node::events::NodeEvent::StakingReward { reward_sats, .. } => {

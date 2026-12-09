@@ -128,7 +128,49 @@ const PEX_INTERVAL_SECS: u64 = 600;
 const DHT_REANNOUNCE_SECS: u64 = 1800;
 
 /// Number of headers to request per batch during header sync.
-const HEADERS_PER_BATCH: usize = 2000;
+///
+/// 500 keeps a single header response manageable on sub-1 mbit links. The
+/// client retains the batch and consumes it across 64-block body windows, so
+/// this does not re-request headers for every window.
+const HEADERS_PER_BATCH: usize = 500;
+
+/// Marks how far the persistent block store has caught up with the in-memory
+/// chain. The node waits after each accepted block so a fast sync cannot
+/// outrun the event bridge and prune the store tail before reconciliation.
+#[derive(Debug, Clone, Default)]
+pub struct PersistenceBarrier {
+    persisted: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl PersistenceBarrier {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record that every block through `height` is durable.
+    pub fn mark(&self, height: u32) {
+        self.persisted
+            .store(height, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn persisted(&self) -> u32 {
+        self.persisted.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Wait until the store has persisted `height`, or the timeout expires.
+    pub async fn wait_for(&self, height: u32, timeout: std::time::Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if self.persisted() >= height {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+}
 
 /// Node configuration.
 #[derive(Debug, Clone)]
@@ -185,6 +227,9 @@ pub struct NodeConfig {
     /// Off by default so library/test constructors never read a user's home
     /// directory. Production daemon and desktop configs enable it.
     pub load_persisted_checkpoint: bool,
+    /// Optional block-store persistence barrier. The daemon/Tauri mark how
+    /// far the store has persisted; the node waits after each accepted block.
+    pub persistence_barrier: Option<PersistenceBarrier>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,6 +401,7 @@ impl Default for NodeConfig {
             regtest_fast_stake: false,
             transport: TransportConfig::default(),
             load_persisted_checkpoint: false,
+            persistence_barrier: None,
         }
     }
 }
@@ -1417,6 +1463,26 @@ impl Drop for Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn persistence_barrier_waits_for_the_store() {
+        let barrier = PersistenceBarrier::new();
+        let mark = barrier.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            mark.mark(9);
+        });
+        assert!(
+            barrier.wait_for(9, std::time::Duration::from_secs(1)).await,
+            "the barrier must observe the store mark"
+        );
+        assert!(
+            !barrier
+                .wait_for(10, std::time::Duration::from_millis(20))
+                .await,
+            "a height the store has not reached must time out"
+        );
+    }
 
     #[test]
     fn checkpoint_file_roundtrips_and_rejects_tampering() {

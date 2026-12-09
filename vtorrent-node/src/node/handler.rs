@@ -401,6 +401,23 @@ pub(crate) async fn handle_block(
                         }
                         BlockAcceptance::Duplicate => (false, None),
                     };
+                    // Backpressure: do not accept the next block until the
+                    // event bridge has persisted this height (or reorg top).
+                    // Without this, a fast sync can outrun the store, prune the
+                    // tail before reconciliation, and restart far behind.
+                    if let (Some(barrier), Some(height)) =
+                        (&node.config.persistence_barrier, relay_height)
+                    {
+                        if !barrier
+                            .wait_for(height, std::time::Duration::from_secs(30))
+                            .await
+                        {
+                            tracing::warn!(
+                                "Block store persistence barrier timed out at height {}",
+                                height
+                            );
+                        }
+                    }
                     // A syncing node must not relay its historical downloads:
                     // the inv burst trips a peer's control-message budget and
                     // bans the syncing node. Keep relaying once near the tip.
