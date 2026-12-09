@@ -190,9 +190,20 @@ pub(crate) async fn handle_inv(
             return Ok(());
         }
         let mut want = Vec::new();
+        // While initial sync is far behind the tip, the seed's new-block invs
+        // point at the tip. Requesting them walks the parent chain backwards
+        // one block at a time and starves the header sync; ignore block invs
+        // until we are near the tip. Transactions still flow.
+        let accept_block_invs = {
+            let chain = node.chain.lock().await;
+            should_relay_block(chain.best_height(), node.peer_manager.network_best_height())
+        };
         for item in &inv.items {
             match item.inv_type {
                 InvType::Block => {
+                    if !accept_block_invs {
+                        continue;
+                    }
                     let chain = node.chain.lock().await;
                     if chain.get_block(&item.hash).is_none() {
                         want.push(item.clone());
