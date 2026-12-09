@@ -37,6 +37,9 @@ pub const MAX_PEERS: usize = 125;
 /// connections must be capped independently to prevent resource exhaustion.
 pub const MAX_INBOUND: usize = 64;
 
+/// How long a bulk response may wait for room in a peer's writer queue.
+const BULK_SEND_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// Minimum number of outbound connections to maintain.
 pub const TARGET_OUTBOUND: usize = 8;
 
@@ -891,8 +894,9 @@ impl PeerManager {
 
     /// Send a message to a specific peer.
     ///
-    /// Bounded wait: if the peer's queue is full for longer than a second the
-    /// message is dropped rather than blocking the caller indefinitely.
+    /// Does not wait for queue capacity: a stalled peer must not head-of-line
+    /// block relaying. Use [`PeerManager::send_bulk_to`] for a response the
+    /// peer explicitly requested.
     pub async fn send_to(&self, addr: SocketAddr, msg: NetMessage) -> bool {
         let Some(peer) = self.peers.get(&addr) else {
             return false;
@@ -905,6 +909,31 @@ impl PeerManager {
             return false;
         }
         true
+    }
+
+    /// Send a bulk response (for example a requested block) to a specific peer.
+    ///
+    /// A peer that asked for a batch must be allowed to drain its writer queue.
+    /// Dropping messages at the queue bound truncated every large sync response
+    /// to the channel capacity. Wait a bounded second for room so a stalled
+    /// peer cannot block the caller indefinitely.
+    pub async fn send_bulk_to(&self, addr: SocketAddr, msg: NetMessage) -> bool {
+        let Some(peer) = self.peers.get(&addr) else {
+            return false;
+        };
+        if peer.state != PeerState::Connected {
+            return false;
+        }
+        match tokio::time::timeout(BULK_SEND_TIMEOUT, peer.cmd_tx.send(PeerCommand::Send(msg)))
+            .await
+        {
+            Ok(Ok(())) => true,
+            Ok(Err(_)) => false,
+            Err(_) => {
+                tracing::debug!("Bulk send queue full for {}, dropping message", addr);
+                false
+            }
+        }
     }
 
     /// Get the number of connected peers.

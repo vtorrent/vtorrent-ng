@@ -992,7 +992,7 @@ pub(crate) async fn handle_getdata(
                         if !payload.is_empty() {
                             let sent = node
                                 .peer_manager
-                                .send_to(peer_addr, NetMessage::new("block", payload.clone()))
+                                .send_bulk_to(peer_addr, NetMessage::new("block", payload.clone()))
                                 .await;
                             if !sent {
                                 break;
@@ -1027,7 +1027,7 @@ pub(crate) async fn handle_getdata(
                         if !payload.is_empty() {
                             let sent = node
                                 .peer_manager
-                                .send_to(peer_addr, NetMessage::new("tx", payload.clone()))
+                                .send_bulk_to(peer_addr, NetMessage::new("tx", payload.clone()))
                                 .await;
                             if !sent {
                                 break;
@@ -2036,6 +2036,65 @@ mod tests {
             .await
             .unwrap();
         assert!(!node.peer_manager.is_banned(peer(8)).await);
+    }
+
+    #[tokio::test]
+    async fn getdata_drains_a_bulk_response_through_a_full_writer_queue() {
+        let mut node = test_node();
+        let mut hashes = Vec::new();
+        {
+            let mut chain = node.chain.lock().await;
+            let mut prev = chain.best_hash().unwrap();
+            let mut modifier = chain.get_header(&prev).unwrap().stake_modifier;
+            for height in 1..=3 {
+                let block = coinbase_block(prev, modifier, height);
+                prev = block.hash();
+                modifier = block.header.stake_modifier;
+                chain.add_block(block).unwrap();
+                hashes.push(prev);
+            }
+        }
+
+        let addr = peer(35);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        node.peer_manager
+            .register_virtual_peer(addr, "/vTorrent:test/".into(), tx)
+            .unwrap();
+        let consumer = tokio::spawn(async move {
+            let mut commands = Vec::new();
+            while let Ok(Some(vtorrent_p2p::peer::PeerCommand::Send(msg))) =
+                tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv()).await
+            {
+                commands.push(msg.command_str().to_string());
+                if commands.len() == 3 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            commands
+        });
+
+        let msg = v2_msg(
+            "getdata",
+            &GetDataMsg {
+                items: hashes
+                    .into_iter()
+                    .map(|hash| InvItem {
+                        inv_type: InvType::Block,
+                        hash,
+                    })
+                    .collect(),
+            },
+        );
+        handle_getdata(&mut node, addr, &msg, PROTOCOL_VERSION)
+            .await
+            .unwrap();
+        let commands = consumer.await.unwrap();
+        assert_eq!(
+            commands,
+            vec!["block", "block", "block"],
+            "a full writer queue must apply backpressure, not truncate the batch"
+        );
     }
 
     struct MapBodySource {
