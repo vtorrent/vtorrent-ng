@@ -4590,3 +4590,16 @@ creates a wallet and claims the live faucet, but its node stalls at height 1
 with connected peers and queued P2P data. Do not start the 168-hour clock until
 that desktop-sync blocker is fixed and re-tested. Candidate image:
 `vtorrent/node:release-36b9772`, daemon `c3c2f2e…`, tool `fc54c01…`.
+
+## 2026-12-09 — tip-inv fix; sync blocker remains
+
+`922833b` ignores block invs while more than 100 blocks behind the network tip,
+so the node no longer walks the parent chain backwards from the live tip. A
+fresh headless client on the new image still stalls at height 1 with
+`Block parent unknown` for a parent chain that is not the active block 1/2
+(`a184a…` / `155e5d…`). The node does not advance.
+
+No 168-hour window is running. Candidate image
+`vtorrent/node:release-922833b` (`sha256:44b3bb4…`), daemon
+`840904d…`; the desktop node must be fixed and the journey re-run before the
+clock starts.
