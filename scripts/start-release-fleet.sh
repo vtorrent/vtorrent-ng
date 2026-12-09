@@ -82,6 +82,7 @@ ALLOCATOR=(
 for i in 1 2 3; do
     args=(
         run -d --name "${NAME}-${i}" --network "$NAME"
+        --restart unless-stopped
         --network-alias "candidate${i}"
         -p "127.0.0.1:$((RPC_BASE + i)):22525"
         --mount "type=bind,src=$SECRET_DIR/api-key,dst=/run/vtr-api-key,readonly"

@@ -4531,3 +4531,39 @@ entries were removed. The evidence remains in `/tmp/opencode/pq-stage5-ba16f3e/`
 (`final-state.txt` records the stop time and tips). This window does not count
 for the eventual release candidate; a fresh 168-hour window is required on the
 final daemon binary.
+
+## 2026-12-09 — final daemon 168-hour window started
+
+Fleet `release-1bf9b3b` started at `2026-12-09T01:04:40Z`; the window runs to
+`2026-12-16T01:04:40Z`. This is the first window on the final daemon after the
+PQ, cold-stake attestation, Q-wallet, and migration hardening changes.
+
+- Image `vtorrent/node:release-1bf9b3b`
+  (`sha256:8d2328c29d11e0e432808335f8af85fe727e279adaddcc654f5a1057e4189934`),
+  daemon
+  `6329d6b5749c2652d9416aa86fd89a9e322801e7a4387448312ee967f51816ec`,
+  `btc-state-stage`
+  `fc54c01dacdaa65398b1142b2bf452d8db455a9cb68ce03a0b2cf8346c1da49e`,
+  code commit `1bf9b3b`.
+- Three nodes on a private Docker network, `--regtest --testnet
+  --regtest-fast-stake --isolated --no-dht`; node1 is the faucet/seed, node2 and
+  node3 stake. Allocator variables pinned (`MALLOC_ARENA_MAX=2`,
+  `MALLOC_MMAP_THRESHOLD_=131072`, `MALLOC_TRIM_THRESHOLD_=131072`).
+- BTC mainnet SPV on all three nodes (`--btc-peer 89.58.60.208:8333`,
+  `--btc-header-retention 100000`); node1/node2 synced to 979,353 headers by
+  01:11Z, node3 by 01:16:50Z.
+- RPC `127.0.0.1:25951-25953`; Prometheus `127.0.0.1:25973` scraping all three
+  `candidateN:22525` targets.
+- Evidence: `target/soak-release-1bf9b3b/` (`deployment.txt`,
+  `observations.md`, `cron.log`, `watchdog.log`); secrets in
+  `target/release-1bf9b3b-secrets/`.
+- First full observation at `2026-12-09T01:17:15Z` passed: 3/3 tips at height
+  14, node2/node3 staking, BTC 979,353 on all three, Prometheus 3/3 with 6/6
+  expected samples and no gaps, 0 restarts.
+- Observation cron `58 */6 * * *` and watchdog `17 * * * *`; ntfy topic
+  `vtorrent-seeds-4254e0588837`.
+- The unrelated beta.3 `vtr-node1/2/3` fleet remains on its old chain; it does
+  not count for this window.
+
+Any further shipping-daemon change restarts this window; test, docs, script,
+and UI changes do not.
