@@ -1,143 +1,118 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `d19ab32` is built, verified on Linux and macOS, and the
-168-hour soak is running.** The full workspace gate passed.
+Status: **candidate `c3227f2` is built and cross-checked; the full workspace
+gate is running and the 168-hour soak restarts after it.** The previous
+`d19ab32` window was retired for the store-backpressure and header-batch
+changes.
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping source commit | `d19ab32` (`d19ab3278059e5974ca3bbd69e935bdcb1009b21`) |
-| Docs/test HEAD at soak start | `7cf419a` (`7cf419a8a2aab8c46761762bc078a98ae8bb0faa`) |
+| Shipping source commit | `c3227f2` (`c3227f28d5661a61f222054d0891e5723ccfb2be`) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
 
-The P2P sync fixes are `42814bd` (historical relay/proof suppression),
+The P2P/storage fixes are `42814bd` (historical relay/proof suppression),
 `36b9772` (`getdata` charged to the data budget), `922833b` (ignore tip-block
 invs while far behind), `727c979` (serve pruned block bodies from the store),
-`3671a77` (backpressure for bulk block responses), `fcebc1f` (fetch bodies in
-64-block windows), `38ff4c4` (byte-based bulk budget + seed disconnect policy),
-`5a0faec` (one sync window in flight), `cdec5a9` (30 s handshake tolerance +
-desktop log file), `dd5cdad` (4× event-buffer body cache), and `d19ab32`
-(reuse the received header batch across body windows).
+`3671a77` (backpressure for bulk block responses), `fcebc1f` (body windows),
+`38ff4c4` (byte-based bulk budget + seed disconnect policy), `5a0faec` (one
+window in flight), `cdec5a9` (30 s handshake + desktop log), `dd5cdad` (4× body
+cache), `d19ab32` (header-batch reuse), and `c3227f2` (store persistence
+barrier + 500-header batches).
 
 ## Artifact
 
-- Image: `vtorrent/node:release-d19ab32`
+- Image: `vtorrent/node:release-c3227f2`
 - Image digest:
-  `sha256:a1ddb5772f0af43e8902f52bc5b7da428fb9c0b9bd5efef63e12f04879eb8dfb`
+  `sha256:cf9173078f755e5447127187391ddfcef4befa3eeebc8dd8963e21a30395eaa4`
 - Daemon:
-  `c84f485403edca231d8aac38a283373de72fc70bed92bbd54f4983fc8680848f`
+  `20c51a7be6ceee9c9d7a21239d29992b81d6f8eb2970d3d4ba195fbacb81d4da`
 - `btc-state-stage`:
-  `315388ad440c3d40ac65a14e36dfdafddcf31c4ddfa6a0c7d22af912260e4874`
+  `27701cef7e55450ed4e84998a365f04ce71bd6cec1c7ecba36ccef5034977e05`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (14.49 MiB, SHA-256
-  `57ec3bf625f403772b14b80a5fac807168e8227d39b966f0b380532835596d90`),
-  built from `d19ab32` with the live `testnet.json` and the stable
-  network-picker test ids.
+  (14.50 MiB, SHA-256
+  `3c105bed636b90d66c2a39f621f6c2e5c0012d4287dff8bf319dc2d7dfab3d91`),
+  built from `c3227f2` with the live `testnet.json`.
 
 ## 168-hour soak
 
-**Running on `release-d19ab32`.** Window start `2026-12-09T11:30:44Z`, window
-end `2026-12-16T11:30:44Z`. Fleet `release-d19ab32` (RPC base `25950`),
-evidence at `/tmp/opencode/release-d19ab32`, Prometheus at
-`http://127.0.0.1:23973`.
+**No window is running.** The `release-d19ab32` window was retired at
+`2026-12-09T16:56:16Z` when the persistence-barrier and 500-header changes
+landed; it does not count. Earlier `release-3671a77`, `release-fcebc1f`,
+`release-1bf9b3b`, and `release-42814bd` windows were retired for the same
+class of sync/storage fixes.
 
-The first observation at `2026-12-09T11:36:40Z` showed tip agreement at height
-7, Prometheus targets `3/3`, no missing samples, and zero restarts. Nodes 1
-and 2 initially failed their first BTC header peers and synced after the
-5-minute retry; by `11:41Z` all three were BTC-synced at height 979,414.
-
-Previous windows were retired, not signed off:
-
-- `release-3671a77` — started `05:22:25Z`, retired at `07:15Z` when the macOS
-  eager-fetch self-ban was found.
-- `release-1bf9b3b` — retired at height 109 after 1 h 50 m for the sync
-  relay/proof flood fix.
-- `release-42814bd` — retired at height 38 for the `getdata` budget fix.
-- `release-fcebc1f` — started `08:30:29Z`, retired when the bulk byte budget,
-  seed policy, single-window, header-reuse, cache, and logging fixes landed.
-
-No shipping-daemon change may land after this start; test, docs, script, and UI
-changes do not reset the clock.
+The next window starts on `release-c3227f2` only after the full workspace gate
+passes. No shipping-daemon change may land after that start.
 
 ## Desktop journey
 
-The `3671a77` build passed the full installed-app journey: fresh testnet
-wallet, sync from height 1 to the live tip, 100 VTR and 100 test PQ VTR claimed
-from the live faucet, and 200 VTR shown on the dashboard.
+The `d19ab32` build passed the full installed-app journey and the WebDriver
+E2E. The `c3227f2` rebuild (SHA-256 above) passed the WebDriver E2E again:
+fresh testnet wallet, dashboard testnet card, real **Get test VTR** click, and
 
-The `d19ab32` rebuild (SHA-256 above) created a fresh testnet wallet in an
-isolated `HOME`, synced to the live tip (7,430) with three peers, and wrote
-`<app-data>/vtorrent.log` with node/sync lines.
+```
+Claimed 100 VTR · txid b59df86a… · block 12201
+```
 
-The WebDriver E2E (`scripts/desktop-e2e.sh`, Tauri driver + WebKitWebDriver +
-WDIO) then created another fresh testnet wallet through the DOM, waited for
-the dashboard testnet card, clicked the real **Get test VTR** button, and
-claimed 100 VTR: txid
-`84d4fccac6c6291e64567521826e31a1df373180039f65d47e099efb601d7e7c`,
-block 11,567. This replaces the old Xvfb click caveat; the same spec is the
-durable Linux UI journey.
+The claim is confirmed on-chain. The app writes
+`<app-data>/vtorrent.log` with node/sync lines. Runner:
+`scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 
 ## Cross-host verification
 
-- Linux headless client on `release-d19ab32`: synced from height 1 to the live
-  tip (7,252) with three peers, zero bans, zero `exceeded`, zero orphan
-  messages.
-- Throttled client (`scripts/slow-client-sync-test.sh`, 1 mbit veth): synced
-  to 7,333 in 227 s, zero bans, zero `exceeded`, 20 out-of-order orphan
-  messages, no failure.
-- Two macOS Docker nodes (Intel, Colima/vz): both synced to the live tip
-  (7,474) with three peers, zero bans, zero `exceeded`, zero orphans.
-- The daemon and `btc-state-stage` hashes inside the macOS image match the
-  candidate binaries exactly; the image ID differs across Docker stores, so
-  `scripts/verify-release-image.sh` checks content instead.
+- **Store barrier:** a fast-syncing Linux client reached 6,932, was stopped
+  gracefully, and restarted with `Resuming from persisted chain at height
+  6933` — the store was at the pre-stop tip, not an old checkpoint.
+- **256 kbit client:** reached 9,014 blocks in 600 s with zero bans, zero
+  `exceeded`, zero orphan messages, and zero qdisc drops. The 600 s timeout was
+  throughput-bound (the chain was ~12,000); the default test timeout is 900 s.
+- **Normal Linux client:** the `d19ab32` image synced to the live tip with
+  zero bans/exceeded/orphans; the `c3227f2` change is the same path plus the
+  persistence barrier.
+- **macOS Docker nodes:** two Intel/Colima nodes are running `release-c3227f2`
+  and syncing from a fresh volume; they are extra public-testnet peers.
+- **Content identity:** the daemon and `btc-state-stage` hashes inside the
+  macOS image match the candidate; image IDs differ across Docker stores, so
+  `scripts/verify-release-image.sh` checks content.
 
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-d19ab32` (daemon `c84f485…`).
+  `vtorrent/node:release-c3227f2` (daemon `20c51a7…`).
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
-- Desktop config: `vtorrent-ui/public/testnet.json` (epoch `2026-12-09`,
-  reset `2027-01-08`).
+- The faucet still mints on the producer seed; a true split needs a
+  producer-side submit RPC or a pre-funded faucet wallet. The public route is
+  behind the dedicated Caddy container and the watchdog.
 
 ## Verification evidence
 
-- Full workspace gate on `d19ab32`: `cargo test --workspace --all-features`
-  passed; `cargo fmt --all -- --check` passed; workspace clippy with
-  `-D warnings` passed.
-- Node library: 339 tests; the new P2P tests cover the byte/message budgets,
-  seed disconnect policy, one-window rule, pending-header reuse, detached
-  batches, and pruned-body serving.
-- `btc_state_stage`: 28 passed, including real SIGKILL tests and locks.
-- `btc_legacy_guard`: 7 passed.
-- UI: 94 Vitest tests, lint, TypeScript, and build clean; Playwright 8 passed,
-  1 skipped.
-- Desktop WebDriver E2E: 1 passing; it creates a testnet wallet and claims
-  100 VTR through the real faucet button (block 11,567). Run with
-  `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
-- Public testnet host and compose smokes passed, including V+Q claims and a
-  mixed 150 VTR send.
-- Release tooling: `scripts/verify-release-image.sh` passes for the candidate;
-  `scripts/soak-finalize.sh` and the stricter observation script are in place.
+- Full workspace gate on `d19ab32` passed; the `c3227f2` gate is running.
+- Node library: 340 tests, including the new persistence-barrier wait/mark
+  test; clippy is clean.
+- UI: 94 Vitest tests, lint, TypeScript, and build clean.
+- Desktop WebDriver E2E: 1 passing; live claim at block 12,201.
+- Release tooling: `scripts/verify-release-image.sh`, `scripts/soak-finalize.sh`
+  (dry-run validated), and the stricter observation script are in place.
 
 ## Artifact identity
 
 **Decision: the release identity is the daemon and `btc-state-stage` SHA-256
 plus platform and entrypoint; Docker image IDs are informational.** Docker
-stores rewrite image IDs on `save`/`load` (the same binaries loaded on macOS
-received a different ID), while the binary digests matched exactly.
-`scripts/verify-release-image.sh` enforces the content contract; image-ID
-reproducibility is not a release gate.
+stores rewrite image IDs on `save`/`load`; the binary digests match.
+`scripts/verify-release-image.sh` enforces the content contract.
 
 ## Remaining gates
 
-- Complete the 168-hour soak; sign off with `scripts/soak-finalize.sh`.
-- Linux desktop is covered by the WebDriver E2E; run the installed-app
-  journeys on Intel macOS and Windows if hosts are available.
+- Pass the `c3227f2` workspace gate, then start and complete the 168-hour
+  soak; sign off with `scripts/soak-finalize.sh`.
+- Confirm both macOS Docker nodes reach the live tip on `c3227f2`; run the
+  installed-app journeys on Intel macOS and Windows if hosts are available.
 - Record the mainnet BTC-migration review if a funded legacy wallet will be
   migrated; otherwise keep the review flag unused for v2.0.0.
 - Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization

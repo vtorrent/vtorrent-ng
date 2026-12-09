@@ -4709,3 +4709,33 @@ Verification on the same image:
   peers; `<app-data>/vtorrent.log` captured the node sync. The WebDriver E2E
   then claimed 100 VTR through the real faucet button (`84d4fcca…`, block
   11,567, confirmed on-chain).
+
+## 2026-12-09 — `d19ab32` retired; barrier and 500-header build `c3227f2`
+
+The `release-d19ab32` window was retired at `2026-12-09T16:56:16Z` when the
+store persistence barrier and 500-header batch landed. It does not count.
+
+Changes on `c3227f2`:
+
+- A `PersistenceBarrier` is shared by the node and the daemon/Tauri event
+  bridges. After each accepted block or reorg top the node waits up to 30 s
+  for the store to mark that height durable, so a fast sync cannot outrun the
+  store and restart from an old checkpoint.
+- Header sync requests 500 headers per batch instead of 2,000. The client
+  keeps the batch and consumes it across 64-block body windows.
+
+Evidence:
+
+- Fast-sync Linux client reached 6,932, was stopped gracefully, and restarted
+  with `Resuming from persisted chain at height 6933` — the store was at the
+  pre-stop tip.
+- 256 kbit throttled client reached 9,014 blocks in 600 s with zero bans,
+  zero `exceeded`, zero orphan messages, and zero qdisc drops; it was
+  throughput-bound, not stalled.
+- WebDriver E2E on the `c3227f2` `.deb` (`3c105bed…`) claimed 100 VTR
+  (`b59df86a…`, block 12,201, confirmed on-chain).
+- Public testnet seeds run `release-c3227f2`; the two macOS Docker nodes are
+  being refreshed to the same image.
+
+The full `c3227f2` workspace gate is running. No 168-hour window is active;
+the next one starts after the gate.

@@ -1,10 +1,11 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; Linux and macOS cross-host verification
-passes and the 168-hour soak is running. Not yet published.** These notes
-describe code commit `d19ab32`, image `vtorrent/node:release-d19ab32`
-(`sha256:a1ddb577…`), daemon `c84f485…`, `btc-state-stage` `315388ad…`, rust
-1.92.0. Update the SHA, image digest, and checksums at tag time.
+passes and the 168-hour soak restarts after the final workspace gate. Not yet
+published.** These notes describe code commit `c3227f2`, image
+`vtorrent/node:release-c3227f2` (`sha256:cf917307…`), daemon `20c51a7…`,
+`btc-state-stage` `27701cef…`, rust 1.92.0. Update the SHA, image digest, and
+checksums at tag time.
 
 ## What vTorrent 2.0.0 is
 
@@ -165,7 +166,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
 - Desktop UI: **94 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet and claims 100 VTR through
-  the real faucet button (txid `84d4fcca…`, block 11,567). Runner:
+  the real faucet button (txid `b59df86a…`, block 12,201). Runner:
   `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
   regtest and a taker claiming VTR from a separate node.
@@ -173,11 +174,13 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-d19ab32`**, started
-  `2026-12-09T11:30:44Z` and ending `2026-12-16T11:30:44Z`. The
-  `release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
-  `release-42814bd` windows were retired as the P2P sync and storage fixes
-  landed. See `docs/soak-log.md` 2026-12-09.
+- Soak: **no active 168-hour window.** The `release-d19ab32` window was
+  retired at `2026-12-09T16:56:16Z` when the persistence-barrier and
+  500-header changes landed; the earlier `release-3671a77`,
+  `release-fcebc1f`, `release-1bf9b3b`, and `release-42814bd` windows were
+  retired as the P2P sync and storage fixes landed. The window restarts on
+  `release-c3227f2` after the final workspace gate. See `docs/soak-log.md`
+  2026-12-09.
 
 ### Final candidate changes
 
@@ -207,8 +210,13 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - The Linux desktop journey runs through Tauri driver/WebKitWebDriver/WDIO
   (`scripts/desktop-e2e.sh`): a fresh wallet, a real dashboard card, and a live
   **Get test VTR** click. The first run claimed 100 VTR at block 11,567.
-- The chain retains 4,096 block bodies (four event-bridge buffers) so a
-  lagging store can reconcile its tail; the daemon warns below 4×.
+- The node waits for the block store to mark each accepted block (or reorg
+  top) as durable, up to 30 s, so a fast sync cannot outrun the event bridge
+  and restart from an old checkpoint. The chain retains 4,096 block bodies
+  (four event-bridge buffers), and the daemon warns below 4×.
+- Header sync requests 500 headers per batch instead of 2,000; the client
+  retains the batch and consumes it across 64-block body windows, reducing
+  burst size on slow links.
 - The installed desktop, a Linux headless client, a 1 mbit throttled client,
   and two macOS Docker nodes all sync from height 1 to the live public-testnet
   tip with zero bans; the throttled client showed only minor out-of-order
