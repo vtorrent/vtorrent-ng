@@ -103,3 +103,23 @@ desktop faucet result: Claimed 100 VTR · txid 84d4fcca… · block 11567
 The claim was confirmed on-chain by the public seed RPC (coinbase at height
 11,567). The same run also writes `<app-data>/vtorrent.log`; the harness is
 documented in `docs/desktop-e2e.md`.
+
+## `c3227f2` — barrier + 500-header rebuild
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`3c105bed636b90d66c2a39f621f6c2e5c0012d4287dff8bf319dc2d7dfab3d91`, built
+from `c3227f2` with the live `testnet.json`.
+
+The WebDriver E2E created a fresh testnet wallet and claimed 100 VTR through
+the real faucet button:
+
+```
+Claimed 100 VTR · txid b59df86a… · block 12201
+```
+
+The claim is confirmed on-chain. In the same build, a fast-syncing Linux
+client reached 6,932, was stopped gracefully, and restarted with
+`Resuming from persisted chain at height 6933`; the store was at the pre-stop
+tip. A 256 kbit throttled client reached 9,014 blocks in 600 s with zero bans,
+zero `exceeded`, zero orphan messages, and zero qdisc drops (throughput-bound,
+not stalled).

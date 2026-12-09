@@ -33,7 +33,7 @@ clicks the real faucet button, and waits for either the claim result or a
 faucet error. A live claim looks like:
 
 ```
-desktop faucet result: Claimed 100 VTR · txid 84d4fcca… · block 11567
+desktop faucet result: Claimed 100 VTR · txid b59df86a… · block 12201
 ```
 
 Requires the public testnet to be reachable and host port `22526` to be free.
