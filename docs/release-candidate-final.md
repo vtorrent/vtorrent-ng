@@ -63,7 +63,14 @@ The daemon digest is identical to `release-734618e`; the later change was the
 - Playwright: 8 passed, 1 skipped (`cold-stake.spec.ts` needs live app IPC).
 - Public testnet host and compose smokes passed, including V+Q faucet claims
   and a mixed 150 VTR send.
-- Reproducibility: `--no-cache` rebuild from `1bf9b3b` required before tag.
+- Reproducibility: a `--no-cache` rebuild from `1bf9b3b`
+  (`vtorrent/node:release-1bf9b3b-repro`, image
+  `sha256:895939e362188648007947cb2cb6f8e24efedcb2bdb076504eb9528b8309bf95`)
+  produced the **identical** daemon `6329d6b…` and `btc-state-stage`
+  `fc54c01…` binaries. The image ID differs from the soak image
+  (`sha256:8d2328c…`) because the final layers carry build/apt timestamps. The
+  daemon and tool digests are the reproducible artifacts and the soak basis; no
+  daemon content differs.
 
 ## Remaining gates
 
@@ -73,4 +80,6 @@ The daemon digest is identical to `release-734618e`; the later change was the
   migrated; otherwise keep the explicit review flag unused for v2.0.0.
 - Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization
   and Windows Authenticode certificates.
+- Decide whether image-ID reproducibility is required in addition to the
+  binary digests; the current `--no-cache` rebuild is binary-identical only.
 - Freeze the tree, re-run the full workspace gate, tag, and publish the release.
