@@ -1,0 +1,48 @@
+# Linux desktop journey — v2.0.0
+
+Date: 2026-12-09
+Artifact: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`, SHA-256
+`7e97f9c22c1e5d3d1667b09187b4f8c76601085a556c7002020264647ddfe647`,
+built from `3671a77` with the live `vtorrent-ui/public/testnet.json`.
+
+## Environment
+
+- Extracted package under `/tmp/opencode/tauri-app`; binary
+  `usr/bin/vtorrent-tauri`.
+- Fresh isolated `HOME`/`XDG_*` under `/tmp/opencode/journey-final/home`, so
+  no prior wallet or chain state was reused.
+- `Xvfb :101` at 1280x1024, openbox, `GDK_BACKEND=x11`,
+  `WEBKIT_DISABLE_COMPOSITING_MODE=1`, `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+- UI driven with `xdotool`; screenshots captured with `xwd`.
+
+## Steps and observations
+
+1. Welcome screen renders and shows `Block 0 · 0 peers · node starting`.
+2. Selected **Testnet** on the create page, entered the throwaway passphrase,
+   and created the wallet. The dashboard opened with a V address and a PQ
+   address.
+3. The embedded node connected to the three public-testnet seeds and advanced
+   from height 1 to the live tip instead of stalling:
+   - height 526, 3 peers shortly after wallet creation;
+   - height 2,034 after a few more seconds;
+   - height 2,966 and `Fully synced` with 3 peers.
+4. Claimed from the live faucet:
+   - **Get test VTR** for `VSyfq9CHmNkgTtCwYC6Ee9A3DRZA3TsCik` → 100 VTR, txid
+     `c9f78b6edb2cfd32b4789f85afc882d8755d1a0fa4f0c75bff998b2e595de9e2`,
+     block 3,008.
+   - **Get test PQ VTR** for `QXjnekeFG1gDxGdHxzm8kVXJcf55V9dfkL` → 100 VTR,
+     txid `a96a605ae093bab691c3bba03552f64a777a37afee11e241ee1fbdf100437943`,
+     block 3,014.
+5. Dashboard showed 200 VTR total, both receives in Recent Transactions, and
+   height 3,016 with 3 peers and `Fully synced`.
+
+The desktop sync stall from the previous candidate is fixed by `727c979`
+(serve pruned block bodies from the store) and `3671a77` (backpressure for
+bulk block responses). The same fixes were verified headlessly against the
+live seeds before this journey.
+
+## Evidence
+
+Screenshots and logs remain under `/tmp/opencode/journey-final/`:
+`welcome.png`, `after-create.png`, `synced.png`, `claim3.png`, `claim-pq.png`,
+and `app.log`. The app was closed cleanly after the journey.

@@ -4632,7 +4632,7 @@ Evidence on the final image:
   `notfound` responses and zero rejected blocks.
 - The installed Linux `.deb` (SHA-256 `7e97f9c…`, built from `3671a77`)
   created a testnet wallet, reached the tip (height 3,009), claimed 100 VTR
-  (`c97b8be6…`, block 3,008) and 100 test PQ VTR (`a96c605e…`, block 3,014);
+  (`c9f78b6e…`, block 3,008) and 100 test PQ VTR (`a96a605a…`, block 3,014);
   the dashboard showed 200 VTR at height 3,016 with three peers.
 - The public-testnet seeds run `release-3671a77`; all three tips agree.
 

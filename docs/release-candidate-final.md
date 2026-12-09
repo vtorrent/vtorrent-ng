@@ -1,58 +1,78 @@
 # Final release candidate — v2.0.0
 
-Status: **blocked by the desktop testnet sync stall.** The candidate is built,
-but no 168-hour window is running and the desktop join journey is not complete.
+Status: **candidate built and installed-app verified; the 168-hour soak starts
+on `release-3671a77` after the final workspace gate.** The desktop sync blocker
+is fixed and the Linux join journey passes.
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Daemon source commit | `922833b` (`922833b85318dd12792417a18e38392953aa3134`) |
+| Daemon source commit | `3671a77` (`3671a7701614ea697de400c4507bdccfa5a34933`) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
 
-The P2P sync fixes are in `42814bd` (historical relay/proof suppression),
-`36b9772` (`getdata` charged to the data budget), and `922833b` (ignore
-tip-block invs while far behind). Later commits are tests, scripts, soak
-records, and docs.
+The P2P sync fixes are `42814bd` (historical relay/proof suppression),
+`36b9772` (`getdata` charged to the data budget), `922833b` (ignore tip-block
+invs while far behind), `727c979` (serve pruned block bodies from the store),
+and `3671a77` (backpressure for bulk block responses). `6a58e81` gives the
+public-testnet producer watchdog a startup grace. Later commits are tests,
+scripts, soak records, and docs.
 
 ## Artifact
 
-- Image: `vtorrent/node:release-922833b`
+- Image: `vtorrent/node:release-3671a77`
 - Image digest:
-  `sha256:44b3bb453a90ddb82ba060b529d4d1ed2452b65aa6ff7b67bae9fdc2136854ea`
+  `sha256:247b5f0366edbff50587cb2528b52c29d8ff2f22eb971c2890c9b5db40395d9c`
 - Daemon:
-  `840904d12467712e33ce0ff67e0e65f3f2922571f2e0761315372c7bcb92ab20`
+  `66c3cff1f320ccd1ce550bbd1c9af3edcb3fa1573f32e97b0bfbda4ea59d0845`
 - `btc-state-stage`:
-  `fc54c01dacdaa65398b1142b2bf452d8db455a9cb68ce03a0b2cf8346c1da49e`
+  `094744fa4c44ff67bc04ca9a927d0a3aaf82f980658317ca2c8b5c68e17e3173`
 
 ## 168-hour soak
 
-**No window is running.** The previous windows were retired, not signed off:
+**No window is running yet.** The previous windows were retired, not signed
+off:
 
 - `release-1bf9b3b` — retired at height 109 after 1 h 50 m because the sync
   relay/proof flood fix landed.
 - `release-42814bd` — retired at height 38 because the `getdata` budget fix
   landed.
 
-The soak must restart on `release-922833b` only after the desktop sync blocker
-is fixed and the installed-app journey completes.
+The final window starts on `release-3671a77` only after the full workspace gate
+passes. No shipping-daemon change may land after that start; test, docs, script,
+and UI changes do not reset the clock.
 
-## Desktop blocker
+## Desktop journey
 
-On the final app, the Linux bundle launches, creates the testnet wallet, and
-claims 100 VTR from the live faucet. The embedded node connects to all three
-seeds but stalls at height 1 with queued P2P data; the seeds no longer ban it,
-but the app does not advance. A fresh headless daemon on `922833b` reproduces
-the stall: it receives `Block parent unknown` for a parent chain that is not
-the active block 1/2. The tip-block-inv skip did not resolve it. This must be
-diagnosed before the soak.
+The Linux `.deb` (13.93 MiB, SHA-256
+`7e97f9c22c1e5d3d1667b09187b4f8c76601085a556c7002020264647ddfe647`), built
+from `3671a77` with the live `testnet.json`, passed the installed-app journey:
+
+- created a testnet wallet in a fresh isolated `HOME`;
+- synced from height 1 to the live tip over three seeds (heights 526 → 2,034 →
+  2,966, `Fully synced`);
+- claimed 100 VTR for `VSyfq9CHmNkgTtCwYC6Ee9A3DRZA3TsCik`, txid
+  `c9f78b6edb2cfd32b4789f85afc882d8755d1a0fa4f0c75bff998b2e595de9e2`,
+  block 3,008;
+- claimed 100 test PQ VTR for `QXjnekeFG1gDxGdHxzm8kVXJcf55V9dfkL`, txid
+  `a96a605ae093bab691c3bba03552f64a777a37afee11e241ee1fbdf100437943`,
+  block 3,014;
+- dashboard showed 200 VTR at height 3,016 with three peers.
+
+Full record: `docs/2026-12-09-linux-desktop-journey.md`.
+
+The previous candidate stalled at height 1 because the seeds answered
+`notfound` for pruned block bodies (`727c979`) and every large block response
+was truncated at the 64-message writer queue (`3671a77`). A headless client on
+`release-3671a77` independently synced from height 1 to the live tip 2,857 in
+about 60 s with zero `notfound` and zero rejected blocks.
 
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-922833b` (daemon `840904d…`).
+  `vtorrent/node:release-3671a77` (daemon `66c3cff…`).
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -62,30 +82,27 @@ diagnosed before the soak.
 ## Verification evidence
 
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (13.92 MiB, SHA-256
-  `b52711201d22c409c3ee1bef61afc2ae535577d870e23c8b2645d6599ca6299e`),
-  built from `36b9772` with the live `testnet.json` (the `922833b` inv-skip
-  change is daemon-only and not in this desktop build). The welcome screen
-  renders under Xvfb; wallet creation and the faucet claim work; the node sync
-  stalls as above.
+  (13.93 MiB, SHA-256
+  `7e97f9c22c1e5d3d1667b09187b4f8c76601085a556c7002020264647ddfe647`),
+  built from `3671a77` with the live `testnet.json`; the installed-app journey
+  above renders, creates, syncs, and claims.
+- Headless client on `release-3671a77` synced to the live tip with the fixed
+  daemon; no `notfound` responses, no rejected blocks.
 - `btc_state_stage`: 28 passed, including real SIGKILL tests and locks.
 - `btc_legacy_guard`: 7 passed.
-- Full workspace gate passed before the two P2P fixes; the node touched by the
-  fixes passed its 331-test library suite and clippy. Re-run the full gate after
-  the sync fix.
+- Node and P2P regression tests for the two sync fixes pass; clippy is clean.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean; Playwright 8 passed,
   1 skipped.
 - Public testnet host and compose smokes passed, including V+Q claims and a
   mixed 150 VTR send.
 - Reproducibility: the earlier `--no-cache` rebuild matched the previous
-  daemon/tool digests; repeat on `922833b` at the final tag.
+  daemon/tool digests; repeat on `3671a77` at the final tag.
 
 ## Remaining gates
 
-- Fix the desktop node sync stall and re-run the installed-app journey.
-- Start and complete the 168-hour soak on the final image.
-- Run installed-app click-through journeys (Linux first, then Intel macOS and
-  Windows if hosts are available).
+- Start and complete the 168-hour soak on `release-3671a77`.
+- Run installed-app click-through journeys on Intel macOS and Windows if hosts
+  are available.
 - Record the mainnet BTC-migration review if a funded legacy wallet will be
   migrated; otherwise keep the review flag unused for v2.0.0.
 - Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization
