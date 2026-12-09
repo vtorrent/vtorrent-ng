@@ -4670,3 +4670,14 @@ chain loss.
 No 168-hour window is running. The next candidate is `fcebc1f`; re-verify the
 Linux client, the macOS nodes, and the installed desktop, then restart the
 clock.
+
+## 2026-12-09 — final window on `fcebc1f`
+
+The full workspace gate passed on `fcebc1f` (tests, fmt, clippy). The 168-hour
+window started at `2026-12-09T08:30:29Z` and ends at
+`2026-12-16T08:30:29Z`. Fleet `release-fcebc1f` (RPC base `25950`), evidence
+`/tmp/opencode/release-fcebc1f`, Prometheus `127.0.0.1:23973`.
+
+The first observation at `2026-12-09T08:36:16Z` showed tip agreement at height
+7, Prometheus targets `3/3`, all three nodes BTC-synced at height 979,398, zero
+restarts, and RSS ~155 MiB per node. Staking is active on nodes 2 and 3.
