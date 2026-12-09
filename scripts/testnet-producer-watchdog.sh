@@ -14,12 +14,24 @@ set -euo pipefail
 CONTAINER="${CONTAINER:-vtr-testnet-seed1}"
 STATE_FILE="${STATE_FILE:-/var/lib/vtorrent-testnet-watchdog.state}"
 MAX_STALL_SECS="${MAX_STALL_SECS:-180}"
+# A restart replays the chain store before the RPC listener comes up. Without
+# this grace the watchdog would restart the producer again during that replay
+# and the seed would never finish booting.
+STARTUP_GRACE_SECS="${STARTUP_GRACE_SECS:-600}"
 
 mkdir -p "$(dirname "$STATE_FILE")"
 exec 9>"${STATE_FILE}.lock"
 flock -n 9 || exit 0
 
 now=$(date +%s)
+started_at=$(docker inspect --format '{{.State.StartedAt}}' "$CONTAINER" 2>/dev/null || true)
+if [ -n "$started_at" ]; then
+    started_epoch=$(date -u -d "$started_at" +%s 2>/dev/null || echo 0)
+    if (( started_epoch > 0 && now - started_epoch < STARTUP_GRACE_SECS )); then
+        echo "$(date -u +%FT%TZ) producer started $((now - started_epoch))s ago; waiting for replay"
+        exit 0
+    fi
+fi
 height=$(docker exec "$CONTAINER" sh -c \
     'curl -sf -H "X-Api-Key: $(cat /run/vtorrent/rpc-api-key)" http://127.0.0.1:22525/api/v1/info' \
     2>/dev/null | sed -n 's/.*"block_height":\([0-9]*\).*/\1/p' || true)
