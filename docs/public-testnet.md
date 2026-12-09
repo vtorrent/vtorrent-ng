@@ -99,8 +99,8 @@ bash scripts/smoke/public-testnet-compose.sh
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`). The mainnet seed
   service on `22526` is untouched.
 - Compose project `vtorrent-public-testnet` under
-  `/opt/vtorrent-public-testnet`, image `vtorrent/node:release-3671a77`
-  (daemon `66c3cff…`). The desktop app joins, syncs, and claims from the live
+  `/opt/vtorrent-public-testnet`, image `vtorrent/node:release-fcebc1f`
+  (daemon `3f41d3c…`). The desktop app joins, syncs, and claims from the live
   faucet; the producer watchdog has a startup grace.
 - Seeds: `seed3.vtorrent.org:23526` (faucet/producer), `:23527` and `:23528`
   (followers). P2P is TCP+UDP; RPC stays internal.

@@ -1,10 +1,11 @@
 # vTorrent 2.0.0 Release Notes
 
-**Status: final release candidate; the installed desktop journey passes and the
-168-hour soak is running. Not yet published.** These notes describe code
-commit `3671a77`, image `vtorrent/node:release-3671a77`
-(`sha256:247b5f03…`), daemon `66c3cff…`, `btc-state-stage` `094744f…`, rust
-1.92.0. Update the SHA, image digest, and checksums at tag time.
+**Status: final release candidate; Linux and macOS cross-host verification
+passes and the 168-hour soak restarts after the workspace gate. Not yet
+published.** These notes describe code commit `fcebc1f`, image
+`vtorrent/node:release-fcebc1f` (`sha256:c1d7cede…`), daemon `3f41d3c…`,
+`btc-state-stage` `094744f…`, rust 1.92.0. Update the SHA, image digest, and
+checksums at tag time.
 
 ## What vTorrent 2.0.0 is
 
@@ -170,10 +171,11 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-3671a77`**, started
-  `2026-12-09T05:22:25Z` and ending `2026-12-16T05:22:25Z`. The
-  `release-1bf9b3b` and `release-42814bd` windows were retired when the P2P
-  sync fixes landed. See `docs/soak-log.md` 2026-12-09.
+- Soak: **no active 168-hour window.** The `release-3671a77` window was retired
+  at `07:15Z` when the macOS eager-fetch fix landed; the earlier
+  `release-1bf9b3b` and `release-42814bd` windows were retired for the same
+  class of P2P sync fixes. The window restarts on `release-fcebc1f` after the
+  workspace gate. See `docs/soak-log.md` 2026-12-09.
 
 ### Final candidate changes
 
@@ -192,9 +194,11 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - A syncing node no longer relays historical blocks, floods stake-proof
   requests, charges `getdata` to the control budget, chases tip-block invs
   while far behind, or receives `notfound` for block bodies that are still in
-  the store. Bulk block responses apply writer-queue backpressure instead of
-  being truncated at the channel bound. The installed desktop and a headless
-  client both sync from height 1 to the live public-testnet tip.
+  the store. Bulk block responses apply writer-queue backpressure, and the
+  client fetches only a bounded 64-block window per header round instead of
+  the whole 2,000-header batch. The installed desktop, a Linux headless
+  client, and two macOS Docker nodes all sync from height 1 to the live
+  public-testnet tip.
 - The public testnet is live on `vtr-seed3` (see above); the mainnet seed
   service on `22526` is untouched.
 

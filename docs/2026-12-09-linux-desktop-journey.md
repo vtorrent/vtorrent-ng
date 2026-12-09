@@ -46,3 +46,24 @@ live seeds before this journey.
 Screenshots and logs remain under `/tmp/opencode/journey-final/`:
 `welcome.png`, `after-create.png`, `synced.png`, `claim3.png`, `claim-pq.png`,
 and `app.log`. The app was closed cleanly after the journey.
+
+## Rebuild `fcebc1f` — windowed P2P sync
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`40d7e3efe18df9aec310ab4436f31d6aab87c6957bea6a5e46e0f8f2d36cb79c`, built
+from `fcebc1f` with the live `testnet.json`.
+
+The same isolated-Xvfb journey created a fresh testnet wallet and synced to
+the live tip (height 5,146 → 5,268) with three peers; the dashboard showed
+`Fully synced`. The Xvfb pointer mapping became unreliable after the initial
+navigation, so the faucet buttons were not re-driven in this run. The claim
+path is unchanged from the `3671a77` build above, where both V and PQ claims
+passed against the same live faucet.
+
+Cross-host checks on the same image:
+
+- Linux headless client: height 1 → live tip 4,986, three peers, zero
+  `notfound`, zero rejected blocks, zero orphan messages, zero bans.
+- Two macOS Docker nodes (Colima, Intel): both reached the live tip (5,060),
+  three peers each, zero bans, zero `exceeded` messages, zero orphans; a
+  graceful restart replayed the store and resumed.
