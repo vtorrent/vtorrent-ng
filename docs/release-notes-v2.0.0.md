@@ -163,7 +163,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Rust workspace: the full suite passed; formatting and Clippy are clean with warnings denied.
   This includes the cold-stake attestation E2E in debug and release mode, the offline P2CS and
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
-- Desktop UI: **83 tests**, lint and TypeScript clean.
+- Desktop UI: **94 tests**, lint and TypeScript clean.
+- Desktop WebDriver E2E: creates a testnet wallet and claims 100 VTR through
+  the real faucet button (txid `84d4fcca…`, block 11,567). Runner:
+  `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
   regtest and a taker claiming VTR from a separate node.
 - Fuzz targets: 10-minute runs (481,627 and 389,445,564 executions) across the peer codec, the
@@ -201,6 +204,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   being re-fetched every 64 blocks.
 - The version handshake allows 30 s on slow NAT paths. The desktop now writes
   a `vtorrent.log` under its app-data directory with node and sync lines.
+- The Linux desktop journey runs through Tauri driver/WebKitWebDriver/WDIO
+  (`scripts/desktop-e2e.sh`): a fresh wallet, a real dashboard card, and a live
+  **Get test VTR** click. The first run claimed 100 VTR at block 11,567.
 - The chain retains 4,096 block bodies (four event-bridge buffers) so a
   lagging store can reconcile its tail; the daemon warns below 4×.
 - The installed desktop, a Linux headless client, a 1 mbit throttled client,

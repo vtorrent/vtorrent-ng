@@ -136,8 +136,8 @@ reproducibility is not a release gate.
 ## Remaining gates
 
 - Complete the 168-hour soak; sign off with `scripts/soak-finalize.sh`.
-- Run installed-app click-through journeys on Intel macOS and Windows if hosts
-  are available.
+- Linux desktop is covered by the WebDriver E2E; run the installed-app
+  journeys on Intel macOS and Windows if hosts are available.
 - Record the mainnet BTC-migration review if a funded legacy wallet will be
   migrated; otherwise keep the review flag unused for v2.0.0.
 - Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization

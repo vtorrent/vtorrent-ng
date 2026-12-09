@@ -63,6 +63,9 @@ scripts/soak-observe.sh
 # Frontend
 cd vtorrent-ui && pnpm install && pnpm dev
 cd vtorrent-ui && pnpm lint
+
+# Desktop WebDriver E2E (webkitgtk-webdriver + tauri-driver)
+scripts/desktop-e2e.sh
 ```
 
 ## Conventions
