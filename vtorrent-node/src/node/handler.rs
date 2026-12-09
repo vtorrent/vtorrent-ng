@@ -2206,6 +2206,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tip_polling_ignores_a_stale_network_height() {
+        let mut node = test_node();
+        let genesis = {
+            let chain = node.chain.lock().await;
+            chain.best_hash().unwrap()
+        };
+        {
+            let mut chain = node.chain.lock().await;
+            chain.add_block(coinbase_block(genesis, 0, 1)).unwrap();
+        }
+        let addr = peer(39);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        node.peer_manager
+            .register_virtual_peer(addr, "/vTorrent:test/".into(), tx)
+            .unwrap();
+        assert_eq!(node.peer_manager.network_best_height(), 0);
+        node.request_blocks_from_peers().await;
+        let vtorrent_p2p::peer::PeerCommand::Send(sent) =
+            rx.try_recv().expect("getheaders at the tip")
+        else {
+            panic!("expected a getheaders broadcast");
+        };
+        assert_eq!(sent.command_str(), "getheaders");
+    }
+
+    #[tokio::test]
     async fn sync_window_skips_fresh_broadcasts_and_retries_stale() {
         let mut node = test_node();
         let addr = peer(38);

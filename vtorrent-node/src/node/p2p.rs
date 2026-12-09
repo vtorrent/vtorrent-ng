@@ -193,42 +193,43 @@ impl super::Node {
         };
         let network_height = self.peer_manager.network_best_height();
 
-        if network_height >= our_height {
-            if network_height > our_height {
-                tracing::info!(
-                    "Syncing: our height {} < network height {}",
-                    our_height,
-                    network_height
-                );
-            } else {
-                tracing::trace!(
-                    "Tip reconciliation at equal height {}: checking for a divergent tip",
-                    our_height
-                );
-            }
-
-            // Build a block locator (exponentially stepped hashes from tip)
-            let locator = {
-                let chain = self.chain.lock().await;
-                build_block_locator(&chain)
-            };
-
-            let msg = GetHeadersMsg {
-                version: PROTOCOL_VERSION,
-                block_locator_hashes: locator,
-                hash_stop: [0u8; 32],
-            };
-            // Broadcast using the encoding negotiated by connected peers.
-            let has_v2 = self.peer_versions.values().any(|v| is_v2_peer_version(*v));
-            let payload = if has_v2 {
-                encode_v2(&msg).unwrap_or_default()
-            } else {
-                serde_json::to_vec(&msg).unwrap_or_default()
-            };
-            self.peer_manager
-                .broadcast(NetMessage::new("getheaders", payload))
-                .await;
+        if network_height > our_height {
+            tracing::info!(
+                "Syncing: our height {} < network height {}",
+                our_height,
+                network_height
+            );
+        } else {
+            tracing::trace!(
+                "Tip reconciliation at height {}: polling peers for headers",
+                our_height
+            );
         }
+
+        // Poll headers even when the handshake height says we are at the tip.
+        // A long initial sync can pass the height advertised at handshake time;
+        // gating on that stale value leaves the node permanently behind the
+        // blocks produced during the sync. An empty response is harmless.
+        let locator = {
+            let chain = self.chain.lock().await;
+            build_block_locator(&chain)
+        };
+
+        let msg = GetHeadersMsg {
+            version: PROTOCOL_VERSION,
+            block_locator_hashes: locator,
+            hash_stop: [0u8; 32],
+        };
+        // Broadcast using the encoding negotiated by connected peers.
+        let has_v2 = self.peer_versions.values().any(|v| is_v2_peer_version(*v));
+        let payload = if has_v2 {
+            encode_v2(&msg).unwrap_or_default()
+        } else {
+            serde_json::to_vec(&msg).unwrap_or_default()
+        };
+        self.peer_manager
+            .broadcast(NetMessage::new("getheaders", payload))
+            .await;
     }
 
     /// Maintain peer connections — reconnect if below target using PEX address book.
