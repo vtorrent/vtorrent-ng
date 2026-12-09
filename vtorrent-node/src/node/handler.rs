@@ -51,6 +51,16 @@ pub(crate) fn chunk_getdata(items: Vec<InvItem>) -> Vec<Vec<InvItem>> {
         .collect()
 }
 
+/// A syncing node must not announce every historical block it downloads.
+/// The resulting `inv` burst reaches a peer's 500-message/10 s control budget
+/// and gets the syncing node banned. Relay only near the network tip; the
+/// 100-block lag still covers ordinary tip races and reorgs.
+const RELAY_TIP_LAG: u32 = 100;
+
+pub(crate) fn should_relay_block(block_height: u32, network_best_height: u32) -> bool {
+    block_height.saturating_add(RELAY_TIP_LAG) >= network_best_height
+}
+
 fn queue_orphan(
     node: &mut Node,
     block: Block,
@@ -266,7 +276,7 @@ pub(crate) async fn handle_block(
             drop(chain);
             match acceptance {
                 Ok(acceptance) => {
-                    let should_relay = match acceptance {
+                    let (should_relay, relay_height) = match acceptance {
                         BlockAcceptance::MainChain {
                             height,
                             utxos_added,
@@ -296,11 +306,16 @@ pub(crate) async fn handle_block(
                                     block_hash: hash,
                                 });
                             }
-                            if block_arc.header.is_pos() {
+                            if block_arc.header.is_pos()
+                                && should_relay_block(
+                                    height,
+                                    node.peer_manager.network_best_height(),
+                                )
+                            {
                                 node.request_stake_proof(hash, height, peer_addr, peer_version)
                                     .await;
                             }
-                            true
+                            (true, Some(height))
                         }
                         BlockAcceptance::Reorg {
                             old_tip,
@@ -316,8 +331,11 @@ pub(crate) async fn handle_block(
                                 hex::encode(old_tip),
                                 hex::encode(new_tip)
                             );
+                            let network_height = node.peer_manager.network_best_height();
                             for fork in &applied_fork_blocks {
-                                if fork.block.header.is_pos() {
+                                if fork.block.header.is_pos()
+                                    && should_relay_block(fork.height, network_height)
+                                {
                                     node.request_stake_proof(
                                         fork.block.hash(),
                                         fork.height,
@@ -327,6 +345,7 @@ pub(crate) async fn handle_block(
                                     .await;
                                 }
                             }
+                            let applied_top = applied_fork_blocks.last().map(|fork| fork.height);
                             node.emit(NodeEvent::Reorg {
                                 old_tip,
                                 new_tip,
@@ -334,7 +353,7 @@ pub(crate) async fn handle_block(
                                 rolled_back_blocks,
                                 applied_fork_blocks,
                             });
-                            true
+                            (true, applied_top)
                         }
                         BlockAcceptance::Fork { fork_tip } => {
                             tracing::debug!("Fork block {} stored", hex::encode(fork_tip));
@@ -343,10 +362,17 @@ pub(crate) async fn handle_block(
                             // peer turn a cheap fork stream into an inv flood and
                             // get this node banned by its peers. Competing tips
                             // are discovered through equal-height getheaders.
-                            false
+                            (false, None)
                         }
-                        BlockAcceptance::Duplicate => false,
+                        BlockAcceptance::Duplicate => (false, None),
                     };
+                    // A syncing node must not relay its historical downloads:
+                    // the inv burst trips a peer's control-message budget and
+                    // bans the syncing node. Keep relaying once near the tip.
+                    let should_relay = should_relay
+                        && relay_height.is_none_or(|height| {
+                            should_relay_block(height, node.peer_manager.network_best_height())
+                        });
                     if should_relay {
                         let inv_msg = InvMsg {
                             items: vec![InvItem {
@@ -3037,6 +3063,18 @@ mod deserialize_limit_tests {
         assert_eq!(chunks[1].len(), 1);
         assert_eq!(chunk_getdata(items(500)).len(), 1);
         assert!(chunk_getdata(items(0)).is_empty());
+    }
+
+    #[test]
+    fn only_blocks_near_the_network_tip_are_relayed() {
+        // Initial sync: historical block far behind the peer tip.
+        assert!(!should_relay_block(100, 1_600));
+        assert!(!should_relay_block(1_499, 1_600));
+        // Near-tip and tip blocks still relay.
+        assert!(should_relay_block(1_500, 1_600));
+        assert!(should_relay_block(1_600, 1_600));
+        // No peers / equal height.
+        assert!(should_relay_block(0, 0));
     }
 }
 
