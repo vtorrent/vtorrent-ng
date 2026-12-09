@@ -4603,3 +4603,38 @@ No 168-hour window is running. Candidate image
 `vtorrent/node:release-922833b` (`sha256:44b3bb4…`), daemon
 `840904d…`; the desktop node must be fixed and the journey re-run before the
 clock starts.
+
+## 2026-12-09 — sync blocker resolved; candidate `release-3671a77`
+
+The desktop/headless stall had two shipping-daemon causes:
+
+1. `getdata` served block bodies only from the in-memory body cache. The
+   public-testnet seeds retained headers and the persistent block store, but
+   bodies older than the ~1,000-block cache were answered `notfound`. A
+   joining node received block 1, then blocks from height ~1,543, and the
+   64-block orphan pool thrashed. `727c979` serves pruned bodies through the
+   configured `BlockBodySource` in `getdata` and `getblocktxn`, and treats a
+   retained header as known in `inv` handling.
+2. Every block response used `try_send` into the 64-message writer queue. A
+   500-block `getdata` was truncated at the queue bound and the node advanced
+   in 64-block steps. `3671a77` adds `PeerManager::send_bulk_to`, which waits
+   up to one second for queue capacity, and uses it for block and transaction
+   responses.
+
+Both fixes have regression tests (pruned-body `getdata`; one-slot writer
+queue). `6a58e81` gives the public-testnet producer watchdog a 10-minute
+startup grace so a store replay is not mistaken for a stall.
+
+Evidence on the final image:
+
+- A headless client on `vtorrent/node:release-3671a77` synced from height 1
+  to the live tip 2,857 in about 60 s and then followed the tip exactly; zero
+  `notfound` responses and zero rejected blocks.
+- The installed Linux `.deb` (SHA-256 `7e97f9c…`, built from `3671a77`)
+  created a testnet wallet, reached the tip (height 3,009), claimed 100 VTR
+  (`c97b8be6…`, block 3,008) and 100 test PQ VTR (`a96c605e…`, block 3,014);
+  the dashboard showed 200 VTR at height 3,016 with three peers.
+- The public-testnet seeds run `release-3671a77`; all three tips agree.
+
+The 168-hour window starts on `release-3671a77` only after the full workspace
+gate passes.
