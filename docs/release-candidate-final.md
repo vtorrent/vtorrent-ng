@@ -75,9 +75,10 @@ The app writes `<app-data>/vtorrent.log` with node/sync lines. Runner:
   not stalled.
 - **macOS stale-height finding and fix:** the `c3227f2` nodes stopped at
   12,500 while the seeds were at 12,726. On `efe8a63`, two fresh macOS nodes
-  passed the handshake height and finished at **13,555** against a live seed
-  tip of **13,556**, both `syncing=false`; the unconditional poll closed the
-  gap.
+  passed the handshake height and finished at **13,639** against a live seed
+  tip of **13,640**, both `syncing=false`; the unconditional poll closed the
+  gap. Zero bans and zero `exceeded`; 703–754 transient out-of-order orphan
+  messages resolved.
 - **Content identity:** daemon and `btc-state-stage` hashes inside the macOS
   image match the candidate; image IDs differ across Docker stores, so
   `scripts/verify-release-image.sh` checks content.

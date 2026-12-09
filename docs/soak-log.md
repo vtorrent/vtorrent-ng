@@ -4782,7 +4782,8 @@ The first observation at `2026-12-09T19:48:19Z` showed tip agreement at height
 samples, zero restarts, and RSS ~130–138 MiB.
 
 The stale-height fix was verified on macOS: two fresh `efe8a63` nodes passed
-the handshake height and finished at **13,555** against a live seed tip of
-**13,556**, both `syncing=false`. The 256 kbit Linux client reached 9,014
+the handshake height and finished at **13,639** against a live seed tip of
+**13,640**, both `syncing=false`, with zero bans/exceeded and 703–754
+transient out-of-order orphan messages that resolved. The 256 kbit Linux client reached 9,014
 blocks in 600 s with zero bans, zero `exceeded`, zero orphan messages, and
 zero qdisc drops; the barrier test resumed at 6,933 from a 6,932 pre-stop tip.
