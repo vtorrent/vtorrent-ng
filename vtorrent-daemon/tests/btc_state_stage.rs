@@ -943,3 +943,30 @@ fn sigkill_after_promotion_leaves_a_valid_wallet_and_archive() {
     assert_eq!(promoted["journal_version"], 3);
     vtorrent_btc::utxo::UtxoSet::validate_wallet_state(&output).unwrap();
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_second_stage_is_refused_while_the_first_holds_the_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("btc_utxos-regtest.json");
+    let output = dir.path().join("btc_utxos-regtest-62d04ad2793b8849.json");
+    let original = b"{\"utxos\":[],\"next_index\":7}";
+    std::fs::write(&source, original).unwrap();
+    let child = spawn_paused(
+        stage_command(&source, &output),
+        dir.path(),
+        "stage-before-publish",
+    );
+
+    let second = stage_command(&source, &output).output().unwrap();
+    assert!(!second.status.success());
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("in use"),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(!output.exists());
+
+    sigkill(child);
+}
