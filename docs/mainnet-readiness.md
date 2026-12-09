@@ -308,16 +308,14 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — fleet `release-1bf9b3b` started
-      `2026-12-09T01:04:40Z`; window to `2026-12-16T01:04:40Z`. Image
-      `vtorrent/node:release-1bf9b3b`
-      (`sha256:8d2328c29d11e0e432808335f8af85fe727e279adaddcc654f5a1057e4189934`),
-      daemon `6329d6b…`, code `1bf9b3b`. The first PQ stage-5 window on
-      `pq-stage5-ba16f3e` was **retired 2026-12-08T02:43:45Z**, not signed off,
-      because feature work resumed; it reached height 149 with 3/3 tip
-      agreement, BTC SPV synced, 0 restarts, and Prometheus 3/3. This new
-      window is the one that counts. Evidence:
-      `target/soak-release-1bf9b3b/`. See `docs/soak-log.md` 2026-12-09.
+- [~] **Final daemon 168 h soak** — **blocked by the desktop-sync stall** found
+      by the installed-app journey. The `release-1bf9b3b` window was retired at
+      height 109 and `release-42814bd` at height 38 when P2P sync fixes landed;
+      neither counts. No window is running. Candidate image
+      `vtorrent/node:release-36b9772`
+      (`sha256:aee5dfaef9c32983677bdfc672db289c6aa45ba15d86a62f449b033f59afa015`),
+      daemon `c3c2f2e…`, code `36b9772`. Fix and re-test the desktop sync, then
+      start the 168-hour clock. See `docs/soak-log.md` 2026-12-09.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
       (`2026-09-29T13:36:22Z` → `2026-10-06T13:36:22Z`): node1 staked 1441
@@ -494,9 +492,9 @@ developing; the release waits for the window, nobody else does.
       publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
       `docs/btc-legacy-migration.md`. Mainnet promotion requires the explicit
       `--confirm-mainnet-review` assertion after the review record exists.
-      Candidate image `vtorrent/node:release-1bf9b3b`
-      (`sha256:8d2328c29d11e0e432808335f8af85fe727e279adaddcc654f5a1057e4189934`),
-      daemon `6329d6b…`, `btc-state-stage` `fc54c01…`.
+      Candidate image `vtorrent/node:release-36b9772`
+      (`sha256:aee5dfaef9c32983677bdfc672db289c6aa45ba15d86a62f449b033f59afa015`),
+      daemon `c3c2f2e…`, `btc-state-stage` `fc54c01…`.
 - [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a
       scan with no successful batch for 30 minutes instead of elapsed time, so a
       long initial scan that keeps progressing stays quiet. `promtool` covers

@@ -1,11 +1,12 @@
 # vTorrent 2.0.0 Release Notes
 
-**Status: final release candidate. Not yet published.** These notes describe
-code commit `1bf9b3b`, image `vtorrent/node:release-1bf9b3b`
-(`sha256:8d2328c…`), daemon `6329d6b…`, `btc-state-stage` `fc54c01…`, rust
-1.92.0. The final 168-hour soak is running from `2026-12-09T01:04:40Z` to
-`2026-12-16T01:04:40Z`; the first `pq-stage5-ba16f3e` window was retired on
-2026-12-08. Update the SHA, image digest, and checksums at tag time.
+**Status: final release candidate, blocked on desktop sync. Not yet
+published.** These notes describe code commit `36b9772`, image
+`vtorrent/node:release-36b9772` (`sha256:aee5dfa…`), daemon `c3c2f2e…`,
+`btc-state-stage` `fc54c01…`, rust 1.92.0. No 168-hour window is running: the
+previous windows were retired when the P2P sync fixes landed, and the installed
+desktop app still stalls at height 1 with queued P2P data. Update the SHA, image
+digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
 
@@ -171,12 +172,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: the final 168-hour three-node window on
-  `vtorrent/node:release-1bf9b3b` (daemon `6329d6b…`) runs from
-  `2026-12-09T01:04:40Z` to `2026-12-16T01:04:40Z`, with BTC mainnet SPV on
-  all nodes, checked every six hours for tip agreement, restarts, and scrape
-  coverage. The first PQ window was retired before sign-off when feature work
-  resumed. See `docs/soak-log.md` and `target/soak-release-1bf9b3b/`.
+- Soak: **no active 168-hour window.** The `release-1bf9b3b` and
+  `release-42814bd` windows were retired when the P2P sync fixes landed; the
+  final candidate `vtorrent/node:release-36b9772` waits for the desktop-sync
+  blocker. See `docs/soak-log.md` 2026-12-09.
 
 ### Final candidate changes
 
@@ -217,10 +216,11 @@ Read these before trusting the release with meaningful value.
 - **Overlay confidentiality is post-quantum; overlay identity is not.** Sessions use hybrid
   X25519 + ML-KEM-768, but peer authentication still relies on X25519, so an active impersonation
   of a known node is out of scope.
-- **Installed-app click-through journeys on this final candidate are still
-  pending.** The Linux `.deb` was built and the bundled app rendered its
-  welcome screen under Xvfb; earlier candidates exercised Linux and Intel
-  macOS click-through. Windows has never been exercised.
+- **Installed-app testnet sync stalls on the final candidate.** The Linux
+  `.deb` launches, creates a testnet wallet, and claims the live faucet, but
+  the embedded node stays at height 1 with connected peers and queued P2P
+  data. Windows has never been exercised; earlier candidates exercised Linux
+  and Intel macOS click-through.
 - **State rent has never been active on a public chain.** It is implemented and tested on regtest
   only.
 - **`bincode` 1.x** is pinned and unmaintained. It is part of the consensus byte format, so changing
