@@ -46,10 +46,12 @@ now_epoch=$(date +%s)
 now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 since_iso=$(date -u -d "@${window_start}" +%Y-%m-%dT%H:%M:%SZ)
 elapsed=$(( (now_epoch - window_start) / 3600 ))
+elapsed_secs=$(( now_epoch - window_start ))
 
 fail=0
 declare -a heights=()
 declare -a hashes=()
+declare -a notes=()
 out="$evidence/observations.md"
 mkdir -p "$evidence"
 
@@ -84,6 +86,26 @@ for i in 1 2 3; do
     restarts="$(docker inspect -f '{{.RestartCount}}' "$container" 2>/dev/null || echo '?')"
     [[ "$restarts" == "0" ]] || fail=1
 
+    if [[ "$height" == "?" || -z "$height" ]]; then
+        notes+=("$container did not report a block height")
+        fail=1
+    fi
+    if [[ "$peers" == "?" || -z "$peers" ]]; then
+        notes+=("$container did not report its peer count")
+        fail=1
+    elif [[ "$peers" == "0" ]] && (( elapsed_secs > startup_grace )); then
+        notes+=("$container has 0 peers after ${elapsed_secs}s")
+        fail=1
+    fi
+    if [[ "$btc_synced" != "True" && "$btc_synced" != "true" ]] && (( elapsed_secs > 900 )); then
+        notes+=("$container BTC SPV is not synced after ${elapsed_secs}s")
+        fail=1
+    fi
+    if [[ "$btc_height" == "?" || -z "$btc_height" ]]; then
+        notes+=("$container did not report a BTC height")
+        fail=1
+    fi
+
     printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' \
         "$container" "$height" "$peers" "$staking_state" "$btc_height" \
         "$btc_synced" "$rss" "$restarts" >> "$out"
@@ -91,6 +113,9 @@ done
 
 {
     echo
+    for note in "${notes[@]}"; do
+        echo "- **$note**"
+    done
     if [[ "${heights[0]}" == "${heights[1]}" && "${heights[1]}" == "${heights[2]}" \
         && "${hashes[0]}" == "${hashes[1]}" && "${hashes[1]}" == "${hashes[2]}" \
         && -n "${hashes[0]}" ]]; then

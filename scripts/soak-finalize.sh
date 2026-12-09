@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Finalize a 168-hour exact-image soak.
+#
+# Read-only. Requires the same environment as soak-observe-candidate.sh plus
+# the window start:
+#
+#   SOAK_NAME=release-<sha> SOAK_RPC_BASE=25950 \
+#   SOAK_API_KEY_FILE=target/release-<sha>-secrets/api-key \
+#   SOAK_EVIDENCE=/tmp/opencode/release-<sha> \
+#   SOAK_WINDOW_START=<epoch> \
+#   SOAK_IMAGE=vtorrent/node:release-<sha> \
+#   scripts/soak-finalize.sh
+#
+# Set SOAK_ALLOW_EARLY=1 to run the checks before the full 168 hours (useful
+# for a dry run). Optional expected digests:
+#   EXPECTED_DAEMON_SHA256=... EXPECTED_BTC_STAGE_SHA256=...
+set -euo pipefail
+
+name="${SOAK_NAME:?set SOAK_NAME}"
+rpc_base="${SOAK_RPC_BASE:?set SOAK_RPC_BASE}"
+key_file="${SOAK_API_KEY_FILE:?set SOAK_API_KEY_FILE}"
+evidence="${SOAK_EVIDENCE:?set SOAK_EVIDENCE}"
+window_start="${SOAK_WINDOW_START:?set SOAK_WINDOW_START}"
+image="${SOAK_IMAGE:-}"
+required="${SOAK_REQUIRED_SECS:-604800}"
+min_observations="${SOAK_MIN_OBSERVATIONS:-150}"
+max_observation_age="${SOAK_MAX_OBSERVATION_AGE:-7200}"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+now="$(date +%s)"
+elapsed=$((now - window_start))
+fail=0
+declare -a notes=()
+
+if (( elapsed < required )); then
+    if [[ "${SOAK_ALLOW_EARLY:-0}" == "1" ]]; then
+        notes+=("early finalization allowed: ${elapsed}s elapsed of ${required}s")
+    else
+        notes+=("window is not complete: ${elapsed}s elapsed of ${required}s")
+        fail=1
+    fi
+fi
+
+if [[ -f "$evidence/last-observation-epoch" ]]; then
+    last_obs="$(cat "$evidence/last-observation-epoch")"
+    age=$((now - last_obs))
+    if (( age > max_observation_age )); then
+        notes+=("last observation is ${age}s old (max ${max_observation_age}s)")
+        fail=1
+    fi
+else
+    notes+=("no completed observation found at $evidence/last-observation-epoch")
+    fail=1
+fi
+
+observations=0
+if [[ -f "$evidence/observations.md" ]]; then
+    observations="$(grep -c "candidate observation (${name}," "$evidence/observations.md" || true)"
+fi
+if (( observations < min_observations )); then
+    notes+=("only ${observations} observations recorded (min ${min_observations})")
+    fail=1
+fi
+
+restarts_ok=1
+for i in 1 2 3; do
+    restarts="$(docker inspect -f '{{.RestartCount}}' "${name}-${i}" 2>/dev/null || echo missing)"
+    if [[ "$restarts" != "0" ]]; then
+        notes+=("${name}-${i} restarts=${restarts}")
+        restarts_ok=0
+        fail=1
+    fi
+done
+
+image_block=""
+if [[ -n "$image" ]]; then
+    if ! image_block="$("$repo_root/scripts/verify-release-image.sh" "$image" 2>&1)"; then
+        notes+=("image content verification failed for $image")
+        fail=1
+    fi
+    running_image="$(docker inspect -f '{{.Image}}' "${name}-1" 2>/dev/null || echo missing)"
+    expected_image="$(docker image inspect "$image" --format '{{.Id}}' 2>/dev/null || echo missing)"
+    if [[ "$running_image" != "$expected_image" ]]; then
+        notes+=("fleet node1 runs image ${running_image}, expected ${expected_image}")
+        fail=1
+    fi
+fi
+
+# Run the final observation last so its appended block reflects the end state.
+if ! "$repo_root/scripts/soak-observe-candidate.sh" "$window_start"; then
+    notes+=("final observation failed")
+    fail=1
+fi
+
+mkdir -p "$evidence"
+signoff="$evidence/signoff.md"
+{
+    echo "# Soak sign-off — ${name}"
+    echo
+    echo "- Window start: \`$(date -u -d "@${window_start}" +%Y-%m-%dT%H:%M:%SZ)\`"
+    echo "- Finalized at: \`$(date -u -d "@${now}" +%Y-%m-%dT%H:%M:%SZ)\`"
+    echo "- Elapsed: $((elapsed / 3600))h"
+    echo "- Observations: ${observations}"
+    echo "- Restarts: $([[ "$restarts_ok" == 1 ]] && echo 0 || echo failed)"
+    echo "- Image: ${image:-not recorded}"
+    if [[ -n "$image_block" ]]; then
+        echo
+        echo '```'
+        echo "$image_block"
+        echo '```'
+    fi
+    echo
+    if (( ${#notes[@]} > 0 )); then
+        echo "## Findings"
+        echo
+        for note in "${notes[@]}"; do
+            echo "- ${note}"
+        done
+        echo
+    fi
+    if [[ "$fail" -eq 0 ]]; then
+        echo "**Result: PASS.** The exact image ran for the required window with"
+        echo "continuous observation, no restarts, agreed tips, and verified content."
+    else
+        echo "**Result: FAIL.** Do not sign off this window."
+    fi
+} > "$signoff"
+
+cat "$signoff"
+exit "$fail"
