@@ -4643,3 +4643,30 @@ clippy). Fleet name `release-3671a77`, RPC base `25950`, evidence under
 `2026-12-09T05:29:07Z` showed tip agreement at height 8, Prometheus targets
 `3/3`, no missing samples, and zero restarts. The window ends at
 `2026-12-16T05:22:25Z`.
+
+## 2026-12-09 — 3671a77 window retired; eager-fetch self-ban found on macOS
+
+The `release-3671a77` window started at `05:22:25Z` and was retired at
+`07:15Z` when the next shipping fix landed. It does not count.
+
+A macOS Docker node (Intel Mac, Colima with Apple Virtualization.framework,
+4 vCPU / 8 GB) joined the live public testnet to add a second host and
+architecture path. It reached the tip, but repeatedly lost peers. Its log
+showed the client had banned its own bootstrap seeds for **exceeding its
+5,000-message/10 s data budget**: the client requested every body in a
+2,000-header batch from three peers, and a slow client could not drain the
+responses within its own budget. With all three seeds banned it reported
+`100%` at a stale height and zero peers.
+
+`fcebc1f` fetches only the first 64 contiguous headers that connect to the
+local chain and leaves the rest for the next `getheaders` round; the sync
+ticker starts fast and stays fast while there are no peers. Detached batches
+fetch nothing until a later round anchors them.
+
+The macOS node also resumed from the store's last checkpoint after a graceful
+restart (replaying ~4,500 blocks in about a minute); this is store replay, not
+chain loss.
+
+No 168-hour window is running. The next candidate is `fcebc1f`; re-verify the
+Linux client, the macOS nodes, and the installed desktop, then restart the
+clock.
