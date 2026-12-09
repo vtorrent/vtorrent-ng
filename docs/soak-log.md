@@ -4681,3 +4681,29 @@ window started at `2026-12-09T08:30:29Z` and ends at
 The first observation at `2026-12-09T08:36:16Z` showed tip agreement at height
 7, Prometheus targets `3/3`, all three nodes BTC-synced at height 979,398, zero
 restarts, and RSS ~155 MiB per node. Staking is active on nodes 2 and 3.
+
+## 2026-12-09 — final window on `d19ab32`
+
+The `fcebc1f` window was retired when the second round of slow-client fixes
+landed: byte-based bulk budgets, bootstrap-seed disconnect policy, one sync
+window in flight, header-batch reuse, a 30 s handshake, a 4× block-body cache,
+and the desktop log file.
+
+The full workspace gate passed on `d19ab32`. The 168-hour window started at
+`2026-12-09T11:30:44Z` and ends at `2026-12-16T11:30:44Z`; fleet
+`release-d19ab32` (RPC base `25950`), evidence
+`/tmp/opencode/release-d19ab32`, Prometheus `127.0.0.1:23973`.
+
+The first observation at `2026-12-09T11:36:40Z` showed tip agreement at height
+7, Prometheus targets `3/3`, no missing samples, and zero restarts. Nodes 1
+and 2 failed their first BTC header peers and synced after the 5-minute retry;
+all three were BTC-synced at 979,414 by `11:41Z`.
+
+Verification on the same image:
+
+- Linux headless client: tip 7,252, three peers, zero bans/exceeded/orphans.
+- 1 mbit throttled client: tip 7,333 in 227 s, zero bans/exceeded, 20 orphan
+  messages.
+- Two macOS Docker nodes: both at tip 7,474, three peers, zero bans.
+- Installed `.deb` (`727f50f…`): fresh wallet synced to 7,430 with three
+  peers; `<app-data>/vtorrent.log` captured the node sync.

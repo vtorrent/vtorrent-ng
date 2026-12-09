@@ -1,14 +1,14 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `fcebc1f` is built, verified on Linux and macOS, and the
-168-hour soak is running.** The previous `3671a77` window was retired when the
-macOS cross-host test found an eager-fetch self-ban.
+Status: **candidate `d19ab32` is built, verified on Linux and macOS, and the
+168-hour soak is running.** The full workspace gate passed.
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Daemon source commit | `fcebc1f` (`fcebc1f6b398bc6547ee2cccbdd9b2bf25e71109`) |
+| Shipping source commit | `d19ab32` (`d19ab3278059e5974ca3bbd69e935bdcb1009b21`) |
+| Docs/test HEAD at soak start | `7cf419a` (`7cf419a8a2aab8c46761762bc078a98ae8bb0faa`) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
@@ -16,43 +16,47 @@ macOS cross-host test found an eager-fetch self-ban.
 The P2P sync fixes are `42814bd` (historical relay/proof suppression),
 `36b9772` (`getdata` charged to the data budget), `922833b` (ignore tip-block
 invs while far behind), `727c979` (serve pruned block bodies from the store),
-`3671a77` (backpressure for bulk block responses), and `fcebc1f` (fetch block
-bodies in bounded 64-block windows). `6a58e81` gives the public-testnet
-producer watchdog a startup grace. Later commits are tests, scripts, soak
-records, and docs.
+`3671a77` (backpressure for bulk block responses), `fcebc1f` (fetch bodies in
+64-block windows), `38ff4c4` (byte-based bulk budget + seed disconnect policy),
+`5a0faec` (one sync window in flight), `cdec5a9` (30 s handshake tolerance +
+desktop log file), `dd5cdad` (4× event-buffer body cache), and `d19ab32`
+(reuse the received header batch across body windows).
 
 ## Artifact
 
-- Image: `vtorrent/node:release-fcebc1f`
+- Image: `vtorrent/node:release-d19ab32`
 - Image digest:
-  `sha256:c1d7cedbef355a8a8361edc8b85bf159f8d45444b59ceae7f010880a94d6cab8`
+  `sha256:a1ddb5772f0af43e8902f52bc5b7da428fb9c0b9bd5efef63e12f04879eb8dfb`
 - Daemon:
-  `3f41d3c79baf5fdbbec2fa5e77e74fe43d6e23f9154e0d6ee50a0d397f3cb872`
+  `c84f485403edca231d8aac38a283373de72fc70bed92bbd54f4983fc8680848f`
 - `btc-state-stage`:
-  `094744fa4c44ff67bc04ca9a927d0a3aaf82f980658317ca2c8b5c68e17e3173`
+  `315388ad440c3d40ac65a14e36dfdafddcf31c4ddfa6a0c7d22af912260e4874`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (13.93 MiB, SHA-256
-  `40d7e3efe18df9aec310ab4436f31d6aab87c6957bea6a5e46e0f8f2d36cb79c`),
-  built from `fcebc1f` with the live `testnet.json`.
+  (14.49 MiB, SHA-256
+  `727f50f11257061952ef27a3d80cbc6bf94469b67135dea295dbd0ab465440c7`),
+  built from `d19ab32` with the live `testnet.json`.
 
 ## 168-hour soak
 
-**Running on `release-fcebc1f`.** Window start `2026-12-09T08:30:29Z`, window
-end `2026-12-16T08:30:29Z`. Fleet `release-fcebc1f` (RPC base `25950`),
-evidence at `/tmp/opencode/release-fcebc1f`, Prometheus at
-`http://127.0.0.1:23973`. The first observation at `2026-12-09T08:36:16Z`
-showed tip agreement at height 7, Prometheus targets `3/3`, all three nodes
-BTC-synced at 979,398, no missing samples, zero restarts, and RSS ~155 MiB per
-node.
+**Running on `release-d19ab32`.** Window start `2026-12-09T11:30:44Z`, window
+end `2026-12-16T11:30:44Z`. Fleet `release-d19ab32` (RPC base `25950`),
+evidence at `/tmp/opencode/release-d19ab32`, Prometheus at
+`http://127.0.0.1:23973`.
 
-The previous windows were retired, not signed off:
+The first observation at `2026-12-09T11:36:40Z` showed tip agreement at height
+7, Prometheus targets `3/3`, no missing samples, and zero restarts. Nodes 1
+and 2 initially failed their first BTC header peers and synced after the
+5-minute retry; by `11:41Z` all three were BTC-synced at height 979,414.
+
+Previous windows were retired, not signed off:
 
 - `release-3671a77` — started `05:22:25Z`, retired at `07:15Z` when the macOS
-  test found the eager-fetch self-ban.
-- `release-1bf9b3b` — retired at height 109 after 1 h 50 m because the sync
-  relay/proof flood fix landed.
-- `release-42814bd` — retired at height 38 because the `getdata` budget fix
-  landed.
+  eager-fetch self-ban was found.
+- `release-1bf9b3b` — retired at height 109 after 1 h 50 m for the sync
+  relay/proof flood fix.
+- `release-42814bd` — retired at height 38 for the `getdata` budget fix.
+- `release-fcebc1f` — started `08:30:29Z`, retired when the bulk byte budget,
+  seed policy, single-window, header-reuse, cache, and logging fixes landed.
 
 No shipping-daemon change may land after this start; test, docs, script, and UI
 changes do not reset the clock.
@@ -63,35 +67,31 @@ The `3671a77` build passed the full installed-app journey: fresh testnet
 wallet, sync from height 1 to the live tip, 100 VTR and 100 test PQ VTR claimed
 from the live faucet, and 200 VTR shown on the dashboard.
 
-The `fcebc1f` rebuild created a fresh testnet wallet in an isolated `HOME` and
-synced to the live tip (height 5,146 → 5,268) with three peers, confirming the
-windowed P2P fix in the embedded node. The faucet buttons were not re-driven in
-this run because the Xvfb pointer mapping became unreliable; the claim path is
-unchanged from the `3671a77` build where both V and PQ claims passed.
+The `d19ab32` rebuild (SHA-256 above) created a fresh testnet wallet in an
+isolated `HOME`, synced to the live tip (7,430) with three peers, and wrote
+`<app-data>/vtorrent.log` with node/sync lines. The Xvfb pointer mapping was
+unreliable again for the main-content faucet button, so the claim buttons were
+not re-driven; the claim path is unchanged from `3671a77` where both claims
+passed. The new log file is the durable diagnostic from this run.
 
 ## Cross-host verification
 
-- Linux headless client on `release-fcebc1f`: synced from height 1 to the live
-  tip (4,986) with three peers, **zero** `notfound`, **zero** rejected blocks,
-  **zero** orphan messages, and **zero** bans.
-- Two macOS Docker nodes (Intel Mac, Colima/Apple Virtualization.framework,
-  4 vCPU / 8 GB): both synced to the live tip (5,060) with three peers,
-  **zero** bans, **zero** `exceeded` messages, and **zero** orphan messages.
-  A graceful restart replayed the store and resumed without chain loss.
+- Linux headless client on `release-d19ab32`: synced from height 1 to the live
+  tip (7,252) with three peers, zero bans, zero `exceeded`, zero orphan
+  messages.
+- Throttled client (`scripts/slow-client-sync-test.sh`, 1 mbit veth): synced
+  to 7,333 in 227 s, zero bans, zero `exceeded`, 20 out-of-order orphan
+  messages, no failure.
+- Two macOS Docker nodes (Intel, Colima/vz): both synced to the live tip
+  (7,474) with three peers, zero bans, zero `exceeded`, zero orphans.
 - The daemon and `btc-state-stage` hashes inside the macOS image match the
-  candidate binaries exactly. Docker assigned a different image ID after
-  `save`/`load`, so the binary digests are the authoritative content check.
-
-The macOS test is what exposed the eager-fetch self-ban: the client requested
-the whole 2,000-header batch from three peers, exceeded its own 5,000-message
-/10 s data budget on a slow link, and banned its bootstrap seeds. `fcebc1f`
-requests only 64 contiguous blocks per round and leaves the rest for the next
-`getheaders` round.
+  candidate binaries exactly; the image ID differs across Docker stores, so
+  `scripts/verify-release-image.sh` checks content instead.
 
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-fcebc1f` (daemon `3f41d3c…`).
+  `vtorrent/node:release-d19ab32` (daemon `c84f485…`).
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -100,21 +100,24 @@ requests only 64 contiguous blocks per round and leaves the rest for the next
 
 ## Verification evidence
 
-- Full workspace gate on `3671a77` passed; the full gate on `fcebc1f` also
-  passed (`cargo test --workspace --all-features`, `cargo fmt --check`, and
-  workspace clippy with `-D warnings`).
+- Full workspace gate on `d19ab32`: `cargo test --workspace --all-features`
+  passed; `cargo fmt --all -- --check` passed; workspace clippy with
+  `-D warnings` passed.
+- Node library: 339 tests; the new P2P tests cover the byte/message budgets,
+  seed disconnect policy, one-window rule, pending-header reuse, detached
+  batches, and pruned-body serving.
 - `btc_state_stage`: 28 passed, including real SIGKILL tests and locks.
 - `btc_legacy_guard`: 7 passed.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean; Playwright 8 passed,
   1 skipped.
 - Public testnet host and compose smokes passed, including V+Q claims and a
   mixed 150 VTR send.
-- Reproducibility: the earlier `--no-cache` rebuild matched the previous
-  daemon/tool digests; repeat on `fcebc1f` at the final tag.
+- Release tooling: `scripts/verify-release-image.sh` passes for the candidate;
+  `scripts/soak-finalize.sh` and the stricter observation script are in place.
 
 ## Remaining gates
 
-- Pass the `fcebc1f` workspace gate, then start and complete the 168-hour soak.
+- Complete the 168-hour soak; sign off with `scripts/soak-finalize.sh`.
 - Run installed-app click-through journeys on Intel macOS and Windows if hosts
   are available.
 - Record the mainnet BTC-migration review if a funded legacy wallet will be

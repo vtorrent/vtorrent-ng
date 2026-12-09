@@ -308,16 +308,15 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **running on `fcebc1f`**.
-      Window `2026-12-09T08:30:29Z` → `2026-12-16T08:30:29Z`; fleet
-      `release-fcebc1f`, evidence `/tmp/opencode/release-fcebc1f`. The
-      `release-3671a77` window started at `05:22:25Z` and was retired at
-      `07:15Z` when the macOS cross-host test found an eager-fetch self-ban;
-      the earlier `release-1bf9b3b` and `release-42814bd` windows were retired
-      for the same class of P2P sync fixes. None count. Candidate image
-      `vtorrent/node:release-fcebc1f`
-      (`sha256:c1d7cedbef355a8a8361edc8b85bf159f8d45444b59ceae7f010880a94d6cab8`),
-      daemon `3f41d3c…`, code `fcebc1f`. No shipping-daemon change may land
+- [~] **Final daemon 168 h soak** — **running on `d19ab32`**.
+      Window `2026-12-09T11:30:44Z` → `2026-12-16T11:30:44Z`; fleet
+      `release-d19ab32`, evidence `/tmp/opencode/release-d19ab32`. The
+      `release-3671a77` and `release-fcebc1f` windows plus the earlier
+      `release-1bf9b3b`/`release-42814bd` windows were retired as the P2P sync
+      and storage fixes landed; none count. Candidate image
+      `vtorrent/node:release-d19ab32`
+      (`sha256:a1ddb5772f0af43e8902f52bc5b7da428fb9c0b9bd5efef63e12f04879eb8dfb`),
+      daemon `c84f485…`, code `d19ab32`. No shipping-daemon change may land
       during the window. See `docs/soak-log.md` 2026-12-09.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
@@ -495,9 +494,9 @@ developing; the release waits for the window, nobody else does.
       publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
       `docs/btc-legacy-migration.md`. Mainnet promotion requires the explicit
       `--confirm-mainnet-review` assertion after the review record exists.
-      Candidate image `vtorrent/node:release-fcebc1f`
-      (`sha256:c1d7cedbef355a8a8361edc8b85bf159f8d45444b59ceae7f010880a94d6cab8`),
-      daemon `3f41d3c…`, `btc-state-stage` `094744f…`.
+      Candidate image `vtorrent/node:release-d19ab32`
+      (`sha256:a1ddb5772f0af43e8902f52bc5b7da428fb9c0b9bd5efef63e12f04879eb8dfb`),
+      daemon `c84f485…`, `btc-state-stage` `315388ad…`.
 - [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a
       scan with no successful batch for 30 minutes instead of elapsed time, so a
       long initial scan that keeps progressing stays quiet. `promtool` covers
