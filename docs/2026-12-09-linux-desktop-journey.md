@@ -67,3 +67,21 @@ Cross-host checks on the same image:
 - Two macOS Docker nodes (Colima, Intel): both reached the live tip (5,060),
   three peers each, zero bans, zero `exceeded` messages, zero orphans; a
   graceful restart replayed the store and resumed.
+
+## Rebuild `d19ab32` — final sync and logging
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`727f50f11257061952ef27a3d80cbc6bf94469b67135dea295dbd0ab465440c7`, built
+from `d19ab32` with the live `testnet.json`.
+
+The same isolated-Xvfb journey created a fresh testnet wallet and synced to
+the live tip (height 7,430) with three peers. The app wrote
+`<app-data>/vtorrent.log` (for this profile,
+`~/.local/share/io.vtorrent.client/vtorrent.log`) and captured every accepted
+block plus the sync lines; previously the app log contained only WebKit
+warnings.
+
+The faucet buttons were not re-driven in this run because the Xvfb pointer
+mapping was unreliable; the claim path is unchanged from the `3671a77` build
+above. The same image passed a 1 mbit throttled Linux client (tip 7,333 in
+227 s, zero bans) and two macOS Docker nodes (tip 7,474, zero bans).
