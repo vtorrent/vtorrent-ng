@@ -318,6 +318,7 @@ pub(crate) async fn handle_block(
                             utxos_removed,
                             claimed_addresses,
                         } => {
+                            node.peer_manager.note_peer_height(peer_addr, height);
                             tracing::info!(
                                 "Accepted block {} at height {}",
                                 hex::encode(hash),
@@ -381,6 +382,9 @@ pub(crate) async fn handle_block(
                                 }
                             }
                             let applied_top = applied_fork_blocks.last().map(|fork| fork.height);
+                            if let Some(top) = applied_top {
+                                node.peer_manager.note_peer_height(peer_addr, top);
+                            }
                             node.emit(NodeEvent::Reorg {
                                 old_tip,
                                 new_tip,
@@ -1223,6 +1227,22 @@ pub(crate) async fn handle_headers(
             .iter()
             .filter_map(|h| bincode::deserialize::<BlockHeader>(&h.header).ok())
             .collect();
+
+        // The batch is a contiguous extension of the first header's parent.
+        // Ratchet the sender's known height forward; the handshake value goes
+        // stale during a long sync and otherwise suppresses tip polling.
+        if let Some(first) = decoded.first() {
+            let parent_height = {
+                let chain = node.chain.lock().await;
+                chain.block_height(&first.prev_block_hash)
+            };
+            if let Some(parent_height) = parent_height {
+                node.peer_manager.note_peer_height(
+                    peer_addr,
+                    parent_height.saturating_add(decoded.len() as u32),
+                );
+            }
+        }
 
         // One body window at a time. Three seeds answer the same getheaders
         // broadcast; without this guard each one would download the same
@@ -2163,6 +2183,11 @@ mod tests {
         handle_headers(&mut node, addr, &headers_msg(&headers), PROTOCOL_VERSION)
             .await
             .unwrap();
+        assert_eq!(
+            node.peer_manager.network_best_height(),
+            203,
+            "a 200-header batch after block 3 raises the peer height to 203"
+        );
 
         let vtorrent_p2p::peer::PeerCommand::Send(sent) = rx.try_recv().expect("getdata") else {
             panic!("expected a getdata request");

@@ -936,6 +936,17 @@ impl PeerManager {
         }
     }
 
+    /// Raise a connected peer's known height. Heights never decrease, so a
+    /// stale handshake value keeps ratcheting forward as headers/blocks are
+    /// observed.
+    pub fn note_peer_height(&mut self, addr: SocketAddr, height: u32) {
+        if let Some(peer) = self.peers.get_mut(&addr) {
+            if height > peer.best_height {
+                peer.best_height = height;
+            }
+        }
+    }
+
     /// Get the number of connected peers.
     pub fn peer_count(&self) -> usize {
         self.peers
@@ -1210,6 +1221,19 @@ mod tests {
         let _ = pm.process_events().await;
         assert_eq!(pm.network_best_height(), 42);
         assert_eq!(pm.peer_count(), 1);
+
+        pm.note_peer_height(addr, 100);
+        assert_eq!(
+            pm.network_best_height(),
+            100,
+            "observed headers must ratchet the peer height forward"
+        );
+        pm.note_peer_height(addr, 50);
+        assert_eq!(
+            pm.network_best_height(),
+            100,
+            "a stale observation must never lower the known height"
+        );
     }
 
     #[test]
