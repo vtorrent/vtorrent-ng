@@ -1191,25 +1191,41 @@ pub(crate) async fn handle_headers(
             .filter_map(|h| bincode::deserialize::<BlockHeader>(&h.header).ok())
             .collect();
 
+        // Fetch only a bounded, contiguous window of bodies per header batch.
+        // Requesting the whole 2,000-header batch put up to 6,000 block messages
+        // in flight (three peers); a slow client then exceeded its own
+        // 5,000-message/10 s data budget, banned its bootstrap seeds, and
+        // stranded itself. The sync ticker requests the next window after this
+        // one is applied.
+        const BLOCK_FETCH_WINDOW: usize = 64;
         let want: Vec<InvItem> = {
             let chain = node.chain.lock().await;
-            decoded
-                .iter()
-                .filter(|hdr| {
-                    let hash = hdr.hash();
-                    // A main-chain body may have been pruned; the header is
-                    // authoritative and re-fetching it causes an orphan loop.
-                    // A fork body is still fetched so a later reorg can apply
-                    // it.
-                    let on_main = chain.is_on_main_chain(&hash);
-                    !on_main && chain.get_block(&hash).is_none()
-                })
-                .map(|hdr| hdr.hash())
-                .map(|hash| InvItem {
-                    inv_type: InvType::Block,
-                    hash,
-                })
-                .collect()
+            let mut want = Vec::with_capacity(BLOCK_FETCH_WINDOW);
+            let mut expected_prev: Option<[u8; 32]> = None;
+            for hdr in &decoded {
+                let hash = hdr.hash();
+                let parent_known = chain.get_header(&hdr.prev_block_hash).is_some();
+                if expected_prev.is_none() {
+                    // Start only where the header connects to our chain; a
+                    // detached batch is left for the next getheaders round.
+                    if !parent_known || chain.is_on_main_chain(&hash) {
+                        continue;
+                    }
+                } else if Some(hdr.prev_block_hash) != expected_prev {
+                    break;
+                }
+                if !chain.is_on_main_chain(&hash) && chain.get_block(&hash).is_none() {
+                    want.push(InvItem {
+                        inv_type: InvType::Block,
+                        hash,
+                    });
+                    if want.len() >= BLOCK_FETCH_WINDOW {
+                        break;
+                    }
+                }
+                expected_prev = Some(hash);
+            }
+            want
         };
 
         if !want.is_empty() {
@@ -1228,19 +1244,6 @@ pub(crate) async fn handle_headers(
                     .send_to(peer_addr, NetMessage::new("getdata", payload))
                     .await;
             }
-        }
-
-        if count == super::HEADERS_PER_BATCH {
-            let last_hash = decoded.last().map(|hdr| hdr.hash()).unwrap_or([0u8; 32]);
-            let gh_msg = GetHeadersMsg {
-                version: PROTOCOL_VERSION,
-                block_locator_hashes: vec![last_hash],
-                hash_stop: [0u8; 32],
-            };
-            let payload = encode_for_peer(&gh_msg, peer_version);
-            node.peer_manager
-                .send_to(peer_addr, NetMessage::new("getheaders", payload))
-                .await;
         }
     }
     Ok(())
@@ -2094,6 +2097,94 @@ mod tests {
             commands,
             vec!["block", "block", "block"],
             "a full writer queue must apply backpressure, not truncate the batch"
+        );
+    }
+
+    fn headers_msg(headers: &[BlockHeader]) -> NetMessage {
+        let entries = headers
+            .iter()
+            .map(|header| HeaderEntry {
+                header: bincode::serialize(header).unwrap(),
+                tx_count: 0,
+            })
+            .collect();
+        v2_msg("headers", &HeadersMsg { headers: entries })
+    }
+
+    #[tokio::test]
+    async fn headers_request_only_a_bounded_contiguous_window() {
+        let mut node = test_node();
+        let mut headers = Vec::new();
+        {
+            let mut chain = node.chain.lock().await;
+            let mut prev = chain.best_hash().unwrap();
+            let mut modifier = chain.get_header(&prev).unwrap().stake_modifier;
+            for height in 1..=3 {
+                let block = coinbase_block(prev, modifier, height);
+                prev = block.hash();
+                modifier = block.header.stake_modifier;
+                chain.add_block(block).unwrap();
+            }
+            for height in 4..=203 {
+                let block = coinbase_block(prev, modifier, height);
+                prev = block.hash();
+                modifier = block.header.stake_modifier;
+                headers.push(block.header);
+            }
+        }
+
+        let addr = peer(36);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        node.peer_manager
+            .register_virtual_peer(addr, "/vTorrent:test/".into(), tx)
+            .unwrap();
+        handle_headers(&mut node, addr, &headers_msg(&headers), PROTOCOL_VERSION)
+            .await
+            .unwrap();
+
+        let vtorrent_p2p::peer::PeerCommand::Send(sent) = rx.try_recv().expect("getdata") else {
+            panic!("expected a getdata request");
+        };
+        assert_eq!(sent.command_str(), "getdata");
+        let req: GetDataMsg = decode_for_peer(&sent.payload, PROTOCOL_VERSION).unwrap();
+        assert_eq!(
+            req.items.len(),
+            64,
+            "only one bounded window may be in flight"
+        );
+        assert_eq!(req.items[0].hash, headers[0].hash());
+        assert_eq!(req.items[63].hash, headers[63].hash());
+        assert!(
+            rx.try_recv().is_err(),
+            "the remaining headers wait for the next sync round"
+        );
+    }
+
+    #[tokio::test]
+    async fn headers_do_not_request_a_detached_batch() {
+        let mut node = test_node();
+        let mut headers = Vec::new();
+        let mut prev = [0x42; 32];
+        let mut modifier = 0;
+        for height in 100..=299 {
+            let block = coinbase_block(prev, modifier, height);
+            prev = block.hash();
+            modifier = block.header.stake_modifier;
+            headers.push(block.header);
+        }
+
+        let addr = peer(37);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        node.peer_manager
+            .register_virtual_peer(addr, "/vTorrent:test/".into(), tx)
+            .unwrap();
+        handle_headers(&mut node, addr, &headers_msg(&headers), PROTOCOL_VERSION)
+            .await
+            .unwrap();
+
+        assert!(
+            rx.try_recv().is_err(),
+            "a batch that does not connect to the local chain must not fetch bodies"
         );
     }
 

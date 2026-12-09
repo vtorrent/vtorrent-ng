@@ -870,8 +870,10 @@ impl Node {
             self.connect_to_dns_seeds().await;
         }
 
-        // Periodic timers
-        let mut sync_ticker = interval(Duration::from_secs(SYNC_INTERVAL_SECS));
+        // Periodic timers. Start fast: the handshake getheaders may arrive
+        // before the first peer's advertised height is recorded, and a slow
+        // client must not wait 30 s between 64-block sync windows.
+        let mut sync_ticker = interval(Duration::from_secs(FAST_SYNC_INTERVAL_SECS));
         let stake_tick_secs = if self.config.regtest && self.config.regtest_fast_stake {
             1
         } else {
@@ -930,8 +932,8 @@ impl Node {
                 _ = sync_ticker.tick() => {
                     self.request_blocks_from_peers().await;
                     let our_height = { self.chain.lock().await.best_height() };
-                    let behind =
-                        self.peer_manager.network_best_height() > our_height;
+                    let behind = self.peer_manager.network_best_height() > our_height
+                        || self.peer_manager.peer_count() == 0;
                     let secs = sync_interval_secs(behind);
                     sync_ticker = interval_at(
                         Instant::now() + Duration::from_secs(secs),
