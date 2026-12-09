@@ -1,9 +1,8 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `fcebc1f` is built and verified on Linux and macOS; the
-168-hour soak restarts after the full workspace gate.** The previous
-`3671a77` window was retired when the macOS cross-host test found an
-eager-fetch self-ban.
+Status: **candidate `fcebc1f` is built, verified on Linux and macOS, and the
+168-hour soak is running.** The previous `3671a77` window was retired when the
+macOS cross-host test found an eager-fetch self-ban.
 
 ## Source and toolchain
 
@@ -38,14 +37,25 @@ records, and docs.
 
 ## 168-hour soak
 
-**No window is running.** The `release-3671a77` window started at
-`2026-12-09T05:22:25Z` and was retired at `07:15Z` when `fcebc1f` landed; it
-does not count. The `release-1bf9b3b` and `release-42814bd` windows were
-retired earlier for the same class of sync fixes.
+**Running on `release-fcebc1f`.** Window start `2026-12-09T08:30:29Z`, window
+end `2026-12-16T08:30:29Z`. Fleet `release-fcebc1f` (RPC base `25950`),
+evidence at `/tmp/opencode/release-fcebc1f`, Prometheus at
+`http://127.0.0.1:23973`. The first observation at `2026-12-09T08:36:16Z`
+showed tip agreement at height 7, Prometheus targets `3/3`, all three nodes
+BTC-synced at 979,398, no missing samples, zero restarts, and RSS ~155 MiB per
+node.
 
-The next window starts on `release-fcebc1f` only after the full workspace gate
-passes. No shipping-daemon change may land after that start; test, docs, script,
-and UI changes do not reset the clock.
+The previous windows were retired, not signed off:
+
+- `release-3671a77` — started `05:22:25Z`, retired at `07:15Z` when the macOS
+  test found the eager-fetch self-ban.
+- `release-1bf9b3b` — retired at height 109 after 1 h 50 m because the sync
+  relay/proof flood fix landed.
+- `release-42814bd` — retired at height 38 because the `getdata` budget fix
+  landed.
+
+No shipping-daemon change may land after this start; test, docs, script, and UI
+changes do not reset the clock.
 
 ## Desktop journey
 
@@ -90,8 +100,9 @@ requests only 64 contiguous blocks per round and leaves the rest for the next
 
 ## Verification evidence
 
-- Full workspace gate on `3671a77` passed. The `fcebc1f` gate is running;
-  node (336 tests) and P2P clippy pass.
+- Full workspace gate on `3671a77` passed; the full gate on `fcebc1f` also
+  passed (`cargo test --workspace --all-features`, `cargo fmt --check`, and
+  workspace clippy with `-D warnings`).
 - `btc_state_stage`: 28 passed, including real SIGKILL tests and locks.
 - `btc_legacy_guard`: 7 passed.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean; Playwright 8 passed,

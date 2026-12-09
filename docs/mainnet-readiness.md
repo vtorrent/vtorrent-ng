@@ -308,12 +308,13 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **restarting on `fcebc1f` after the
-      workspace gate.** The `release-3671a77` window started at
-      `2026-12-09T05:22:25Z` and was retired at `07:15Z` when the macOS
-      cross-host test found an eager-fetch self-ban; the earlier
-      `release-1bf9b3b` and `release-42814bd` windows were retired for the
-      same class of P2P sync fixes. None count. Candidate image
+- [~] **Final daemon 168 h soak** — **running on `fcebc1f`**.
+      Window `2026-12-09T08:30:29Z` → `2026-12-16T08:30:29Z`; fleet
+      `release-fcebc1f`, evidence `/tmp/opencode/release-fcebc1f`. The
+      `release-3671a77` window started at `05:22:25Z` and was retired at
+      `07:15Z` when the macOS cross-host test found an eager-fetch self-ban;
+      the earlier `release-1bf9b3b` and `release-42814bd` windows were retired
+      for the same class of P2P sync fixes. None count. Candidate image
       `vtorrent/node:release-fcebc1f`
       (`sha256:c1d7cedbef355a8a8361edc8b85bf159f8d45444b59ceae7f010880a94d6cab8`),
       daemon `3f41d3c…`, code `fcebc1f`. No shipping-daemon change may land
