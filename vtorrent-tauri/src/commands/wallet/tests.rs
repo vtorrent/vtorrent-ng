@@ -892,6 +892,7 @@ async fn fund_cold_stake_builds_a_p2cs_output() {
         start_time: std::time::Instant::now(),
         mempool_path: None,
         stop: tokio::sync::watch::channel(false).0,
+        incentive_shutdown: None,
     });
 
     let registry_dir = unique_wallet_dir("cold-stake-fund");
@@ -1144,6 +1145,7 @@ async fn dex_and_swap_commands_require_desktop_wallet_auth() {
         start_time: std::time::Instant::now(),
         mempool_path: None,
         stop: tokio::sync::watch::channel(false).0,
+        incentive_shutdown: None,
     });
 
     let taker_pq = vtorrent_pq::PqKeypair::from_seed([7u8; 32])
@@ -1352,6 +1354,7 @@ async fn quote_vtr_reports_fee_and_change_without_broadcasting() {
         start_time: std::time::Instant::now(),
         mempool_path: None,
         stop: tokio::sync::watch::channel(false).0,
+        incentive_shutdown: None,
     });
 
     let recipient = Wallet::create("other")
@@ -1703,6 +1706,7 @@ async fn direct_send_clears_prepared_sends() {
         start_time: std::time::Instant::now(),
         mempool_path: None,
         stop: tokio::sync::watch::channel(false).0,
+        incentive_shutdown: None,
     });
 
     state.prepared_sends.lock().unwrap().insert(
@@ -1848,6 +1852,7 @@ fn create_wallet_refuses_while_the_node_is_running() {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
         });
     });
     let error = create_wallet(
@@ -2110,6 +2115,7 @@ async fn fund_pq_cold_stake_builds_a_p2pqcs_output_from_a_q_utxo() {
         start_time: std::time::Instant::now(),
         mempool_path: None,
         stop: tokio::sync::watch::channel(false).0,
+        incentive_shutdown: None,
     });
 
     let keys = create_pq_cold_stake(state.clone(), 0, None, "spending-pass".into(), None)
@@ -2239,6 +2245,7 @@ async fn pq_cold_stake_funding_can_be_spent_on_chain() {
         start_time: std::time::Instant::now(),
         mempool_path: None,
         stop: tokio::sync::watch::channel(false).0,
+        incentive_shutdown: None,
     });
 
     let keys = create_pq_cold_stake(state.clone(), 0, None, "spending-pass".into(), None)
@@ -2531,6 +2538,7 @@ async fn fund_pq_cold_stake_builds_a_p2pqcs_output_from_a_v_utxo() {
         start_time: std::time::Instant::now(),
         mempool_path: None,
         stop: tokio::sync::watch::channel(false).0,
+        incentive_shutdown: None,
     });
 
     let keys = create_pq_cold_stake(state.clone(), 0, None, "spending-pass".into(), None)
@@ -3176,6 +3184,7 @@ async fn setup_funded_pq_contract(
         start_time: std::time::Instant::now(),
         mempool_path: None,
         stop: tokio::sync::watch::channel(false).0,
+        incentive_shutdown: None,
     });
 
     let keys = create_pq_cold_stake(state.clone(), locktime, None, "spending-pass".into(), None)

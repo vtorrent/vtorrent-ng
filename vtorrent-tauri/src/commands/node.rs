@@ -567,6 +567,17 @@ pub async fn start_node(
         state.sync_swap_wallet(&rpc_state).await?;
     }
 
+    let incentive_shutdown = crate::incentive::worker::start(
+        &rpc_state,
+        &data_dir,
+        crate::incentive::worker::DEFAULT_INCENTIVE_BUDGET_SATS,
+        crate::incentive::worker::DEFAULT_INCENTIVE_PAYMENT_CAP_SATS,
+    )
+    .await
+    .map_err(|error| {
+        TauriError::NodeError(format!("Could not start incentive settlement: {error:#}"))
+    })?;
+
     let (event_tx, mut node_rx) = vtorrent_node::events::channel(1024);
     node.set_event_sender(event_tx);
 
@@ -583,6 +594,7 @@ pub async fn start_node(
         start_time: std::time::Instant::now(),
         mempool_path: Some(mempool_path.clone()),
         stop: node.stop_handle(),
+        incentive_shutdown: Some(incentive_shutdown),
     };
     *node_guard = Some(handle);
     // Both swap reconcilers are required: the BTC loop observes the maker's
@@ -776,6 +788,20 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
     let handle = guard
         .take()
         .ok_or_else(|| TauriError::NodeError("Node is not running".into()))?;
+    // Stop the torrent engines before flushing the settlement worker. The
+    // engine finalizers persist resume bits and account records; the worker
+    // then sees the final debt state and saves the ledger.
+    let engine_cancels: Vec<_> = {
+        let mut cancels = handle.rpc_state.torrent_cancels.write().await;
+        cancels.drain().map(|(_, token)| token).collect()
+    };
+    for token in engine_cancels {
+        token.cancel();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    if let Some(incentive) = handle.incentive_shutdown {
+        crate::incentive::worker::shutdown(incentive).await;
+    }
     let _ = handle.stop.send(true);
     if let Some(cancel) = state
         .torrent_seeder_cancel
@@ -813,6 +839,7 @@ mod stop_tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop,
+            incentive_shutdown: None,
         });
 
         stop_node(state.clone()).await.unwrap();

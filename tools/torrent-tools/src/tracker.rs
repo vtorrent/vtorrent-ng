@@ -1,0 +1,806 @@
+//! Self-contained HTTP BitTorrent tracker (`/announce` and `/scrape`).
+//!
+//! State is in-memory only: peers are keyed by `info_hash` + `peer_id`,
+//! expired after a configurable timeout, and every collection is bounded so an
+//! untrusted swarm cannot grow the tracker without limit.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::{ConnectInfo, RawQuery, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use serde_bencode::value::Value;
+use tokio::net::TcpListener;
+
+/// Default re-announce interval advertised to peers, in seconds.
+pub const DEFAULT_INTERVAL: u64 = 1_800;
+/// Default minimum re-announce interval, in seconds.
+pub const DEFAULT_MIN_INTERVAL: u64 = 900;
+/// Default time after which a silent peer is forgotten.
+pub const DEFAULT_PEER_TIMEOUT: Duration = Duration::from_secs(1_800);
+/// Default cap on peers retained per swarm.
+pub const DEFAULT_MAX_PEERS_PER_SWARM: usize = 2_000;
+/// Default cap on tracked swarms.
+pub const DEFAULT_MAX_SWARMS: usize = 10_000;
+/// Maximum peers returned in one announce response.
+pub const MAX_PEERS_PER_RESPONSE: usize = 200;
+/// Maximum hashes accepted in one scrape request.
+pub const MAX_SCRAPE_HASHES: usize = 64;
+/// Maximum hashes returned by a full scrape.
+pub const MAX_FULL_SCRAPE: usize = 1_024;
+/// Maximum raw query-string length.
+const MAX_QUERY_BYTES: usize = 8 * 1024;
+/// Maximum number of query parameters.
+const MAX_QUERY_PARAMS: usize = 64;
+/// Maximum decoded length of a single parameter value.
+const MAX_PARAM_VALUE: usize = 1_024;
+
+/// Tracker errors.
+#[derive(Debug, thiserror::Error)]
+pub enum TrackerError {
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("invalid tracker configuration: {0}")]
+    InvalidConfig(String),
+    #[error("tracker I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Tracker configuration.
+#[derive(Debug, Clone)]
+pub struct TrackerConfig {
+    /// Announce interval advertised to peers, in seconds.
+    pub interval: u64,
+    /// Minimum announce interval advertised to peers, in seconds.
+    pub min_interval: u64,
+    /// Peers that have not announced for this long are dropped.
+    pub peer_timeout: Duration,
+    /// Maximum peers retained per info hash.
+    pub max_peers_per_swarm: usize,
+    /// Maximum distinct info hashes retained.
+    pub max_swarms: usize,
+    /// Background expiry cadence. `None` derives a value from `peer_timeout`.
+    pub sweep_interval: Option<Duration>,
+}
+
+impl Default for TrackerConfig {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_INTERVAL,
+            min_interval: DEFAULT_MIN_INTERVAL,
+            peer_timeout: DEFAULT_PEER_TIMEOUT,
+            max_peers_per_swarm: DEFAULT_MAX_PEERS_PER_SWARM,
+            max_swarms: DEFAULT_MAX_SWARMS,
+            sweep_interval: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PeerEntry {
+    ip: IpAddr,
+    port: u16,
+    left: u64,
+    last_seen: Instant,
+    completed: bool,
+}
+
+#[derive(Debug, Default)]
+struct Swarm {
+    peers: HashMap<[u8; 20], PeerEntry>,
+    /// Number of `completed` events observed for this swarm.
+    downloaded: u64,
+}
+
+impl Swarm {
+    fn counts(&self) -> (u32, u32) {
+        let complete = self.peers.values().filter(|peer| peer.left == 0).count() as u32;
+        let incomplete = self.peers.len() as u32 - complete;
+        (complete, incomplete)
+    }
+}
+
+struct Inner {
+    swarms: HashMap<[u8; 20], Swarm>,
+    peer_timeout: Duration,
+    max_peers_per_swarm: usize,
+    max_swarms: usize,
+}
+
+struct AppState {
+    inner: Arc<Mutex<Inner>>,
+    interval: u64,
+    min_interval: u64,
+}
+
+/// Cloneable handle for inspecting a running tracker (tests, monitoring).
+#[derive(Clone)]
+pub struct TrackerHandle {
+    state: Arc<AppState>,
+}
+
+impl TrackerHandle {
+    /// Number of (seeders, leechers) currently stored for an info hash.
+    pub fn peer_counts(&self, info_hash: &[u8; 20]) -> (u32, u32) {
+        let inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .swarms
+            .get(info_hash)
+            .map(Swarm::counts)
+            .unwrap_or((0, 0))
+    }
+
+    /// Number of tracked swarms.
+    pub fn swarm_count(&self) -> usize {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .swarms
+            .len()
+    }
+
+    /// Peer endpoints stored for an info hash, sorted by address and port.
+    pub fn peer_endpoints(&self, info_hash: &[u8; 20]) -> Vec<(IpAddr, u16)> {
+        let inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut endpoints: Vec<(IpAddr, u16)> = inner
+            .swarms
+            .get(info_hash)
+            .map(|swarm| {
+                swarm
+                    .peers
+                    .values()
+                    .map(|peer| (peer.ip, peer.port))
+                    .collect()
+            })
+            .unwrap_or_default();
+        endpoints.sort();
+        endpoints
+    }
+}
+
+/// An HTTP tracker server.
+pub struct Tracker {
+    state: Arc<AppState>,
+    sweep_interval: Duration,
+    peer_timeout: Duration,
+}
+
+impl Tracker {
+    /// Build a tracker after validating the configuration.
+    pub fn new(config: TrackerConfig) -> Result<Self, TrackerError> {
+        if config.interval == 0 || config.interval > i64::MAX as u64 {
+            return Err(TrackerError::InvalidConfig(
+                "interval must be between 1 and i64::MAX".into(),
+            ));
+        }
+        if config.min_interval > config.interval {
+            return Err(TrackerError::InvalidConfig(
+                "min_interval must not exceed interval".into(),
+            ));
+        }
+        if config.peer_timeout.is_zero() {
+            return Err(TrackerError::InvalidConfig(
+                "peer_timeout must be greater than zero".into(),
+            ));
+        }
+        if config.max_peers_per_swarm == 0 {
+            return Err(TrackerError::InvalidConfig(
+                "max_peers_per_swarm must be greater than zero".into(),
+            ));
+        }
+        if config.max_swarms == 0 {
+            return Err(TrackerError::InvalidConfig(
+                "max_swarms must be greater than zero".into(),
+            ));
+        }
+        if config.sweep_interval.is_some_and(|value| value.is_zero()) {
+            return Err(TrackerError::InvalidConfig(
+                "sweep_interval must be greater than zero".into(),
+            ));
+        }
+
+        let sweep_interval = config.sweep_interval.unwrap_or_else(|| {
+            (config.peer_timeout / 2).clamp(Duration::from_millis(50), Duration::from_secs(60))
+        });
+        let state = Arc::new(AppState {
+            inner: Arc::new(Mutex::new(Inner {
+                swarms: HashMap::new(),
+                peer_timeout: config.peer_timeout,
+                max_peers_per_swarm: config.max_peers_per_swarm,
+                max_swarms: config.max_swarms,
+            })),
+            interval: config.interval,
+            min_interval: config.min_interval,
+        });
+        Ok(Self {
+            state,
+            sweep_interval,
+            peer_timeout: config.peer_timeout,
+        })
+    }
+
+    /// A handle that can observe live tracker state.
+    pub fn handle(&self) -> TrackerHandle {
+        TrackerHandle {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// Serve until the listener fails or the future is dropped.
+    pub async fn serve(self, listener: TcpListener) -> Result<(), TrackerError> {
+        let app = Router::new()
+            .route("/announce", get(announce_handler))
+            .route("/scrape", get(scrape_handler))
+            .with_state(Arc::clone(&self.state));
+
+        let sweep_state = Arc::clone(&self.state);
+        let sweep_interval = self.sweep_interval;
+        let peer_timeout = self.peer_timeout;
+        let sweep = async move {
+            let mut ticker = tokio::time::interval(sweep_interval.max(Duration::from_millis(10)));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let mut inner = sweep_state
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                expire_peers(&mut inner, peer_timeout, Instant::now());
+            }
+        };
+
+        tokio::select! {
+            result = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            ) => result.map_err(TrackerError::from),
+            _ = sweep => Ok(()),
+        }
+    }
+}
+
+fn expire_peers(inner: &mut Inner, timeout: Duration, now: Instant) {
+    let max_swarms = inner.max_swarms;
+    inner.swarms.retain(|_, swarm| {
+        swarm
+            .peers
+            .retain(|_, peer| now.duration_since(peer.last_seen) < timeout);
+        !swarm.peers.is_empty()
+    });
+    // Defensive: the cap is enforced on insert, but never let a bug or a
+    // configuration race leave an unbounded map.
+    if inner.swarms.len() > max_swarms {
+        inner.swarms.clear();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Event {
+    None,
+    Started,
+    Stopped,
+    Completed,
+}
+
+struct ParsedQuery {
+    pairs: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl ParsedQuery {
+    fn parse(raw: Option<&str>) -> Result<Self, TrackerError> {
+        let raw = raw.unwrap_or("");
+        if raw.len() > MAX_QUERY_BYTES {
+            return Err(bad_request("query string is too long"));
+        }
+        if raw.is_empty() {
+            return Ok(Self { pairs: Vec::new() });
+        }
+        let mut pairs = Vec::new();
+        for part in raw.split('&') {
+            if part.is_empty() {
+                continue;
+            }
+            if pairs.len() >= MAX_QUERY_PARAMS {
+                return Err(bad_request("too many query parameters"));
+            }
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            let key = percent_decode(key)?;
+            if key.is_empty() {
+                return Err(bad_request("empty query parameter name"));
+            }
+            let value = percent_decode(value)?;
+            if value.len() > MAX_PARAM_VALUE {
+                return Err(bad_request("query parameter value is too long"));
+            }
+            pairs.push((key, value));
+        }
+        Ok(Self { pairs })
+    }
+
+    fn unique(&self, name: &[u8]) -> Result<Option<&[u8]>, TrackerError> {
+        let mut found = self
+            .pairs
+            .iter()
+            .filter(|(key, _)| key.as_slice() == name)
+            .map(|(_, value)| value.as_slice());
+        let first = found.next();
+        if found.next().is_some() {
+            return Err(bad_request(format!(
+                "duplicate {} parameter",
+                String::from_utf8_lossy(name)
+            )));
+        }
+        Ok(first)
+    }
+
+    fn required(&self, name: &str) -> Result<&[u8], TrackerError> {
+        self.unique(name.as_bytes())?
+            .ok_or_else(|| bad_request(format!("missing {name} parameter")))
+    }
+
+    fn all<'a>(&'a self, name: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        self.pairs
+            .iter()
+            .filter(move |(key, _)| key.as_slice() == name)
+            .map(|(_, value)| value.as_slice())
+    }
+}
+
+async fn announce_handler(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    match handle_announce(&state, remote, raw.as_deref()) {
+        Ok(value) => bencoded(StatusCode::OK, &value),
+        Err(error) => tracker_error_response(error),
+    }
+}
+
+async fn scrape_handler(State(state): State<Arc<AppState>>, RawQuery(raw): RawQuery) -> Response {
+    match handle_scrape(&state, raw.as_deref()) {
+        Ok(value) => bencoded(StatusCode::OK, &value),
+        Err(error) => tracker_error_response(error),
+    }
+}
+
+fn handle_announce(
+    state: &AppState,
+    remote: SocketAddr,
+    raw: Option<&str>,
+) -> Result<Value, TrackerError> {
+    let params = ParsedQuery::parse(raw)?;
+    let info_hash = parse_info_hash(params.required("info_hash")?)?;
+    let peer_id = parse_peer_id(params.required("peer_id")?)?;
+    let port = parse_u64("port", params.required("port")?, u16::MAX as u64)?;
+    if port == 0 {
+        return Err(bad_request("port must be between 1 and 65535"));
+    }
+    let port = port as u16;
+    let _uploaded = parse_u64("uploaded", params.required("uploaded")?, i64::MAX as u64)?;
+    let _downloaded = parse_u64(
+        "downloaded",
+        params.required("downloaded")?,
+        i64::MAX as u64,
+    )?;
+    let left = parse_u64("left", params.required("left")?, i64::MAX as u64)?;
+    let event = parse_event(params.unique(b"event")?)?;
+    if let Some(compact) = params.unique(b"compact")? {
+        if compact != b"0" && compact != b"1" {
+            return Err(bad_request("compact must be 0 or 1"));
+        }
+    }
+    let numwant = match params.unique(b"numwant")? {
+        None => 50,
+        Some(b"-1") => 50,
+        Some(bytes) => {
+            parse_u64("numwant", bytes, u64::MAX)?.min(MAX_PEERS_PER_RESPONSE as u64) as usize
+        }
+    }
+    .min(MAX_PEERS_PER_RESPONSE);
+
+    let now = Instant::now();
+    let mut inner = state
+        .inner
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let peer_timeout = inner.peer_timeout;
+    expire_peers(&mut inner, peer_timeout, now);
+
+    if event == Event::Stopped {
+        let counts = match inner.swarms.get_mut(&info_hash) {
+            Some(swarm) => {
+                swarm.peers.remove(&peer_id);
+                let counts = swarm.counts();
+                if swarm.peers.is_empty() {
+                    inner.swarms.remove(&info_hash);
+                }
+                counts
+            }
+            None => (0, 0),
+        };
+        return Ok(announce_value(
+            state,
+            counts.0,
+            counts.1,
+            Vec::new(),
+            Vec::new(),
+        ));
+    }
+
+    if !inner.swarms.contains_key(&info_hash) {
+        if inner.swarms.len() >= inner.max_swarms {
+            return Err(TrackerError::BadRequest(
+                "tracker is at swarm capacity".into(),
+            ));
+        }
+        inner.swarms.insert(info_hash, Swarm::default());
+    }
+
+    let peer_ip = match remote.ip() {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(remote.ip()),
+        ip => ip,
+    };
+    let max_peers_per_swarm = inner.max_peers_per_swarm;
+
+    let swarm = inner
+        .swarms
+        .get_mut(&info_hash)
+        .expect("swarm inserted above");
+    if !swarm.peers.contains_key(&peer_id) && swarm.peers.len() >= max_peers_per_swarm {
+        if let Some(oldest) = swarm
+            .peers
+            .iter()
+            .min_by_key(|(_, peer)| peer.last_seen)
+            .map(|(id, _)| *id)
+        {
+            swarm.peers.remove(&oldest);
+        }
+    }
+    if !swarm.peers.contains_key(&peer_id) && swarm.peers.len() >= max_peers_per_swarm {
+        return Err(TrackerError::BadRequest("swarm is at peer capacity".into()));
+    }
+
+    let completed_now = {
+        let peer = swarm.peers.entry(peer_id).or_insert_with(|| PeerEntry {
+            ip: peer_ip,
+            port,
+            left,
+            last_seen: now,
+            completed: false,
+        });
+        peer.ip = peer_ip;
+        peer.port = port;
+        peer.last_seen = now;
+        if event == Event::Completed {
+            peer.left = 0;
+        } else {
+            peer.left = left;
+        }
+        let completed_now = event == Event::Completed && !peer.completed;
+        if completed_now {
+            peer.completed = true;
+        }
+        completed_now
+    };
+    if completed_now {
+        swarm.downloaded = swarm.downloaded.saturating_add(1);
+    }
+
+    let (complete, incomplete) = swarm.counts();
+    let (peers, peers6) = compact_peers(swarm, &peer_id, numwant);
+    Ok(announce_value(state, complete, incomplete, peers, peers6))
+}
+
+fn handle_scrape(state: &AppState, raw: Option<&str>) -> Result<Value, TrackerError> {
+    let params = ParsedQuery::parse(raw)?;
+    let requested: Vec<[u8; 20]> = params
+        .all(b"info_hash")
+        .map(parse_info_hash)
+        .collect::<Result<_, _>>()?;
+    if requested.len() > MAX_SCRAPE_HASHES {
+        return Err(bad_request("too many info_hash parameters"));
+    }
+
+    let now = Instant::now();
+    let mut inner = state
+        .inner
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let peer_timeout = inner.peer_timeout;
+    expire_peers(&mut inner, peer_timeout, now);
+
+    let mut files: HashMap<Vec<u8>, Value> = HashMap::new();
+    if requested.is_empty() {
+        for (hash, swarm) in inner.swarms.iter().take(MAX_FULL_SCRAPE) {
+            files.insert(hash.to_vec(), scrape_entry(swarm));
+        }
+    } else {
+        for hash in requested {
+            let value = inner
+                .swarms
+                .get(&hash)
+                .map(scrape_entry)
+                .unwrap_or_else(|| scrape_entry(&Swarm::default()));
+            files.insert(hash.to_vec(), value);
+        }
+    }
+    let mut root = HashMap::new();
+    root.insert(b"files".to_vec(), Value::Dict(files));
+    Ok(Value::Dict(root))
+}
+
+fn scrape_entry(swarm: &Swarm) -> Value {
+    let (complete, incomplete) = swarm.counts();
+    let mut entry = HashMap::new();
+    entry.insert(b"complete".to_vec(), Value::Int(i64::from(complete)));
+    entry.insert(b"incomplete".to_vec(), Value::Int(i64::from(incomplete)));
+    entry.insert(
+        b"downloaded".to_vec(),
+        Value::Int(swarm.downloaded.min(i64::MAX as u64) as i64),
+    );
+    Value::Dict(entry)
+}
+
+fn announce_value(
+    state: &AppState,
+    complete: u32,
+    incomplete: u32,
+    peers: Vec<u8>,
+    peers6: Vec<u8>,
+) -> Value {
+    let mut dict = HashMap::new();
+    dict.insert(
+        b"interval".to_vec(),
+        Value::Int(state.interval.min(i64::MAX as u64) as i64),
+    );
+    dict.insert(
+        b"min interval".to_vec(),
+        Value::Int(state.min_interval.min(i64::MAX as u64) as i64),
+    );
+    dict.insert(b"complete".to_vec(), Value::Int(i64::from(complete)));
+    dict.insert(b"incomplete".to_vec(), Value::Int(i64::from(incomplete)));
+    dict.insert(b"peers".to_vec(), Value::Bytes(peers));
+    if !peers6.is_empty() {
+        dict.insert(b"peers6".to_vec(), Value::Bytes(peers6));
+    }
+    Value::Dict(dict)
+}
+
+fn compact_peers(swarm: &Swarm, exclude: &[u8; 20], limit: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut candidates: Vec<&PeerEntry> = swarm
+        .peers
+        .iter()
+        .filter(|(peer_id, _)| *peer_id != exclude)
+        .map(|(_, peer)| peer)
+        .collect();
+    candidates.sort_by_key(|peer| (peer.ip, peer.port));
+
+    let mut peers = Vec::with_capacity(limit * 6);
+    let mut peers6 = Vec::new();
+    for peer in candidates.into_iter().take(limit) {
+        match peer.ip {
+            IpAddr::V4(v4) => {
+                peers.extend_from_slice(&v4.octets());
+                peers.extend_from_slice(&peer.port.to_be_bytes());
+            }
+            IpAddr::V6(_) => match peer.ip {
+                IpAddr::V6(v6) => {
+                    peers6.extend_from_slice(&v6.octets());
+                    peers6.extend_from_slice(&peer.port.to_be_bytes());
+                }
+                IpAddr::V4(_) => unreachable!(),
+            },
+        }
+    }
+    (peers, peers6)
+}
+
+fn parse_info_hash(bytes: &[u8]) -> Result<[u8; 20], TrackerError> {
+    if bytes.len() != 20 {
+        return Err(bad_request("info_hash must be exactly 20 bytes"));
+    }
+    let mut hash = [0u8; 20];
+    hash.copy_from_slice(bytes);
+    Ok(hash)
+}
+
+fn parse_peer_id(bytes: &[u8]) -> Result<[u8; 20], TrackerError> {
+    if bytes.len() != 20 {
+        return Err(bad_request("peer_id must be exactly 20 bytes"));
+    }
+    let mut peer_id = [0u8; 20];
+    peer_id.copy_from_slice(bytes);
+    Ok(peer_id)
+}
+
+fn parse_event(bytes: Option<&[u8]>) -> Result<Event, TrackerError> {
+    let Some(bytes) = bytes else {
+        return Ok(Event::None);
+    };
+    if bytes.is_empty() {
+        return Ok(Event::None);
+    }
+    if bytes == b"started" {
+        return Ok(Event::Started);
+    }
+    if bytes == b"stopped" {
+        return Ok(Event::Stopped);
+    }
+    if bytes == b"completed" {
+        return Ok(Event::Completed);
+    }
+    Err(bad_request(format!(
+        "unknown event {:?}",
+        String::from_utf8_lossy(bytes)
+    )))
+}
+
+fn parse_u64(name: &str, bytes: &[u8], maximum: u64) -> Result<u64, TrackerError> {
+    if bytes.is_empty() {
+        return Err(bad_request(format!(
+            "{name} must be a non-negative integer"
+        )));
+    }
+    if bytes.len() > 20 {
+        return Err(bad_request(format!("{name} is out of range")));
+    }
+    let mut value: u64 = 0;
+    for &byte in bytes {
+        if !byte.is_ascii_digit() {
+            return Err(bad_request(format!(
+                "{name} must be a non-negative integer"
+            )));
+        }
+        value = value
+            .checked_mul(10)
+            .and_then(|value| value.checked_add(u64::from(byte - b'0')))
+            .ok_or_else(|| bad_request(format!("{name} is out of range")))?;
+    }
+    if value > maximum {
+        return Err(bad_request(format!("{name} is out of range")));
+    }
+    Ok(value)
+}
+
+fn percent_decode(input: &str) -> Result<Vec<u8>, TrackerError> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return Err(bad_request("truncated percent escape"));
+                }
+                let high = hex_nibble(bytes[index + 1])
+                    .ok_or_else(|| bad_request("invalid percent escape"))?;
+                let low = hex_nibble(bytes[index + 2])
+                    .ok_or_else(|| bad_request("invalid percent escape"))?;
+                decoded.push((high << 4) | low);
+                index += 3;
+            }
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    Ok(decoded)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn bad_request(message: impl Into<String>) -> TrackerError {
+    TrackerError::BadRequest(message.into())
+}
+
+fn tracker_error_response(error: TrackerError) -> Response {
+    match error {
+        TrackerError::BadRequest(message) => {
+            bencoded(StatusCode::BAD_REQUEST, &failure_value(&message))
+        }
+        TrackerError::InvalidConfig(message) => {
+            bencoded(StatusCode::INTERNAL_SERVER_ERROR, &failure_value(&message))
+        }
+        TrackerError::Io(error) => bencoded(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &failure_value(&error.to_string()),
+        ),
+    }
+}
+
+fn failure_value(message: &str) -> Value {
+    let mut dict = HashMap::new();
+    dict.insert(
+        b"failure reason".to_vec(),
+        Value::Bytes(message.as_bytes().to_vec()),
+    );
+    Value::Dict(dict)
+}
+
+fn bencoded(status: StatusCode, value: &Value) -> Response {
+    match serde_bencode::to_bytes(value) {
+        Ok(body) => (
+            status,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            body,
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            format!("bencode error: {error}"),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_validates_numeric_parameters() {
+        assert_eq!(parse_u64("port", b"6881", u16::MAX as u64).unwrap(), 6881);
+        assert!(parse_u64("port", b"", u16::MAX as u64).is_err());
+        assert!(parse_u64("port", b"-1", u16::MAX as u64).is_err());
+        assert!(parse_u64("port", b"65536", u16::MAX as u64).is_err());
+        assert!(parse_u64("left", b"abc", u64::MAX).is_err());
+        assert!(parse_u64("left", b"999999999999999999999", u64::MAX).is_err());
+    }
+
+    #[test]
+    fn percent_decoding_preserves_binary_hashes() {
+        assert_eq!(
+            percent_decode("%00%FF%2b+").unwrap(),
+            vec![0x00, 0xFF, b'+', b' ']
+        );
+        assert!(percent_decode("%0").is_err());
+        assert!(percent_decode("%zz").is_err());
+    }
+
+    #[test]
+    fn query_parser_rejects_duplicates_and_junk() {
+        let query = ParsedQuery::parse(Some("info_hash=%01&info_hash=%02")).unwrap();
+        assert!(query.unique(b"info_hash").is_err());
+        assert!(ParsedQuery::parse(Some("&&info_hash=%01&")).is_ok());
+        assert!(ParsedQuery::parse(Some(&"a".repeat(MAX_QUERY_BYTES + 1))).is_err());
+    }
+
+    #[test]
+    fn compact_peer_encoding_is_big_endian() {
+        let mut swarm = Swarm::default();
+        let peer_id = [0x11; 20];
+        swarm.peers.insert(
+            peer_id,
+            PeerEntry {
+                ip: "127.0.0.1".parse().unwrap(),
+                port: 6881,
+                left: 0,
+                last_seen: Instant::now(),
+                completed: true,
+            },
+        );
+        let (compact, peers6) = compact_peers(&swarm, &[0x22; 20], 50);
+        assert!(peers6.is_empty());
+        assert_eq!(compact, vec![127, 0, 0, 1, 0x1A, 0xE1]);
+    }
+}

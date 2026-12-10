@@ -191,10 +191,11 @@ plus platform and entrypoint; Docker image IDs are informational.**
 
 ## Release-scope decision
 
-Torrent pause/resume, DHT announce, the desktop seeder, and force-remove are
-now in this candidate. The remaining torrent work (desktop incentive
-settlement, discovery/creator/tracker server, multi-peer soak) does not change
-consensus or wallet safety. The other deferred items are operational or
+Torrent pause/resume, DHT announce, the desktop seeder, force-remove, the
+desktop incentive settlement, and the standalone creator/tracker tools are now
+in this candidate. The remaining torrent work (on-chain discovery/catalog,
+creator/tracker UI, tracker hardening, multi-peer 168-hour workload) does not
+change consensus or wallet safety. The other deferred items are operational or
 performance improvements (restart checkpoints, true faucet separation,
 sub-1 mbit body pipelining, barrier failure as a health error). No further
 daemon change lands before sign-off; all ship in 2.0.1.
@@ -205,5 +206,6 @@ daemon change lands before sign-off; all ship in 2.0.1.
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
-- Desktop incentive-settlement worker, discovery/creator/tracker server, and a
-  multi-peer swarm soak (see `docs/torrent-status.md`).
+- On-chain discovery/catalog, creator/tracker UI, tracker hardening, and a
+  multi-peer torrent workload in the 168-hour soak (see
+  `docs/torrent-status.md`).

@@ -195,9 +195,12 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 
 - Torrents can be paused and resumed; pause cancels the engine and preserves
   the resume bitfield. Registered seeders advertise through the public DHT as
-  well as trackers. The desktop can opt into inbound seeding and force-remove
-  a debt-bearing session with passphrase/TOTP; the Torrents page accepts
-  `.torrent` files and reports seeding/removal state accurately.
+  well as trackers. The desktop can opt into inbound seeding, force-remove a
+  debt-bearing session with passphrase/TOTP, and now settles incentives with
+  the daemon's durable journal/ledger/payment worker, including recovery on
+  restart and a flush on node stop/app exit. The Torrents page accepts
+  `.torrent` files and reports seeding/removal state accurately. Standalone
+  `vtorrent-create-torrent` and `vtorrent-tracker` tools ship with the source.
 - The public testnet faucet pays `Q…` P2PQH addresses, and the desktop card has
   **Get test PQ VTR**. The RPC hot wallet now spends both its `V…` and `Q…`
   UTXOs, reports the Q balance, and returns Q change to a Q recipient.
@@ -272,10 +275,10 @@ Read these before trusting the release with meaningful value.
   X25519 + ML-KEM-768, but peer authentication still relies on X25519, so an active impersonation
   of a known node is out of scope.
 - **Desktop torrent scope.** The desktop can download, pause/resume, seed
-  inbound when explicitly enabled, and force-remove a debt-bearing session
-  (write-off). It does not run the daemon's incentive ledger, so its own
-  download debts are not settled from the app; on-chain discovery, the torrent
-  creator, and the tracker server are not in 2.0.0. See
+  inbound when explicitly enabled, settle incentives with the daemon's durable
+  journal/ledger/payment path, and force-remove a debt-bearing session. On-chain
+  discovery/catalog, the creator/tracker UI, and tracker hardening are not in
+  2.0.0; the creator and tracker ship as standalone CLI tools. See
   `docs/torrent-status.md`.
 - **Windows desktop is not exercised.** The Linux `.deb` journey verifies the
   embedded node advances past height 100 and claims the live faucet; earlier

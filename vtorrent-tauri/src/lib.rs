@@ -6,6 +6,7 @@
 pub mod activity_journal;
 pub mod commands;
 pub mod error;
+pub mod incentive;
 pub mod state;
 
 #[cfg(test)]

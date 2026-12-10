@@ -6088,6 +6088,7 @@ dependencies = [
 name = "vtorrent-tauri"
 version = "2.0.0"
 dependencies = [
+ "anyhow",
  "axum",
  "base64 0.22.1",
  "bitcoin",

@@ -32,6 +32,7 @@ vtorrent-rpc     = { path = "../vtorrent-rpc" }
 vtorrent-store = { path = "../vtorrent-store" }
 vtorrent-torrent = { path = "../vtorrent-torrent" }
 vtorrent-btc     = { path = "../vtorrent-btc" }
+anyhow = { workspace = true }
 hex = "0.4"
 bitcoin = { workspace = true }
 sha2 = { workspace = true }

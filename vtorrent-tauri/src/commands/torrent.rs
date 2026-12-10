@@ -402,14 +402,44 @@ async fn remove_torrent_inner(
     let handle = guard
         .as_ref()
         .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    let removal_guard = handle
+        .rpc_state
+        .torrent_removal_guard
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    // Snapshot the session without holding a lock across the guard's journal
+    // and ledger I/O.
+    let snapshot = {
+        let sessions = handle.rpc_state.torrent_sessions.read().await;
+        let session = sessions
+            .get_session(&id)
+            .map_err(|_| TauriError::Torrent(format!("Session {} not found", id)))?;
+        if !force {
+            ensure_torrent_removable(session)?;
+        }
+        session.clone()
+    };
+    if !force {
+        if let Some(guard) = removal_guard {
+            match tokio::task::spawn_blocking(move || guard(&snapshot)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(reason)) => return Err(TauriError::Torrent(reason)),
+                Err(error) => {
+                    return Err(TauriError::Torrent(format!(
+                        "torrent removal guard failed: {error}"
+                    )))
+                }
+            }
+        }
+    }
+    // Re-check after the guard: a receipt may have arrived while the guard was
+    // reading. A forced removal deliberately skips this check.
     let info_hash = {
         let mut sessions = handle.rpc_state.torrent_sessions.write().await;
         let session = sessions
             .get_session(&id)
             .map_err(|_| TauriError::Torrent(format!("Session {} not found", id)))?;
-        // The desktop node has no settlement/payment loop. Refuse removal
-        // rather than silently discarding a receipt-backed debt; a force
-        // removal is the explicit write-off/override path.
         if !force {
             ensure_torrent_removable(session)?;
         }
@@ -480,5 +510,45 @@ mod tests {
             .unwrap()
             .unpaid_satoshis = MIN_PAYMENT_SATS - 1;
         assert!(ensure_torrent_removable(&session).is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_installed_guard_blocks_desktop_removal() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let rpc = vtorrent_rpc::state::AppState::new();
+        let session =
+            TorrentSession::new(test_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        let id = session.id.clone();
+        rpc.torrent_sessions.write().await.add_session(session);
+        let guard: vtorrent_rpc::state::TorrentRemovalGuard =
+            std::sync::Arc::new(|_| Err("outstanding ledger debt".into()));
+        *rpc.torrent_removal_guard.lock().unwrap() = Some(guard);
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc.clone(),
+            network: "vtorrent-mainnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
+        });
+
+        let error = remove_torrent(state, id.clone())
+            .await
+            .expect_err("the ledger guard must block desktop removal");
+
+        assert!(
+            error.to_string().contains("outstanding ledger debt"),
+            "{error}"
+        );
+        assert!(
+            rpc.torrent_sessions.read().await.get_session(&id).is_ok(),
+            "the session must survive a refused removal"
+        );
     }
 }

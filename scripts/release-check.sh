@@ -25,6 +25,11 @@ cargo test --workspace --all-features
 echo "== frontend =="
 (cd vtorrent-ui && pnpm lint && pnpm test)
 
+if [[ -d "$ROOT/tools/torrent-tools" ]]; then
+    echo "== torrent tools =="
+    (cd "$ROOT/tools/torrent-tools" && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test)
+fi
+
 if [[ "${RUN_DESKTOP_E2E:-0}" == "1" ]]; then
     echo "== desktop WebDriver E2E =="
     "$ROOT/scripts/desktop-e2e.sh"

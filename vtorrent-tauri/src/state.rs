@@ -46,6 +46,8 @@ pub struct NodeHandle {
     pub mempool_path: Option<std::path::PathBuf>,
     /// Asks the node event loop to exit so its listeners and locks release.
     pub stop: tokio::sync::watch::Sender<bool>,
+    /// Asks the incentive settlement worker to flush the journal and ledger.
+    pub incentive_shutdown: Option<crate::incentive::worker::IncentiveShutdown>,
 }
 
 /// Global application state managed by Tauri.

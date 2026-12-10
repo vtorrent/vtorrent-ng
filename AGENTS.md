@@ -10,7 +10,8 @@ and legacy wallet recovery. Desktop UI is React + TypeScript + Tailwind, package
 
 ## Repository Layout
 
-This is a Cargo workspace with 19 crates plus a frontend:
+This is a Cargo workspace with 19 crates, a frontend, and standalone torrent
+tools outside the workspace:
 
 | Crate | Purpose |
 |---|---|
@@ -33,6 +34,7 @@ This is a Cargo workspace with 19 crates plus a frontend:
 | `vtorrent-wallet-service` | Shared payment builder (single `build_payment` path for daemon/tauri) |
 | `vtorrent-btc` | Bitcoin SPV wallet (BIP39/BIP84, HTLC funding/claim/refund, regtest) |
 | `vtorrent-ui` | React + TypeScript + Tailwind frontend (not a crate) |
+| `tools/torrent-tools` | Standalone torrent creator + HTTP tracker (outside the workspace) |
 
 ## Build & Test Commands
 
@@ -63,6 +65,9 @@ scripts/soak-observe.sh
 # Frontend
 cd vtorrent-ui && pnpm install && pnpm dev
 cd vtorrent-ui && pnpm lint
+
+# Standalone torrent tools (outside the workspace)
+cd tools/torrent-tools && cargo test
 
 # Desktop WebDriver E2E (webkitgtk-webdriver + tauri-driver)
 scripts/desktop-e2e.sh

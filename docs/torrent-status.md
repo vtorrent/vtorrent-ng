@@ -22,18 +22,28 @@ claim more than the shipped code.
   pause/resume, remove debt-free sessions, force-remove a debt-bearing session
   with passphrase/TOTP (explicit write-off), and edit download directory, rate
   limits, and seed ratio. Inbound seeding is an explicit opt-in toggle and
-  reports how many torrents are served.
+  reports how many torrents are served. The desktop now runs the same durable
+  incentive journal/ledger/payment worker as the daemon, installs the removal
+  guard, settles with the daemon's budget/cap, and flushes on stop/app exit.
+- **Creator and tracker tools**: `tools/torrent-tools` provides
+  `vtorrent-create-torrent` (files/directories to a validated `.torrent`) and
+  `vtorrent-tracker` (standalone HTTP announce/scrape tracker) with tests and a
+  real 2-seeder/1-leecher swarm test. They are deliberately outside the
+  workspace, so the daemon image and soak lock are untouched; CI runs them in a
+  dedicated job.
 - **Existing data**: `vtorrent-adopt-torrent` verifies and adopts complete or
   partial data.
 
 ## Not wired in the desktop
 
-- The desktop does not run the daemon's incentive ledger/payment worker. Its
-  own download debts cannot settle from the app; force-remove is the explicit
-  write-off safety valve. Seeding income arrives from peers on-chain.
-- Discovery/catalog, torrent creation, and a tracker server are DRAFT design
-  documents, not shipped code.
-- The on-chain torrent registry is not implemented; DHT is peer discovery only.
+- On-chain discovery/catalog and the on-chain torrent registry are not
+  implemented; DHT is peer discovery only.
+- The creator/tracker are CLI tools; there is no Create page or tracker setup
+  UI yet.
+- Tracker hardening (TLS, access control, per-IP rate limiting) is required
+  before exposing it beyond localhost.
+- The desktop settlement budget/cap is fixed at the daemon defaults (10 VTR /
+  1 VTR); there is no user setting yet.
 
 ## Validation
 
@@ -48,12 +58,19 @@ claim more than the shipped code.
   cancellation; resume restarts the engine from the persisted bitfield.
 - UI: add, pause/resume, `.torrent`, force-remove, and seeding settings are
   covered by Vitest and the desktop WebDriver journey.
+- Desktop settlement: `cargo test -p vtorrent-tauri` (114 tests) covers the
+  journal/ledger/intents/worker, startup reconciliation, the removal guard,
+  and the stop/app-exit flush.
+- Torrent tools: `cargo test` in `tools/torrent-tools` (21 tests), including a
+  real 2-seeder/1-leecher swarm through the new tracker.
 - The final 168-hour soak fleet runs with **`seed_torrent=1`** (the inbound
-  listener and seeder are enabled); the live swarm test exercises the engine
-  and tracker/DHT discovery. A multi-peer torrent workload is a 2.0.1 soak.
+  listener and seeder are enabled); the live swarm and 2-seeder tests exercise
+  the engine and tracker/DHT discovery. A multi-peer torrent workload in the
+  168-hour soak is a 2.0.1 item.
 
 ## 2.0.1 candidates
 
-- Desktop incentive-settlement worker (reuse the daemon ledger path).
-- Discovery/catalog, torrent creator, and tracker server.
-- A multi-peer live swarm soak, including a seeder with a wallet and receipts.
+- On-chain discovery/catalog, Create page, and tracker setup UI.
+- Tracker TLS/access control/per-IP rate limiting before non-local exposure.
+- Desktop settlement budget/cap setting.
+- A multi-peer torrent workload in the 168-hour soak.
