@@ -310,7 +310,7 @@ developing; the release waits for the window, nobody else does.
       2026-12-09); `testnet.json` carries the seeds and URL.
 - [~] **Final daemon 168 h soak** — **running on `ccb0104`**.
       Window `2026-12-10T08:32:22Z` → `2026-12-17T08:32:22Z`; fleet
-      `release-ccb0104`, evidence `/tmp/opencode/release-ccb0104`. The
+      `release-ccb0104`, evidence `target/release-ccb0104` (persistent). The
       `release-612cf5d` window was retired at `02:17Z` after the BTC
       handshake failure; `ccb0104` sets `relay=false` and parallelizes
       compact-filter discovery. The `release-5219dea` window was retired at

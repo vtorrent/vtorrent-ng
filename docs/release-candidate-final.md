@@ -37,7 +37,7 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
 
 **Running on `release-ccb0104`.** Window start `2026-12-10T08:32:22Z`, window
 end `2026-12-17T08:32:22Z`. Fleet `release-ccb0104` (RPC base `25950`),
-evidence at `/tmp/opencode/release-ccb0104`, Prometheus at
+evidence at `target/release-ccb0104` (persistent), Prometheus at
 `http://127.0.0.1:23973`. The first observation at `2026-12-10T08:38:33Z`
 showed tip agreement at height 8, Prometheus targets `3/3`, **all three
 nodes BTC-synced at 979,525**, no missing samples, zero restarts, and RSS

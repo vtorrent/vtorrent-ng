@@ -4846,7 +4846,7 @@ WebDriver E2E on the final `.deb` passed both the fresh-wallet claim
 The `ccb0104` workspace gate passed (tests, fmt, clippy). The 168-hour window
 started at `2026-12-10T08:32:22Z` and ends at `2026-12-17T08:32:22Z`; fleet
 `release-ccb0104` (RPC base `25950`), evidence
-`/tmp/opencode/release-ccb0104`, Prometheus `127.0.0.1:23973`.
+`target/release-ccb0104` (persistent), Prometheus `127.0.0.1:23973`.
 
 The first observation at `2026-12-10T08:38:33Z` showed tip agreement at height
 8, Prometheus targets `3/3`, **all three nodes BTC-synced at 979,525**, no
@@ -4871,3 +4871,12 @@ Validated against the live fleet with a temporary evidence directory: a
 simulated three-observation BTC stall exits non-zero, and the finalizer
 reports `Result: FAIL` when a synthetic failure finding is present. No fleet
 container, image, or shipping binary was touched.
+
+### Evidence moved to persistent storage (same window)
+
+At `2026-12-10T08:46Z` the window evidence was copied from
+`/tmp/opencode/release-ccb0104` (tmpfs) to `target/release-ccb0104`, and the
+hourly cron was repointed. A reboot or `/tmp` cleanup would otherwise erase
+the observation trail that the sign-off depends on. The copied evidence
+includes the original `deployment.txt`, the first observation, and the
+`last-observation-epoch` stamp; the moved copy passed a fresh observation.
