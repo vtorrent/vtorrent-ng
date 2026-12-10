@@ -4787,3 +4787,21 @@ the handshake height and finished at **13,639** against a live seed tip of
 transient out-of-order orphan messages that resolved. The 256 kbit Linux client reached 9,014
 blocks in 600 s with zero bans, zero `exceeded`, zero orphan messages, and
 zero qdisc drops; the barrier test resumed at 6,933 from a 6,932 pre-stop tip.
+
+## 2026-12-10 — final window on `5219dea`
+
+The `efe8a63` window was retired at `2026-12-09T23:23:15Z` for the dynamic
+peer-height change. The `5219dea` workspace gate passed (tests, fmt, clippy).
+The 168-hour window started at `2026-12-10T00:25:38Z` and ends at
+`2026-12-17T00:25:38Z`; fleet `release-5219dea` (RPC base `25950`), evidence
+`/tmp/opencode/release-5219dea`, Prometheus `127.0.0.1:23973`.
+
+The first observation at `2026-12-10T00:31:27Z` showed tip agreement at
+height 7, Prometheus targets `3/3`, all three nodes BTC-synced at 979,487, no
+missing samples, zero restarts, and RSS ~138–145 MiB.
+
+Dynamic peer heights were verified on the live public testnet: a fresh Linux
+client synced to 16,520 in under three minutes with zero bans, zero
+`exceeded`, and zero orphan messages; the peer list ratcheted the sender
+height forward. The WebDriver E2E on the final `.deb` claimed 100 VTR
+(`f019ca78…`, block 16,547, confirmed on-chain).

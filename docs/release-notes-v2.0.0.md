@@ -165,7 +165,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
 - Desktop UI: **94 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet and claims 100 VTR through
-  the real faucet button (txid `a060c3e1…`, block 12,943). Runner:
+  the real faucet button (txid `f019ca78…`, block 16,547). Runner:
   `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
   regtest and a taker claiming VTR from a separate node.
@@ -173,13 +173,13 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-efe8a63`**, started
-  `2026-12-09T19:42:37Z` and ending `2026-12-16T19:42:37Z`. The
-  `release-c3227f2` window was retired at `18:28:16Z` when the macOS nodes
-  exposed the stale handshake height; the earlier `release-d19ab32`,
+- Soak: **168-hour window running on `release-5219dea`**, started
+  `2026-12-10T00:25:38Z` and ending `2026-12-17T00:25:38Z`. The
+  `release-efe8a63` window was retired at `23:23:15Z` for the dynamic
+  peer-height change; the earlier `release-c3227f2`, `release-d19ab32`,
   `release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
   `release-42814bd` windows were retired as the P2P sync and storage fixes
-  landed. See `docs/soak-log.md` 2026-12-09.
+  landed. See `docs/soak-log.md` 2026-12-10.
 
 ### Final candidate changes
 
@@ -216,9 +216,11 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Header sync requests 500 headers per batch instead of 2,000; the client
   retains the batch and consumes it across 64-block body windows, reducing
   burst size on slow links.
-- The tip poll is unconditional: a long sync can pass the height a peer
-  advertised at handshake time, and gating on that stale value left macOS
-  nodes 226 blocks behind. Empty `getheaders` responses are harmless.
+- The tip poll is unconditional, and peer heights now ratchet forward from
+  contiguous header batches and accepted blocks. A long sync can pass the
+  height advertised at handshake time; the old stale value left macOS nodes
+  226 blocks behind and drove inv/relay decisions. Empty `getheaders`
+  responses are harmless.
 - The installed desktop, a Linux headless client, a 1 mbit throttled client,
   and two macOS Docker nodes all sync from height 1 to the live public-testnet
   tip with zero bans; the throttled client showed only minor out-of-order

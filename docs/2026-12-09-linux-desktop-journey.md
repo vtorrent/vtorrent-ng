@@ -139,3 +139,19 @@ Claimed 100 VTR · txid a060c3e1… · block 12943
 
 The `efe8a63` change is the unconditional tip poll that closes the
 stale-handshake-height gap found on the macOS nodes.
+
+## `5219dea` — dynamic peer heights
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`57d78a08266211b42a82b3c2f4c002d8b3b3b4675ce7686594818da08c61e2a2`, built
+from `5219dea`.
+
+The WebDriver E2E created a fresh testnet wallet and claimed 100 VTR through
+the real faucet button:
+
+```
+Claimed 100 VTR · txid f019ca78… · block 16547
+```
+
+A fresh Linux client ratcheted peer heights forward and synced to 16,520 with
+zero bans, zero `exceeded`, and zero orphan messages.
