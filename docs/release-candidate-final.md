@@ -78,6 +78,7 @@ SOAK_WINDOW_START=1796906660 \
 SOAK_IMAGE=vtorrent/node:release-aa52b27 \
 EXPECTED_DAEMON_SHA256=c10a1c740e0fc37563067aea098cf9f63a048739a7e5815e7fd33cf9156a4124 \
 EXPECTED_BTC_STAGE_SHA256=523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36 \
+SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 scripts/soak-finalize.sh
 ```
 
@@ -153,8 +154,8 @@ wallet and reached the dashboard. The app writes a daily rotated
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
   the public ntfy topic `https://ntfy.sh/VTRSoakStatus`; a `09:07` local daily
-  digest posts an OK/ATTENTION summary with heights, BTC, observation counts,
-  and the window end. Messages carry no host paths, keys, or wallet data.
+  digest posts an OK/ATTENTION summary; the finalizer posts PASS/FAIL/DRY RUN.
+  Messages carry no host paths, keys, or wallet data.
 
 ## Artifact identity
 

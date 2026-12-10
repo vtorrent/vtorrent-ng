@@ -4963,3 +4963,9 @@ gaps, restarts, window end). Messages are sanitized to the candidate name and
 status — no local paths, keys, or wallet material. The endpoint was verified
 with a test message, both failure paths were exercised against temporary
 evidence directories, and the first digest was sent for `release-aa52b27`.
+
+The finalizer now posts its result to the same ntfy topic when
+`SOAK_NTFY_URL` is set: PASS, FAIL, or DRY RUN PASS, with observation and
+failure counts. The sign-off file remains the authoritative record. Verified
+on a copy of the live evidence with a test topic; the FAIL message contained
+only the candidate name, counters, and window timestamps.

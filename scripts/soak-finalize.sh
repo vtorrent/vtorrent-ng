@@ -14,6 +14,8 @@
 # Set SOAK_ALLOW_EARLY=1 to run the checks before the full 168 hours (useful
 # for a dry run). Optional expected digests:
 #   EXPECTED_DAEMON_SHA256=... EXPECTED_BTC_STAGE_SHA256=...
+# Set SOAK_NTFY_URL to post PASS/FAIL/DRY RUN to a topic after the sign-off
+# file is written; the message contains no paths or secrets.
 set -euo pipefail
 
 name="${SOAK_NAME:?set SOAK_NAME}"
@@ -172,6 +174,29 @@ fi
         echo "**Result: FAIL.** Do not sign off this window."
     fi
 } > "$signoff"
+
+if [[ -n "${SOAK_NTFY_URL:-}" ]]; then
+    if [[ "$fail" -ne 0 ]]; then
+        result="FAIL"
+        priority="high"
+        tags="warning"
+    elif [[ "$early" == "1" ]]; then
+        result="DRY RUN PASS"
+        priority="default"
+        tags="test_tube"
+    else
+        result="PASS"
+        priority="default"
+        tags="white_check_mark"
+    fi
+    restart_text=$([[ "$restarts_ok" == 1 ]] && echo 0 || echo failed)
+    curl -fsS -m 10 \
+        -H "Title: vTorrent soak sign-off: ${name} (${result})" \
+        -H "Priority: ${priority}" \
+        -H "Tags: ${tags}" \
+        -d "candidate=${name} result=${result} elapsed=$((elapsed / 3600))h observations=${observations} failures=${failures} findings=${#notes[@]} gap=${gap_max}m restarts=${restart_text} window_start=$(date -u -d "@${window_start}" +%Y-%m-%dT%H:%M:%SZ) window_end=$(date -u -d "@$((window_start + required))" +%Y-%m-%dT%H:%M:%SZ); check the local signoff file" \
+        "$SOAK_NTFY_URL" >/dev/null || true
+fi
 
 cat "$signoff"
 exit "$fail"
