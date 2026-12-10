@@ -1,9 +1,9 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; the 168-hour soak is running on
-`aa52b27`. Not yet published.** These notes describe code commit `aa52b27`,
-image `vtorrent/node:release-aa52b27` (`sha256:d893c4d3…`), daemon
-`c10a1c74…`, `btc-state-stage` `523668ac…`, rust 1.92.0. Update the SHA,
+`aa97dec`. Not yet published.** These notes describe code commit `aa97dec`,
+image `vtorrent/node:release-aa97dec` (`sha256:25d5ebae…`), daemon
+`985e19b7…`, `btc-state-stage` `523668ac…`, rust 1.92.0. Update the SHA,
 image digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -164,33 +164,40 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Rust workspace: the full suite passed; formatting and Clippy are clean with warnings denied.
   This includes the cold-stake attestation E2E in debug and release mode, the offline P2CS and
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
-- Desktop UI: **95 tests**, lint and TypeScript clean.
+- Desktop UI: **96 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet, proves the embedded node
   advances past height 100, claims 100 VTR through the real faucet button
-  (txid `e6ab157c…`, block 26,833), then unlocks the persisted wallet in a
+  (txid `ca1ba87c…`, block 27,550), then unlocks the persisted wallet in a
   second session (restart journey). Runner: `scripts/desktop-e2e.sh`; see
   `docs/desktop-e2e.md`.
 - Torrent live swarm: a real seeder listener, a local HTTP tracker, and the
-  real engine over TCP; a 50,000-byte payload is downloaded and SHA-verified
-  (`cargo test -p vtorrent-torrent --test live_swarm`).
+  real engine over TCP; a 50,000-byte payload is downloaded and SHA-verified,
+  including the DHT announce path (`cargo test -p vtorrent-torrent --test
+  live_swarm`). Pause/resume has a daemon state/token test and desktop UI
+  coverage.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
   regtest and a taker claiming VTR from a separate node.
 - Fuzz targets: 10-minute runs (481,627 and 389,445,564 executions) across the peer codec, the
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-aa52b27`**, started
-  `2026-12-10T12:44:20Z` and ending `2026-12-17T12:44:20Z`. The
+- Soak: **168-hour window running on `release-aa97dec`**, started
+  `2026-12-10T16:20:28Z` and ending `2026-12-17T16:20:28Z`. The
+  `release-aa52b27` window was retired at `15:44Z` when torrent pause/resume,
+  DHT announce, desktop seeding, and force-remove changed the daemon. The
   `release-ccb0104` window was retired at `11:50Z` after `cargo audit` found
   three `serde_json` 1.0.154 advisories; `aa52b27` pins 1.0.157 and
   `scripts/audit-deps.sh` passes. The `release-612cf5d` window was retired at
   `02:17Z` after the BTC handshake failure; `ccb0104` fixed the SPV relay flag
-  and peer discovery. The `release-5219dea` window was retired at `00:42:21Z`
-  for the pre-decode change; `release-efe8a63` at `23:23:15Z` for dynamic peer
-  heights. See `docs/soak-log.md` 2026-12-10.
+  and peer discovery. See `docs/soak-log.md` 2026-12-10.
 
 ### Final candidate changes
 
+- Torrents can be paused and resumed; pause cancels the engine and preserves
+  the resume bitfield. Registered seeders advertise through the public DHT as
+  well as trackers. The desktop can opt into inbound seeding and force-remove
+  a debt-bearing session with passphrase/TOTP; the Torrents page accepts
+  `.torrent` files and reports seeding/removal state accurately.
 - The public testnet faucet pays `Q…` P2PQH addresses, and the desktop card has
   **Get test PQ VTR**. The RPC hot wallet now spends both its `V…` and `Q…`
   UTXOs, reports the Q balance, and returns Q change to a Q recipient.
@@ -264,10 +271,11 @@ Read these before trusting the release with meaningful value.
 - **Overlay confidentiality is post-quantum; overlay identity is not.** Sessions use hybrid
   X25519 + ML-KEM-768, but peer authentication still relies on X25519, so an active impersonation
   of a known node is out of scope.
-- **Desktop torrent scope.** The desktop manages downloads and settings.
-  Inbound seeding and automatic VTR settlement require the daemon with
-  `--torrent-listen` and the incentive ledger. Pause/resume, on-chain
-  discovery, and the torrent creator are not in 2.0.0. See
+- **Desktop torrent scope.** The desktop can download, pause/resume, seed
+  inbound when explicitly enabled, and force-remove a debt-bearing session
+  (write-off). It does not run the daemon's incentive ledger, so its own
+  download debts are not settled from the app; on-chain discovery, the torrent
+  creator, and the tracker server are not in 2.0.0. See
   `docs/torrent-status.md`.
 - **Windows desktop is not exercised.** The Linux `.deb` journey verifies the
   embedded node advances past height 100 and claims the live faucet; earlier

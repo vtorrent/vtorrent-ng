@@ -1,13 +1,13 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `aa52b27` is built; the full workspace gate passed, the
-`serde_json` advisories are fixed, and the 168-hour soak is running.**
+Status: **candidate `aa97dec` is built; the full workspace gate and E2E passed,
+and the fresh 168-hour soak is running.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping source commit | `aa52b27` (`aa52b272c738fa3e0e970ddbb98af65ab4854bf3`) |
+| Shipping source commit | `aa97dec` (`aa97decfdef0f2414563fa188cd66b1b4a131895`) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
@@ -17,76 +17,71 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
 (header-batch reuse), `c3227f2` (store barrier + 500-header batches),
 `efe8a63` (unconditional tip polling), `5219dea` (dynamic peer heights),
 `612cf5d` (pre-decode duplicate guard + daily log), `ccb0104` (Bitcoin
-`relay=false` + parallel compact-filter peer discovery), and `aa52b27`
-(`serde_json` 1.0.157 for RUSTSEC-2026-0649/-0650/-0659).
+`relay=false` + parallel compact-filter peer discovery), `aa52b27`
+(`serde_json` 1.0.157 for RUSTSEC-2026-0649/-0650/-0659), and `aa97dec`
+(torrent pause/resume, DHT announce, desktop seeder, force-remove UI).
 
 ## Artifact
 
-- Image: `vtorrent/node:release-aa52b27`
+- Image: `vtorrent/node:release-aa97dec`
 - Image digest:
-  `sha256:d893c4d36a65629e8c807d73c11b1fa9f51f79d178ddb4e68ef306c758815c09`
+  `sha256:25d5ebae980055114bde2d81bcea30093f736621378a2fb55e04aa6ab650e55a`
 - Daemon:
-  `c10a1c740e0fc37563067aea098cf9f63a048739a7e5815e7fd33cf9156a4124`
+  `985e19b7eb7173c505cfb438eac9624ecb11c358e800564829723665c6a8b23e`
 - `btc-state-stage`:
   `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (14.63 MiB, SHA-256
-  `659e57074f5b301ee220aafb03f5e6b73e5bf8cd57613182f112c3f924c2879b`),
-  built from `aa52b27` with the live `testnet.json`. The `ccb0104` package
-  (`d3637d7a…`) is retired with the vulnerable dependency graph.
-- Archived image: `target/release-aa52b27-image.tar` (121 MiB, SHA-256
-  `f41c63d4043fe7dfe4f80ade4bde5b12484117530061f1acc3521457d550b9a1`).
+  (14.77 MiB, SHA-256
+  `ea7f922cbd65a509b1b5df772aadbafa2ded9c652a76def47aaab4012c4ce1f9`),
+  built from `aa97dec` with the live `testnet.json`. The `aa52b27` package
+  (`659e5707…`) and the `ccb0104` package (`d3637d7a…`) are retired.
+- Archived image: `target/release-aa97dec-image.tar` (122 MiB, SHA-256
+  `f6eeaee0296cc755b22e8cfe6ceddb9a393a321eb52736d554a12f0da8bf6bd3`).
   The archive is a durability copy; the content contract above remains the
   release identity.
 
-The retired `ccb0104` image (`sha256:37e1d3ba…`, daemon `53481690…`) remains
-archived only as historical evidence.
+The retired `aa52b27` image (`sha256:d893c4d3…`, daemon `c10a1c74…`) and
+`ccb0104` image (`sha256:37e1d3ba…`, daemon `53481690…`) remain archived only
+as historical evidence.
 
 ## 168-hour soak
 
-**Running on `release-aa52b27`.** Window start `2026-12-10T12:44:20Z`,
-window end `2026-12-17T12:44:20Z`. Fleet `release-aa52b27` (RPC base
-`25950`), evidence at `target/release-aa52b27` (persistent), Prometheus at
-`http://127.0.0.1:23973`. The first observation at `2026-12-10T12:50:32Z`
-showed tip agreement at height 8, Prometheus targets `3/3`, **all three
-nodes BTC-synced at 979,547**, no missing samples, zero restarts, and RSS
-~128–133 MiB.
+**Running on `release-aa97dec`.** Window start `2026-12-10T16:20:28Z`,
+window end `2026-12-17T16:20:28Z`. Fleet `release-aa97dec` (RPC base
+`25950`, torrent listener enabled), evidence at `target/release-aa97dec`
+(persistent), Prometheus at `http://127.0.0.1:23973`. The first observation
+is being recorded after BTC header sync.
 
-The `release-ccb0104` window ran from `08:32:22Z` and was retired at `11:50Z`
-after `cargo audit` found RUSTSEC-2026-0649, -0650, and -0659 in
-`serde_json` 1.0.154. Its evidence and `target/release-ccb0104/RETIRED.md`
-are retained. `aa52b27` pins `serde_json` 1.0.157; `scripts/audit-deps.sh`
-passes with no vulnerabilities.
-
-The earlier `release-612cf5d` window was retired at `02:17Z` after the BTC
-handshake failure. `ccb0104` sets the SPV version `relay=false` and
-parallelizes compact-filter discovery. The `release-5219dea`,
-`release-efe8a63`, `release-c3227f2`, `release-d19ab32`, `release-3671a77`,
-`release-fcebc1f`, `release-1bf9b3b`, and `release-42814bd` windows were
-retired as the corresponding fixes landed; none count.
+The `release-aa52b27` window was retired at `15:44Z` when pause/resume, DHT
+announce, the desktop seeder, and force-remove changed the daemon binary; it
+does not count. The `release-ccb0104` window ran from `08:32:22Z` and was
+retired at `11:50Z` after `cargo audit` found RUSTSEC-2026-0649, -0650, and
+-0659 in `serde_json` 1.0.154. `aa52b27` pins `serde_json` 1.0.157;
+`scripts/audit-deps.sh` passes with no vulnerabilities. Earlier windows are
+listed in `docs/soak-log.md`; none count.
 
 No shipping-daemon change may land after this start.
 
-Sign off at or after `2026-12-17T12:44:20Z` with the exact window environment:
+Sign off at or after `2026-12-17T16:20:28Z` with the exact window environment:
 
 ```bash
-SOAK_NAME=release-aa52b27 \
+SOAK_NAME=release-aa97dec \
 SOAK_RPC_BASE=25950 \
-SOAK_API_KEY_FILE=$PWD/target/release-aa52b27-secrets/api-key \
-SOAK_EVIDENCE=$PWD/target/release-aa52b27 \
-SOAK_WINDOW_START=1796906660 \
-SOAK_IMAGE=vtorrent/node:release-aa52b27 \
-EXPECTED_DAEMON_SHA256=c10a1c740e0fc37563067aea098cf9f63a048739a7e5815e7fd33cf9156a4124 \
+SOAK_API_KEY_FILE=$PWD/target/release-aa97dec-secrets/api-key \
+SOAK_EVIDENCE=$PWD/target/release-aa97dec \
+SOAK_WINDOW_START=1796919628 \
+SOAK_IMAGE=vtorrent/node:release-aa97dec \
+EXPECTED_DAEMON_SHA256=985e19b7eb7173c505cfb438eac9624ecb11c358e800564829723665c6a8b23e \
 EXPECTED_BTC_STAGE_SHA256=523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36 \
 SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 scripts/soak-finalize.sh
 ```
 
-The finalizer writes `target/release-aa52b27/signoff.md`, verifies the image
+The finalizer writes `target/release-aa97dec/signoff.md`, verifies the image
 content, checks every observation for findings and gaps, and runs a final
 observation. Only after that file passes should the fleet be torn down with
-`docker rm -f release-aa52b27-1 release-aa52b27-2 release-aa52b27-3 &&
-docker network rm release-aa52b27`. The archived image tar and the evidence
+`docker rm -f release-aa97dec-1 release-aa97dec-2 release-aa97dec-3 &&
+docker network rm release-aa97dec`. The archived image tar and the evidence
 directory stay.
 
 ## Desktop journey
@@ -95,13 +90,13 @@ The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
 build:
 
 ```
-Claimed 100 VTR · txid e6ab157c… · block 26833
+Claimed 100 VTR · txid ca1ba87c… · block 27550
 ```
 
-The claim is confirmed on-chain. The E2E now also requires the embedded node
-to advance past **height 100** (reached in 15.6 s), so the old "stuck at
-height 1" report is covered. A second session unlocked the persisted wallet,
-synced, and reached the dashboard. The app writes a daily rotated
+The claim is confirmed on-chain. The E2E requires the embedded node to advance
+past **height 100** (reached in 12.2 s), so the old "stuck at height 1" report
+is covered. A second session unlocked the persisted wallet, synced, and
+reached the dashboard. The app writes a daily rotated
 `<app-data>/vtorrent.log.YYYY-MM-DD`. See `docs/desktop-e2e.md`.
 
 ## Cross-host verification
@@ -123,8 +118,8 @@ synced, and reached the dashboard. The app writes a daily rotated
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-aa52b27` (daemon `c10a1c74…`), all three seeds
-  agreeing at height 25,109 with five peers after the upgrade.
+  `vtorrent/node:release-aa97dec` (daemon `985e19b7…`), all three seeds
+  agreeing at height 27,550 with six to seven peers after the upgrade.
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -134,19 +129,20 @@ synced, and reached the dashboard. The app writes a daily rotated
 
 ## Verification evidence
 
-- Full workspace gate on `aa52b27` passed: tests, `cargo fmt --check`, and
+- Full workspace gate on `aa97dec` passed: tests, `cargo fmt --check`, and
   workspace clippy with `-D warnings`.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
   are covered.
-- UI: 95 Vitest tests, lint, TypeScript, and build clean.
-- Desktop WebDriver E2E: 2 passing; claim `e6ab157c…` at block 26,833,
+- UI: 96 Vitest tests, lint, TypeScript, and build clean.
+- Desktop WebDriver E2E: 2 passing; claim `ca1ba87c…` at block 27,550,
   embedded node past height 100, and persisted-wallet restart.
 - Torrent live swarm: `cargo test -p vtorrent-torrent --test live_swarm`
   passes — real seeder listener, local HTTP tracker, real engine over TCP,
-  50,000-byte payload downloaded and SHA-verified. Desktop torrent scope is
-  recorded in `docs/torrent-status.md`.
+  50,000-byte payload downloaded and SHA-verified, including DHT announce.
+  Pause/resume is covered by the RPC token/state test. Desktop torrent scope
+  is recorded in `docs/torrent-status.md`.
 - Release tooling: `scripts/verify-release-image.sh`,
   `scripts/soak-finalize.sh` (dry-run validated), `scripts/release-check.sh`.
 - Soak gates now catch the ways a window could pass silently: the observer
@@ -155,7 +151,7 @@ synced, and reached the dashboard. The app writes a daily rotated
   recorded a failure finding, not just the final one; and it rejects a gap
   between observations longer than two hours (`SOAK_MAX_GAP_HOURS`).
 - `scripts/verify-release-image.sh` with both expected digests returned
-  `result=ok` (`target/release-aa52b27/image-verification.txt`).
+  `result=ok` (`target/release-aa97dec/image-verification.txt`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
@@ -184,7 +180,7 @@ plus platform and entrypoint; Docker image IDs are informational.**
 
 1. After the window, run the finalizer command above and require `PASS`.
 2. Re-run the local gate with `RUN_DESKTOP_E2E=1
-   IMAGE=vtorrent/node:release-aa52b27 scripts/release-check.sh`.
+   IMAGE=vtorrent/node:release-aa97dec scripts/release-check.sh`.
 3. Tag the shipping source, attach the `.deb` and any macOS/Windows assets
    produced for that tag, and publish `SHA256SUMS` plus its minisign
    signature.
@@ -193,11 +189,13 @@ plus platform and entrypoint; Docker image IDs are informational.**
 
 ## Release-scope decision
 
-The remaining 2.0.1 items are operational or performance improvements
-(restart checkpoints, true faucet separation, sub-1 mbit body pipelining,
-barrier failure as a health error). None changes consensus, wallet safety, or
-the security posture enough to justify resetting the 168-hour window. No
-further daemon change lands before sign-off; they ship in 2.0.1.
+Torrent pause/resume, DHT announce, the desktop seeder, and force-remove are
+now in this candidate. The remaining torrent work (desktop incentive
+settlement, discovery/creator/tracker server, multi-peer soak) does not change
+consensus or wallet safety. The other deferred items are operational or
+performance improvements (restart checkpoints, true faucet separation,
+sub-1 mbit body pipelining, barrier failure as a health error). No further
+daemon change lands before sign-off; all ship in 2.0.1.
 
 ## 2.0.1 follow-ups
 
@@ -205,6 +203,5 @@ further daemon change lands before sign-off; they ship in 2.0.1.
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
-- Desktop torrent seeder and incentive-settlement worker, pause/resume,
-  force-remove UI, discovery/creator/tracker server, and a multi-peer swarm
-  soak (see `docs/torrent-status.md`).
+- Desktop incentive-settlement worker, discovery/creator/tracker server, and a
+  multi-peer swarm soak (see `docs/torrent-status.md`).

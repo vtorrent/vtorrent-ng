@@ -100,7 +100,7 @@ bash scripts/smoke/public-testnet-compose.sh
   service on `22526` is untouched.
 - Compose project `vtorrent-public-testnet` under
   `/opt/vtorrent-public-testnet`, upgraded 2026-12-10 to
-  `vtorrent/node:release-aa52b27` (daemon `c10a1c74…`). The desktop app joins,
+  `vtorrent/node:release-aa97dec` (daemon `985e19b7…`). The desktop app joins,
   syncs, and claims from the live faucet.
 - Seeds: `seed3.vtorrent.org:23526` (faucet/producer), `:23527` and `:23528`
   (followers). P2P is TCP+UDP; RPC stays internal.

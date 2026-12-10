@@ -4977,3 +4977,16 @@ sync assertion. The shipping daemon image and the 168-hour fleet were not
 touched: the daemon source is still `aa52b27`, and the window remains valid.
 The new WebDriver run requires the embedded node to pass height 100 before
 claiming; it claimed at block 26,833 and passed the restart journey.
+
+## 2026-12-10 — torrent feature candidate `aa97dec`
+
+The `aa52b27` window was retired at `15:44Z` when pause/resume, DHT announce,
+the desktop seeder, and force-remove changed the daemon binary. The `aa97dec`
+workspace gate, clippy, image content verification, public-testnet upgrade,
+and WebDriver E2E passed (claim `ca1ba87c…`, block 27,550).
+
+The fresh 168-hour window started at `2026-12-10T16:20:28Z` and ends at
+`2026-12-17T16:20:28Z`; fleet `release-aa97dec` (RPC base `25950`, torrent
+listener enabled), evidence `target/release-aa97dec`, Prometheus
+`127.0.0.1:23973`. The first observation will be recorded after BTC header
+sync.

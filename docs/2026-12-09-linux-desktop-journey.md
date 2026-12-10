@@ -214,3 +214,16 @@ that scope is in `docs/torrent-status.md`. UI tests are **95 passing**.
 The WebDriver journey now waits for the embedded node to advance past
 **height 100**, then claims 100 VTR (txid `e6ab157c…`, block 26,833) and
 restarts the persisted wallet.
+
+## `aa97dec` — torrent controls and fresh desktop artifact
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`ea7f922cbd65a509b1b5df772aadbafa2ded9c652a76def47aaab4012c4ce1f9`.
+
+The Torrents page now supports pause/resume, `.torrent` files, an opt-in
+inbound-seeding toggle, and passphrase/TOTP force-remove with a write-off
+warning. The UI remains explicit that the daemon ledger settles incentives.
+
+WebDriver passed both journeys: node past height 100, claim
+`ca1ba87c…` at block 27,550, and persisted-wallet restart. UI tests are
+**96 passing**.

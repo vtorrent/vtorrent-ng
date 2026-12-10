@@ -48,8 +48,9 @@ claim more than the shipped code.
   cancellation; resume restarts the engine from the persisted bitfield.
 - UI: add, pause/resume, `.torrent`, force-remove, and seeding settings are
   covered by Vitest and the desktop WebDriver journey.
-- The final 168-hour soak fleet runs with **`seed_torrent=0`**, so torrent
-  traffic is not part of that window.
+- The final 168-hour soak fleet runs with **`seed_torrent=1`** (the inbound
+  listener and seeder are enabled); the live swarm test exercises the engine
+  and tracker/DHT discovery. A multi-peer torrent workload is a 2.0.1 soak.
 
 ## 2.0.1 candidates
 
