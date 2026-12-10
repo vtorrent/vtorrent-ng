@@ -1,15 +1,13 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `ccb0104` is retired: `cargo audit` found three
-`serde_json` advisories, including a reachable stack overflow. Candidate
-`aa52b27` pins `serde_json` 1.0.157; its gate and image build are in progress.
-No soak window is active.**
+Status: **candidate `aa52b27` is built; the full workspace gate passed, the
+`serde_json` advisories are fixed, and the 168-hour soak is running.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping source commit | `aa52b27` (pending gate; `ccb0104` retired) |
+| Shipping source commit | `aa52b27` (`aa52b272c738fa3e0e970ddbb98af65ab4854bf3`) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
@@ -31,7 +29,10 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
   `c10a1c740e0fc37563067aea098cf9f63a048739a7e5815e7fd33cf9156a4124`
 - `btc-state-stage`:
   `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
-- Linux package: rebuild from `aa52b27` pending; the `ccb0104` package
+- Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
+  (14.63 MiB, SHA-256
+  `0c5a71c20d27e26d942d1d0550ebdd49589e6fcf5271f951eb9abad59b343163`),
+  built from `aa52b27` with the live `testnet.json`. The `ccb0104` package
   (`d3637d7a…`) is retired with the vulnerable dependency graph.
 - Archived image: `target/release-aa52b27-image.tar` (121 MiB, SHA-256
   `f41c63d4043fe7dfe4f80ade4bde5b12484117530061f1acc3521457d550b9a1`).
@@ -43,26 +44,47 @@ archived only as historical evidence.
 
 ## 168-hour soak
 
-**No window is active.** The `release-ccb0104` window ran from
-`2026-12-10T08:32:22Z` and was retired at `11:50Z` after three healthy hours:
-`cargo audit` found RUSTSEC-2026-0649, -0650 (stack overflow on untrusted
-JSON), and -0659 in `serde_json` 1.0.154. Five observations had tip
-agreement, BTC at 979,536, zero restarts, and zero failure findings; the
-window cannot sign off an image with the vulnerable parser. Its evidence and
-`target/release-ccb0104/RETIRED.md` are retained.
+**Running on `release-aa52b27`.** Window start `2026-12-10T12:44:20Z`,
+window end `2026-12-17T12:44:20Z`. Fleet `release-aa52b27` (RPC base
+`25950`), evidence at `target/release-aa52b27` (persistent), Prometheus at
+`http://127.0.0.1:23973`. The first observation at `2026-12-10T12:50:32Z`
+showed tip agreement at height 8, Prometheus targets `3/3`, **all three
+nodes BTC-synced at 979,547**, no missing samples, zero restarts, and RSS
+~128–133 MiB.
 
-The `release-612cf5d` window was retired at `02:17Z` after the BTC handshake
-failure. `ccb0104` sets the SPV version `relay=false` and parallelizes
-compact-filter discovery; the probe and the fleet both synced. Earlier
-`release-5219dea`, `release-efe8a63`, `release-c3227f2`, `release-d19ab32`,
-`release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
-`release-42814bd` windows were retired as the corresponding fixes landed;
-none count.
+The `release-ccb0104` window ran from `08:32:22Z` and was retired at `11:50Z`
+after `cargo audit` found RUSTSEC-2026-0649, -0650, and -0659 in
+`serde_json` 1.0.154. Its evidence and `target/release-ccb0104/RETIRED.md`
+are retained. `aa52b27` pins `serde_json` 1.0.157; `scripts/audit-deps.sh`
+passes with no vulnerabilities.
 
-The new window starts from `aa52b27` only after the full gate, image content
-verification, public-testnet deployment, and desktop E2E pass. No
-shipping-daemon change may land after that start. The exact sign-off command
-will be recorded here when the new window starts.
+The earlier `release-612cf5d` window was retired at `02:17Z` after the BTC
+handshake failure. `ccb0104` sets the SPV version `relay=false` and
+parallelizes compact-filter discovery. The `release-5219dea`,
+`release-efe8a63`, `release-c3227f2`, `release-d19ab32`, `release-3671a77`,
+`release-fcebc1f`, `release-1bf9b3b`, and `release-42814bd` windows were
+retired as the corresponding fixes landed; none count.
+
+No shipping-daemon change may land after this start.
+
+Sign off at or after `2026-12-17T12:44:20Z` with the exact window environment:
+
+```bash
+SOAK_NAME=release-aa52b27 \
+SOAK_RPC_BASE=25950 \
+SOAK_API_KEY_FILE=$PWD/target/release-aa52b27-secrets/api-key \
+SOAK_EVIDENCE=$PWD/target/release-aa52b27 \
+SOAK_WINDOW_START=1796906660 \
+SOAK_IMAGE=vtorrent/node:release-aa52b27 \
+scripts/soak-finalize.sh
+```
+
+The finalizer writes `target/release-aa52b27/signoff.md`, verifies the image
+content, checks every observation for findings and gaps, and runs a final
+observation. Only after that file passes should the fleet be torn down with
+`docker rm -f release-aa52b27-1 release-aa52b27-2 release-aa52b27-3 &&
+docker network rm release-aa52b27`. The archived image tar and the evidence
+directory stay.
 
 ## Desktop journey
 
@@ -70,7 +92,7 @@ The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
 build:
 
 ```
-Claimed 100 VTR · txid 76c44b25… · block 22217
+Claimed 100 VTR · txid a8f37de0… · block 25116
 ```
 
 The claim is confirmed on-chain. A second session unlocked the persisted
@@ -79,8 +101,9 @@ wallet and reached the dashboard. The app writes a daily rotated
 
 ## Cross-host verification
 
-- **Bitcoin SPV:** four compact-filter peers found in seconds; 979,522 headers
-  synced in ~7 minutes; `synced=true`.
+- **Bitcoin SPV:** four compact-filter peers found in seconds; the probe
+  synced 979,522 headers in ~7 minutes, and the final fleet synced to
+  979,547 with `synced=true` on all three nodes.
 - **Dynamic peer heights:** a fresh Linux `5219dea` client synced to 16,520
   with three peers, zero bans/exceeded/orphans; peer heights ratcheted
   forward.
@@ -95,7 +118,8 @@ wallet and reached the dashboard. The app writes a daily rotated
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-ccb0104` (daemon `53481690…`).
+  `vtorrent/node:release-aa52b27` (daemon `c10a1c74…`), all three seeds
+  agreeing at height 25,109 with five peers after the upgrade.
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -105,12 +129,15 @@ wallet and reached the dashboard. The app writes a daily rotated
 
 ## Verification evidence
 
-- Full workspace gate on `ccb0104` passed: tests, `cargo fmt --check`, and
+- Full workspace gate on `aa52b27` passed: tests, `cargo fmt --check`, and
   workspace clippy with `-D warnings`.
+- `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
+  vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
   are covered.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean.
-- Desktop WebDriver E2E: 2 passing; claim at block 22,217 and restart.
+- Desktop WebDriver E2E: 2 passing; claim `a8f37de0…` at block 25,116 and
+  persisted-wallet restart.
 - Release tooling: `scripts/verify-release-image.sh`,
   `scripts/soak-finalize.sh` (dry-run validated), `scripts/release-check.sh`.
 - Soak gates now catch the ways a window could pass silently: the observer
@@ -119,7 +146,7 @@ wallet and reached the dashboard. The app writes a daily rotated
   failure finding, not just the final one; and it rejects a gap between
   observations longer than two hours (`SOAK_MAX_GAP_HOURS`).
 - `scripts/verify-release-image.sh` with both expected digests returned
-  `result=ok` (`target/release-ccb0104/image-verification.txt`).
+  `result=ok` (`target/release-aa52b27/image-verification.txt`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 
