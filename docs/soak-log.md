@@ -4947,3 +4947,10 @@ the producer mid-replay. The grace is now 20 minutes
 (`scripts/testnet-producer-watchdog.sh` and the host copy), and the cron was
 paused for the planned replay and restored once all three seeds agreed at
 height 25,109 with five peers.
+
+The observer also tracks the VTR chain height now, not just tip agreement: a
+stalled staking set would otherwise leave all three nodes on the same frozen
+tip and every check would pass. Three unchanged hourly readings fail the
+observation, matching the BTC header-stall guard. Validated against a live
+fleet with a temporary evidence directory (`run1=0`, forced four-observation
+stall `run2=1`).

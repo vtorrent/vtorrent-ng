@@ -143,10 +143,10 @@ wallet and reached the dashboard. The app writes a daily rotated
 - Release tooling: `scripts/verify-release-image.sh`,
   `scripts/soak-finalize.sh` (dry-run validated), `scripts/release-check.sh`.
 - Soak gates now catch the ways a window could pass silently: the observer
-  fails when a node's BTC header tip is unchanged for three consecutive
-  observations; the finalizer fails if **any** hourly block recorded a
-  failure finding, not just the final one; and it rejects a gap between
-  observations longer than two hours (`SOAK_MAX_GAP_HOURS`).
+  fails when a node's BTC header tip or VTR chain height is unchanged for
+  three consecutive observations; the finalizer fails if **any** hourly block
+  recorded a failure finding, not just the final one; and it rejects a gap
+  between observations longer than two hours (`SOAK_MAX_GAP_HOURS`).
 - `scripts/verify-release-image.sh` with both expected digests returned
   `result=ok` (`target/release-aa52b27/image-verification.txt`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and

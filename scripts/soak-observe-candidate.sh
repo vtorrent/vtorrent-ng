@@ -106,6 +106,31 @@ for i in 1 2 3; do
         fail=1
     fi
 
+    # Tip agreement alone does not prove the chain is advancing: a stalled
+    # staking set leaves every node on the same frozen tip. The regtest fleet
+    # targets a block per minute, so three unchanged hourly readings mean the
+    # chain has stopped producing.
+    if [[ "$height" =~ ^[0-9]+$ ]]; then
+        state="$evidence/chain-height-${i}"
+        chain_prev=-1
+        chain_stall=0
+        if [[ -f "$state" ]]; then
+            read -r chain_prev chain_stall < "$state" || true
+            [[ "$chain_prev" =~ ^[0-9]+$ ]] || chain_prev=-1
+            [[ "$chain_stall" =~ ^[0-9]+$ ]] || chain_stall=0
+        fi
+        if [[ "$chain_prev" == "$height" ]]; then
+            chain_stall=$((chain_stall + 1))
+        else
+            chain_stall=0
+        fi
+        printf '%s %s\n' "$height" "$chain_stall" > "$state"
+        if (( chain_stall >= 3 )); then
+            notes+=("$container chain height has not advanced for ${chain_stall} observations (still ${height})")
+            fail=1
+        fi
+    fi
+
     # `synced` can stay true while the header tip is frozen: the client still
     # believes it has the best header it ever saw. Track the height per node;
     # an hourly observation should always see a new Bitcoin block, so three
