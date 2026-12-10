@@ -76,6 +76,8 @@ SOAK_API_KEY_FILE=$PWD/target/release-aa52b27-secrets/api-key \
 SOAK_EVIDENCE=$PWD/target/release-aa52b27 \
 SOAK_WINDOW_START=1796906660 \
 SOAK_IMAGE=vtorrent/node:release-aa52b27 \
+EXPECTED_DAEMON_SHA256=c10a1c740e0fc37563067aea098cf9f63a048739a7e5815e7fd33cf9156a4124 \
+EXPECTED_BTC_STAGE_SHA256=523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36 \
 scripts/soak-finalize.sh
 ```
 
