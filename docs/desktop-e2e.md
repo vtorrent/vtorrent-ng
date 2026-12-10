@@ -38,7 +38,7 @@ desktop faucet result: Claimed 100 VTR · txid b59df86a… · block 12201
 
 Requires the public testnet to be reachable and host port `22526` to be free.
 The app log is at
-`target/desktop-e2e-home/.local/share/io.vtorrent.client/vtorrent.log`.
+`target/desktop-e2e-home/.local/share/io.vtorrent.client/vtorrent.log.YYYY-MM-DD` (daily rotation).
 
 ## Notes
 

@@ -78,8 +78,8 @@ set -e
 if (( status != 0 )); then
     echo "---- tauri-driver log ----" >&2
     tail -30 "$LOG_DIR/tauri-driver.log" >&2 || true
-    app_log="$HOME_DIR/.local/share/io.vtorrent.client/vtorrent.log"
-    if [[ -f "$app_log" ]]; then
+    app_log="$(ls -t "$HOME_DIR/.local/share/io.vtorrent.client"/vtorrent.log* 2>/dev/null | head -1 || true)"
+    if [[ -n "$app_log" && -f "$app_log" ]]; then
         echo "---- app log ----" >&2
         tail -40 "$app_log" >&2
     fi

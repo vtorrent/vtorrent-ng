@@ -135,34 +135,27 @@ fn main() {
     });
 }
 
-/// Install a tracing subscriber that writes to `<app-data>/vtorrent.log`.
+/// Keeps the non-blocking log writer alive for the process lifetime.
+static LOG_GUARD: std::sync::OnceLock<tracing_appender::non_blocking::WorkerGuard> =
+    std::sync::OnceLock::new();
+
+/// Install a tracing subscriber that writes to `<app-data>/vtorrent.log.YYYY-MM-DD`.
 ///
 /// The desktop previously had no subscriber, so node/sync failures left only
-/// WebKit warnings on stderr. The file is intentionally simple (append-only);
+/// WebKit warnings on stderr. Daily rotation bounds long-running disk use;
 /// `RUST_LOG` still overrides the default `info` filter for support runs.
 fn init_logging(dir: &std::path::Path) {
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = std::fs::create_dir_all(dir);
-    let path = dir.join("vtorrent.log");
-    match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        Ok(file) => {
-            let file = std::sync::Mutex::new(file);
-            let _ = tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_ansi(false)
-                .with_writer(move || file.lock().unwrap().try_clone().unwrap())
-                .try_init();
-            tracing::info!("vTorrent desktop log started at {}", path.display());
-        }
-        Err(error) => {
-            let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
-            tracing::warn!("could not open {} for logging: {}", path.display(), error);
-        }
-    }
+    let appender = tracing_appender::rolling::daily(dir, "vtorrent.log");
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    let _ = LOG_GUARD.set(guard);
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(writer)
+        .try_init();
+    tracing::info!("vTorrent desktop log started in {}", dir.display());
 }

@@ -50,6 +50,7 @@ reqwest     = { workspace = true }
 thiserror   = "1"
 tracing     = "0.1"
 tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
 
 [features]
 # Test-only helpers for the automated desktop journeys. Never enabled in a
