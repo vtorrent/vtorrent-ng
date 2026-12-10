@@ -4805,3 +4805,24 @@ client synced to 16,520 in under three minutes with zero bans, zero
 `exceeded`, and zero orphan messages; the peer list ratcheted the sender
 height forward. The WebDriver E2E on the final `.deb` claimed 100 VTR
 (`f019ca78…`, block 16,547, confirmed on-chain).
+
+## 2026-12-10 — `612cf5d` window retired; Bitcoin peer path blocked
+
+The `612cf5d` window started at `01:19:07Z` and was retired at `02:17Z`
+without a sign-off. The vTorrent fleet was healthy (tip agreement, 3/3
+Prometheus targets, zero restarts, staking on nodes 2 and 3), but **all three
+nodes failed to sync a single BTC header** for the full hour:
+
+- TCP 8333 to the configured and DNS-discovered peers opened.
+- Every BTC header handshake then reset, broke the pipe, or timed out; the
+  sync loop retried with fresh peers every five minutes.
+- The public Bitcoin tip was 979,495; the previous windows reached 979,4xx.
+
+The BTC code is unchanged from the last windows that synced successfully; this
+is an external peer/network path failure from the soak host's public IP. The
+window does not count.
+
+No 168-hour window is running. Before restarting the clock, verify BTC header
+sync from the soak host (a single node is enough) and only then start the
+fleet. The release artifacts themselves are built and verified; the remaining
+blocker is external BTC connectivity.

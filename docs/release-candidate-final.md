@@ -1,14 +1,15 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `5219dea` is built, the full workspace gate passed, and the
-168-hour soak is running.** Dynamic peer heights are verified on the live
-public testnet.
+Status: **candidate `612cf5d` is built and the full workspace gate passed;
+the 168-hour soak is blocked by external Bitcoin peer connectivity.** The
+vTorrent fleet is healthy, but all three nodes fail every BTC header handshake
+from this host IP. No window is running.
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping source commit | `5219dea` (`5219dea331b5c386c82c66963b0cd8fc9c0946f9`) |
+| Shipping source commit | `612cf5d` (`612cf5d50f314ec0923cb04077fa9eb8bb990cd4`) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
@@ -20,8 +21,10 @@ invs while far behind), `727c979` (pruned bodies from the store), `3671a77`
 bulk budget + seed disconnect policy), `5a0faec` (one window in flight),
 `cdec5a9` (30 s handshake + desktop log), `dd5cdad` (4× body cache),
 `d19ab32` (header-batch reuse), `c3227f2` (store barrier + 500-header
-batches), `efe8a63` (unconditional tip polling), and `5219dea` (ratchet peer
-heights from headers/blocks).
+batches), `efe8a63` (unconditional tip polling), `5219dea` (ratchet peer
+heights), and `612cf5d` (drop duplicate header batches before decoding).
+The desktop log rotates daily; the WebDriver E2E covers fresh-wallet claim and
+persisted-wallet restart.
 
 ## Artifact
 
