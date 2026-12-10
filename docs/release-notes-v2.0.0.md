@@ -1,10 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
-**Status: final release candidate; Linux and macOS cross-host verification
-passes and the 168-hour soak is running. Not yet published.** These notes describe code commit `c3227f2`, image
-`vtorrent/node:release-c3227f2` (`sha256:cf917307…`), daemon `20c51a7…`,
-`btc-state-stage` `27701cef…`, rust 1.92.0. Update the SHA, image digest, and
-checksums at tag time.
+**Status: final release candidate; the 168-hour soak is running on
+`aa52b27`. Not yet published.** These notes describe code commit `aa52b27`,
+image `vtorrent/node:release-aa52b27` (`sha256:d893c4d3…`), daemon
+`c10a1c74…`, `btc-state-stage` `523668ac…`, rust 1.92.0. Update the SHA,
+image digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
 
@@ -166,7 +166,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
 - Desktop UI: **94 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet, claims 100 VTR through the
-  real faucet button (txid `76c44b25…`, block 22,217), then unlocks the
+  real faucet button (txid `a8f37de0…`, block 25,116), then unlocks the
   persisted wallet in a second session (restart journey). Runner:
   `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
@@ -175,13 +175,15 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-ccb0104`**, started
-  `2026-12-10T08:32:22Z` and ending `2026-12-17T08:32:22Z`. The
-  `release-612cf5d` window was retired at `02:17Z` after the BTC handshake
-  failure; `ccb0104` fixed the SPV relay flag and peer discovery. The
-  `release-5219dea` window was retired at `00:42:21Z` for the pre-decode
-  change; `release-efe8a63` at `23:23:15Z` for dynamic peer heights. See
-  `docs/soak-log.md` 2026-12-10.
+- Soak: **168-hour window running on `release-aa52b27`**, started
+  `2026-12-10T12:44:20Z` and ending `2026-12-17T12:44:20Z`. The
+  `release-ccb0104` window was retired at `11:50Z` after `cargo audit` found
+  three `serde_json` 1.0.154 advisories; `aa52b27` pins 1.0.157 and
+  `scripts/audit-deps.sh` passes. The `release-612cf5d` window was retired at
+  `02:17Z` after the BTC handshake failure; `ccb0104` fixed the SPV relay flag
+  and peer discovery. The `release-5219dea` window was retired at `00:42:21Z`
+  for the pre-decode change; `release-efe8a63` at `23:23:15Z` for dynamic peer
+  heights. See `docs/soak-log.md` 2026-12-10.
 
 ### Final candidate changes
 
