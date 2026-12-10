@@ -1,13 +1,15 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `ccb0104` is built, the full workspace gate passed, the
-BTC peer blocker is fixed, and the 168-hour soak is running.**
+Status: **candidate `ccb0104` is retired: `cargo audit` found three
+`serde_json` advisories, including a reachable stack overflow. Candidate
+`aa52b27` pins `serde_json` 1.0.157; its gate and image build are in progress.
+No soak window is active.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping source commit | `ccb0104` (`ccb010467da4f2c677dd3cb4fb116ffff15ae207`) |
+| Shipping source commit | `aa52b27` (pending gate; `ccb0104` retired) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
@@ -39,13 +41,13 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
 
 ## 168-hour soak
 
-**Running on `release-ccb0104`.** Window start `2026-12-10T08:32:22Z`, window
-end `2026-12-17T08:32:22Z`. Fleet `release-ccb0104` (RPC base `25950`),
-evidence at `target/release-ccb0104` (persistent), Prometheus at
-`http://127.0.0.1:23973`. The first observation at `2026-12-10T08:38:33Z`
-showed tip agreement at height 8, Prometheus targets `3/3`, **all three
-nodes BTC-synced at 979,525**, no missing samples, zero restarts, and RSS
-~130–149 MiB.
+**No window is active.** The `release-ccb0104` window ran from
+`2026-12-10T08:32:22Z` and was retired at `11:50Z` after three healthy hours:
+`cargo audit` found RUSTSEC-2026-0649, -0650 (stack overflow on untrusted
+JSON), and -0659 in `serde_json` 1.0.154. Five observations had tip
+agreement, BTC at 979,536, zero restarts, and zero failure findings; the
+window cannot sign off an image with the vulnerable parser. Its evidence and
+`target/release-ccb0104/RETIRED.md` are retained.
 
 The `release-612cf5d` window was retired at `02:17Z` after the BTC handshake
 failure. `ccb0104` sets the SPV version `relay=false` and parallelizes
@@ -55,26 +57,10 @@ compact-filter discovery; the probe and the fleet both synced. Earlier
 `release-42814bd` windows were retired as the corresponding fixes landed;
 none count.
 
-No shipping-daemon change may land after this start.
-
-Sign off at or after `2026-12-17T08:32:22Z` with the exact window environment:
-
-```bash
-SOAK_NAME=release-ccb0104 \
-SOAK_RPC_BASE=25950 \
-SOAK_API_KEY_FILE=$PWD/target/release-ccb0104-secrets/api-key \
-SOAK_EVIDENCE=$PWD/target/release-ccb0104 \
-SOAK_WINDOW_START=1796891542 \
-SOAK_IMAGE=vtorrent/node:release-ccb0104 \
-scripts/soak-finalize.sh
-```
-
-The finalizer writes `target/release-ccb0104/signoff.md`, verifies the image
-content, checks every observation for findings and gaps, and runs a final
-observation. Only after that file passes should the fleet be torn down with
-`docker rm -f release-ccb0104-1 release-ccb0104-2 release-ccb0104-3 &&
-docker network rm release-ccb0104`. The archived image tar and the evidence
-directory stay.
+The new window starts from `aa52b27` only after the full gate, image content
+verification, public-testnet deployment, and desktop E2E pass. No
+shipping-daemon change may land after that start. The exact sign-off command
+will be recorded here when the new window starts.
 
 ## Desktop journey
 
