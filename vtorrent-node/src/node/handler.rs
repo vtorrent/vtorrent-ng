@@ -1211,6 +1211,17 @@ pub(crate) async fn handle_headers(
             return Ok(());
         }
         tracing::debug!("headers: received {} headers from {}", count, peer_addr);
+
+        // One body window at a time. Three seeds answer the same getheaders
+        // broadcast; reject duplicates before decoding the whole batch.
+        if let Some((_, started)) = node.sync_window {
+            if started.elapsed() < super::SYNC_WINDOW_TIMEOUT {
+                tracing::debug!("headers: sync window in flight; ignoring extra batch");
+                return Ok(());
+            }
+            node.sync_window = None;
+        }
+
         if let (Some(first), Some(last)) = (resp.headers.first(), resp.headers.last()) {
             let first_hdr = bincode::deserialize::<BlockHeader>(&first.header).ok();
             let last_hdr = bincode::deserialize::<BlockHeader>(&last.header).ok();
@@ -1242,17 +1253,6 @@ pub(crate) async fn handle_headers(
                     parent_height.saturating_add(decoded.len() as u32),
                 );
             }
-        }
-
-        // One body window at a time. Three seeds answer the same getheaders
-        // broadcast; without this guard each one would download the same
-        // 64 blocks. A stalled window is retried after the timeout.
-        if let Some((_, started)) = node.sync_window {
-            if started.elapsed() < super::SYNC_WINDOW_TIMEOUT {
-                tracing::debug!("headers: sync window in flight; ignoring extra batch");
-                return Ok(());
-            }
-            node.sync_window = None;
         }
 
         // Collect every unknown, contiguous header from this batch. Bodies
