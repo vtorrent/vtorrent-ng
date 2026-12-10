@@ -50,7 +50,9 @@ as historical evidence.
 window end `2026-12-17T16:20:28Z`. Fleet `release-aa97dec` (RPC base
 `25950`, torrent listener enabled), evidence at `target/release-aa97dec`
 (persistent), Prometheus at `http://127.0.0.1:23973`. The first observation
-is being recorded after BTC header sync.
+at `2026-12-10T16:30:31Z` showed tip agreement at height 11, Prometheus targets
+`3/3`, **all three nodes BTC-synced at 979,575**, no missing samples, zero
+restarts, and RSS ~131–149 MiB.
 
 The `release-aa52b27` window was retired at `15:44Z` when pause/resume, DHT
 announce, the desktop seeder, and force-remove changed the daemon binary; it

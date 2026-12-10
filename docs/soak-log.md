@@ -4988,5 +4988,6 @@ and WebDriver E2E passed (claim `ca1ba87c…`, block 27,550).
 The fresh 168-hour window started at `2026-12-10T16:20:28Z` and ends at
 `2026-12-17T16:20:28Z`; fleet `release-aa97dec` (RPC base `25950`, torrent
 listener enabled), evidence `target/release-aa97dec`, Prometheus
-`127.0.0.1:23973`. The first observation will be recorded after BTC header
-sync.
+`127.0.0.1:23973`. The first observation at `16:30:31Z` showed tip agreement at
+height 11, Prometheus `3/3`, **all three nodes BTC-synced at 979,575**, no
+missing samples, zero restarts, and RSS ~131–149 MiB.
