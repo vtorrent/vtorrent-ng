@@ -1,0 +1,235 @@
+//! End-to-end live swarm test.
+//!
+//! A real seeder listener serves a completed torrent; a local HTTP tracker
+//! advertises it; the download engine announces, connects over TCP, fetches
+//! every piece, verifies it, and writes the reassembled file. This exercises
+//! the tracker client, peer wire, scheduler, disk path, and seeder half
+//! together rather than mocking any of them.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use sha1::{Digest, Sha1};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
+
+use vtorrent_torrent::engine::run_engine;
+use vtorrent_torrent::limits::TorrentRateLimiter;
+use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
+use vtorrent_torrent::seed::{
+    bind_seeder, run_seeder, SeederConfig, SeederRegistry, SeederState,
+};
+use vtorrent_torrent::session::{SessionManager, SessionState, TorrentSession};
+
+const PIECE_LEN: usize = 16 * 1024;
+const TOTAL_SIZE: usize = 50_000;
+const INFO_HASH: [u8; 20] = [0x5A; 20];
+const WALLET: &str = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+
+fn payload() -> Vec<u8> {
+    (0..TOTAL_SIZE).map(|i| (i % 251) as u8).collect()
+}
+
+fn metainfo(tracker_url: String, data: &[u8]) -> Metainfo {
+    let pieces: Vec<[u8; 20]> = data
+        .chunks(PIECE_LEN)
+        .map(|chunk| {
+            let digest = Sha1::digest(chunk);
+            let mut piece = [0u8; 20];
+            piece.copy_from_slice(&digest);
+            piece
+        })
+        .collect();
+    Metainfo {
+        info_hash: INFO_HASH,
+        name: "live-swarm".into(),
+        total_size: data.len() as u64,
+        piece_length: PIECE_LEN as u64,
+        piece_count: pieces.len() as u32,
+        pieces,
+        announce: Some(tracker_url),
+        announce_list: Vec::new(),
+        files: vec![TorrentFile {
+            path: vec!["payload.bin".into()],
+            length: data.len() as u64,
+            md5sum: None,
+        }],
+        created_at: None,
+        comment: Some("vtorrent live swarm test".into()),
+        is_private: false,
+    }
+}
+
+/// Minimal HTTP tracker: answers every announce with the seeder's compact
+/// address. The engine's client is the real `HttpTracker`.
+async fn spawn_tracker(seeder: SocketAddr) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request).await;
+                let ip = match seeder.ip() {
+                    std::net::IpAddr::V4(v4) => v4.octets(),
+                    _ => [127, 0, 0, 1],
+                };
+                let mut peers = Vec::with_capacity(6);
+                peers.extend_from_slice(&ip);
+                peers.extend_from_slice(&seeder.port().to_be_bytes());
+                let mut body = Vec::new();
+                body.extend_from_slice(b"d8:intervali1800e8:completei1e10:incompletei0e5:peers");
+                body.extend_from_slice(format!("{}:", peers.len()).as_bytes());
+                body.extend_from_slice(&peers);
+                body.push(b'e');
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_swarm_downloads_and_verifies() {
+    // The tracker and peers are loopback; the production policy rejects them
+    // unless a test/local deployment explicitly opts in.
+    vtorrent_torrent::tracker::set_allow_private_tracker_targets(true);
+
+    let seeder_dir = tempfile::tempdir().unwrap();
+    let leecher_dir = tempfile::tempdir().unwrap();
+    let data = payload();
+    let seeder_torrent_dir = seeder_dir.path().join("live-swarm");
+    std::fs::create_dir_all(&seeder_torrent_dir).unwrap();
+    std::fs::write(seeder_torrent_dir.join("payload.bin"), &data).unwrap();
+
+    // Bind first so the tracker can advertise the real port.
+    let listener = bind_seeder("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let seeder_addr = listener.local_addr().unwrap();
+    let tracker_addr = spawn_tracker(seeder_addr).await;
+    let tracker_url = format!("http://127.0.0.1:{}/announce", tracker_addr.port());
+    let metainfo = metainfo(tracker_url, &data);
+
+    // Seeder: a live session plus a registered torrent.
+    let seeder_sessions = Arc::new(RwLock::new(SessionManager::new()));
+    let mut seeder_session = TorrentSession::new(metainfo.clone(), WALLET.into());
+    seeder_session.id = "live-swarm-seeder".into();
+    seeder_sessions
+        .write()
+        .await
+        .add_session(seeder_session);
+    let registry = Arc::new(SeederRegistry::new());
+    registry
+        .register(
+            "live-swarm-seeder".into(),
+            metainfo.clone(),
+            seeder_dir.path().to_path_buf(),
+        )
+        .await;
+    let seeder_cancel = CancellationToken::new();
+    let seeder_state = SeederState {
+        registry,
+        sessions: Arc::clone(&seeder_sessions),
+        limits: Arc::new(TorrentRateLimiter::new(0, 0)),
+        seed_ratio_target: Arc::new(RwLock::new(0.0)),
+        wallet_wif: Arc::new(RwLock::new(None)),
+        our_peer_id: [0xAB; 20],
+        receipt_throttle: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        cancel: seeder_cancel.clone(),
+    };
+    let seeder_task = tokio::spawn(run_seeder(
+        listener,
+        SeederConfig {
+            listen_addr: seeder_addr,
+            advertised_port: None,
+            max_connections: 8,
+        },
+        seeder_state,
+    ));
+
+    // Leecher: the real download engine against the local tracker.
+    let leecher_sessions = Arc::new(RwLock::new(SessionManager::new()));
+    let leecher_session = TorrentSession::new(metainfo, WALLET.into());
+    let leecher_id = leecher_session.id.clone();
+    leecher_sessions.write().await.add_session(leecher_session);
+    let cancel = CancellationToken::new();
+    let engine = tokio::spawn(run_engine(
+        leecher_id.clone(),
+        Arc::clone(&leecher_sessions),
+        leecher_dir.path().to_path_buf(),
+        Arc::new(TorrentRateLimiter::new(0, 0)),
+        Arc::new(RwLock::new(0.0)),
+        cancel.clone(),
+        None,
+    ));
+
+    let completed = tokio::time::timeout(Duration::from_secs(50), async {
+        loop {
+            let state = leecher_sessions
+                .read()
+                .await
+                .get_session(&leecher_id)
+                .map(|session| session.state)
+                .unwrap_or(SessionState::Error);
+            if state == SessionState::Seeding {
+                return true;
+            }
+            if state == SessionState::Stopped || state == SessionState::Error {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    let downloaded = leecher_dir
+        .path()
+        .join("live-swarm")
+        .join("payload.bin");
+    let result = std::fs::read(&downloaded).ok();
+    let session_report = {
+        let guard = leecher_sessions.read().await;
+        guard
+            .get_session(&leecher_id)
+            .map(|session| {
+                format!(
+                    "state={:?} downloaded={} uploaded={} peers={} error={:?}",
+                    session.state,
+                    session.bytes_downloaded,
+                    session.bytes_uploaded,
+                    session.peers.len(),
+                    session.error
+                )
+            })
+            .unwrap_or_else(|error| format!("session missing: {error}"))
+    };
+
+    engine.abort();
+    cancel.cancel();
+    seeder_task.abort();
+    seeder_cancel.cancel();
+
+    assert_eq!(
+        completed,
+        Ok(true),
+        "leecher did not reach Seeding; {session_report}"
+    );
+    assert_eq!(
+        result.as_deref(),
+        Some(data.as_slice()),
+        "downloaded file bytes differ; {session_report}"
+    );
+}
