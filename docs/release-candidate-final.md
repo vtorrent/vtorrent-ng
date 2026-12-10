@@ -174,6 +174,17 @@ plus platform and entrypoint; Docker image IDs are informational.**
   and Windows Authenticode certificates.
 - Freeze the tree, re-run the full workspace gate, tag, and publish.
 
+## Release-day order
+
+1. After the window, run the finalizer command above and require `PASS`.
+2. Re-run the local gate with `RUN_DESKTOP_E2E=1
+   IMAGE=vtorrent/node:release-aa52b27 scripts/release-check.sh`.
+3. Tag the shipping source, attach the `.deb` and any macOS/Windows assets
+   produced for that tag, and publish `SHA256SUMS` plus its minisign
+   signature.
+4. Verify the published assets with `scripts/verify-release.sh`, and record
+   the workflow run ID and the daemon/`btc-state-stage` content hashes.
+
 ## Release-scope decision
 
 The remaining 2.0.1 items are operational or performance improvements
