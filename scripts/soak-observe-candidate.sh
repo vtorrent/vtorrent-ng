@@ -106,6 +106,31 @@ for i in 1 2 3; do
         fail=1
     fi
 
+    # `synced` can stay true while the header tip is frozen: the client still
+    # believes it has the best header it ever saw. Track the height per node;
+    # an hourly observation should always see a new Bitcoin block, so three
+    # unchanged readings in a row mean peer refresh is broken again.
+    if [[ "$btc_height" =~ ^[0-9]+$ ]]; then
+        state="$evidence/btc-height-${i}"
+        prev_height=-1
+        stall_count=0
+        if [[ -f "$state" ]]; then
+            read -r prev_height stall_count < "$state" || true
+            [[ "$prev_height" =~ ^[0-9]+$ ]] || prev_height=-1
+            [[ "$stall_count" =~ ^[0-9]+$ ]] || stall_count=0
+        fi
+        if [[ "$prev_height" == "$btc_height" ]]; then
+            stall_count=$((stall_count + 1))
+        else
+            stall_count=0
+        fi
+        printf '%s %s\n' "$btc_height" "$stall_count" > "$state"
+        if (( stall_count >= 3 )); then
+            notes+=("$container BTC height has not advanced for ${stall_count} observations (still ${btc_height})")
+            fail=1
+        fi
+    fi
+
     printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' \
         "$container" "$height" "$peers" "$staking_state" "$btc_height" \
         "$btc_synced" "$rss" "$restarts" >> "$out"

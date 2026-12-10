@@ -64,6 +64,20 @@ if (( observations < min_observations )); then
     fail=1
 fi
 
+# An hourly observation that failed is still appended to observations.md, and
+# a later recovery would otherwise let the sign-off ignore it. Count every
+# failure finding ever written for this window: the 168 hours must be
+# continuously clean, not merely clean at the end.
+failures=0
+if [[ -f "$evidence/observations.md" ]]; then
+    failures="$(grep -cE '^- \*\*.*\*\*$|^- Tip agreement: \*\*NO\*\*|^- Prometheus range is incomplete' \
+        "$evidence/observations.md" || true)"
+fi
+if (( failures > 0 )); then
+    notes+=("${failures} failure finding(s) recorded in observations.md; this window had an unhealthy hour")
+    fail=1
+fi
+
 restarts_ok=1
 for i in 1 2 3; do
     restarts="$(docker inspect -f '{{.RestartCount}}' "${name}-${i}" 2>/dev/null || echo missing)"

@@ -4855,3 +4855,19 @@ missing samples, zero restarts, and RSS ~130–149 MiB.
 This verifies the BTC fix in the exact fleet: `relay=false` stops the
 transaction-inv flood, and parallel compact-filter discovery finds peers
 quickly enough for the first observation window.
+
+### Observation gates strengthened (same window)
+
+At `2026-12-10T08:45Z`, while the window stayed up, the read-only soak tooling
+was tightened:
+
+- `soak-observe-candidate.sh` records each node's BTC height and fails after
+  three consecutive unchanged observations. `synced=true` alone cannot catch
+  a client that has stopped refreshing headers.
+- `soak-finalize.sh` now greps every observation block for failure findings.
+  A mid-window unhealthy hour cannot be hidden by a later recovery.
+
+Validated against the live fleet with a temporary evidence directory: a
+simulated three-observation BTC stall exits non-zero, and the finalizer
+reports `Result: FAIL` when a synthetic failure finding is present. No fleet
+container, image, or shipping binary was touched.
