@@ -1,8 +1,7 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `ccb0104` is built and the BTC peer blocker is fixed; the
-full workspace gate is running and the 168-hour soak starts after it.** No
-window is currently active.
+Status: **candidate `ccb0104` is built, the full workspace gate passed, the
+BTC peer blocker is fixed, and the 168-hour soak is running.**
 
 ## Source and toolchain
 
@@ -36,21 +35,23 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
 
 ## 168-hour soak
 
-**No window is running.** The `release-612cf5d` window was retired at
-`02:17Z` after all three nodes failed every BTC header handshake for an hour.
-The vTorrent fleet was healthy; the failure was the SPV client advertising
-`relay=true`, which let peers flood transaction invs and consume the 10 s
-header deadline.
+**Running on `release-ccb0104`.** Window start `2026-12-10T08:32:22Z`, window
+end `2026-12-17T08:32:22Z`. Fleet `release-ccb0104` (RPC base `25950`),
+evidence at `/tmp/opencode/release-ccb0104`, Prometheus at
+`http://127.0.0.1:23973`. The first observation at `2026-12-10T08:38:33Z`
+showed tip agreement at height 8, Prometheus targets `3/3`, **all three
+nodes BTC-synced at 979,525**, no missing samples, zero restarts, and RSS
+~130–149 MiB.
 
-`ccb0104` sets `relay=false` and parallelizes compact-filter peer discovery.
-A fresh probe then found four filter peers immediately and synced
-**979,522 headers in about seven minutes** with `synced=true`. The
-`612cf5d`, `5219dea`, `efe8a63`, `c3227f2`, `d19ab32`, `3671a77`,
-`fcebc1f`, `1bf9b3b`, and `42814bd` windows were retired as the
-corresponding fixes landed; none count.
+The `release-612cf5d` window was retired at `02:17Z` after the BTC handshake
+failure. `ccb0104` sets the SPV version `relay=false` and parallelizes
+compact-filter discovery; the probe and the fleet both synced. Earlier
+`release-5219dea`, `release-efe8a63`, `release-c3227f2`, `release-d19ab32`,
+`release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
+`release-42814bd` windows were retired as the corresponding fixes landed;
+none count.
 
-The next window starts on `release-ccb0104` after the full workspace gate.
-No shipping-daemon change may land after that start.
+No shipping-daemon change may land after this start.
 
 ## Desktop journey
 
@@ -93,7 +94,8 @@ wallet and reached the dashboard. The app writes a daily rotated
 
 ## Verification evidence
 
-- Full workspace gate on `612cf5d` passed; the `ccb0104` gate is running.
+- Full workspace gate on `ccb0104` passed: tests, `cargo fmt --check`, and
+  workspace clippy with `-D warnings`.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
   are covered.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean.
@@ -109,8 +111,7 @@ plus platform and entrypoint; Docker image IDs are informational.**
 
 ## Remaining gates
 
-- Pass the `ccb0104` workspace gate, then start and complete the 168-hour
-  soak; sign off with `scripts/soak-finalize.sh`.
+- Complete the 168-hour soak; sign off with `scripts/soak-finalize.sh`.
 - Run the installed-app journeys on Intel macOS and Windows if hosts are
   available.
 - Record the mainnet BTC-migration review if a funded legacy wallet will be

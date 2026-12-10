@@ -4840,3 +4840,18 @@ A fresh probe found four compact-filter peers immediately and synced
 `ccb0104` workspace gate is running; no 168-hour window is active. The
 WebDriver E2E on the final `.deb` passed both the fresh-wallet claim
 (`76c44b25…`, block 22,217) and the persisted-wallet restart.
+
+## 2026-12-10 — final window on `ccb0104`
+
+The `ccb0104` workspace gate passed (tests, fmt, clippy). The 168-hour window
+started at `2026-12-10T08:32:22Z` and ends at `2026-12-17T08:32:22Z`; fleet
+`release-ccb0104` (RPC base `25950`), evidence
+`/tmp/opencode/release-ccb0104`, Prometheus `127.0.0.1:23973`.
+
+The first observation at `2026-12-10T08:38:33Z` showed tip agreement at height
+8, Prometheus targets `3/3`, **all three nodes BTC-synced at 979,525**, no
+missing samples, zero restarts, and RSS ~130–149 MiB.
+
+This verifies the BTC fix in the exact fleet: `relay=false` stops the
+transaction-inv flood, and parallel compact-filter discovery finds peers
+quickly enough for the first observation window.

@@ -174,13 +174,12 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **no active window; the `ccb0104` gate is running.** The
-  `release-612cf5d` window was retired at `02:17Z`: the vTorrent fleet was
-  healthy, but all three nodes failed every BTC header handshake. `ccb0104`
-  fixes the SPV relay flag and peer discovery; a probe synced 979,522 headers
-  in about seven minutes with `synced=true`. The `release-5219dea` window
-  was retired at `00:42:21Z` for the pre-decode change;
-  `release-efe8a63` at `23:23:15Z` for dynamic peer heights. See
+- Soak: **168-hour window running on `release-ccb0104`**, started
+  `2026-12-10T08:32:22Z` and ending `2026-12-17T08:32:22Z`. The
+  `release-612cf5d` window was retired at `02:17Z` after the BTC handshake
+  failure; `ccb0104` fixed the SPV relay flag and peer discovery. The
+  `release-5219dea` window was retired at `00:42:21Z` for the pre-decode
+  change; `release-efe8a63` at `23:23:15Z` for dynamic peer heights. See
   `docs/soak-log.md` 2026-12-10.
 
 ### Final candidate changes

@@ -308,19 +308,19 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **no active window; the `ccb0104` gate
-      is running.** The `release-612cf5d` window was retired at
-      `2026-12-10T02:17Z` after all three nodes failed every BTC header
-      handshake. `ccb0104` sets the SPV version `relay=false` and
-      parallelizes compact-filter discovery; a probe synced 979,522 headers
-      in about seven minutes. The `release-5219dea` window was retired at
+- [~] **Final daemon 168 h soak** — **running on `ccb0104`**.
+      Window `2026-12-10T08:32:22Z` → `2026-12-17T08:32:22Z`; fleet
+      `release-ccb0104`, evidence `/tmp/opencode/release-ccb0104`. The
+      `release-612cf5d` window was retired at `02:17Z` after the BTC
+      handshake failure; `ccb0104` sets `relay=false` and parallelizes
+      compact-filter discovery. The `release-5219dea` window was retired at
       `00:42:21Z` for the pre-decode change; `release-efe8a63` at
       `23:23:15Z` for dynamic peer heights. Earlier windows were retired for
       the same class of sync/storage fixes; none count. Candidate image
       `vtorrent/node:release-ccb0104`
       (`sha256:37e1d3ba06620058ee675aba6fd0e036a9bf5054f05c3aeea5adfcc0e3436d25`),
-      daemon `53481690…`, code `ccb0104`. The window starts after the gate.
-      See `docs/soak-log.md` 2026-12-10.
+      daemon `53481690…`, code `ccb0104`. No shipping-daemon change may land
+      during the window. See `docs/soak-log.md` 2026-12-10.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
       (`2026-09-29T13:36:22Z` → `2026-10-06T13:36:22Z`): node1 staked 1441
