@@ -19,9 +19,7 @@ use tokio_util::sync::CancellationToken;
 use vtorrent_torrent::engine::run_engine;
 use vtorrent_torrent::limits::TorrentRateLimiter;
 use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
-use vtorrent_torrent::seed::{
-    bind_seeder, run_seeder, SeederConfig, SeederRegistry, SeederState,
-};
+use vtorrent_torrent::seed::{bind_seeder, run_seeder, SeederConfig, SeederRegistry, SeederState};
 use vtorrent_torrent::session::{SessionManager, SessionState, TorrentSession};
 
 const PIECE_LEN: usize = 16 * 1024;
@@ -115,9 +113,7 @@ async fn live_swarm_downloads_and_verifies() {
     std::fs::write(seeder_torrent_dir.join("payload.bin"), &data).unwrap();
 
     // Bind first so the tracker can advertise the real port.
-    let listener = bind_seeder("127.0.0.1:0".parse().unwrap())
-        .await
-        .unwrap();
+    let listener = bind_seeder("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let seeder_addr = listener.local_addr().unwrap();
     let tracker_addr = spawn_tracker(seeder_addr).await;
     let tracker_url = format!("http://127.0.0.1:{}/announce", tracker_addr.port());
@@ -127,10 +123,7 @@ async fn live_swarm_downloads_and_verifies() {
     let seeder_sessions = Arc::new(RwLock::new(SessionManager::new()));
     let mut seeder_session = TorrentSession::new(metainfo.clone(), WALLET.into());
     seeder_session.id = "live-swarm-seeder".into();
-    seeder_sessions
-        .write()
-        .await
-        .add_session(seeder_session);
+    seeder_sessions.write().await.add_session(seeder_session);
     let registry = Arc::new(SeederRegistry::new());
     registry
         .register(
@@ -195,10 +188,7 @@ async fn live_swarm_downloads_and_verifies() {
     })
     .await;
 
-    let downloaded = leecher_dir
-        .path()
-        .join("live-swarm")
-        .join("payload.bin");
+    let downloaded = leecher_dir.path().join("live-swarm").join("payload.bin");
     let result = std::fs::read(&downloaded).ok();
     let session_report = {
         let guard = leecher_sessions.read().await;
