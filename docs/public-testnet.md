@@ -99,9 +99,9 @@ bash scripts/smoke/public-testnet-compose.sh
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`). The mainnet seed
   service on `22526` is untouched.
 - Compose project `vtorrent-public-testnet` under
-  `/opt/vtorrent-public-testnet`, image `vtorrent/node:release-ccb0104`
-  (daemon `53481690…`). The desktop app joins, syncs, and claims from the live
-  faucet; the producer watchdog has a startup grace.
+  `/opt/vtorrent-public-testnet`, upgraded 2026-12-10 to
+  `vtorrent/node:release-aa52b27` (daemon `c10a1c74…`). The desktop app joins,
+  syncs, and claims from the live faucet.
 - Seeds: `seed3.vtorrent.org:23526` (faucet/producer), `:23527` and `:23528`
   (followers). P2P is TCP+UDP; RPC stays internal.
 - Faucet: `https://seed3.vtorrent.org/api/v1/testnet/faucet` (Caddy TLS,
@@ -109,7 +109,9 @@ bash scripts/smoke/public-testnet-compose.sh
 - Desktop `testnet.json`: epoch `2026-12-09T00:00:00Z`, reset
   `2027-01-08T00:00:00Z`.
 - Watchdog: `/etc/cron.d/vtr-testnet-watchdog` runs the producer watchdog every
-  minute.
+  minute. The startup grace is 20 minutes (`STARTUP_GRACE_SECS=1200`): a
+  25k-block store replay takes longer than the old 10-minute grace, and the
+  watchdog restarted the producer mid-replay during the 2026-12-10 upgrade.
 - Verified at launch: all three tips agree, `V…` and `Q…` claims mint, and a
   follower import/send of 150 VTR is confirmed by the producer.
 
@@ -135,9 +137,11 @@ cron on the seed host:
 * * * * * /opt/vtorrent-ng/scripts/testnet-producer-watchdog.sh >> /var/log/vtr-testnet-watchdog.log 2>&1
 ```
 
-It restarts `vtr-testnet-seed1` when its height has not advanced for three
-minutes or its RPC is unreachable. The data volume persists and the producer
-resumes. For a manual standby, stop seed1 first, then recreate a synced
+After the startup grace, it restarts `vtr-testnet-seed1` when its height has
+not advanced for three minutes or its RPC is unreachable. The data volume
+persists and the producer resumes. For a planned image upgrade that forces a
+store replay, disable `/etc/cron.d/vtr-testnet-watchdog` for the replay and
+restore it once the producer is back at the tip. For a manual standby, stop seed1 first, then recreate a synced
 follower with `FAUCET=1 TRUST_PROXY=1 PRODUCER_ADDRESS=...` and point Caddy at
 it. Never run two producers; they will fork the chain.
 
