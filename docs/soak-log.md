@@ -4896,3 +4896,12 @@ not be masked by an automatic restart.
 
 `scripts/soak-status.sh` now prints BTC height/sync per node plus the last
 observation age and recorded failure count.
+
+### Observation-gap gate
+
+The finalizer now parses the `Read-only check at` timestamps and rejects a
+window whose longest observation gap exceeds two hours
+(`SOAK_MAX_GAP_HOURS`). The block count alone would have allowed an 18-hour
+hole at the default 150-observation minimum. Dry-run on a copy of the live
+evidence passed at the real 60-minute maximum and failed when forced to a
+zero-hour limit.

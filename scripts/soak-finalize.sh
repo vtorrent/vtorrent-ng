@@ -78,6 +78,29 @@ if (( failures > 0 )); then
     fail=1
 fi
 
+# Counting blocks alone tolerates a dead cron: 150 blocks over 168 hours would
+# pass even with an 18-hour hole. Measure the actual spacing between the
+# `Read-only check at` stamps and allow at most one missed hourly run.
+gap_max=0
+if [[ -f "$evidence/observations.md" ]]; then
+    gap_max="$(python3 -c '
+import re, sys
+from datetime import datetime
+
+text = open(sys.argv[1], encoding="utf-8").read()
+stamps = sorted(datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ") for value in re.findall(
+    r"Read-only check at `(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)`", text))
+gaps = [(b - a).total_seconds() / 60 for a, b in zip(stamps, stamps[1:])]
+print(int(max(gaps, default=0)))
+' "$evidence/observations.md" 2>/dev/null || echo 0)"
+fi
+[[ "$gap_max" =~ ^[0-9]+$ ]] || gap_max=0
+max_gap_hours="${SOAK_MAX_GAP_HOURS:-2}"
+if (( gap_max > max_gap_hours * 60 )); then
+    notes+=("longest observation gap is ${gap_max}m (max ${max_gap_hours}h)")
+    fail=1
+fi
+
 restarts_ok=1
 for i in 1 2 3; do
     restarts="$(docker inspect -f '{{.RestartCount}}' "${name}-${i}" 2>/dev/null || echo missing)"
@@ -121,6 +144,7 @@ fi
     echo "- Finalized at: \`$(date -u -d "@${now}" +%Y-%m-%dT%H:%M:%SZ)\`"
     echo "- Elapsed: $((elapsed / 3600))h"
     echo "- Observations: ${observations}"
+    echo "- Longest observation gap: ${gap_max}m"
     echo "- Restarts: $([[ "$restarts_ok" == 1 ]] && echo 0 || echo failed)"
     echo "- Image: ${image:-not recorded}"
     if [[ -n "$image_block" ]]; then
