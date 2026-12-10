@@ -165,7 +165,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
 - Desktop UI: **94 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet, claims 100 VTR through the
-  real faucet button (txid `3df084c9…`, block 17,119), then unlocks the
+  real faucet button (txid `76c44b25…`, block 22,217), then unlocks the
   persisted wallet in a second session (restart journey). Runner:
   `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
@@ -174,12 +174,14 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **no active window; blocked by external Bitcoin peer connectivity.**
-  The `release-612cf5d` window was retired at `02:17Z`: the vTorrent fleet
-  was healthy, but all three nodes failed every BTC header handshake for an
-  hour from this host IP. The `release-5219dea` window was retired at
-  `00:42:21Z` for the pre-decode change; `release-efe8a63` at `23:23:15Z`
-  for dynamic peer heights. See `docs/soak-log.md` 2026-12-10.
+- Soak: **no active window; the `ccb0104` gate is running.** The
+  `release-612cf5d` window was retired at `02:17Z`: the vTorrent fleet was
+  healthy, but all three nodes failed every BTC header handshake. `ccb0104`
+  fixes the SPV relay flag and peer discovery; a probe synced 979,522 headers
+  in about seven minutes with `synced=true`. The `release-5219dea` window
+  was retired at `00:42:21Z` for the pre-decode change;
+  `release-efe8a63` at `23:23:15Z` for dynamic peer heights. See
+  `docs/soak-log.md` 2026-12-10.
 
 ### Final candidate changes
 
@@ -223,6 +225,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   are rejected before decoding while a body window is in flight.
 - The desktop log rotates daily (`vtorrent.log.YYYY-MM-DD`) instead of
   growing without bound.
+- The Bitcoin SPV client no longer advertises `relay=true` (which flooded it
+  with transaction invs and consumed the header deadline), and compact-filter
+  peer discovery runs eight connections in parallel instead of 64 serial
+  5 s probes.
 - The installed desktop, a Linux headless client, a 1 mbit throttled client,
   and two macOS Docker nodes all sync from height 1 to the live public-testnet
   tip with zero bans; the throttled client showed only minor out-of-order

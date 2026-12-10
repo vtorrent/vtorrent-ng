@@ -170,3 +170,18 @@ The WebDriver run passed both journeys:
 
 The app log is daily rotated (`vtorrent.log.YYYY-MM-DD`). Duplicate header
 batches are now rejected before decoding while a body window is in flight.
+
+## `ccb0104` — BTC relay fix and final E2E
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`d3637d7a405f23e3bf3778c8e2b29b841d695c765ce769951c8466587d74c5f5`, built
+from `ccb0104`.
+
+The WebDriver run passed both journeys:
+
+- Fresh wallet + real faucet click: 100 VTR, txid `76c44b25…`, block 22,217.
+- Persisted wallet restart: a second session unlocked the wallet and reached
+  the dashboard.
+
+This build also carries the Bitcoin SPV fix (`relay=false` and parallel
+compact-filter discovery), verified separately at 979,522 synced headers.

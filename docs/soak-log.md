@@ -4826,3 +4826,17 @@ No 168-hour window is running. Before restarting the clock, verify BTC header
 sync from the soak host (a single node is enough) and only then start the
 fleet. The release artifacts themselves are built and verified; the remaining
 blocker is external BTC connectivity.
+
+## 2026-12-10 — Bitcoin SPV blocker fixed; `ccb0104` candidate
+
+The BTC header failures were caused by the SPV client advertising
+`relay=true`: peers flooded transaction invs, which consumed the 10 s header
+deadline before the next 2,000-header batch. `ccb0104` sets `relay=false`
+and parallelizes compact-filter peer discovery (up to 8 connections instead
+of 64 serial 5 s probes).
+
+A fresh probe found four compact-filter peers immediately and synced
+**979,522 headers in about seven minutes** with `synced=true`. The final
+`ccb0104` workspace gate is running; no 168-hour window is active. The
+WebDriver E2E on the final `.deb` passed both the fresh-wallet claim
+(`76c44b25…`, block 22,217) and the persisted-wallet restart.

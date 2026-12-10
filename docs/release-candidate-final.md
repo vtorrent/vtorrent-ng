@@ -1,98 +1,89 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `612cf5d` is built and the full workspace gate passed;
-the 168-hour soak is blocked by external Bitcoin peer connectivity.** The
-vTorrent fleet is healthy, but all three nodes fail every BTC header handshake
-from this host IP. No window is running.
+Status: **candidate `ccb0104` is built and the BTC peer blocker is fixed; the
+full workspace gate is running and the 168-hour soak starts after it.** No
+window is currently active.
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping source commit | `612cf5d` (`612cf5d50f314ec0923cb04077fa9eb8bb990cd4`) |
+| Shipping source commit | `ccb0104` (`ccb010467da4f2c677dd3cb4fb116ffff15ae207`) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
 
-The P2P/storage fixes are `42814bd` (historical relay/proof suppression),
-`36b9772` (`getdata` charged to the data budget), `922833b` (ignore tip-block
-invs while far behind), `727c979` (pruned bodies from the store), `3671a77`
-(bulk-response backpressure), `fcebc1f` (body windows), `38ff4c4` (byte-based
-bulk budget + seed disconnect policy), `5a0faec` (one window in flight),
-`cdec5a9` (30 s handshake + desktop log), `dd5cdad` (4× body cache),
-`d19ab32` (header-batch reuse), `c3227f2` (store barrier + 500-header
-batches), `efe8a63` (unconditional tip polling), `5219dea` (ratchet peer
-heights), and `612cf5d` (drop duplicate header batches before decoding).
-The desktop log rotates daily; the WebDriver E2E covers fresh-wallet claim and
-persisted-wallet restart.
+The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
+`3671a77`, `fcebc1f`, `38ff4c4`, `5a0faec`, `cdec5a9`, `dd5cdad`, `d19ab32`
+(header-batch reuse), `c3227f2` (store barrier + 500-header batches),
+`efe8a63` (unconditional tip polling), `5219dea` (dynamic peer heights),
+`612cf5d` (pre-decode duplicate guard + daily log), and `ccb0104` (Bitcoin
+`relay=false` + parallel compact-filter peer discovery).
 
 ## Artifact
 
-- Image: `vtorrent/node:release-5219dea`
+- Image: `vtorrent/node:release-ccb0104`
 - Image digest:
-  `sha256:577e56ee813b8f87f3586dbd184124fd8015cd2ebe0ceba258724d7f5b3404cb`
+  `sha256:37e1d3ba06620058ee675aba6fd0e036a9bf5054f05c3aeea5adfcc0e3436d25`
 - Daemon:
-  `d5fc58126a4ab5b9b24d364b23aa63f5278414bd3fa3d52861d493f555e56b90`
+  `534816902802c713ee0754d6b563f62b6f91c2de39f1efd145717fcd0906188d`
 - `btc-state-stage`:
-  `ec930229c42428fdc2f731fa4e796d8577700fd88c7f1fa0c2e08d67ec4916b7`
+  `4aec8d4cb04d5eb64b3c5edf2d9e6285e2ac75cb81502242a4833de03a93b79f`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (14.50 MiB, SHA-256
-  `57d78a08266211b42a82b3c2f4c002d8b3b3b4675ce7686594818da08c61e2a2`),
-  built from `5219dea` with the live `testnet.json`.
+  (14.61 MiB, SHA-256
+  `d3637d7a405f23e3bf3778c8e2b29b841d695c765ce769951c8466587d74c5f5`),
+  built from `ccb0104` with the live `testnet.json`.
 
 ## 168-hour soak
 
-**Running on `release-5219dea`.** Window start `2026-12-10T00:25:38Z`, window
-end `2026-12-17T00:25:38Z`. Fleet `release-5219dea` (RPC base `25950`),
-evidence at `/tmp/opencode/release-5219dea`, Prometheus at
-`http://127.0.0.1:23973`. The first observation at `2026-12-10T00:31:27Z`
-showed tip agreement at height 7, Prometheus targets `3/3`, all three nodes
-BTC-synced at 979,487, no missing samples, zero restarts, and RSS ~138–145
-MiB.
+**No window is running.** The `release-612cf5d` window was retired at
+`02:17Z` after all three nodes failed every BTC header handshake for an hour.
+The vTorrent fleet was healthy; the failure was the SPV client advertising
+`relay=true`, which let peers flood transaction invs and consume the 10 s
+header deadline.
 
-The `release-efe8a63` window was retired at `23:23:15Z` for the dynamic
-peer-height change. Earlier `release-c3227f2`, `release-d19ab32`,
-`release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
-`release-42814bd` windows were retired for the same class of fixes.
+`ccb0104` sets `relay=false` and parallelizes compact-filter peer discovery.
+A fresh probe then found four filter peers immediately and synced
+**979,522 headers in about seven minutes** with `synced=true`. The
+`612cf5d`, `5219dea`, `efe8a63`, `c3227f2`, `d19ab32`, `3671a77`,
+`fcebc1f`, `1bf9b3b`, and `42814bd` windows were retired as the
+corresponding fixes landed; none count.
 
-No shipping-daemon change may land after this start.
+The next window starts on `release-ccb0104` after the full workspace gate.
+No shipping-daemon change may land after that start.
 
 ## Desktop journey
 
-The WebDriver E2E (`scripts/desktop-e2e.sh`) created a fresh testnet wallet
-and claimed through the real faucet button on the final build:
+The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
+build:
 
 ```
-Claimed 100 VTR · txid f019ca78… · block 16547
+Claimed 100 VTR · txid 76c44b25… · block 22217
 ```
 
-The claim is confirmed on-chain. The app writes
-`<app-data>/vtorrent.log` with node/sync lines. See `docs/desktop-e2e.md`.
+The claim is confirmed on-chain. A second session unlocked the persisted
+wallet and reached the dashboard. The app writes a daily rotated
+`<app-data>/vtorrent.log.YYYY-MM-DD`. See `docs/desktop-e2e.md`.
 
 ## Cross-host verification
 
-- **Dynamic peer heights:** a fresh Linux `5219dea` client synced from zero to
-  16,520 in under three minutes with three peers, zero bans, zero `exceeded`,
-  and zero orphan messages. The peer list ratcheted the sender height forward
-  (16,321 observed at the query point) instead of freezing at the handshake.
-- **Store barrier:** a fast-syncing Linux client reached 6,932, was stopped
+- **Bitcoin SPV:** four compact-filter peers found in seconds; 979,522 headers
+  synced in ~7 minutes; `synced=true`.
+- **Dynamic peer heights:** a fresh Linux `5219dea` client synced to 16,520
+  with three peers, zero bans/exceeded/orphans; peer heights ratcheted
+  forward.
+- **Store barrier:** a fast-syncing Linux client reached 6,932, stopped
   gracefully, and restarted with `Resuming from persisted chain at height
-  6933` — the store was at the pre-stop tip.
-- **256 kbit client:** reached 9,014 blocks in 600 s with zero bans,
-  zero `exceeded`, zero orphan messages, and zero qdisc drops; throughput-
-  bound, not stalled.
-- **macOS stale-height fix:** two `efe8a63` nodes passed the handshake height
-  and finished at 13,639 against a live seed tip of 13,640, both
-  `syncing=false`. The `5219dea` macOS nodes are replaying the 13,639-block
-  store on the Mac VM (startup replay is the known 2.0.1 checkpoint item).
-- **Content identity:** daemon and `btc-state-stage` hashes inside the macOS
-  image match; image IDs differ across Docker stores, so
-  `scripts/verify-release-image.sh` checks content.
+  6933`.
+- **256 kbit client:** 9,014 blocks in 600 s, zero bans/drops.
+- **macOS Docker:** `efe8a63` nodes caught the tip (13,639 vs 13,640); the
+  later images are extra public-testnet peers and replay the store on the Mac
+  VM (the known 2.0.1 checkpoint follow-up).
 
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-5219dea` (daemon `d5fc5812…`).
+  `vtorrent/node:release-ccb0104` (daemon `53481690…`).
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -102,14 +93,13 @@ The claim is confirmed on-chain. The app writes
 
 ## Verification evidence
 
-- Full workspace gate on `5219dea` passed: tests, `cargo fmt --check`, and
-  workspace clippy with `-D warnings`.
-- Node library: 341 tests, including barrier, stale-height, and peer-height
-  regression tests; P2P 93 tests.
+- Full workspace gate on `612cf5d` passed; the `ccb0104` gate is running.
+- BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
+  are covered.
 - UI: 94 Vitest tests, lint, TypeScript, and build clean.
-- Desktop WebDriver E2E: 1 passing; live claim at block 16,547.
-- `scripts/release-check.sh` runs the gate, frontend, optional E2E, image
-  content, and artifact hashes in one command.
+- Desktop WebDriver E2E: 2 passing; claim at block 22,217 and restart.
+- Release tooling: `scripts/verify-release-image.sh`,
+  `scripts/soak-finalize.sh` (dry-run validated), `scripts/release-check.sh`.
 
 ## Artifact identity
 
@@ -119,9 +109,10 @@ plus platform and entrypoint; Docker image IDs are informational.**
 
 ## Remaining gates
 
-- Complete the 168-hour soak; sign off with `scripts/soak-finalize.sh`.
-- Let the macOS `5219dea` store replay finish and confirm the tip; run the
-  installed-app journeys on Intel macOS and Windows if hosts are available.
+- Pass the `ccb0104` workspace gate, then start and complete the 168-hour
+  soak; sign off with `scripts/soak-finalize.sh`.
+- Run the installed-app journeys on Intel macOS and Windows if hosts are
+  available.
 - Record the mainnet BTC-migration review if a funded legacy wallet will be
   migrated; otherwise keep the review flag unused for v2.0.0.
 - Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization
@@ -130,7 +121,7 @@ plus platform and entrypoint; Docker image IDs are informational.**
 
 ## 2.0.1 follow-ups
 
-- Fast restart checkpoints (the macOS 13,639-block replay is slow).
+- Fast restart checkpoints (the macOS replay remains slow).
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
-- Barrier failure becomes a health error instead of a warning.
+- Barrier failure as a health error.
