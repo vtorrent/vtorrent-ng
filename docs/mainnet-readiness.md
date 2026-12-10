@@ -308,18 +308,19 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **running on `ccb0104`**.
-      Window `2026-12-10T08:32:22Z` → `2026-12-17T08:32:22Z`; fleet
-      `release-ccb0104`, evidence `target/release-ccb0104` (persistent). The
-      `release-612cf5d` window was retired at `02:17Z` after the BTC
-      handshake failure; `ccb0104` sets `relay=false` and parallelizes
-      compact-filter discovery. The `release-5219dea` window was retired at
-      `00:42:21Z` for the pre-decode change; `release-efe8a63` at
-      `23:23:15Z` for dynamic peer heights. Earlier windows were retired for
-      the same class of sync/storage fixes; none count. Candidate image
-      `vtorrent/node:release-ccb0104`
-      (`sha256:37e1d3ba06620058ee675aba6fd0e036a9bf5054f05c3aeea5adfcc0e3436d25`),
-      daemon `53481690…`, code `ccb0104`. No shipping-daemon change may land
+- [~] **Final daemon 168 h soak** — **running on `aa52b27`**.
+      Window `2026-12-10T12:44:20Z` → `2026-12-17T12:44:20Z`; fleet
+      `release-aa52b27`, evidence `target/release-aa52b27` (persistent). The
+      `release-ccb0104` window was retired at `11:50Z` after `cargo audit`
+      found RUSTSEC-2026-0649/-0650/-0659 in `serde_json` 1.0.154; `aa52b27`
+      pins 1.0.157 and `scripts/audit-deps.sh` passes. The `release-612cf5d`
+      window was retired at `02:17Z` after the BTC handshake failure;
+      `ccb0104` sets `relay=false` and parallelizes compact-filter discovery.
+      The `release-5219dea` window was retired at `00:42:21Z` for the
+      pre-decode change; `release-efe8a63` at `23:23:15Z` for dynamic peer
+      heights. Candidate image `vtorrent/node:release-aa52b27`
+      (`sha256:d893c4d36a65629e8c807d73c11b1fa9f51f79d178ddb4e68ef306c758815c09`),
+      daemon `c10a1c74…`, code `aa52b27`. No shipping-daemon change may land
       during the window. See `docs/soak-log.md` 2026-12-10.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
@@ -497,9 +498,9 @@ developing; the release waits for the window, nobody else does.
       publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
       `docs/btc-legacy-migration.md`. Mainnet promotion requires the explicit
       `--confirm-mainnet-review` assertion after the review record exists.
-      Candidate image `vtorrent/node:release-ccb0104`
-      (`sha256:37e1d3ba06620058ee675aba6fd0e036a9bf5054f05c3aeea5adfcc0e3436d25`),
-      daemon `53481690…`, `btc-state-stage` `4aec8d4c…`.
+      Candidate image `vtorrent/node:release-aa52b27`
+      (`sha256:d893c4d36a65629e8c807d73c11b1fa9f51f79d178ddb4e68ef306c758815c09`),
+      daemon `c10a1c74…`, `btc-state-stage` `523668ac…`.
 - [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a
       scan with no successful batch for 30 minutes instead of elapsed time, so a
       long initial scan that keeps progressing stays quiet. `promtool` covers
