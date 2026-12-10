@@ -18,26 +18,28 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
 `3671a77`, `fcebc1f`, `38ff4c4`, `5a0faec`, `cdec5a9`, `dd5cdad`, `d19ab32`
 (header-batch reuse), `c3227f2` (store barrier + 500-header batches),
 `efe8a63` (unconditional tip polling), `5219dea` (dynamic peer heights),
-`612cf5d` (pre-decode duplicate guard + daily log), and `ccb0104` (Bitcoin
-`relay=false` + parallel compact-filter peer discovery).
+`612cf5d` (pre-decode duplicate guard + daily log), `ccb0104` (Bitcoin
+`relay=false` + parallel compact-filter peer discovery), and `aa52b27`
+(`serde_json` 1.0.157 for RUSTSEC-2026-0649/-0650/-0659).
 
 ## Artifact
 
-- Image: `vtorrent/node:release-ccb0104`
+- Image: `vtorrent/node:release-aa52b27`
 - Image digest:
-  `sha256:37e1d3ba06620058ee675aba6fd0e036a9bf5054f05c3aeea5adfcc0e3436d25`
+  `sha256:d893c4d36a65629e8c807d73c11b1fa9f51f79d178ddb4e68ef306c758815c09`
 - Daemon:
-  `534816902802c713ee0754d6b563f62b6f91c2de39f1efd145717fcd0906188d`
+  `c10a1c740e0fc37563067aea098cf9f63a048739a7e5815e7fd33cf9156a4124`
 - `btc-state-stage`:
-  `4aec8d4cb04d5eb64b3c5edf2d9e6285e2ac75cb81502242a4833de03a93b79f`
-- Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (14.61 MiB, SHA-256
-  `d3637d7a405f23e3bf3778c8e2b29b841d695c765ce769951c8466587d74c5f5`),
-  built from `ccb0104` with the live `testnet.json`.
-- Archived image: `target/release-ccb0104-image.tar` (121 MiB, SHA-256
-  `f508c184924c3b248d485908dcc12d6c0645572ca4f3631f0fe7d86151b561d5`).
+  `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
+- Linux package: rebuild from `aa52b27` pending; the `ccb0104` package
+  (`d3637d7a…`) is retired with the vulnerable dependency graph.
+- Archived image: `target/release-aa52b27-image.tar` (121 MiB, SHA-256
+  `f41c63d4043fe7dfe4f80ade4bde5b12484117530061f1acc3521457d550b9a1`).
   The archive is a durability copy; the content contract above remains the
   release identity.
+
+The retired `ccb0104` image (`sha256:37e1d3ba…`, daemon `53481690…`) remains
+archived only as historical evidence.
 
 ## 168-hour soak
 
