@@ -15,12 +15,15 @@ vi.mock('../hooks/useNode', () => ({
       downloadLimitBytesPerSec: 0,
       uploadLimitBytesPerSec: 0,
       seedRatioTarget: 0,
+      seeding: false,
+      seededTorrents: 0,
     },
     loading: false,
     error: null,
     refresh: vi.fn(),
   }),
   setTorrentSettings: backend.set,
+  setTorrentSeeding: vi.fn(),
 }))
 
 describe('torrent settings panel', () => {

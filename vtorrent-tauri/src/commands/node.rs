@@ -777,6 +777,15 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
         .take()
         .ok_or_else(|| TauriError::NodeError("Node is not running".into()))?;
     let _ = handle.stop.send(true);
+    if let Some(cancel) = state
+        .torrent_seeder_cancel
+        .lock()
+        .map_err(|_| TauriError::NodeError("torrent seeder lock poisoned".into()))?
+        .take()
+    {
+        cancel.cancel();
+    }
+    *handle.rpc_state.torrent_seeder.write().await = None;
     // Give the event loop a moment to drop its listeners before the caller
     // opens a wallet or starts a new node.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { AlertCircle, CheckCircle, Gauge, RefreshCw } from 'lucide-react'
-import { formatInvokeError } from '../api'
-import { setTorrentSettings, useTorrentSettings } from '../hooks/useNode'
+import { formatInvokeError, isTauri } from '../api'
+import { setTorrentSeeding, setTorrentSettings, useTorrentSettings } from '../hooks/useNode'
 
 export default function TorrentSettingsPanel() {
   const { data: settings, loading, error, refresh } = useTorrentSettings(30_000)
@@ -12,6 +12,8 @@ export default function TorrentSettingsPanel() {
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [saveError, setSaveError] = useState('')
+  const [seedingBusy, setSeedingBusy] = useState(false)
+  const [seedingError, setSeedingError] = useState('')
 
   const dirValue = dirDraft ?? settings?.downloadDir ?? ''
   const downloadValue = downloadDraft
@@ -19,6 +21,19 @@ export default function TorrentSettingsPanel() {
   const uploadValue = uploadDraft
     ?? String(Math.round((settings?.uploadLimitBytesPerSec ?? 0) / 1024))
   const ratioValue = ratioDraft ?? String(settings?.seedRatioTarget ?? 0)
+
+  const toggleSeeding = async () => {
+    setSeedingBusy(true)
+    setSeedingError('')
+    try {
+      await setTorrentSeeding(!(settings?.seeding ?? false))
+      refresh()
+    } catch (err) {
+      setSeedingError(formatInvokeError(err, 'Could not change inbound seeding'))
+    } finally {
+      setSeedingBusy(false)
+    }
+  }
 
   const save = async () => {
     setSaving(true)
@@ -127,9 +142,27 @@ export default function TorrentSettingsPanel() {
         0 means unlimited. The global seed ratio target stops uploads once a
         session reaches that upload/download ratio.
       </p>
-      <p className="text-xs text-gray-400">
-        Inbound seeding: {settings ? (settings.seeding ? `on (${settings.seededTorrents} served)` : 'off') : 'unknown'}
-      </p>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-gray-400">
+          Inbound seeding: {settings ? (settings.seeding ? `on (${settings.seededTorrents} served)` : 'off') : 'unknown'}
+        </p>
+        {isTauri() && (
+          <button
+            type="button"
+            data-testid="torrent-seeding-toggle"
+            className="btn-secondary text-xs"
+            onClick={toggleSeeding}
+            disabled={seedingBusy || !settings}
+          >
+            {seedingBusy
+              ? 'Saving…'
+              : settings?.seeding
+                ? 'Disable inbound seeding'
+                : 'Enable inbound seeding'}
+          </button>
+        )}
+      </div>
+      {seedingError && <p className="text-xs text-red-400">{seedingError}</p>}
 
       {error && <p className="text-xs text-red-400">{error}</p>}
       {saveError && (

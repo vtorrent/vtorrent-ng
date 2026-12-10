@@ -560,6 +560,10 @@ pub async fn run_engine(
     cancel: CancellationToken,
     local_wif: Option<zeroize::Zeroizing<String>>,
 ) {
+    if cancel.is_cancelled() {
+        return;
+    }
+
     // Snapshot the metainfo and tracker list.
     let (metainfo, trackers) = {
         let guard = sessions.read().await;
@@ -795,6 +799,10 @@ pub async fn run_engine(
         let _ = task.await;
     }
 
+    // A pause/remove cancels the engine. The final update below must not
+    // overwrite the Paused state the control path set.
+    let cancelled = cancel.is_cancelled();
+
     // Persist the resume bitfield and update final state. The shared Arcs
     // are used here because the originals were moved into the spawn loop.
     let downloaded = {
@@ -814,12 +822,17 @@ pub async fn run_engine(
         let mut guard = sessions.write().await;
         if let Ok(s) = guard.get_session_mut(&shared_session_id) {
             s.bytes_downloaded = downloaded;
-            s.state = if shared_metainfo.total_size > 0 && downloaded >= shared_metainfo.total_size
-            {
-                SessionState::Seeding
-            } else {
-                SessionState::Stopped
-            };
+            if !cancelled {
+                s.state =
+                    if shared_metainfo.total_size > 0 && downloaded >= shared_metainfo.total_size {
+                        SessionState::Seeding
+                    } else {
+                        SessionState::Stopped
+                    };
+            }
+            // On cancellation the control path owns the state: pause set
+            // Paused, remove deleted the session, and resume may already have
+            // set Queued and started a newer engine. Never overwrite it here.
             s.last_active = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()

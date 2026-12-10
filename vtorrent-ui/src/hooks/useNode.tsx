@@ -484,6 +484,42 @@ export async function removeTorrent(id: string): Promise<void> {
   await rpcDelete(`/api/v1/torrent/${id}`)
 }
 
+export async function pauseTorrent(id: string): Promise<void> {
+  if (isTauri()) {
+    return tauriInvoke('pause_torrent', { id })
+  }
+  await rpcPost(`/api/v1/torrent/${id}/pause`, {})
+}
+
+export async function resumeTorrent(id: string): Promise<void> {
+  if (isTauri()) {
+    return tauriInvoke('resume_torrent', { id })
+  }
+  await rpcPost(`/api/v1/torrent/${id}/resume`, {})
+}
+
+export async function forceRemoveTorrent(
+  id: string,
+  passphrase: string,
+  otpCode?: string,
+): Promise<void> {
+  if (isTauri()) {
+    return tauriInvoke('force_remove_torrent', {
+      id,
+      passphrase,
+      otpCode: otpCode ?? null,
+    })
+  }
+  await rpcDelete(`/api/v1/torrent/${id}/force`)
+}
+
+export async function setTorrentSeeding(enabled: boolean): Promise<TorrentSettings> {
+  if (!isTauri()) {
+    throw new Error('Inbound seeding is controlled by the daemon command line')
+  }
+  return camel(await tauriInvoke<TorrentSettings>('set_torrent_seeding', { enabled })) as TorrentSettings
+}
+
 // ─── DEX actions ─────────────────────────────────────────────────────────────
 
 export async function placeDexOrder(req: {

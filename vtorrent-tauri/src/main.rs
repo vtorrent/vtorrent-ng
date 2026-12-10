@@ -70,7 +70,10 @@ fn main() {
             commands::get_torrent_sessions,
             commands::get_torrent_settings,
             commands::set_torrent_settings,
+            commands::set_torrent_seeding,
             commands::add_torrent,
+            commands::pause_torrent,
+            commands::resume_torrent,
             commands::remove_torrent,
             commands::force_remove_torrent,
             // DEX order book

@@ -103,6 +103,88 @@ pub async fn set_torrent_settings(
     get_torrent_settings(state).await
 }
 
+#[tauri::command]
+pub async fn set_torrent_seeding(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<TorrentSettingsResult> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    if enabled {
+        if handle.rpc_state.torrent_seeder.read().await.is_some() {
+            drop(guard);
+            return get_torrent_settings(state).await;
+        }
+        let listen: std::net::SocketAddr = "0.0.0.0:22630".parse().unwrap();
+        let listener = vtorrent_torrent::seed::bind_seeder(listen)
+            .await
+            .map_err(|error| TauriError::Torrent(error.to_string()))?;
+        let registry = Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
+        let download_dir = handle.rpc_state.download_dir.read().await.clone();
+        let completed: Vec<(String, vtorrent_torrent::metainfo::Metainfo)> = {
+            let sessions = handle.rpc_state.torrent_sessions.read().await;
+            sessions
+                .list_sessions()
+                .iter()
+                .filter_map(|session| {
+                    let metainfo = &session.metainfo;
+                    let usable = session.is_complete()
+                        && metainfo.total_size > 0
+                        && metainfo.piece_count > 0
+                        && metainfo.pieces.len() == metainfo.piece_count as usize;
+                    usable.then(|| (session.id.clone(), metainfo.clone()))
+                })
+                .collect()
+        };
+        for (id, metainfo) in completed {
+            registry.register(id, metainfo, download_dir.clone()).await;
+        }
+        *handle.rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        *state
+            .torrent_seeder_cancel
+            .lock()
+            .map_err(|_| TauriError::NodeError("torrent seeder lock poisoned".into()))? =
+            Some(cancel.clone());
+        let seeder_state = vtorrent_torrent::seed::SeederState {
+            registry,
+            sessions: Arc::clone(&handle.rpc_state.torrent_sessions),
+            limits: Arc::clone(&handle.rpc_state.torrent_limits),
+            seed_ratio_target: Arc::clone(&handle.rpc_state.seed_ratio_target),
+            wallet_wif: Arc::clone(&handle.rpc_state.wallet_wif),
+            our_peer_id: vtorrent_torrent::peer_wire::random_peer_id(),
+            receipt_throttle: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            cancel,
+        };
+        let config = vtorrent_torrent::seed::SeederConfig {
+            listen_addr: listen,
+            advertised_port: None,
+            max_connections: 32,
+        };
+        tokio::spawn(async move {
+            if let Err(error) =
+                vtorrent_torrent::seed::run_seeder(listener, config, seeder_state).await
+            {
+                tracing::warn!("Desktop torrent seeder stopped: {error}");
+            }
+        });
+    } else {
+        if let Some(cancel) = state
+            .torrent_seeder_cancel
+            .lock()
+            .map_err(|_| TauriError::NodeError("torrent seeder lock poisoned".into()))?
+            .take()
+        {
+            cancel.cancel();
+        }
+        *handle.rpc_state.torrent_seeder.write().await = None;
+    }
+    drop(guard);
+    get_torrent_settings(state).await
+}
+
 #[derive(Debug, Serialize)]
 pub struct AddTorrentResult {
     pub session_id: String,
@@ -237,71 +319,15 @@ pub async fn add_torrent(
         .write()
         .await
         .insert(session_id.clone(), cancel.clone());
-    let sessions = Arc::clone(&handle.rpc_state.torrent_sessions);
     let download_dir = handle.rpc_state.download_dir.read().await.clone();
-    let limits = Arc::clone(&handle.rpc_state.torrent_limits);
-    let seed_ratio_target = Arc::clone(&handle.rpc_state.seed_ratio_target);
-    let local_wif = handle.rpc_state.wallet_wif.read().await.clone();
-    let sid = session_id.clone();
-    // Same registration as the daemon: a completed torrent becomes servable
-    // when the operator enabled inbound seeding for this node.
-    let seeder = handle.rpc_state.torrent_seeder.read().await.clone();
-    let seeder_download_dir = download_dir.clone();
-    let engine_sessions = Arc::clone(&sessions);
-    let engine_session_id = session_id.clone();
-    tokio::spawn(async move {
-        vtorrent_torrent::engine::run_engine(
-            sid.clone(),
-            engine_sessions.clone(),
-            download_dir,
-            limits,
-            seed_ratio_target,
-            cancel,
-            local_wif,
-        )
-        .await;
-        if let Some(seeder) = seeder {
-            // A magnet link starts with a stub metainfo and is only filled in
-            // by the engine's BEP-9 fetch. Register the session's current
-            // metainfo, not the copy captured before the engine ran.
-            let completed = {
-                let guard = engine_sessions.read().await;
-                guard
-                    .get_session(&engine_session_id)
-                    .ok()
-                    .and_then(|session| {
-                        let metainfo = &session.metainfo;
-                        let usable = session.is_complete()
-                            && metainfo.total_size > 0
-                            && metainfo.piece_count > 0
-                            && metainfo.pieces.len() == metainfo.piece_count as usize;
-                        usable.then(|| metainfo.clone())
-                    })
-            };
-            if let Some(metainfo) = completed {
-                let info_hash = metainfo.info_hash;
-                let registered = seeder
-                    .register_if_live(
-                        engine_session_id.clone(),
-                        metainfo,
-                        seeder_download_dir,
-                        &engine_sessions,
-                    )
-                    .await;
-                if registered
-                    && engine_sessions
-                        .read()
-                        .await
-                        .get_session(&engine_session_id)
-                        .is_err()
-                {
-                    seeder
-                        .unregister_session(&info_hash, &engine_session_id)
-                        .await;
-                }
-            }
-        }
-    });
+    // Same completion/seeding path as the daemon.
+    vtorrent_rpc::handlers::torrent::spawn_torrent_engine(
+        handle.rpc_state.clone(),
+        session_id.clone(),
+        download_dir,
+        cancel,
+    )
+    .await;
 
     Ok(AddTorrentResult {
         session_id,
@@ -317,6 +343,28 @@ fn ensure_torrent_removable(session: &TorrentSession) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn pause_torrent(state: tauri::State<'_, AppState>, id: String) -> Result<()> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    vtorrent_rpc::handlers::torrent::pause_torrent_session(&handle.rpc_state, &id)
+        .await
+        .map_err(TauriError::Torrent)
+}
+
+#[tauri::command]
+pub async fn resume_torrent(state: tauri::State<'_, AppState>, id: String) -> Result<()> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    vtorrent_rpc::handlers::torrent::resume_torrent_session(&handle.rpc_state, &id)
+        .await
+        .map_err(TauriError::Torrent)
 }
 
 #[tauri::command]

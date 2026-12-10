@@ -545,6 +545,17 @@ fn spawn_tracker_announces(
                         AnnounceEvent::None
                     };
                     announce_to_trackers(&torrent.metainfo, port, peer_id, event).await;
+                    // The tracker path is optional for small swarms. Advertise
+                    // the seeder in the public DHT too, so peers can find it
+                    // when every tracker is down or the magnet has no tracker.
+                    let dht = crate::dht::DhtClient::with_default_bootstrap();
+                    if let Err(error) = dht.announce_peer(&torrent.metainfo.info_hash, port).await {
+                        tracing::debug!(
+                            info_hash = %hex::encode(torrent.metainfo.info_hash),
+                            "DHT announce failed: {}",
+                            error
+                        );
+                    }
                     announced.insert(torrent.metainfo.info_hash, std::time::Instant::now());
                 }
             }

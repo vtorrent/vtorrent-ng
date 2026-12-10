@@ -82,6 +82,8 @@ pub struct AppState {
     pub prepared_sends: Mutex<HashMap<String, PreparedSend>>,
     /// P2PQCS withdrawal quotes awaiting the cold-key signing step.
     pub prepared_pq_spends: Mutex<HashMap<String, PreparedPqSpend>>,
+    /// Cancels the desktop's optional inbound torrent seeder.
+    pub torrent_seeder_cancel: Mutex<Option<tokio_util::sync::CancellationToken>>,
 }
 
 impl AppState {
@@ -192,6 +194,7 @@ impl AppState {
             cold_stake_scripts: Mutex::new(HashSet::new()),
             prepared_sends: Mutex::new(HashMap::new()),
             prepared_pq_spends: Mutex::new(HashMap::new()),
+            torrent_seeder_cancel: Mutex::new(None),
         }
     }
 

@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import TorrentSettingsPanel from '../components/TorrentSettingsPanel'
-import { useTorrentSessions, useTorrentSettings, addTorrent, removeTorrent, type TorrentSession } from '../hooks/useNode'
+import { useTorrentSessions, useTorrentSettings, addTorrent, pauseTorrent, resumeTorrent, removeTorrent, forceRemoveTorrent, type TorrentSession } from '../hooks/useNode'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -45,6 +45,12 @@ export default function TorrentPage() {
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
   const [removeError, setRemoveError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [forceTarget, setForceTarget] = useState<TorrentSession | null>(null)
+  const [forcePassphrase, setForcePassphrase] = useState('')
+  const [forceOtp, setForceOtp] = useState('')
+  const [forcing, setForcing] = useState(false)
+  const [forceError, setForceError] = useState<string | null>(null)
 
   const totalEarned   = sessions.reduce((s, t) => s + t.vtrSettledEarnedSatoshis, 0)
   const totalUpload   = sessions.reduce((s, t) => s + t.uploadSpeed, 0)
@@ -87,13 +93,51 @@ export default function TorrentPage() {
     }
   }
 
+  const handlePause = async (torrent: TorrentSession) => {
+    setActionError(null)
+    try {
+      if (torrent.state === 'Paused') {
+        await resumeTorrent(torrent.id)
+      } else {
+        await pauseTorrent(torrent.id)
+      }
+      refresh()
+    } catch (e) {
+      setActionError(describeError(e, 'Could not change torrent state'))
+    }
+  }
+
   const handleRemove = async (id: string) => {
     try {
       await removeTorrent(id)
       setRemoveError(null)
+      setForceTarget(null)
       refresh()
     } catch (e) {
       setRemoveError(describeError(e, 'Could not remove torrent'))
+      const target = sessions.find(session => session.id === id) ?? null
+      setForceTarget(target)
+      setForcePassphrase('')
+      setForceOtp('')
+      setForceError(null)
+    }
+  }
+
+  const handleForceRemove = async () => {
+    if (!forceTarget) return
+    setForcing(true)
+    setForceError(null)
+    try {
+      await forceRemoveTorrent(forceTarget.id, forcePassphrase, forceOtp || undefined)
+      setForceTarget(null)
+      setForcePassphrase('')
+      setForceOtp('')
+      setRemoveError(null)
+      refresh()
+    } catch (e) {
+      setForceError(describeError(e, 'Could not force remove torrent'))
+    } finally {
+      setForcing(false)
     }
   }
 
@@ -160,9 +204,58 @@ export default function TorrentPage() {
 
       {showSeedingNote && (
         <p className="text-xs text-amber-300">
-          Inbound seeding is off in this desktop build. Completed downloads are
-          not served to peers; the daemon can seed with <code>--torrent-listen</code>.
+          Inbound seeding is off. Completed downloads are not served to peers;
+          enable it in Torrent settings.
         </p>
+      )}
+
+      {forceTarget && (
+        <div className="card border-red-700/40 space-y-3">
+          <p className="text-sm font-medium text-red-300">
+            Force-remove “{forceTarget.name}”?
+          </p>
+          <p className="text-xs text-gray-400">
+            This writes off any unsettled incentive debt and removes the session
+            immediately. The recorded debt is not paid.
+          </p>
+          <input
+            type="password"
+            className="input-field text-sm"
+            placeholder="Wallet passphrase"
+            value={forcePassphrase}
+            onChange={event => setForcePassphrase(event.target.value)}
+            autoFocus
+          />
+          <input
+            type="text"
+            className="input-field text-sm"
+            placeholder="2FA code (if enabled)"
+            value={forceOtp}
+            onChange={event => setForceOtp(event.target.value)}
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="btn-secondary text-xs"
+              onClick={() => {
+                setForceTarget(null)
+                setForceError(null)
+              }}
+              disabled={forcing}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-primary text-xs"
+              onClick={handleForceRemove}
+              disabled={forcing || !forcePassphrase}
+            >
+              {forcing ? 'Removing…' : 'Force remove'}
+            </button>
+          </div>
+          {forceError && <p className="text-xs text-red-400">{forceError}</p>}
+        </div>
       )}
 
       {/* Add torrent form */}
@@ -243,6 +336,7 @@ export default function TorrentPage() {
       <div className="card">
         <h2 className="font-semibold text-white text-sm mb-4">Active Torrents</h2>
         {removeError && <p className="text-xs text-red-400 mb-3">{removeError}</p>}
+        {actionError && <p className="text-xs text-red-400 mb-3">{actionError}</p>}
 
         {error ? (
           <div className="flex items-center gap-2 text-xs text-red-400 py-4">
@@ -336,14 +430,14 @@ export default function TorrentPage() {
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          disabled
-                          title="Pause and resume are not available yet"
+                          onClick={() => handlePause(torrent)}
+                          title={torrent.state === 'Paused' ? 'Resume torrent' : 'Pause torrent'}
                           aria-label={
                             torrent.state === 'Paused'
-                              ? 'Resume torrent (not available yet)'
-                              : 'Pause torrent (not available yet)'
+                              ? `Resume ${torrent.name}`
+                              : `Pause ${torrent.name}`
                           }
-                          className="p-1.5 rounded-lg text-gray-400 opacity-50 cursor-not-allowed"
+                          className="p-1.5 rounded-lg text-gray-400 hover:bg-navy-800 hover:text-gray-200 transition-colors"
                         >
                           {torrent.state === 'Paused' ? <Play size={13} /> : <Pause size={13} />}
                         </button>

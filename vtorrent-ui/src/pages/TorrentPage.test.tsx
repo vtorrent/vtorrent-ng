@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TorrentPage from './TorrentPage'
-import { addTorrent } from '../hooks/useNode'
+import { addTorrent, pauseTorrent, removeTorrent, forceRemoveTorrent } from '../hooks/useNode'
 
 vi.mock('../hooks/useNode', () => ({
   useTorrentSessions: () => ({
@@ -31,7 +31,11 @@ vi.mock('../hooks/useNode', () => ({
     refresh: vi.fn(),
   }),
   addTorrent: vi.fn(),
+  pauseTorrent: vi.fn(),
+  resumeTorrent: vi.fn(),
   removeTorrent: vi.fn(),
+  forceRemoveTorrent: vi.fn(),
+  setTorrentSeeding: vi.fn(),
   useTorrentSettings: () => ({
     data: {
       downloadDir: '/tmp/downloads',
@@ -56,11 +60,30 @@ vi.mock('../hooks/useWallet', () => ({
 describe('torrent controls', () => {
   afterEach(cleanup)
 
-  it('marks pause and resume as unavailable until the backend supports it', () => {
+  it('pauses a running torrent', async () => {
     render(<TorrentPage />)
-    const pause = screen.getByRole('button', { name: /Pause torrent/ })
-    expect(pause).toBeDisabled()
-    expect(pause).toHaveAttribute('title', 'Pause and resume are not available yet')
+    const pause = screen.getByRole('button', { name: /Pause/ })
+    expect(pause).not.toBeDisabled()
+    fireEvent.click(pause)
+    await waitFor(() => expect(pauseTorrent).toHaveBeenCalledWith('torrent-1'))
+  })
+
+  it('offers force removal when normal removal fails', async () => {
+    vi.mocked(removeTorrent).mockRejectedValueOnce(new Error('outstanding debt'))
+    render(<TorrentPage />)
+    fireEvent.click(screen.getByRole('button', { name: /Remove Test torrent/ }))
+    expect(await screen.findByText(/Force-remove/)).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), {
+      target: { value: 'journey-webdriver-pass' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Force remove' }))
+    await waitFor(() =>
+      expect(forceRemoveTorrent).toHaveBeenCalledWith(
+        'torrent-1',
+        'journey-webdriver-pass',
+        undefined,
+      ),
+    )
   })
 
   it('accepts a .torrent file and sends it as base64', async () => {

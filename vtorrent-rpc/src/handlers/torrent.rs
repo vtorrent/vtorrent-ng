@@ -8,6 +8,9 @@ use std::sync::Arc;
 use crate::error::{RpcError, RpcResult};
 use crate::models::*;
 use crate::state::AppState;
+use std::path::PathBuf;
+use tokio_util::sync::CancellationToken;
+use vtorrent_torrent::session::SessionState;
 
 pub async fn list_torrent_sessions(
     State(state): State<Arc<AppState>>,
@@ -114,83 +117,15 @@ fn resolve_torrent_wallet_address(requested: &str, hot: Option<&str>) -> Result<
     }
 }
 
-pub async fn add_torrent(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<AddTorrentRequest>,
-) -> RpcResult<Json<AddTorrentResponse>> {
-    use base64::Engine as _;
-    use vtorrent_torrent::metainfo::{MagnetLink, Metainfo};
-    use vtorrent_torrent::session::TorrentSession;
-
-    let metainfo = if req.source_type == "magnet" {
-        let magnet =
-            MagnetLink::parse(&req.source).map_err(|e| RpcError::BadRequest(e.to_string()))?;
-        Metainfo::from_magnet_link(&magnet)
-    } else {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&req.source)
-            .map_err(|_| RpcError::BadRequest("Invalid base64 torrent data".into()))?;
-        Metainfo::from_bytes(&bytes).map_err(|e| RpcError::BadRequest(e.to_string()))?
-    };
-
-    let download_dir = state.download_dir.read().await.clone();
-    if let Err(error) = std::fs::create_dir_all(&download_dir) {
-        return Err(RpcError::Internal(format!(
-            "Could not create download directory {}: {error}",
-            download_dir.display()
-        )));
-    }
-
-    let info_hash = hex::encode(metainfo.info_hash);
-    let name = metainfo.name.clone();
-    // Receipts are signed with this wallet and addressed back to it. A locked
-    // hot wallet has an address but no signing key; accepting the address would
-    // produce receipts the engine can never sign. Require the live key here.
-    if !state.is_wallet_unlocked().await {
-        return Err(RpcError::BadRequest(
-            "wallet is locked or no wallet is imported; unlock the wallet before adding a torrent"
-                .into(),
-        ));
-    }
-    let requested_address = req.wallet_address.trim();
-    let hot_address = state.wallet_change_address.read().await.clone();
-    let wallet_address = resolve_torrent_wallet_address(requested_address, hot_address.as_deref())
-        .map_err(RpcError::BadRequest)?;
-    vtorrent_core::address::validate_p2pkh(&wallet_address)
-        .map_err(|error| RpcError::BadRequest(format!("invalid wallet_address: {error}")))?;
-    let live_wif = state.wallet_wif.read().await.clone();
-    if live_wif.is_none() {
-        return Err(RpcError::BadRequest(
-            "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
-        ));
-    }
-    let session = TorrentSession::new(metainfo.clone(), wallet_address);
-    let session_id = {
-        let mut sessions = state.torrent_sessions.write().await;
-        // The seeder registry is keyed by info-hash; two sessions for the same
-        // torrent would alias one registry entry and make deletion ambiguous.
-        let duplicate = sessions
-            .list_sessions()
-            .iter()
-            .any(|existing| existing.metainfo.info_hash == metainfo.info_hash);
-        if duplicate {
-            return Err(RpcError::BadRequest("Torrent is already added".into()));
-        }
-        sessions.add_session(session).ok_or_else(|| {
-            RpcError::BadRequest(format!(
-                "Too many active torrent sessions (max {})",
-                vtorrent_torrent::session::MAX_TORRENT_SESSIONS
-            ))
-        })?
-    };
-
-    // Spawn the download engine for this session.
-    let cancel = tokio_util::sync::CancellationToken::new();
-    state
-        .torrent_cancels
-        .write()
-        .await
-        .insert(session_id.clone(), cancel.clone());
+/// Spawn the download/seed engine for a session and register it with the
+/// inbound seeder when it completes. Shared by the daemon RPC and the desktop
+/// Tauri commands so pause/resume/add all use the same completion path.
+pub async fn spawn_torrent_engine(
+    state: AppState,
+    session_id: String,
+    download_dir: PathBuf,
+    cancel: CancellationToken,
+) {
     let sessions = Arc::clone(&state.torrent_sessions);
     // If inbound seeding is enabled, publish this torrent as soon as the
     // engine completes. The engine flips the session to `Seeding` and returns,
@@ -271,12 +206,164 @@ pub async fn add_torrent(
             }
         }
     });
+}
+
+/// Pause a live torrent session. Cancelling the engine preserves the resume
+/// bitfield; the engine's final state update must not overwrite `Paused`.
+pub async fn pause_torrent_session(state: &AppState, id: &str) -> Result<(), String> {
+    let info_hash = {
+        let mut sessions = state.torrent_sessions.write().await;
+        let session = sessions
+            .get_session_mut(id)
+            .map_err(|_| format!("Session {id} not found"))?;
+        match session.state {
+            SessionState::Paused => return Ok(()),
+            SessionState::Error | SessionState::Stopped => {
+                return Err("Torrent is not running".into())
+            }
+            _ => {}
+        }
+        session.state = SessionState::Paused;
+        session.error = None;
+        session.metainfo.info_hash
+    };
+    if let Some(seeder) = state.torrent_seeder.read().await.clone() {
+        seeder.unregister_session(&info_hash, id).await;
+    }
+    if let Some(cancel) = state.torrent_cancels.write().await.remove(id) {
+        cancel.cancel();
+    }
+    Ok(())
+}
+
+/// Resume a paused session from its persisted resume bitfield.
+pub async fn resume_torrent_session(state: &AppState, id: &str) -> Result<(), String> {
+    let download_dir = state.download_dir.read().await.clone();
+    {
+        let mut sessions = state.torrent_sessions.write().await;
+        let session = sessions
+            .get_session_mut(id)
+            .map_err(|_| format!("Session {id} not found"))?;
+        if session.state != SessionState::Paused {
+            return Err("Torrent is not paused".into());
+        }
+        session.state = SessionState::Queued;
+        session.error = None;
+    }
+    let cancel = CancellationToken::new();
+    state
+        .torrent_cancels
+        .write()
+        .await
+        .insert(id.to_string(), cancel.clone());
+    spawn_torrent_engine(state.clone(), id.to_string(), download_dir, cancel).await;
+    Ok(())
+}
+
+pub async fn add_torrent(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AddTorrentRequest>,
+) -> RpcResult<Json<AddTorrentResponse>> {
+    use base64::Engine as _;
+    use vtorrent_torrent::metainfo::{MagnetLink, Metainfo};
+    use vtorrent_torrent::session::TorrentSession;
+
+    let metainfo = if req.source_type == "magnet" {
+        let magnet =
+            MagnetLink::parse(&req.source).map_err(|e| RpcError::BadRequest(e.to_string()))?;
+        Metainfo::from_magnet_link(&magnet)
+    } else {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&req.source)
+            .map_err(|_| RpcError::BadRequest("Invalid base64 torrent data".into()))?;
+        Metainfo::from_bytes(&bytes).map_err(|e| RpcError::BadRequest(e.to_string()))?
+    };
+
+    let download_dir = state.download_dir.read().await.clone();
+    if let Err(error) = std::fs::create_dir_all(&download_dir) {
+        return Err(RpcError::Internal(format!(
+            "Could not create download directory {}: {error}",
+            download_dir.display()
+        )));
+    }
+
+    let info_hash = hex::encode(metainfo.info_hash);
+    let name = metainfo.name.clone();
+    // Receipts are signed with this wallet and addressed back to it. A locked
+    // hot wallet has an address but no signing key; accepting the address would
+    // produce receipts the engine can never sign. Require the live key here.
+    if !state.is_wallet_unlocked().await {
+        return Err(RpcError::BadRequest(
+            "wallet is locked or no wallet is imported; unlock the wallet before adding a torrent"
+                .into(),
+        ));
+    }
+    let requested_address = req.wallet_address.trim();
+    let hot_address = state.wallet_change_address.read().await.clone();
+    let wallet_address = resolve_torrent_wallet_address(requested_address, hot_address.as_deref())
+        .map_err(RpcError::BadRequest)?;
+    vtorrent_core::address::validate_p2pkh(&wallet_address)
+        .map_err(|error| RpcError::BadRequest(format!("invalid wallet_address: {error}")))?;
+    let live_wif = state.wallet_wif.read().await.clone();
+    if live_wif.is_none() {
+        return Err(RpcError::BadRequest(
+            "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
+        ));
+    }
+    let session = TorrentSession::new(metainfo.clone(), wallet_address);
+    let session_id = {
+        let mut sessions = state.torrent_sessions.write().await;
+        // The seeder registry is keyed by info-hash; two sessions for the same
+        // torrent would alias one registry entry and make deletion ambiguous.
+        let duplicate = sessions
+            .list_sessions()
+            .iter()
+            .any(|existing| existing.metainfo.info_hash == metainfo.info_hash);
+        if duplicate {
+            return Err(RpcError::BadRequest("Torrent is already added".into()));
+        }
+        sessions.add_session(session).ok_or_else(|| {
+            RpcError::BadRequest(format!(
+                "Too many active torrent sessions (max {})",
+                vtorrent_torrent::session::MAX_TORRENT_SESSIONS
+            ))
+        })?
+    };
+
+    // Spawn the download engine for this session.
+    let cancel = CancellationToken::new();
+    state
+        .torrent_cancels
+        .write()
+        .await
+        .insert(session_id.clone(), cancel.clone());
+    spawn_torrent_engine((*state).clone(), session_id.clone(), download_dir, cancel).await;
 
     Ok(Json(AddTorrentResponse {
         session_id,
         info_hash,
         name,
     }))
+}
+
+pub async fn pause_torrent(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> RpcResult<Json<Value>> {
+    pause_torrent_session(&state, &id)
+        .await
+        .map_err(RpcError::BadRequest)?;
+    Ok(Json(json!({ "success": true, "state": "Paused" })))
+}
+
+pub async fn resume_torrent(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> RpcResult<Json<Value>> {
+    resume_torrent_session(&state, &id)
+        .await
+        .map_err(RpcError::BadRequest)?;
+    Ok(Json(json!({ "success": true, "state": "Queued" })))
 }
 
 pub async fn remove_torrent(
@@ -410,6 +497,30 @@ mod tests {
             "ownership cannot be checked while the wallet is locked"
         );
         assert!(resolve_torrent_wallet_address("", None).is_err());
+    }
+
+    #[tokio::test]
+    async fn pause_marks_the_session_paused_and_cancels_the_engine() {
+        let state = AppState::new();
+        let session =
+            TorrentSession::new(test_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        let id = session.id.clone();
+        state.torrent_sessions.write().await.add_session(session);
+        let token = tokio_util::sync::CancellationToken::new();
+        state
+            .torrent_cancels
+            .write()
+            .await
+            .insert(id.clone(), token.clone());
+
+        pause_torrent_session(&state, &id).await.unwrap();
+
+        let sessions = state.torrent_sessions.read().await;
+        assert_eq!(
+            sessions.get_session(&id).unwrap().state,
+            SessionState::Paused
+        );
+        assert!(token.is_cancelled(), "the engine token must be cancelled");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
