@@ -4927,3 +4927,23 @@ The `release-ccb0104` fleet and its hourly cron were removed; its evidence and
 A new candidate is rebuilt from `aa52b27`; its window starts only after the
 full gate, image content verification, public-testnet deployment, and desktop
 E2E pass.
+
+## 2026-12-10 — final window on `aa52b27`
+
+The `aa52b27` workspace gate passed (tests, fmt, clippy), the image content
+verified (`c10a1c74…` daemon, `523668ac…` stage), the public-testnet seeds were
+upgraded, and the WebDriver E2E passed (claim `a8f37de0…`, block 25,116). The
+168-hour window started at `2026-12-10T12:44:20Z` and ends at
+`2026-12-17T12:44:20Z`; fleet `release-aa52b27` (RPC base `25950`), evidence
+`target/release-aa52b27`, Prometheus `127.0.0.1:23973`.
+
+The first observation at `2026-12-10T12:50:32Z` showed tip agreement at height
+8, Prometheus targets `3/3`, **all three nodes BTC-synced at 979,547**, no
+missing samples, zero restarts, and RSS ~128–133 MiB.
+
+The public-testnet upgrade exposed a watchdog issue: the 10-minute startup
+grace was shorter than the 25k-block store replay, so the watchdog restarted
+the producer mid-replay. The grace is now 20 minutes
+(`scripts/testnet-producer-watchdog.sh` and the host copy), and the cron was
+paused for the planned replay and restored once all three seeds agreed at
+height 25,109 with five peers.

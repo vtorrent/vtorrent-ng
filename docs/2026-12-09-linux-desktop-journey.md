@@ -185,3 +185,17 @@ The WebDriver run passed both journeys:
 
 This build also carries the Bitcoin SPV fix (`relay=false` and parallel
 compact-filter discovery), verified separately at 979,522 synced headers.
+
+## `aa52b27` — `serde_json` security rebuild
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`0c5a71c20d27e26d942d1d0550ebdd49589e6fcf5271f951eb9abad59b343163`,
+built from `aa52b27`.
+
+The rebuild pins `serde_json` 1.0.157 for RUSTSEC-2026-0649/-0650/-0659.
+`scripts/audit-deps.sh` passes with no unignored vulnerabilities. The
+WebDriver run passed both journeys:
+
+- Fresh wallet + real faucet click: 100 VTR, txid `a8f37de0…`, block 25,116.
+- Persisted wallet restart: a second session unlocked the wallet and reached
+  the dashboard.
