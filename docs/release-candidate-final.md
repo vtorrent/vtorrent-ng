@@ -57,6 +57,25 @@ none count.
 
 No shipping-daemon change may land after this start.
 
+Sign off at or after `2026-12-17T08:32:22Z` with the exact window environment:
+
+```bash
+SOAK_NAME=release-ccb0104 \
+SOAK_RPC_BASE=25950 \
+SOAK_API_KEY_FILE=$PWD/target/release-ccb0104-secrets/api-key \
+SOAK_EVIDENCE=$PWD/target/release-ccb0104 \
+SOAK_WINDOW_START=1796891542 \
+SOAK_IMAGE=vtorrent/node:release-ccb0104 \
+scripts/soak-finalize.sh
+```
+
+The finalizer writes `target/release-ccb0104/signoff.md`, verifies the image
+content, checks every observation for findings and gaps, and runs a final
+observation. Only after that file passes should the fleet be torn down with
+`docker rm -f release-ccb0104-1 release-ccb0104-2 release-ccb0104-3 &&
+docker network rm release-ccb0104`. The archived image tar and the evidence
+directory stay.
+
 ## Desktop journey
 
 The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
