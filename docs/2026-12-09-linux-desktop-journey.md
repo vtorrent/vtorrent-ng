@@ -199,3 +199,18 @@ WebDriver run passed both journeys:
 - Fresh wallet + real faucet click: 100 VTR, txid `a8f37de0…`, block 25,116.
 - Persisted wallet restart: a second session unlocked the wallet and reached
   the dashboard.
+
+## Torrent UI refresh and sync assertion
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`659e57074f5b301ee220aafb03f5e6b73e5bf8cd57613182f112c3f924c2879b`.
+
+The Torrents page now accepts a `.torrent` file as well as a magnet, shows
+inbound-seeding status, surfaces remove errors instead of swallowing them, and
+no longer describes the daemon's periodic on-chain settlement as a payment
+channel. The desktop still does not start a seeder or the incentive ledger;
+that scope is in `docs/torrent-status.md`. UI tests are **95 passing**.
+
+The WebDriver journey now waits for the embedded node to advance past
+**height 100**, then claims 100 VTR (txid `e6ab157c…`, block 26,833) and
+restarts the persisted wallet.

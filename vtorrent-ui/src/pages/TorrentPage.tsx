@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import TorrentSettingsPanel from '../components/TorrentSettingsPanel'
-import { useTorrentSessions, addTorrent, removeTorrent, type TorrentSession } from '../hooks/useNode'
+import { useTorrentSessions, useTorrentSettings, addTorrent, removeTorrent, type TorrentSession } from '../hooks/useNode'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -36,10 +36,15 @@ function EmptyState({ title, action }: { title: string; action: string }) {
 
 export default function TorrentPage() {
   const { data: sessions, loading, error, refresh } = useTorrentSessions(5_000)
+  const { data: torrentSettings } = useTorrentSettings(30_000)
+  const inboundSeeding = torrentSettings?.seeding ?? false
+  const showSeedingNote = torrentSettings !== null && !inboundSeeding
   const [showAdd, setShowAdd] = useState(false)
   const [magnetLink, setMagnetLink] = useState('')
+  const [torrentFile, setTorrentFile] = useState<File | null>(null)
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
+  const [removeError, setRemoveError] = useState<string | null>(null)
 
   const totalEarned   = sessions.reduce((s, t) => s + t.vtrSettledEarnedSatoshis, 0)
   const totalUpload   = sessions.reduce((s, t) => s + t.uploadSpeed, 0)
@@ -52,12 +57,27 @@ export default function TorrentPage() {
   const torrents = sessions
 
   const handleAdd = async () => {
-    if (!magnetLink.trim()) return
+    if (!torrentFile && !magnetLink.trim()) return
     setAdding(true)
     setAddError(null)
     try {
-      await addTorrent(magnetLink.trim(), 'magnet', '')
+      if (torrentFile) {
+        if (torrentFile.size > 4 * 1024 * 1024) {
+          setAddError('Torrent files larger than 4 MiB are not accepted')
+          return
+        }
+        const bytes = new Uint8Array(await torrentFile.arrayBuffer())
+        let binary = ''
+        const chunk = 0x8000
+        for (let offset = 0; offset < bytes.length; offset += chunk) {
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk))
+        }
+        await addTorrent(btoa(binary), 'file', '')
+      } else {
+        await addTorrent(magnetLink.trim(), 'magnet', '')
+      }
       setMagnetLink('')
+      setTorrentFile(null)
       setShowAdd(false)
       refresh()
     } catch (e) {
@@ -70,9 +90,10 @@ export default function TorrentPage() {
   const handleRemove = async (id: string) => {
     try {
       await removeTorrent(id)
+      setRemoveError(null)
       refresh()
-    } catch {
-      // best-effort
+    } catch (e) {
+      setRemoveError(describeError(e, 'Could not remove torrent'))
     }
   }
 
@@ -82,7 +103,7 @@ export default function TorrentPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-white">Torrents</h1>
-          <p className="text-gray-400 text-sm mt-0.5">Earn VTR by seeding. Pay VTR for faster downloads.</p>
+          <p className="text-gray-400 text-sm mt-0.5">Manage torrent downloads and VTR incentive accounting.</p>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -122,7 +143,7 @@ export default function TorrentPage() {
         <div className="card">
           <div className="flex items-center gap-2 mb-1">
             <HardDrive size={14} className="text-blue-400" />
-            <p className="text-xs text-gray-400">Active Seeds</p>
+            <p className="text-xs text-gray-400">{inboundSeeding ? 'Active Seeds' : 'Completed'}</p>
           </div>
           <p className="font-bold text-blue-300">{activeSeeders}</p>
         </div>
@@ -137,11 +158,31 @@ export default function TorrentPage() {
 
       <TorrentSettingsPanel />
 
+      {showSeedingNote && (
+        <p className="text-xs text-amber-300">
+          Inbound seeding is off in this desktop build. Completed downloads are
+          not served to peers; the daemon can seed with <code>--torrent-listen</code>.
+        </p>
+      )}
+
       {/* Add torrent form */}
       {showAdd && (
         <div className="card border-vtorrent-700/40">
           <h3 className="font-semibold text-white text-sm mb-3">Add Torrent</h3>
           <div className="space-y-3">
+            <div>
+              <label className="label" htmlFor="torrent-file">Torrent file</label>
+              <input
+                id="torrent-file"
+                type="file"
+                accept=".torrent,application/x-bittorrent"
+                className="text-xs text-gray-400"
+                onChange={e => {
+                  setTorrentFile(e.target.files?.[0] ?? null)
+                  setAddError(null)
+                }}
+              />
+            </div>
             <div>
               <label className="label">Magnet Link</label>
               <input
@@ -164,7 +205,7 @@ export default function TorrentPage() {
                 Cancel
               </button>
               <button
-                disabled={!magnetLink || adding}
+                disabled={(!magnetLink && !torrentFile) || adding}
                 className="btn-primary flex items-center gap-2"
                 onClick={handleAdd}
               >
@@ -183,9 +224,9 @@ export default function TorrentPage() {
           <div>
             <p className="text-vtorrent-300 font-medium text-sm mb-1">How VTR Incentives Work</p>
             <p className="text-gray-400 text-xs leading-relaxed">
-              <strong className="text-gray-300">Seeders earn VTR</strong> — for every GB of data you upload to peers, you receive VTR tokens proportional to your upload ratio.
-              <strong className="text-gray-300"> Leechers pay VTR</strong> — to access priority bandwidth from seeders, you can optionally attach a VTR micropayment to your requests.
-              All payments are settled via payment channels — no on-chain transaction per transfer.
+              <strong className="text-gray-300">Seeders earn VTR</strong> — for every GB you upload, you receive VTR proportional to your upload ratio.
+              <strong className="text-gray-300"> Leechers pay VTR</strong> — downloads from incentivized peers are settled against signed bandwidth receipts.
+              The daemon settles these payments periodically on-chain. The desktop app manages downloads and settings; inbound seeding and automatic settlement require the daemon with <code>--torrent-listen</code> and the incentive ledger enabled.
             </p>
           </div>
         </div>
@@ -201,6 +242,7 @@ export default function TorrentPage() {
       {/* Torrent list */}
       <div className="card">
         <h2 className="font-semibold text-white text-sm mb-4">Active Torrents</h2>
+        {removeError && <p className="text-xs text-red-400 mb-3">{removeError}</p>}
 
         {error ? (
           <div className="flex items-center gap-2 text-xs text-red-400 py-4">

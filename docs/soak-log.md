@@ -4969,3 +4969,11 @@ The finalizer now posts its result to the same ntfy topic when
 failure counts. The sign-off file remains the authoritative record. Verified
 on a copy of the live evidence with a test topic; the FAIL message contained
 only the candidate name, counters, and window timestamps.
+
+### Desktop artifact refreshed while the daemon soak ran
+
+The desktop `.deb` was rebuilt for the torrent UI truthfulness fixes and the
+sync assertion. The shipping daemon image and the 168-hour fleet were not
+touched: the daemon source is still `aa52b27`, and the window remains valid.
+The new WebDriver run requires the embedded node to pass height 100 before
+claiming; it claimed at block 26,833 and passed the restart journey.

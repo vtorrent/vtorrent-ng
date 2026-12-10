@@ -164,11 +164,15 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Rust workspace: the full suite passed; formatting and Clippy are clean with warnings denied.
   This includes the cold-stake attestation E2E in debug and release mode, the offline P2CS and
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
-- Desktop UI: **94 tests**, lint and TypeScript clean.
-- Desktop WebDriver E2E: creates a testnet wallet, claims 100 VTR through the
-  real faucet button (txid `a8f37de0…`, block 25,116), then unlocks the
-  persisted wallet in a second session (restart journey). Runner:
-  `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
+- Desktop UI: **95 tests**, lint and TypeScript clean.
+- Desktop WebDriver E2E: creates a testnet wallet, proves the embedded node
+  advances past height 100, claims 100 VTR through the real faucet button
+  (txid `e6ab157c…`, block 26,833), then unlocks the persisted wallet in a
+  second session (restart journey). Runner: `scripts/desktop-e2e.sh`; see
+  `docs/desktop-e2e.md`.
+- Torrent live swarm: a real seeder listener, a local HTTP tracker, and the
+  real engine over TCP; a 50,000-byte payload is downloaded and SHA-verified
+  (`cargo test -p vtorrent-torrent --test live_swarm`).
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
   regtest and a taker claiming VTR from a separate node.
 - Fuzz targets: 10-minute runs (481,627 and 389,445,564 executions) across the peer codec, the
@@ -260,11 +264,14 @@ Read these before trusting the release with meaningful value.
 - **Overlay confidentiality is post-quantum; overlay identity is not.** Sessions use hybrid
   X25519 + ML-KEM-768, but peer authentication still relies on X25519, so an active impersonation
   of a known node is out of scope.
-- **Installed-app testnet sync stalls on the final candidate.** The Linux
-  `.deb` launches, creates a testnet wallet, and claims the live faucet, but
-  the embedded node stays at height 1 with connected peers and queued P2P
-  data. Windows has never been exercised; earlier candidates exercised Linux
-  and Intel macOS click-through.
+- **Desktop torrent scope.** The desktop manages downloads and settings.
+  Inbound seeding and automatic VTR settlement require the daemon with
+  `--torrent-listen` and the incentive ledger. Pause/resume, on-chain
+  discovery, and the torrent creator are not in 2.0.0. See
+  `docs/torrent-status.md`.
+- **Windows desktop is not exercised.** The Linux `.deb` journey verifies the
+  embedded node advances past height 100 and claims the live faucet; earlier
+  candidates exercised Intel macOS click-through.
 - **State rent has never been active on a public chain.** It is implemented and tested on regtest
   only.
 - **`bincode` 1.x** is pinned and unmaintained. It is part of the consensus byte format, so changing

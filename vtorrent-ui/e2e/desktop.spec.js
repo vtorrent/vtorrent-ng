@@ -26,6 +26,23 @@ describe('vTorrent desktop testnet journey', () => {
     const statusCard = await $('[data-testid="testnet-status-card"]')
     await statusCard.waitForDisplayed({ timeout: 90000 })
 
+    try {
+      await browser.waitUntil(async () => {
+        const text = await statusCard.getText()
+        const match = text.match(/height (\d+)/)
+        return match ? Number(match[1]) > 100 : false
+      }, {
+        timeout: 120000,
+        timeoutMsg: 'desktop node did not advance past height 1',
+      })
+    } catch (error) {
+      console.log(`status: ${await statusCard.getText()}`)
+      await browser.saveScreenshot(
+        '/home/pnoch/Development/vtorrent-ng/target/desktop-e2e/failure-sync.png',
+      )
+      throw error
+    }
+
     const claim = await $('[data-testid="testnet-faucet-claim"]')
     await claim.waitForEnabled({ timeout: 90000 })
     await claim.click()

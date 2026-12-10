@@ -127,6 +127,9 @@ export default function TorrentSettingsPanel() {
         0 means unlimited. The global seed ratio target stops uploads once a
         session reaches that upload/download ratio.
       </p>
+      <p className="text-xs text-gray-400">
+        Inbound seeding: {settings ? (settings.seeding ? `on (${settings.seededTorrents} served)` : 'off') : 'unknown'}
+      </p>
 
       {error && <p className="text-xs text-red-400">{error}</p>}
       {saveError && (

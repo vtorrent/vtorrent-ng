@@ -31,7 +31,7 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
   `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
   (14.63 MiB, SHA-256
-  `0c5a71c20d27e26d942d1d0550ebdd49589e6fcf5271f951eb9abad59b343163`),
+  `659e57074f5b301ee220aafb03f5e6b73e5bf8cd57613182f112c3f924c2879b`),
   built from `aa52b27` with the live `testnet.json`. The `ccb0104` package
   (`d3637d7a…`) is retired with the vulnerable dependency graph.
 - Archived image: `target/release-aa52b27-image.tar` (121 MiB, SHA-256
@@ -95,11 +95,13 @@ The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
 build:
 
 ```
-Claimed 100 VTR · txid a8f37de0… · block 25116
+Claimed 100 VTR · txid e6ab157c… · block 26833
 ```
 
-The claim is confirmed on-chain. A second session unlocked the persisted
-wallet and reached the dashboard. The app writes a daily rotated
+The claim is confirmed on-chain. The E2E now also requires the embedded node
+to advance past **height 100** (reached in 15.6 s), so the old "stuck at
+height 1" report is covered. A second session unlocked the persisted wallet,
+synced, and reached the dashboard. The app writes a daily rotated
 `<app-data>/vtorrent.log.YYYY-MM-DD`. See `docs/desktop-e2e.md`.
 
 ## Cross-host verification
@@ -138,9 +140,13 @@ wallet and reached the dashboard. The app writes a daily rotated
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
   are covered.
-- UI: 94 Vitest tests, lint, TypeScript, and build clean.
-- Desktop WebDriver E2E: 2 passing; claim `a8f37de0…` at block 25,116 and
-  persisted-wallet restart.
+- UI: 95 Vitest tests, lint, TypeScript, and build clean.
+- Desktop WebDriver E2E: 2 passing; claim `e6ab157c…` at block 26,833,
+  embedded node past height 100, and persisted-wallet restart.
+- Torrent live swarm: `cargo test -p vtorrent-torrent --test live_swarm`
+  passes — real seeder listener, local HTTP tracker, real engine over TCP,
+  50,000-byte payload downloaded and SHA-verified. Desktop torrent scope is
+  recorded in `docs/torrent-status.md`.
 - Release tooling: `scripts/verify-release-image.sh`,
   `scripts/soak-finalize.sh` (dry-run validated), `scripts/release-check.sh`.
 - Soak gates now catch the ways a window could pass silently: the observer
@@ -199,3 +205,6 @@ further daemon change lands before sign-off; they ship in 2.0.1.
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
+- Desktop torrent seeder and incentive-settlement worker, pause/resume,
+  force-remove UI, discovery/creator/tracker server, and a multi-peer swarm
+  soak (see `docs/torrent-status.md`).

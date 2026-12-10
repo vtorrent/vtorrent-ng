@@ -12,6 +12,14 @@ describe('vTorrent desktop restart journey', () => {
 
     const statusCard = await $('[data-testid="testnet-status-card"]')
     await statusCard.waitForDisplayed({ timeout: 90000 })
-    console.log('restart journey: persisted wallet unlocked and dashboard reached')
+    await browser.waitUntil(async () => {
+      const text = await statusCard.getText()
+      const match = text.match(/height (\d+)/)
+      return match ? Number(match[1]) > 1 : false
+    }, {
+      timeout: 120000,
+      timeoutMsg: 'restarted desktop node did not advance past height 1',
+    })
+    console.log('restart journey: persisted wallet unlocked, node syncing, dashboard reached')
   })
 })

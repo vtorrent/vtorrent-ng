@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TorrentPage from './TorrentPage'
+import { addTorrent } from '../hooks/useNode'
 
 vi.mock('../hooks/useNode', () => ({
   useTorrentSessions: () => ({
@@ -37,6 +38,8 @@ vi.mock('../hooks/useNode', () => ({
       downloadLimitBytesPerSec: 0,
       uploadLimitBytesPerSec: 0,
       seedRatioTarget: 0,
+      seeding: false,
+      seededTorrents: 0,
     },
     loading: false,
     error: null,
@@ -58,5 +61,25 @@ describe('torrent controls', () => {
     const pause = screen.getByRole('button', { name: /Pause torrent/ })
     expect(pause).toBeDisabled()
     expect(pause).toHaveAttribute('title', 'Pause and resume are not available yet')
+  })
+
+  it('accepts a .torrent file and sends it as base64', async () => {
+    render(<TorrentPage />)
+    fireEvent.click(screen.getByRole('button', { name: /Add Torrent/ }))
+    const bytes = new Uint8Array([0x64, 0x65])
+    const file = new File([bytes], 'sample.torrent', {
+      type: 'application/x-bittorrent',
+    })
+    // jsdom's File does not implement Blob.arrayBuffer in this environment.
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => bytes.buffer,
+    })
+    fireEvent.change(screen.getByLabelText('Torrent file'), {
+      target: { files: [file] },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Add & Start/ }))
+    await waitFor(() =>
+      expect(addTorrent).toHaveBeenCalledWith('ZGU=', 'file', ''),
+    )
   })
 })
