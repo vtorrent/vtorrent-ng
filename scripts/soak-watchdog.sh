@@ -37,7 +37,7 @@ if [ "$age" -le $((max_hours * 3600)) ]; then
     exit 0
 fi
 
-message="candidate soak observation in ${evidence} is stale: ${age}s old (max ${max_hours}h)"
+message="candidate soak observation (${evidence##*/}) is stale: ${age}s old (max ${max_hours}h)"
 echo "$message" >&2
 if [ -n "${SOAK_NTFY_URL:-}" ]; then
     curl -fsS -m 10 \

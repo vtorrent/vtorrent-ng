@@ -4954,3 +4954,11 @@ tip and every check would pass. Three unchanged hourly readings fail the
 observation, matching the BTC header-stall guard. Validated against a live
 fleet with a temporary evidence directory (`run1=0`, forced four-observation
 stall `run2=1`).
+
+Alerting is wired to the public ntfy topic `https://ntfy.sh/VTRSoakStatus`.
+The `:17` observer publishes a failure immediately; a `:47` watchdog publishes
+when the last successful observation is more than two hours old. Both
+messages are sanitized to the candidate name and status — no local paths,
+keys, or wallet material. The endpoint was verified with a test message, and
+the observer/watchdog failure paths were exercised against temporary evidence
+directories before the production cron was updated.

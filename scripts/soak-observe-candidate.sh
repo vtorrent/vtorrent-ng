@@ -240,7 +240,7 @@ if [[ "$fail" -ne 0 ]]; then
             -H "Title: vTorrent candidate soak observation failed" \
             -H "Priority: high" \
             -H "Tags: warning" \
-            -d "candidate=${name}; see ${out}" \
+            -d "candidate=${name}; observation failed; check the host evidence log" \
             "$SOAK_NTFY_URL" >/dev/null || true
     fi
 else

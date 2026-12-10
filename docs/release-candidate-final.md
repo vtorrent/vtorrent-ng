@@ -151,6 +151,9 @@ wallet and reached the dashboard. The app writes a daily rotated
   `result=ok` (`target/release-aa52b27/image-verification.txt`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
+- Alerting: hourly observation failures and a `:47` stale watchdog publish to
+  the public ntfy topic `https://ntfy.sh/VTRSoakStatus`. Messages carry only
+  the candidate name and failure/stale status, not host paths or secrets.
 
 ## Artifact identity
 
