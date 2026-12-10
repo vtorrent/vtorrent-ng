@@ -11,7 +11,7 @@
 # Environment overrides:
 #   IMAGE        required; local image tag or digest
 #   NAME         fleet name; defaults to release-<UTC timestamp>
-#   EVIDENCE     evidence directory; defaults to /tmp/opencode/<name>
+#   EVIDENCE     evidence directory; defaults to <repo>/target/<name>
 #   SECRET_DIR   host directory for bind-mounted secrets; must be visible to
 #                the Docker daemon (snap Docker cannot read /tmp). Defaults to
 #                <repo>/target/<name>-secrets
@@ -31,8 +31,10 @@ set -euo pipefail
 
 STAMP="${STAMP:-$(date -u +%Y%m%dT%H%M%SZ)}"
 NAME="${NAME:-release-$STAMP}"
-EVIDENCE="${EVIDENCE:-/tmp/opencode/$NAME}"
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# Evidence lives under the repo's target/ by default, not /tmp: the sign-off
+# depends on a 7-day observation trail and /tmp is tmpfs on many hosts.
+EVIDENCE="${EVIDENCE:-$REPO_ROOT/target/$NAME}"
 SECRET_DIR="${SECRET_DIR:-$REPO_ROOT/target/$NAME-secrets}"
 BTC_PEER="${BTC_PEER:-89.58.60.208:8333}"
 RPC_BASE="${RPC_BASE:-23950}"

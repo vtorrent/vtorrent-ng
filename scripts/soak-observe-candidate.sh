@@ -3,7 +3,7 @@
 #
 #   SOAK_NAME=review-9533a2c SOAK_RPC_BASE=23950 \
 #   SOAK_API_KEY_FILE=target/review-9533a2c-secrets/api-key \
-#   SOAK_EVIDENCE=/mnt/temp/vtorrent-ng-evidence/soak-9533a2c \
+#   SOAK_EVIDENCE="$PWD/target/release-9533a2c" \
 #   SOAK_NTFY_URL=https://ntfy.sh/... SOAK_DEADMAN_URL=https://hc-ping.com/... \
 #   scripts/soak-observe-candidate.sh [window_start_epoch]
 #

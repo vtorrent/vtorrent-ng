@@ -6,7 +6,7 @@
 #
 #   SOAK_NAME=release-<sha> SOAK_RPC_BASE=25950 \
 #   SOAK_API_KEY_FILE=target/release-<sha>-secrets/api-key \
-#   SOAK_EVIDENCE=/tmp/opencode/release-<sha> \
+#   SOAK_EVIDENCE="$PWD/target/release-<sha>" \
 #   SOAK_WINDOW_START=<epoch> \
 #   SOAK_IMAGE=vtorrent/node:release-<sha> \
 #   scripts/soak-finalize.sh
