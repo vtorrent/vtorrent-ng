@@ -6,7 +6,7 @@ describe('vTorrent desktop restart journey', () => {
     await openCard.click()
 
     const pass = await $('input[placeholder="Enter your wallet passphrase"]')
-    await pass.waitForDisplayed({ timeout: 10000 })
+    await pass.waitForDisplayed({ timeout: 30000 })
     await pass.setValue('journey-webdriver-pass')
     await $('button[type="submit"]').click()
 

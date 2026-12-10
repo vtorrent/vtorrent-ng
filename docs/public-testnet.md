@@ -101,7 +101,8 @@ bash scripts/smoke/public-testnet-compose.sh
 - Compose project `vtorrent-public-testnet` under
   `/opt/vtorrent-public-testnet`, upgraded 2026-12-10 to
   `vtorrent/node:release-aa97dec` (daemon `985e19b7…`). The desktop app joins,
-  syncs, and claims from the live faucet.
+  syncs, and claims from the live faucet; all three seeds agree at height
+  27,550 with six to seven peers.
 - Seeds: `seed3.vtorrent.org:23526` (faucet/producer), `:23527` and `:23528`
   (followers). P2P is TCP+UDP; RPC stays internal.
 - Faucet: `https://seed3.vtorrent.org/api/v1/testnet/faucet` (Caddy TLS,
