@@ -17,7 +17,7 @@ MAX_STALL_SECS="${MAX_STALL_SECS:-180}"
 # A restart replays the chain store before the RPC listener comes up. Without
 # this grace the watchdog would restart the producer again during that replay
 # and the seed would never finish booting.
-STARTUP_GRACE_SECS="${STARTUP_GRACE_SECS:-600}"
+STARTUP_GRACE_SECS="${STARTUP_GRACE_SECS:-1200}"
 
 mkdir -p "$(dirname "$STATE_FILE")"
 exec 9>"${STATE_FILE}.lock"
