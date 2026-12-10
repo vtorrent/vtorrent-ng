@@ -4957,8 +4957,9 @@ stall `run2=1`).
 
 Alerting is wired to the public ntfy topic `https://ntfy.sh/VTRSoakStatus`.
 The `:17` observer publishes a failure immediately; a `:47` watchdog publishes
-when the last successful observation is more than two hours old. Both
-messages are sanitized to the candidate name and status — no local paths,
-keys, or wallet material. The endpoint was verified with a test message, and
-the observer/watchdog failure paths were exercised against temporary evidence
-directories before the production cron was updated.
+when the last successful observation is more than two hours old; a `09:07`
+local daily digest posts an OK/ATTENTION summary (heights, BTC, observations,
+gaps, restarts, window end). Messages are sanitized to the candidate name and
+status — no local paths, keys, or wallet material. The endpoint was verified
+with a test message, both failure paths were exercised against temporary
+evidence directories, and the first digest was sent for `release-aa52b27`.

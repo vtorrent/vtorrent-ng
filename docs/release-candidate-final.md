@@ -152,8 +152,9 @@ wallet and reached the dashboard. The app writes a daily rotated
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
-  the public ntfy topic `https://ntfy.sh/VTRSoakStatus`. Messages carry only
-  the candidate name and failure/stale status, not host paths or secrets.
+  the public ntfy topic `https://ntfy.sh/VTRSoakStatus`; a `09:07` local daily
+  digest posts an OK/ATTENTION summary with heights, BTC, observation counts,
+  and the window end. Messages carry no host paths, keys, or wallet data.
 
 ## Artifact identity
 
