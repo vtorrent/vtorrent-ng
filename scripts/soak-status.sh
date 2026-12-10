@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Soak test status: height / peers / memory for the running docker fleet.
+# Soak test status: height / BTC / peers / memory and observation freshness.
 # Usage: scripts/soak-status.sh
 #
 # The fleet is discovered from docker by container-name prefix rather than being
@@ -8,6 +8,8 @@
 # SOAK_PREFIX (for example release-ccb0104) if several fleets are running.
 
 set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 PREFIX="${SOAK_PREFIX:-}"
 # The running release window is discovered from the container names instead of
@@ -30,8 +32,9 @@ fi
 # exposed on the host under target/<fleet>-secrets. A wrong key returns 401
 # with an empty body, which reads as "endpoint missing" in a summary line.
 API_KEY="${VTORRENT_RPC_KEY:-${SOAK_API_KEY:-}}"
-if [ -z "$API_KEY" ] && [ -r "${SOAK_KEY_FILE:-target/${PREFIX}-secrets/api-key}" ]; then
-    API_KEY=$(cat "${SOAK_KEY_FILE:-target/${PREFIX}-secrets/api-key}")
+KEY_FILE="${SOAK_KEY_FILE:-$ROOT/target/${PREFIX}-secrets/api-key}"
+if [ -z "$API_KEY" ] && [ -r "$KEY_FILE" ]; then
+    API_KEY=$(cat "$KEY_FILE")
 fi
 if [ -z "$API_KEY" ]; then
     echo "no API key: set VTORRENT_RPC_KEY or SOAK_KEY_FILE" >&2
@@ -67,9 +70,33 @@ for name in "${NAMES[@]}"; do
         "http://127.0.0.1:${port}/api/v1/peers" | grep -o '"count":[0-9]*' | cut -d: -f2 || true)
     height=$(echo "$info" | grep -o '"block_height":[0-9]*' | cut -d: -f2)
     conns=$(echo "$info" | grep -o '"connections":[0-9]*' | cut -d: -f2)
+    btc=$(curl -s --max-time 3 -H "X-Api-Key: ${API_KEY}" \
+        "http://127.0.0.1:${port}/api/v1/btc/status" || true)
+    btc_height=$(echo "$btc" | grep -o '"best_height":[0-9]*' | cut -d: -f2 || true)
+    btc_synced=$(echo "$btc" | grep -o '"synced":[a-z]*' | cut -d: -f2 || true)
     mem=$(docker stats --no-stream --format '{{.MemUsage}}' "$name" 2>/dev/null | awk '{print $1}' || true)
-    echo "${name} :${port}  height=${height}  connections=${conns}  peers_seen=${peers:-?}  mem=${mem:-?}"
+    echo "${name} :${port}  height=${height}  btc=${btc_height:-?}/${btc_synced:-?}  connections=${conns}  peers_seen=${peers:-?}  mem=${mem:-?}"
 done
 
 echo "────"
 docker ps --filter "name=^${PREFIX}-" --format '{{.Names}}: {{.Status}}'
+
+# The observation trail is what the 168-hour sign-off is built from; surface
+# its freshness here so a manual status check notices a dead cron immediately.
+evidence="${SOAK_EVIDENCE:-$ROOT/target/${PREFIX}}"
+if [ -f "$evidence/last-observation-epoch" ]; then
+    stamp=$(cat "$evidence/last-observation-epoch")
+    age=$(( $(date +%s) - stamp ))
+    if (( age < 3600 )); then
+        age_human="${age}s"
+    elif (( age < 86400 )); then
+        age_human="$((age / 60))m"
+    else
+        age_human="$((age / 3600))h"
+    fi
+    findings=$(grep -cE '^- \*\*.*\*\*$|^- Tip agreement: \*\*NO\*\*|^- Prometheus range is incomplete' \
+        "$evidence/observations.md" 2>/dev/null || true)
+    echo "last observation: ${age_human} ago (${findings:-0} failure findings)"
+else
+    echo "last observation: none at $evidence"
+fi

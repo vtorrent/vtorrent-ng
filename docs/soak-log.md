@@ -4880,3 +4880,19 @@ hourly cron was repointed. A reboot or `/tmp` cleanup would otherwise erase
 the observation trail that the sign-off depends on. The copied evidence
 includes the original `deployment.txt`, the first observation, and the
 `last-observation-epoch` stamp; the moved copy passed a fresh observation.
+
+### Durability and status during the window
+
+At `2026-12-10T11:39Z` the release image was archived as
+`target/release-ccb0104-image.tar` (121 MiB, SHA-256
+`f508c184924c3b248d485908dcc12d6c0645572ca4f3631f0fe7d86151b561d5`) so the
+exact artifact survives a Docker prune after the window. Content verification
+with both expected digests returned `result=ok`.
+
+The monitoring Prometheus container was given `unless-stopped` so a transient
+crash cannot leave every subsequent observation without coverage. The soak
+fleet itself keeps its no-restart policy: a daemon crash must fail the window,
+not be masked by an automatic restart.
+
+`scripts/soak-status.sh` now prints BTC height/sync per node plus the last
+observation age and recorded failure count.

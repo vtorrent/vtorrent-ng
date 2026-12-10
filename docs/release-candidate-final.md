@@ -32,6 +32,10 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
   (14.61 MiB, SHA-256
   `d3637d7a405f23e3bf3778c8e2b29b841d695c765ce769951c8466587d74c5f5`),
   built from `ccb0104` with the live `testnet.json`.
+- Archived image: `target/release-ccb0104-image.tar` (121 MiB, SHA-256
+  `f508c184924c3b248d485908dcc12d6c0645572ca4f3631f0fe7d86151b561d5`).
+  The archive is a durability copy; the content contract above remains the
+  release identity.
 
 ## 168-hour soak
 
@@ -106,6 +110,10 @@ wallet and reached the dashboard. The app writes a daily rotated
   silently: the observer fails when a node's BTC header tip is unchanged for
   three consecutive observations, and the finalizer fails if **any** hourly
   block recorded a failure finding, not just the final one.
+- `scripts/verify-release-image.sh` with both expected digests returned
+  `result=ok` (`target/release-ccb0104/image-verification.txt`).
+- `scripts/soak-status.sh` reports BTC height/sync and the observation age and
+  failure count, so a dead cron is visible in a manual check.
 
 ## Artifact identity
 
