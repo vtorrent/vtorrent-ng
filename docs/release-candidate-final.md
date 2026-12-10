@@ -169,6 +169,14 @@ plus platform and entrypoint; Docker image IDs are informational.**
   and Windows Authenticode certificates.
 - Freeze the tree, re-run the full workspace gate, tag, and publish.
 
+## Release-scope decision
+
+The remaining 2.0.1 items are operational or performance improvements
+(restart checkpoints, true faucet separation, sub-1 mbit body pipelining,
+barrier failure as a health error). None changes consensus, wallet safety, or
+the security posture enough to justify resetting the 168-hour window. No
+further daemon change lands before sign-off; they ship in 2.0.1.
+
 ## 2.0.1 follow-ups
 
 - Fast restart checkpoints (the macOS replay remains slow).

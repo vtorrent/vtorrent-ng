@@ -134,7 +134,7 @@ The producer/faucet seed is a single point of failure. Run the watchdog from
 cron on the seed host:
 
 ```cron
-* * * * * /opt/vtorrent-ng/scripts/testnet-producer-watchdog.sh >> /var/log/vtr-testnet-watchdog.log 2>&1
+* * * * * /opt/vtorrent-public-testnet/watchdog.sh >> /var/log/vtr-testnet-watchdog.log 2>&1
 ```
 
 After the startup grace, it restarts `vtr-testnet-seed1` when its height has

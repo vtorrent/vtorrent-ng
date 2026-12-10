@@ -111,7 +111,7 @@ end cleanly instead of leaving phantom state.
 
 ## Security fixes since the last review round
 
-Two Critical and four High findings were found and fixed before this candidate. They are listed so
+Two Critical and five High findings were found and fixed before this candidate. They are listed so
 that anyone shipping or auditing a build can confirm it contains the fixes.
 
 | Severity | Finding | Fix |
