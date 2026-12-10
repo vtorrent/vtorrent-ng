@@ -19,35 +19,62 @@ async fn connect_filter_peers(
     peers: &mut Vec<BtcPeer>,
     network: bitcoin::Network,
 ) {
+    const MAX_PARALLEL: usize = 8;
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
     let target = if network == bitcoin::Network::Regtest {
         1
     } else {
         4
     };
-    while peers.len() < target && *cursor < candidates.len() {
-        let addr = candidates[*cursor];
-        *cursor += 1;
-        if peers
-            .iter()
-            .any(|peer| network_group(peer.addr().ip()) == network_group(addr.ip()))
-        {
-            continue;
-        }
-        match tokio::time::timeout(
-            Duration::from_secs(5),
-            BtcPeer::connect_with_network(addr, network),
-        )
-        .await
-        {
-            Ok(Ok(peer)) if peer.supports_compact_filters() => {
-                tracing::info!("BTC compact-filter peer connected: {}", addr);
-                peers.push(peer);
+    let mut groups: HashSet<_> = peers
+        .iter()
+        .map(|peer| network_group(peer.addr().ip()))
+        .collect();
+    let mut tasks = tokio::task::JoinSet::new();
+
+    loop {
+        while peers.len() < target && tasks.len() < MAX_PARALLEL && *cursor < candidates.len() {
+            let addr = candidates[*cursor];
+            *cursor += 1;
+            if groups.contains(&network_group(addr.ip())) {
+                continue;
             }
-            Ok(Ok(_)) => tracing::debug!("BTC peer {} does not advertise compact filters", addr),
-            Ok(Err(error)) => tracing::warn!("BTC peer {} failed: {}", addr, error),
-            Err(_) => tracing::warn!("BTC peer {} connect timed out", addr),
+            tasks.spawn(async move {
+                let result = tokio::time::timeout(
+                    CONNECT_TIMEOUT,
+                    BtcPeer::connect_with_network(addr, network),
+                )
+                .await;
+                (addr, result)
+            });
+        }
+
+        if peers.len() >= target || tasks.is_empty() {
+            break;
+        }
+
+        let Some(joined) = tasks.join_next().await else {
+            break;
+        };
+        match joined {
+            Ok((addr, Ok(Ok(peer)))) if peer.supports_compact_filters() => {
+                let group = network_group(addr.ip());
+                if peers.len() < target && groups.insert(group) {
+                    tracing::info!("BTC compact-filter peer connected: {}", addr);
+                    peers.push(peer);
+                }
+            }
+            Ok((addr, Ok(Ok(_)))) => {
+                tracing::debug!("BTC peer {} does not advertise compact filters", addr)
+            }
+            Ok((addr, Ok(Err(error)))) => tracing::warn!("BTC peer {} failed: {}", addr, error),
+            Ok((addr, Err(_))) => tracing::warn!("BTC peer {} connect timed out", addr),
+            Err(error) => tracing::warn!("BTC peer connection task failed: {}", error),
         }
     }
+
+    tasks.abort_all();
 }
 
 fn update_peer_group_metric(health: &BtcSyncHealth, peers: &[BtcPeer]) {

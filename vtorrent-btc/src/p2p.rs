@@ -57,7 +57,7 @@ impl BtcPeer {
             nonce: 0,
             user_agent: "/vtorrent-btc:0.1.0/".to_string(),
             start_height: 0,
-            relay: true,
+            relay: false,
         };
 
         let msg = RawNetworkMessage::new(network.magic(), NetworkMessage::Version(version));
@@ -245,7 +245,7 @@ mod tests {
             nonce: 0,
             user_agent: "/vtorrent-btc:0.1.0/".to_string(),
             start_height: 0,
-            relay: true,
+            relay: false,
         };
         let msg = RawNetworkMessage::new(
             bitcoin::Network::Bitcoin.magic(),
