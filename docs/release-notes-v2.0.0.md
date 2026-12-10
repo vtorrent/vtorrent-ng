@@ -164,8 +164,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   This includes the cold-stake attestation E2E in debug and release mode, the offline P2CS and
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
 - Desktop UI: **94 tests**, lint and TypeScript clean.
-- Desktop WebDriver E2E: creates a testnet wallet and claims 100 VTR through
-  the real faucet button (txid `f019ca78…`, block 16,547). Runner:
+- Desktop WebDriver E2E: creates a testnet wallet, claims 100 VTR through the
+  real faucet button (txid `3df084c9…`, block 17,119), then unlocks the
+  persisted wallet in a second session (restart journey). Runner:
   `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
   regtest and a taker claiming VTR from a separate node.
@@ -173,13 +174,12 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-5219dea`**, started
-  `2026-12-10T00:25:38Z` and ending `2026-12-17T00:25:38Z`. The
-  `release-efe8a63` window was retired at `23:23:15Z` for the dynamic
-  peer-height change; the earlier `release-c3227f2`, `release-d19ab32`,
-  `release-3671a77`, `release-fcebc1f`, `release-1bf9b3b`, and
-  `release-42814bd` windows were retired as the P2P sync and storage fixes
-  landed. See `docs/soak-log.md` 2026-12-10.
+- Soak: **no active window; blocked by external Bitcoin peer connectivity.**
+  The `release-612cf5d` window was retired at `02:17Z`: the vTorrent fleet
+  was healthy, but all three nodes failed every BTC header handshake for an
+  hour from this host IP. The `release-5219dea` window was retired at
+  `00:42:21Z` for the pre-decode change; `release-efe8a63` at `23:23:15Z`
+  for dynamic peer heights. See `docs/soak-log.md` 2026-12-10.
 
 ### Final candidate changes
 
@@ -219,8 +219,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - The tip poll is unconditional, and peer heights now ratchet forward from
   contiguous header batches and accepted blocks. A long sync can pass the
   height advertised at handshake time; the old stale value left macOS nodes
-  226 blocks behind and drove inv/relay decisions. Empty `getheaders`
-  responses are harmless.
+  226 blocks behind and drove inv/relay decisions. Duplicate header batches
+  are rejected before decoding while a body window is in flight.
+- The desktop log rotates daily (`vtorrent.log.YYYY-MM-DD`) instead of
+  growing without bound.
 - The installed desktop, a Linux headless client, a 1 mbit throttled client,
   and two macOS Docker nodes all sync from height 1 to the live public-testnet
   tip with zero bans; the throttled client showed only minor out-of-order

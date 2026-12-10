@@ -155,3 +155,18 @@ Claimed 100 VTR · txid f019ca78… · block 16547
 
 A fresh Linux client ratcheted peer heights forward and synced to 16,520 with
 zero bans, zero `exceeded`, and zero orphan messages.
+
+## `612cf5d` — pre-decode guard, daily log, restart journey
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`b118e543d0468fdc527645ee455ea980f8cf07c7cba98456e294164f8f47dbbd`, built
+from `612cf5d`.
+
+The WebDriver run passed both journeys:
+
+- Fresh wallet + real faucet click: 100 VTR, txid `3df084c9…`, block 17,119.
+- Persisted wallet restart: a second session unlocked the wallet and reached
+  the dashboard.
+
+The app log is daily rotated (`vtorrent.log.YYYY-MM-DD`). Duplicate header
+batches are now rejected before decoding while a body window is in flight.
