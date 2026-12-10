@@ -4905,3 +4905,25 @@ window whose longest observation gap exceeds two hours
 hole at the default 150-observation minimum. Dry-run on a copy of the live
 evidence passed at the real 60-minute maximum and failed when forced to a
 zero-hour limit.
+
+## 2026-12-10 — `release-ccb0104` window retired for `serde_json` advisories
+
+The window started at `08:32:22Z` and was retired at `11:50Z` after about
+three healthy hours when `cargo audit` found three advisories in
+`serde_json 1.0.154`:
+
+- RUSTSEC-2026-0649 — RawValue validation skipped
+- RUSTSEC-2026-0650 — stack overflow parsing untrusted JSON
+- RUSTSEC-2026-0659 — non-UTF-8 bool map-key error
+
+The fleet was healthy at retirement (5 observations, tip agreement, BTC at
+979,536, zero restarts, zero failure findings), but a window cannot sign off an
+image that ships a reachable stack-overflow parser. `aa52b27` pins
+`serde_json 1.0.157` in the tracked `release/Cargo.lock`;
+`scripts/audit-deps.sh` passes with no vulnerabilities and 9 allowed warnings.
+The `release-ccb0104` fleet and its hourly cron were removed; its evidence and
+`target/release-ccb0104/RETIRED.md` are retained for the record.
+
+A new candidate is rebuilt from `aa52b27`; its window starts only after the
+full gate, image content verification, public-testnet deployment, and desktop
+E2E pass.

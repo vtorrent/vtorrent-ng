@@ -122,6 +122,7 @@ that anyone shipping or auditing a build can confirm it contains the fixes.
 | High | A peer that completed the handshake and stopped reading could stall the node event loop. | Every peer send is bounded and the loop never blocks on one peer. |
 | High | VTR claim retries ignored a conflict, and a refund could be broadcast over a pending claim. | Claim conflicts are recorded and retried with a bump; a refund requires successful local admission and is refused while a claim is pending. |
 | High | An app-created backup could not be restored because restore refused every entry the backup itself contained. | Backups are wallet-only and restore cleanly; BTC, swap, and cold-stake recovery data are preserved separately and documented. |
+| High | `serde_json` 1.0.154 could overflow the stack while parsing deeply nested untrusted JSON, reachable through the RPC JSON extractors; two related advisories affected RawValue validation and error-message encoding. | Pin the patched `serde_json` 1.0.157 in `release/Cargo.lock`; `scripts/audit-deps.sh` passes with no unignored vulnerabilities. |
 
 Additional hardening: restoring over a 2FA-protected wallet now requires the current passphrase and
 code, so an older backup cannot silently remove the second factor.
