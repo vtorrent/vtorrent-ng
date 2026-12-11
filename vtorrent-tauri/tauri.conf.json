@@ -92,10 +92,6 @@
           }
         ]
       }
-    },
-    "dialog": {
-      "open": true,
-      "save": true
     }
   }
 }
