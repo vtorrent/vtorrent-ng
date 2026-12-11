@@ -45,6 +45,8 @@ The restart journey first tries a real pointer click on **Open Wallet**. If the
 webview is still being mapped under Xvfb the click can be dropped, so the spec
 falls back to a DOM click and dumps the page source/screenshot on failure. Ten
 isolated restart runs and the full two-journey suite pass with that fallback.
+After the dashboard, the restart journey opens **Torrent Tools** and asserts
+that the adopt and catalog panels render.
 
 Requires the public testnet to be reachable and host port `22526` to be free.
 The app log is at
