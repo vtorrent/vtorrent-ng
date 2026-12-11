@@ -559,6 +559,7 @@ pub async fn run_engine(
     seed_ratio_target: Arc<RwLock<f64>>,
     cancel: CancellationToken,
     local_wif: Option<zeroize::Zeroizing<String>>,
+    metadata_path: Option<PathBuf>,
 ) {
     if cancel.is_cancelled() {
         return;
@@ -664,7 +665,12 @@ pub async fn run_engine(
                     fetch_metadata_from_peer(&mut conn, metainfo.info_hash),
                 )
                 .await;
-                if let Ok(Some(full)) = fetched {
+                if let Ok(Some((full, raw_torrent))) = fetched {
+                    if let Some(path) = metadata_path.as_ref() {
+                        if let Err(error) = write_metadata_sidecar(path, &raw_torrent).await {
+                            tracing::warn!("Could not persist fetched torrent metadata: {error}");
+                        }
+                    }
                     metainfo = full;
                     break;
                 }
@@ -1796,7 +1802,7 @@ async fn send_bandwidth_receipt(
 async fn fetch_metadata_from_peer(
     conn: &mut PeerConnection,
     expected_info_hash: [u8; 20],
-) -> Option<Metainfo> {
+) -> Option<(Metainfo, Vec<u8>)> {
     use crate::metadata;
     use sha1::{Digest as _, Sha1};
 
@@ -1910,7 +1916,25 @@ async fn fetch_metadata_from_peer(
     wrapped.extend_from_slice(b"d4:info");
     wrapped.extend_from_slice(&info_dict);
     wrapped.extend_from_slice(b"e");
-    Metainfo::from_bytes(&wrapped).ok()
+    Metainfo::from_bytes(&wrapped)
+        .ok()
+        .map(|meta| (meta, wrapped))
+}
+
+/// Write fetched BEP-9 metadata as a `.torrent` sidecar. The raw info dict is
+/// preserved byte-for-byte, so the resulting file keeps the magnet's info hash.
+async fn write_metadata_sidecar(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let tmp = path.with_extension("torrent.tmp");
+    tokio::fs::write(&tmp, bytes).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await?;
+    }
+    tokio::fs::rename(&tmp, path).await
 }
 
 /// Announce to every tracker (HTTP and UDP) until one returns peers.
@@ -2391,5 +2415,23 @@ mod tests {
         );
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn metadata_sidecar_preserves_the_raw_info_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nested/hash.torrent");
+        let bytes =
+            b"d4:infod4:name4:test6:lengthi1e12:piece lengthi1e6:pieces20:01234567890123456789ee";
+        write_metadata_sidecar(&path, bytes).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 }

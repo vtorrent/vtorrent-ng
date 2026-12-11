@@ -167,6 +167,7 @@ async fn live_swarm_downloads_and_verifies() {
         Arc::new(RwLock::new(0.0)),
         cancel.clone(),
         None,
+        None,
     ));
 
     let completed = tokio::time::timeout(Duration::from_secs(50), async {

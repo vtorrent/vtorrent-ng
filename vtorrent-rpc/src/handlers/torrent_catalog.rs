@@ -20,8 +20,29 @@ const HEADER: usize = 4 + 1 + 20 + 8 + 1;
 const MAX_NAME_BYTES: usize = MAX_PAYLOAD - HEADER;
 const MAX_ENTRIES: usize = 2_000;
 const MAX_CATCHUP_BLOCKS: u32 = 2_000;
+const ANNOUNCE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Encode a catalog announcement, truncating the name at a UTF-8 boundary.
+/// Enforce the per-wallet catalog announcement cooldown, returning a clear
+/// remaining-time message so the desktop can show it.
+fn check_announce_cooldown(state: &AppState, address: &str) -> Result<(), String> {
+    let now = std::time::Instant::now();
+    let mut cooldowns = state
+        .catalog_announce_cooldowns
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cooldowns.retain(|_, last| now.duration_since(*last) < ANNOUNCE_COOLDOWN);
+    if let Some(last) = cooldowns.get(address) {
+        let remaining = ANNOUNCE_COOLDOWN.saturating_sub(now.duration_since(*last));
+        return Err(format!(
+            "Catalog announcement cooldown: wait {} more seconds",
+            remaining.as_secs().max(1)
+        ));
+    }
+    cooldowns.insert(address.to_string(), now);
+    Ok(())
+}
+
 pub fn encode_announcement(
     info_hash: &[u8; 20],
     name: &str,
@@ -176,8 +197,9 @@ async fn save_catalog(state: &AppState) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// Load the persisted index and catch up to the current tip. On a fresh
-/// install the catalog starts at the current tip; there is no historical scan.
+/// Load the persisted index and catch up to the current tip. A fresh index
+/// scans a bounded recent history (`MAX_CATCHUP_BLOCKS`) rather than the whole
+/// chain.
 pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
     let Some(path) = state.torrent_catalog_path.as_ref() else {
         return Ok(());
@@ -186,22 +208,16 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
         Ok(bytes) => serde_json::from_slice::<TorrentCatalog>(&bytes)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let (tip, hash) = {
+            // A fresh index scans a bounded recent history instead of starting
+            // at the tip. This finds recent announcements without a full-chain
+            // startup scan.
+            let tip = {
                 let chain = state.chain.lock().await;
-                let tip = chain.best_height();
-                let hash = chain
-                    .block_hash_at_height(tip)
-                    .map(hex::encode)
-                    .unwrap_or_default();
-                (tip, hash)
+                chain.best_height()
             };
-            let catalog = TorrentCatalog {
-                last_height: tip,
-                last_hash: hash,
-                ..TorrentCatalog::default()
-            };
-            *state.torrent_catalog.write().await = catalog;
-            return save_catalog(state).await;
+            let mut catalog = TorrentCatalog::default();
+            catalog.last_height = tip.saturating_sub(MAX_CATCHUP_BLOCKS);
+            catalog
         }
         Err(error) => return Err(error),
     };
@@ -343,14 +359,15 @@ pub async fn announce_catalog_inner(
             "total_size must be greater than zero".into(),
         ));
     }
-    let script =
-        announcement_script(&info_hash, &req.name, req.total_size).map_err(RpcError::BadRequest)?;
     let change_address = state
         .wallet_change_address
         .read()
         .await
         .clone()
         .ok_or(RpcError::WalletLocked)?;
+    check_announce_cooldown(state, &change_address).map_err(RpcError::BadRequest)?;
+    let script =
+        announcement_script(&info_hash, &req.name, req.total_size).map_err(RpcError::BadRequest)?;
     let wif = state
         .wallet_wif
         .read()
@@ -448,6 +465,15 @@ mod tests {
         assert_eq!(size, 123);
         assert!(name.chars().all(|ch| ch == 'é'));
         assert!(name.len() <= MAX_NAME_BYTES);
+    }
+
+    #[test]
+    fn catalog_announcement_cooldown_is_per_address() {
+        let state = AppState::new();
+        assert!(check_announce_cooldown(&state, "Vaddress").is_ok());
+        let error = check_announce_cooldown(&state, "Vaddress").unwrap_err();
+        assert!(error.contains("cooldown"), "{error}");
+        assert!(check_announce_cooldown(&state, "Vother").is_ok());
     }
 
     #[test]

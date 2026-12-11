@@ -45,8 +45,11 @@ vi.mock('../hooks/useNode', () => ({
   addTorrent: backend.add,
 }))
 
+const wallet = vi.hoisted(() => ({ unlock: vi.fn() }))
+
 vi.mock('../hooks/useWallet', () => ({
   formatVTR: (sats: number) => `${sats / 100_000_000} VTR`,
+  useWallet: () => ({ unlock: wallet.unlock }),
 }))
 
 describe('TorrentCatalogPanel', () => {

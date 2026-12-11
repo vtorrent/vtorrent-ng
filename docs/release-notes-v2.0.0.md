@@ -179,7 +179,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   including the DHT announce path (`cargo test -p vtorrent-torrent --test
   live_swarm`). Pause/resume has a daemon state/token test and desktop UI
   coverage.
-- Desktop settlement and tools: **140 Tauri tests**, including the
+- Desktop settlement and tools: **141 Tauri tests**, including the
   journal/ledger/intents/worker, startup recovery, removal guard,
   stop/app-exit flush, persisted settlement limits, creator/tracker/adopt
   command validation, and stale tracker cleanup.
@@ -217,7 +217,12 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   before the engine starts, so it seeds immediately instead of re-downloading;
   an owned partial download is verified and its good pieces are resumed. A
   completed seed announces within 5 seconds, and a leecher added in that
-  window retries with backoff rather than stopping.
+  window retries with backoff rather than stopping. A magnet's fetched BEP-9
+  metadata is persisted as a `.torrent` sidecar. The catalog scans a bounded
+  recent history, enforces a five-minute per-wallet cooldown, and the desktop
+  unlock prompt retries the announcement after an unlock timeout. Tracker
+  orphan cleanup now covers Linux, macOS, and Windows, with an app-instance
+  guard against the two-instance race.
   The desktop can opt into inbound seeding, force-remove a debt-bearing
   session with passphrase/TOTP, and settles incentives with the daemon's
   durable journal/ledger/payment worker, including recovery on restart and a

@@ -11,9 +11,11 @@ fn main() {
             use tauri::Manager;
             let dir = app.path().app_data_dir()?;
             init_logging(&dir);
-            // A hard kill of the previous app process leaves the loopback
-            // tracker running; stop it before spawning another one.
-            commands::cleanup_stale_tracker(&dir);
+            // Only the primary app instance may reap a tracker orphan. A
+            // second UI instance must not kill the first instance's live tracker.
+            if commands::claim_app_instance(&dir) {
+                commands::cleanup_stale_tracker(&dir);
+            }
             app.state::<AppState>().set_app_data_dir(dir);
             Ok(())
         })

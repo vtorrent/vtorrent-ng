@@ -18,8 +18,11 @@ claim more than the shipped code.
   `<data-dir>/torrents.json` with the source, wallet address, per-session
   download directory, paused state, creation time, rate limits, seed ratio,
   and the desktop seeding intent. A restart rebuilds the sessions; `.torrent`
-  sources are stored as sidecars under `<data-dir>/torrents/`. Sessions loaded
-  while the wallet is locked stay `Paused` and resume automatically on unlock.
+  sources are stored as sidecars under `<data-dir>/torrents/`. A magnet that
+  fetches BEP-9 metadata writes the raw info dict as a `.torrent` sidecar and
+  switches its persisted source to that file, so a restart does not re-fetch
+  it. Sessions loaded while the wallet is locked stay `Paused` and resume
+  automatically on unlock.
 - **Existing data adoption is automatic**: before the engine starts it verifies
   every piece of an existing complete download and writes both the ownership
   marker and the engine's `<info-hash>.vtorrent` resume bitfield. A verified
@@ -54,10 +57,11 @@ claim more than the shipped code.
   `GET /api/v1/torrent/catalog` and `POST /api/v1/torrent/catalog/announce`;
   the daemon/desktop index new blocks into `torrent-catalog.json`, roll back
   entries on reorg, and the desktop Torrent Tools page lists entries, adds them
-  as magnet links, and announces a live session. Announcements cost a normal
-  fee and are permanent/public; the announcing wallet and torrent name are
-  visible on-chain. A fresh index starts at the current tip; there is no
-  historical scan.
+  as magnet links, and announces a live session. A fresh index scans a bounded
+  recent history (2,000 blocks), not the whole chain; announcements have a
+  five-minute per-wallet cooldown. Announcements cost a normal fee and are
+  permanent/public; the announcing wallet and torrent name are visible
+  on-chain.
 
 ## Limits and not-wired behavior
 
@@ -66,7 +70,10 @@ claim more than the shipped code.
   both disabled cannot fetch a catalog-only torrent.
 - The catalog is announcement-only: there is no moderation, reputation, or
   on-chain registry of files beyond the OP_RETURN record. A fresh data
-  directory does not scan historical blocks.
+  directory scans only the most recent 2,000 blocks.
+- The vTorrent seeder does not advertise BEP-9 `ut_metadata`, so a catalog
+  magnet added between two vTorrent-only peers cannot fetch its info dict;
+  metadata comes from a peer that serves BEP-9 (or the original `.torrent`).
 - Native file dialogs cover the creator source/output and adoption paths; the
   add-torrent flow still uses the existing text/magnet inputs.
 - Adoption verifies and prepares existing data but does not add the session
@@ -76,9 +83,9 @@ claim more than the shipped code.
   proxy that overwrites `X-Forwarded-For`; the shared token has no per-client
   identity and query-string tokens can leak into access logs.
 - A hard kill (`SIGKILL`) of the app can leave the loopback tracker child
-  running. The desktop now sweeps a stale `tracker.pid` on Linux startup; macOS
-  and Windows only clear the file. Two app instances can make the second sweep
-  kill the first instance's tracker.
+  running. The desktop sweeps a stale `tracker.pid` on Linux and macOS and uses
+  `tasklist`/`taskkill` on Windows. An app-instance PID guard stops a second UI
+  instance from reaping the first instance's tracker.
 - Settlement budget/cap and seeding intent are persisted in the desktop
   settings file; the tracker itself is not supervised by the app.
 - The seeder scans for completed registrations every 5 seconds; a leecher
@@ -87,7 +94,7 @@ claim more than the shipped code.
 
 ## Validation
 
-- `cargo test -p vtorrent-torrent` — 160 tests, including disk/resume,
+- `cargo test -p vtorrent-torrent` — 162 tests, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
@@ -102,7 +109,7 @@ claim more than the shipped code.
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
   and restored the index after a restart.
-- Desktop settlement and tools: **140 Tauri tests**, including the
+- Desktop settlement and tools: **141 Tauri tests**, including the
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, creator/tracker/adopt command validation, stale
   tracker cleanup, and persisted settlement limits.

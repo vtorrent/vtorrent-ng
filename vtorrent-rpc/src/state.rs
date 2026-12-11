@@ -178,6 +178,9 @@ pub struct AppState {
     pub torrent_catalog: Arc<RwLock<TorrentCatalog>>,
     /// Path used to persist the catalog index.
     pub torrent_catalog_path: Option<PathBuf>,
+    /// Per-address cooldown for paid catalog announcements.
+    pub catalog_announce_cooldowns:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
     /// Original source for each live session, keyed by session id.
     pub torrent_sources: Arc<RwLock<std::collections::HashMap<String, TorrentSource>>>,
     /// Sessions loaded from disk that must resume when the wallet unlocks.
@@ -349,6 +352,9 @@ impl AppState {
             torrent_state_path: None,
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             torrent_catalog_path: None,
+            catalog_announce_cooldowns: Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
             torrent_sources: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_resume_on_unlock: Arc::new(RwLock::new(std::collections::HashSet::new())),
             torrent_seeding_requested: Arc::new(RwLock::new(false)),
@@ -437,6 +443,9 @@ impl AppState {
             torrent_state_path: None,
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             torrent_catalog_path: None,
+            catalog_announce_cooldowns: Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
             torrent_sources: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_resume_on_unlock: Arc::new(RwLock::new(std::collections::HashSet::new())),
             torrent_seeding_requested: Arc::new(RwLock::new(false)),

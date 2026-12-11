@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Globe2, RefreshCw } from 'lucide-react'
 import { formatInvokeError } from '../api'
 import { addTorrent, useTorrentSessions } from '../hooks/useNode'
-import { formatVTR } from '../hooks/useWallet'
+import { formatVTR, useWallet } from '../hooks/useWallet'
 import {
   announceTorrentCatalog,
   listTorrentCatalog,
@@ -33,6 +33,7 @@ export default function TorrentCatalogPanel() {
   const [announcing, setAnnouncing] = useState(false)
   const [announceError, setAnnounceError] = useState('')
   const [announcement, setAnnouncement] = useState('')
+  const { unlock } = useWallet()
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -94,14 +95,28 @@ export default function TorrentCatalogPanel() {
     setAnnouncing(true)
     setAnnounceError('')
     setAnnouncement('')
-    try {
-      const result = await announceTorrentCatalog(
+    const submit = () =>
+      announceTorrentCatalog(
         chosen.infoHash,
         chosen.name,
         chosen.sizeBytes,
         passphrase,
         otpCode || undefined,
       )
+    try {
+      let result
+      try {
+        result = await submit()
+      } catch (reason) {
+        const message = formatInvokeError(reason, 'Could not announce the torrent')
+        // The page can outlive the wallet unlock timeout. Use the entered
+        // passphrase to unlock once, then retry the announcement.
+        if (!/wallet is locked|walletlocked/i.test(message) || !passphrase.trim()) {
+          throw reason
+        }
+        await unlock(passphrase, otpCode || undefined)
+        result = await submit()
+      }
       setAnnouncement(
         `Announcement submitted · txid ${result.txid} · fee ${formatVTR(result.feeSatoshis)}. It appears after the next block.`,
       )

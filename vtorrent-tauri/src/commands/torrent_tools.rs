@@ -14,6 +14,7 @@ const CREATOR_BIN: &str = "vtorrent-create-torrent";
 const TRACKER_BIN: &str = "vtorrent-tracker";
 const ADOPT_BIN: &str = "vtorrent-adopt-torrent";
 const TRACKER_PID_FILE: &str = "tracker.pid";
+const APP_PID_FILE: &str = "app.pid";
 const ADOPT_SUCCESS_MARKER: &str = "Verified and adopted complete torrent ";
 const TOOL_OUTPUT_LIMIT: usize = 64 * 1024;
 const CREATE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -682,24 +683,101 @@ pub(crate) fn is_tracker_command(arg0: &[u8]) -> bool {
     )
 }
 
-#[cfg(target_os = "linux")]
-fn tracker_pid_is_live(pid: u32) -> bool {
-    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+pub(crate) fn is_app_command(arg0: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(arg0) else {
         return false;
     };
-    is_tracker_command(cmdline.split(|byte| *byte == 0).next().unwrap_or_default())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn tracker_pid_is_live(_pid: u32) -> bool {
-    false
+    matches!(
+        Path::new(text).file_name().and_then(|name| name.to_str()),
+        Some("vtorrent-tauri") | Some("vtorrent-tauri.exe")
+    )
 }
 
 #[cfg(target_os = "linux")]
+fn process_arg0(pid: u32) -> Option<String> {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let arg0 = cmdline.split(|byte| *byte == 0).next().unwrap_or_default();
+    Some(String::from_utf8_lossy(arg0).into_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn process_arg0(pid: u32) -> Option<String> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(windows)]
+fn process_arg0(pid: u32) -> Option<String> {
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next()?.trim();
+    let name = line.split(',').next()?.trim_matches('"').to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn process_arg0(_pid: u32) -> Option<String> {
+    None
+}
+
+fn tracker_pid_is_live(pid: u32) -> bool {
+    process_arg0(pid).is_some_and(|name| is_tracker_command(name.as_bytes()))
+}
+
+fn app_pid_is_live(pid: u32) -> bool {
+    process_arg0(pid).is_some_and(|name| is_app_command(name.as_bytes()))
+}
+
+#[cfg(unix)]
 fn kill_tracker_pid(pid: u32) -> bool {
     // SAFETY: kill(2) only delivers a signal to a PID whose command line was
     // just verified to be the tracker; failures (ESRCH, EPERM) are ignored.
     unsafe { libc::kill(pid as i32, libc::SIGKILL) == 0 }
+}
+
+#[cfg(windows)]
+fn kill_tracker_pid(pid: u32) -> bool {
+    std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn kill_tracker_pid(_pid: u32) -> bool {
+    false
+}
+
+/// Claim the single application instance. A second UI instance must not reap
+/// the first instance's live loopback tracker.
+pub fn claim_app_instance(app_data_dir: &Path) -> bool {
+    let path = app_data_dir.join(APP_PID_FILE);
+    if let Ok(contents) = std::fs::read_to_string(&path) {
+        if let Some(pid) = parse_tracker_pid(&contents) {
+            if app_pid_is_live(pid) {
+                return false;
+            }
+        }
+    }
+    if let Err(error) = std::fs::create_dir_all(app_data_dir) {
+        tracing::warn!("Could not create the app data directory for the instance PID: {error}");
+        return false;
+    }
+    match std::fs::write(&path, std::process::id().to_string()) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!("Could not record the application instance PID: {error}");
+            false
+        }
+    }
 }
 
 fn tracker_pid_path(app_data_dir: &Path) -> PathBuf {
@@ -742,11 +820,8 @@ pub fn cleanup_stale_tracker(app_data_dir: &Path) {
         return;
     };
     if let Some(pid) = parse_tracker_pid(&contents) {
-        if tracker_pid_is_live(pid) {
-            #[cfg(target_os = "linux")]
-            if kill_tracker_pid(pid) {
-                tracing::info!(pid, "Stopped an orphaned local tracker from a previous run");
-            }
+        if tracker_pid_is_live(pid) && kill_tracker_pid(pid) {
+            tracing::info!(pid, "Stopped an orphaned local tracker from a previous run");
         }
     }
     if let Err(error) = std::fs::remove_file(&path) {
@@ -1467,6 +1542,39 @@ mod tests {
         assert!(
             !exit.success(),
             "the orphaned tracker is killed with a signal"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_live_second_app_instance_does_not_claim_the_tracker_cleanup() {
+        use std::os::unix::process::CommandExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg0("vtorrent-tauri")
+            .arg("30")
+            .spawn()
+            .expect("the test can spawn sleep");
+        let pid = child.id();
+        for _ in 0..100 {
+            if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+                if is_app_command(cmdline.split(|byte| *byte == 0).next().unwrap_or_default()) {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::write(directory.path().join(APP_PID_FILE), pid.to_string()).unwrap();
+        assert!(
+            !claim_app_instance(directory.path()),
+            "a live first instance keeps ownership"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            claim_app_instance(directory.path()),
+            "a dead first instance releases ownership"
         );
     }
 

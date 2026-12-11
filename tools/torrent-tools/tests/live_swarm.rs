@@ -166,6 +166,7 @@ async fn two_seeders_and_one_leecher_transfer_through_the_tracker() {
         Arc::new(RwLock::new(0.0)),
         leecher_cancel.clone(),
         None,
+        None,
     ));
 
     let completed = tokio::time::timeout(Duration::from_secs(60), async {

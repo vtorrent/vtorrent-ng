@@ -427,8 +427,8 @@ the normal network fee from the hot wallet and is permanent/public.
 
 `otp_code` is required only when the wallet has 2FA enabled. The entry appears
 after the announcement transaction is mined and the block is indexed. A fresh
-`data-dir` starts indexing at the current tip; it does not scan historical
-blocks.
+`data-dir` scans the most recent 2,000 blocks; announcements have a five-minute
+per-wallet cooldown.
 
 ---
 

@@ -397,6 +397,23 @@ pub async fn spawn_torrent_engine(
     let limits = Arc::clone(&state.torrent_limits);
     let seed_ratio_target = Arc::clone(&state.seed_ratio_target);
     let local_wif = state.wallet_wif.read().await.clone();
+    let metadata_path = {
+        let info_hash = {
+            let guard = state.torrent_sessions.read().await;
+            guard
+                .get_session(&session_id)
+                .ok()
+                .map(|session| session.metainfo.info_hash)
+        };
+        match (state.torrent_state_path.as_ref(), info_hash) {
+            (Some(state_path), Some(hash)) => state_path.parent().map(|dir| {
+                dir.join("torrents")
+                    .join(format!("{}.torrent", hex::encode(hash)))
+            }),
+            _ => None,
+        }
+    };
+    let state_for_metadata = state.clone();
     let sid = session_id.clone();
     let engine_sessions = Arc::clone(&sessions);
     tokio::spawn(async move {
@@ -461,8 +478,34 @@ pub async fn spawn_torrent_engine(
                 Arc::clone(&seed_ratio_target),
                 cancel.clone(),
                 local_wif.clone(),
+                metadata_path.clone(),
             )
             .await;
+            // A magnet that fetched BEP-9 metadata now has a raw `.torrent`
+            // sidecar; switch the persisted source to it so a restart does not
+            // re-fetch the metadata.
+            if let Some(path) = metadata_path.as_ref() {
+                if path.exists() {
+                    let switched = {
+                        let mut sources = state_for_metadata.torrent_sources.write().await;
+                        match sources.get_mut(&sid) {
+                            Some(source) if source.source_type == "magnet" => {
+                                source.source_type = "file".into();
+                                source.source = path.to_string_lossy().into_owned();
+                                true
+                            }
+                            _ => false,
+                        }
+                    };
+                    if switched {
+                        if let Err(error) = save_torrent_state(&state_for_metadata).await {
+                            tracing::warn!(
+                                "Could not persist the fetched torrent metadata source: {error}"
+                            );
+                        }
+                    }
+                }
+            }
             let state_now = {
                 let guard = engine_sessions.read().await;
                 guard

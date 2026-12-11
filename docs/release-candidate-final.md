@@ -194,7 +194,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
   are covered.
 - UI: **112 Vitest tests**, lint, TypeScript, and build clean.
-- Desktop settlement and tools: **140 Tauri tests**, including the
+- Desktop settlement and tools: **141 Tauri tests**, including the
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, persisted settlement limits, creator/tracker/adopt
   validation, and stale tracker cleanup.
@@ -286,12 +286,13 @@ plus platform and entrypoint; Docker image IDs are informational.**
 Torrent pause/resume, DHT announce, the desktop seeder, force-remove, the
 desktop incentive settlement, the creator/adopt/tracker tools, the settlement
 budget/cap, session and settings persistence, automatic existing-data
-adoption, prompt seeder announcement, owned-partial resume, the on-chain
-catalog, tracker token/rate-limit hardening, the native file pickers, and the
-multi-peer soak workload are in this candidate. The remaining torrent work is
-catalog metadata/historical scanning, tracker TLS and per-client identity,
-automatic migration of unowned legacy partial data, and cross-platform stale
-tracker cleanup; it does not change consensus or wallet safety. The other
+adoption, prompt seeder announcement, owned-partial resume, magnet metadata
+persistence, the on-chain catalog with bounded history/cooldowns, tracker
+token/rate-limit hardening, cross-platform tracker cleanup, the app-instance
+guard, the native file pickers, and the multi-peer soak workload are in this
+candidate. The remaining torrent work is BEP-9 metadata serving from the
+seeder, tracker TLS/per-client identity, automatic migration of unowned legacy
+partial data, and automatic add-after-adopt; it does not change consensus or wallet safety. The other
 deferred items are operational or performance improvements (restart
 checkpoints, true faucet separation, sub-1 mbit body pipelining, barrier
 failure as a health error). No further daemon change lands before sign-off;
@@ -303,8 +304,8 @@ all ship in 2.0.1.
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
-- Catalog tracker metadata/extra fields and a bounded historical scan.
-- Built-in tracker TLS and per-client token identity.
-- Automatic add-after-adopt and cross-platform stale tracker cleanup.
-- Longer catalog retention and a compact/archived index (see
+- BEP-9 metadata serving from the vTorrent seeder (catalog magnets).
+- Tracker TLS and per-client token identity.
+- Automatic add-after-adopt and tracker supervision.
+- Catalog tracker metadata/extra fields and longer retention (see
   `docs/torrent-status.md`).
