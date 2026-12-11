@@ -293,16 +293,17 @@ Torrent pause/resume, DHT announce, the desktop seeder, force-remove, the
 desktop incentive settlement, the creator/adopt/tracker tools, the settlement
 budget/cap, session and settings persistence, automatic existing-data
 adoption, prompt seeder announcement, owned-partial resume, magnet metadata
-persistence, the on-chain catalog with bounded history/cooldowns, tracker
+persistence, BEP-9 metadata serving from the seeder, the on-chain catalog with
+type-tagged tracker records, bounded history and cooldowns, tracker
 token/rate-limit hardening, cross-platform tracker cleanup, the app-instance
 guard, the native file pickers, and the multi-peer soak workload are in this
-candidate. The remaining torrent work is BEP-9 metadata serving from the
-seeder, tracker TLS/per-client identity, automatic migration of unowned legacy
-partial data, and automatic add-after-adopt; it does not change consensus or wallet safety. The other
-deferred items are operational or performance improvements (restart
-checkpoints, true faucet separation, sub-1 mbit body pipelining, barrier
-failure as a health error). No further daemon change lands before sign-off;
-all ship in 2.0.1.
+candidate. The remaining torrent work is tracker TLS/per-client identity,
+automatic migration of unowned legacy partial data, automatic add-after-adopt,
+tracker supervision, and a fast/full gate split; it does not change consensus
+or wallet safety. The other deferred items are operational or performance
+improvements (restart checkpoints, true faucet separation, sub-1 mbit body
+pipelining, barrier failure as a health error). No further daemon change lands
+before sign-off; all ship in 2.0.1.
 
 ## 2.0.1 follow-ups
 
@@ -310,8 +311,8 @@ all ship in 2.0.1.
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
-- BEP-9 metadata serving from the vTorrent seeder (catalog magnets).
 - Tracker TLS and per-client token identity.
+- Unowned legacy partial migration on add.
 - Automatic add-after-adopt and tracker supervision.
-- Catalog tracker metadata/extra fields and longer retention (see
+- Longer catalog retention/archival and a fast/full gate split (see
   `docs/torrent-status.md`).

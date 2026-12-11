@@ -401,6 +401,7 @@ Returns the indexed on-chain catalog entries:
     "info_hash": "b69545d2b4fd16cac4b5a0aa45b05786843869ca",
     "name": "payload.bin",
     "total_size": 4194304,
+    "tracker": "http://tracker.example:6969/announce",
     "txid": "76a5ba73...",
     "block_height": 3,
     "block_hash": "a7947597...",
@@ -425,8 +426,10 @@ the normal network fee from the hot wallet and is permanent/public.
 }
 ```
 
-`otp_code` is required only when the wallet has 2FA enabled. The entry appears
-after the announcement transaction is mined and the block is indexed. A fresh
+`otp_code` is required only when the wallet has 2FA enabled. The handler looks
+up the live session with this info hash; when it has a tracker, a second
+type-tagged OP_RETURN carries the tracker URL (up to 74 bytes). The entry
+appears after the transaction is mined and the block is indexed. A fresh
 `data-dir` scans the most recent 2,000 blocks; announcements have a five-minute
 per-wallet cooldown.
 

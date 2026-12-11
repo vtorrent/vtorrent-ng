@@ -12,8 +12,9 @@ claim more than the shipped code.
   seed-ratio target.
 - **Daemon**: RPC add/list/pause/resume/remove/force-remove/settings, and an
   opt-in inbound seeder (`--torrent-listen`, default off) that re-hashes pieces
-  before serving them. Registered torrents are advertised through trackers and
-  the public DHT (`announce_peer`).
+  before serving them and serves the exact raw BEP-9 info dict when the
+  original `.torrent` sidecar is registered. Registered torrents are advertised
+  through trackers and the public DHT (`announce_peer`).
 - **Session and settings persistence**: the RPC daemon and desktop write
   `<data-dir>/torrents.json` with the source, wallet address, per-session
   download directory, paused state, creation time, rate limits, seed ratio,
@@ -53,27 +54,29 @@ claim more than the shipped code.
   `429`/`Retry-After`, bounded limiter state, and `--trust-proxy` for a
   reverse proxy. TLS is terminated at a reverse proxy; the binary is HTTP-only.
 - **On-chain catalog**: announcements are standard 1-sat OP_RETURN outputs
-  (`VTRT` + version + info hash + size + name, max 80 bytes). The RPC exposes
+  (`VTRT` + version + type + info hash + size + name, max 80 bytes). A second
+  type-tagged OP_RETURN in the same transaction carries the live session's
+  tracker URL; the indexer joins it to the primary record. The RPC exposes
   `GET /api/v1/torrent/catalog` and `POST /api/v1/torrent/catalog/announce`;
   the daemon/desktop index new blocks into `torrent-catalog.json`, roll back
   entries on reorg, and the desktop Torrent Tools page lists entries, adds them
-  as magnet links, and announces a live session. A fresh index scans a bounded
-  recent history (2,000 blocks), not the whole chain; announcements have a
-  five-minute per-wallet cooldown. Announcements cost a normal fee and are
-  permanent/public; the announcing wallet and torrent name are visible
-  on-chain.
+  as magnet links (with the tracker when present), and announces a live
+  session. A fresh index scans a bounded recent history (2,000 blocks), not the
+  whole chain; announcements have a five-minute per-wallet cooldown.
+  Announcements cost a normal fee and are permanent/public; the announcing
+  wallet and torrent name are visible on-chain.
 
 ## Limits and not-wired behavior
 
-- The catalog payload has no tracker URL or piece length. Adding a catalog
-  entry relies on DHT and the torrent's own trackers for metadata; a node with
-  both disabled cannot fetch a catalog-only torrent.
+- The catalog tracker OP_RETURN is capped at 74 URL bytes; longer tracker URLs
+  are omitted and the magnet falls back to DHT. The record is type-tagged;
+  pre-release announcements in the older untyped layout are not migrated.
 - The catalog is announcement-only: there is no moderation, reputation, or
   on-chain registry of files beyond the OP_RETURN record. A fresh data
   directory scans only the most recent 2,000 blocks.
-- The vTorrent seeder does not advertise BEP-9 `ut_metadata`, so a catalog
-  magnet added between two vTorrent-only peers cannot fetch its info dict;
-  metadata comes from a peer that serves BEP-9 (or the original `.torrent`).
+- The seeder can serve BEP-9 metadata only when the raw info dict was
+  registered from the `.torrent` sidecar; a session that lost its sidecar
+  serves pieces but not metadata.
 - Native file dialogs cover the creator source/output and adoption paths; the
   add-torrent flow still uses the existing text/magnet inputs.
 - Adoption verifies and prepares existing data but does not add the session
@@ -94,7 +97,7 @@ claim more than the shipped code.
 
 ## Validation
 
-- `cargo test -p vtorrent-torrent` — 162 tests, including disk/resume,
+- `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is

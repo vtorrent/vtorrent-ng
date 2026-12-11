@@ -217,9 +217,12 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   an owned partial download is verified and its good pieces are resumed. A
   completed seed announces within 5 seconds, and a leecher added in that
   window retries with backoff rather than stopping. A magnet's fetched BEP-9
-  metadata is persisted as a `.torrent` sidecar. The catalog scans a bounded
-  recent history, enforces a five-minute per-wallet cooldown, and the desktop
-  unlock prompt retries the announcement after an unlock timeout. Tracker
+  metadata is persisted as a `.torrent` sidecar, the seeder serves that raw
+  info dict to other peers, and the catalog publishes the live tracker in a
+  second OP_RETURN so a catalog magnet can resolve in a vTorrent-only swarm.
+  The catalog scans a bounded recent history, enforces a five-minute
+  per-wallet cooldown, and the desktop unlock prompt retries the announcement
+  after an unlock timeout. Tracker
   orphan cleanup now covers Linux, macOS, and Windows, with an app-instance
   guard against the two-instance race.
   The desktop can opt into inbound seeding, force-remove a debt-bearing
