@@ -130,6 +130,7 @@ async fn live_swarm_downloads_and_verifies() {
             "live-swarm-seeder".into(),
             metainfo.clone(),
             seeder_dir.path().to_path_buf(),
+            None,
         )
         .await;
     let seeder_cancel = CancellationToken::new();

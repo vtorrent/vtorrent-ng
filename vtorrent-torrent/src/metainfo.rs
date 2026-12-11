@@ -505,6 +505,14 @@ fn parse_announce_list(dict: &BencodeDict) -> Vec<Vec<String>> {
 /// Walks the top-level dict of a bencoded metainfo file and returns the
 /// byte range of the value for the `info` key, so the info hash can be
 /// computed over the exact bytes as they appear in the file (BEP-3).
+/// Return the exact raw bytes of the top-level `info` dict. Used by the
+/// seeder to serve BEP-9 metadata without re-encoding (which could change the
+/// info hash).
+pub fn info_dict_bytes(data: &[u8]) -> Option<&[u8]> {
+    let span = find_info_span(data).ok()?;
+    data.get(span)
+}
+
 fn find_info_span(data: &[u8]) -> Result<std::ops::Range<usize>> {
     let mut pos = 0usize;
     if data.get(pos) != Some(&b'd') {

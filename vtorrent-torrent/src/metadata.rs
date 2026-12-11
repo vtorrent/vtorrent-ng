@@ -10,6 +10,7 @@ use serde_bencode::value::Value;
 /// peer's advertised IDs.
 pub const OUR_UT_VTR_ID: u8 = 1;
 pub const OUR_RECEIPT_ID: u8 = 2;
+pub const OUR_UT_METADATA_ID: u8 = 3;
 
 /// Build the extension handshake dict: `{ "m": { "ut_metadata": id }, "metadata_size": n }`.
 pub fn build_extension_handshake(ut_metadata_id: u8, metadata_size: u64) -> Vec<u8> {
@@ -34,6 +35,56 @@ pub fn build_ut_vtr_handshake(ut_vtr_id: u8) -> Vec<u8> {
     let mut dict = std::collections::HashMap::new();
     dict.insert(b"m".to_vec(), Value::Dict(m));
     serde_bencode::to_bytes(&Value::Dict(dict)).unwrap_or_default()
+}
+
+/// Build the seeder's extension handshake advertising both `ut_metadata` and
+/// `ut_vtr` in one BEP-10 message.
+pub fn build_seeder_handshake(ut_metadata_id: u8, ut_vtr_id: u8, metadata_size: u64) -> Vec<u8> {
+    let mut m = std::collections::HashMap::new();
+    m.insert(b"ut_metadata".to_vec(), Value::Int(ut_metadata_id as i64));
+    m.insert(b"ut_vtr".to_vec(), Value::Int(ut_vtr_id as i64));
+    if ut_vtr_id < u8::MAX {
+        m.insert(
+            b"ut_vtr_receipt".to_vec(),
+            Value::Int(i64::from(ut_vtr_id) + 1),
+        );
+    }
+    let mut dict = std::collections::HashMap::new();
+    dict.insert(b"m".to_vec(), Value::Dict(m));
+    dict.insert(b"metadata_size".to_vec(), Value::Int(metadata_size as i64));
+    serde_bencode::to_bytes(&Value::Dict(dict)).unwrap_or_default()
+}
+
+/// Parse a `ut_metadata` request payload (`msg_type` 0 and `piece`).
+pub fn parse_request(payload: &[u8]) -> Result<(u8, u32)> {
+    let value: Value = crate::bencode_guard::parse_untrusted(payload)
+        .ok_or_else(|| TorrentError::PeerWireError("bencode nesting too deep".into()))?
+        .map_err(TorrentError::PeerWireError)?;
+    let dict = match value {
+        Value::Dict(d) => d,
+        _ => return Err(TorrentError::PeerWireError("ut_metadata not a dict".into())),
+    };
+    let msg_type = match dict.get(b"msg_type".as_slice()) {
+        Some(Value::Int(i)) if (0..=u8::MAX as i64).contains(i) => *i as u8,
+        _ => return Err(TorrentError::PeerWireError("missing msg_type".into())),
+    };
+    let piece = match dict.get(b"piece".as_slice()) {
+        Some(Value::Int(i)) if (0..=u32::MAX as i64).contains(i) => *i as u32,
+        _ => return Err(TorrentError::PeerWireError("missing piece".into())),
+    };
+    Ok((msg_type, piece))
+}
+
+/// Build a `ut_metadata` data response: a bencoded dict followed by the piece
+/// bytes, as BEP-9 defines.
+pub fn build_data(piece: u32, total_size: u64, data: &[u8]) -> Vec<u8> {
+    let mut dict = std::collections::HashMap::new();
+    dict.insert(b"msg_type".to_vec(), Value::Int(1));
+    dict.insert(b"piece".to_vec(), Value::Int(piece as i64));
+    dict.insert(b"total_size".to_vec(), Value::Int(total_size as i64));
+    let mut out = serde_bencode::to_bytes(&Value::Dict(dict)).unwrap_or_default();
+    out.extend_from_slice(data);
+    out
 }
 
 /// Encode a signed bandwidth receipt for an `ut_vtr_receipt` extension message.
@@ -317,5 +368,27 @@ mod tests {
         };
         let encoded = encode_receipt(&receipt);
         assert_eq!(decode_receipt(&encoded).unwrap(), receipt);
+    }
+
+    #[test]
+    fn seeder_metadata_handshake_request_and_data_roundtrip() {
+        let handshake = build_seeder_handshake(OUR_UT_METADATA_ID, OUR_UT_VTR_ID, 10);
+        let value: Value = serde_bencode::from_bytes(&handshake).unwrap();
+        let Value::Dict(dict) = value else {
+            panic!("handshake is not a dict");
+        };
+        let Some(Value::Dict(m)) = dict.get(b"m".as_slice()) else {
+            panic!("missing m");
+        };
+        assert_eq!(
+            m.get(b"ut_metadata".as_slice()),
+            Some(&Value::Int(OUR_UT_METADATA_ID as i64))
+        );
+        assert_eq!(dict.get(b"metadata_size".as_slice()), Some(&Value::Int(10)));
+
+        let request = build_request(1);
+        assert_eq!(parse_request(&request).unwrap(), (0, 1));
+        let data = build_data(1, 10, b"0123456789");
+        assert_eq!(parse_data(&data).unwrap(), (1, 10, b"0123456789".to_vec()));
     }
 }

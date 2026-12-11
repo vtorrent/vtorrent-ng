@@ -172,7 +172,21 @@ pub(crate) async fn enable_desktop_seeder(
             .collect()
     };
     for (id, metainfo) in completed {
-        registry.register(id, metainfo, download_dir.clone()).await;
+        let info_dict = rpc_state
+            .torrent_state_path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(|dir| {
+                dir.join("torrents")
+                    .join(format!("{}.torrent", hex::encode(metainfo.info_hash)))
+            })
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|data| {
+                vtorrent_torrent::metainfo::info_dict_bytes(&data).map(|bytes| bytes.to_vec())
+            });
+        registry
+            .register(id, metainfo, download_dir.clone(), info_dict)
+            .await;
     }
     *rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
     let cancel = tokio_util::sync::CancellationToken::new();

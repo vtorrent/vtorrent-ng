@@ -20,7 +20,8 @@ use crate::engine_disk::{piece_length, read_block_from_disk, read_piece_from_dis
 use crate::error::{Result, TorrentError};
 use crate::limits::TorrentRateLimiter;
 use crate::metadata::{
-    self, build_ut_vtr_address, build_ut_vtr_handshake, OUR_RECEIPT_ID, OUR_UT_VTR_ID,
+    self, build_seeder_handshake, build_ut_vtr_address, OUR_RECEIPT_ID, OUR_UT_METADATA_ID,
+    OUR_UT_VTR_ID,
 };
 use crate::metainfo::Metainfo;
 use crate::peer_wire::{valid_block_request, PeerMessage};
@@ -58,6 +59,9 @@ struct SeedTorrent {
     session_id: String,
     metainfo: Metainfo,
     download_dir: PathBuf,
+    /// Exact raw `info` dict from the original `.torrent` (or fetched BEP-9
+    /// metadata), served via `ut_metadata` without re-encoding.
+    info_dict: Option<Arc<Vec<u8>>>,
     /// When this entry was registered. Used to avoid pruning an entry whose
     /// session was added after the announce loop took its liveness snapshot.
     registered_at: std::time::Instant,
@@ -81,12 +85,14 @@ impl SeedTorrent {
         session_id: String,
         metainfo: Metainfo,
         download_dir: PathBuf,
+        info_dict: Option<Vec<u8>>,
         verified: HashSet<u32>,
     ) -> Self {
         Self {
             session_id,
             metainfo,
             download_dir,
+            info_dict: info_dict.map(Arc::new),
             registered_at: std::time::Instant::now(),
             verified: StdMutex::new(verified),
             failed: StdMutex::new(HashMap::new()),
@@ -207,7 +213,13 @@ impl SeederRegistry {
     /// Replaces a stale entry for the same info-hash (for example one left by
     /// a session that was evicted and then re-added) so the new session's
     /// completion is not a no-op against the old session id.
-    pub async fn register(&self, session_id: String, metainfo: Metainfo, download_dir: PathBuf) {
+    pub async fn register(
+        &self,
+        session_id: String,
+        metainfo: Metainfo,
+        download_dir: PathBuf,
+        info_dict: Option<Vec<u8>>,
+    ) {
         let info_hash = metainfo.info_hash;
         // Resume bits are untrusted input here: they can be stale, corrupt, or
         // belong to a different download. Start empty and hash every piece on
@@ -216,6 +228,7 @@ impl SeederRegistry {
             session_id,
             metainfo,
             download_dir,
+            info_dict,
             HashSet::new(),
         ));
         let mut entries = self.entries.write().await;
@@ -232,6 +245,7 @@ impl SeederRegistry {
         session_id: String,
         metainfo: Metainfo,
         download_dir: PathBuf,
+        info_dict: Option<Vec<u8>>,
         sessions: &RwLock<SessionManager>,
     ) -> bool {
         let info_hash = metainfo.info_hash;
@@ -239,6 +253,7 @@ impl SeederRegistry {
             session_id.clone(),
             metainfo,
             download_dir,
+            info_dict,
             HashSet::new(),
         ));
         let mut entries = self.entries.write().await;
@@ -640,9 +655,13 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
     }
     conn.send(&PeerMessage::Bitfield { bits }).await?;
     conn.send(&PeerMessage::Unchoke).await?;
+    let metadata_size = torrent
+        .info_dict
+        .as_ref()
+        .map_or(0, |info| info.len() as u64);
     conn.send(&PeerMessage::Extended {
         id: 0,
-        payload: build_ut_vtr_handshake(OUR_UT_VTR_ID),
+        payload: build_seeder_handshake(OUR_UT_METADATA_ID, OUR_UT_VTR_ID, metadata_size),
     })
     .await?;
 
@@ -804,6 +823,30 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
                 }
             }
             PeerMessage::Extended { id, payload } => {
+                // A peer requests ut_metadata pieces on the id WE advertised.
+                if id == OUR_UT_METADATA_ID {
+                    if let Some(info) = torrent.info_dict.as_ref() {
+                        if let Ok((0, piece)) = metadata::parse_request(&payload) {
+                            let piece_len = 16 * 1024usize;
+                            let start = piece as usize * piece_len;
+                            if start < info.len() {
+                                let end = (start + piece_len).min(info.len());
+                                let response = metadata::build_data(
+                                    piece,
+                                    info.len() as u64,
+                                    &info[start..end],
+                                );
+                                let _ = conn
+                                    .send(&PeerMessage::Extended {
+                                        id: OUR_UT_METADATA_ID,
+                                        payload: response,
+                                    })
+                                    .await;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // A peer sends receipts to us on the id WE advertised, not on
                 // the id it advertised for receiving.
                 if id == OUR_RECEIPT_ID {
@@ -1126,6 +1169,7 @@ mod tests {
                 "session".into(),
                 metainfo([1u8; 20], b"abcdef"),
                 dir.path().into(),
+                None,
             )
             .await;
         assert!(registry.get(&[1u8; 20]).await.is_some());
@@ -1140,10 +1184,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let meta = metainfo([5u8; 20], b"abcdef");
         registry
-            .register("old".into(), meta.clone(), dir.path().into())
+            .register("old".into(), meta.clone(), dir.path().into(), None)
             .await;
         registry
-            .register("new".into(), meta.clone(), dir.path().into())
+            .register("new".into(), meta.clone(), dir.path().into(), None)
             .await;
         let entry = registry.get(&[5u8; 20]).await.unwrap();
         assert_eq!(entry.session_id, "new");
@@ -1167,6 +1211,7 @@ mod tests {
                 "new".into(),
                 metainfo([6u8; 20], b"abcdef"),
                 dir.path().into(),
+                None,
             )
             .await;
         registry.retain_sessions(&HashSet::new(), cutoff).await;
@@ -1214,6 +1259,7 @@ mod tests {
                 "session".into(),
                 metainfo(info_hash, data),
                 dir.path().into(),
+                None,
             )
             .await;
         let entry = registry.get(&info_hash).await.unwrap();
@@ -1232,6 +1278,7 @@ mod tests {
             "session".into(),
             metainfo([3u8; 20], data),
             dir.path().into(),
+            None,
             HashSet::new(),
         ));
         let base = dir.path().join("seed-test");
@@ -1256,6 +1303,7 @@ mod tests {
             "session".into(),
             metainfo([3u8; 20], data),
             dir.path().into(),
+            None,
             HashSet::new(),
         ));
         assert!(

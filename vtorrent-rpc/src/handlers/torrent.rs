@@ -584,11 +584,19 @@ pub async fn spawn_torrent_engine(
             };
             if let Some(metainfo) = completed {
                 let info_hash = metainfo.info_hash;
+                let info_dict = metadata_path
+                    .as_ref()
+                    .and_then(|path| std::fs::read(path).ok())
+                    .and_then(|data| {
+                        vtorrent_torrent::metainfo::info_dict_bytes(&data)
+                            .map(|bytes| bytes.to_vec())
+                    });
                 let registered = seeder
                     .register_if_live(
                         seeder_session_id.clone(),
                         metainfo,
                         seeder_download_dir,
+                        info_dict,
                         &engine_sessions,
                     )
                     .await;
