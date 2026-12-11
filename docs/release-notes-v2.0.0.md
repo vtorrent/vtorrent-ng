@@ -1,10 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; the 168-hour soak is running on
-`6db444ae`. Not yet published.** These notes describe the daemon image
-`vtorrent/node:release-6db444ae` (`sha256:01507362…`), daemon `062437bc…`,
-`btc-state-stage` `523668ac…`, and desktop/tooling commit `6db444ae`
-(`vTorrent_2.0.0_amd64.deb` `428186cc…`), rust 1.92.0. Update the SHA, image
+`f4780b5b`. Not yet published.** These notes describe the daemon image
+`vtorrent/node:release-f4780b5b` (`sha256:f59f08ef…`), daemon `b71a6edd…`,
+`btc-state-stage` `523668ac…`, and desktop/tooling commit `f4780b5b`
+(`vTorrent_2.0.0_amd64.deb` `7d29676c…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -192,19 +192,19 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-6db444ae`**, started
-  `2026-12-11T16:32:39Z` and ending `2026-12-18T16:32:39Z`. The first
-  observation at `16:39:23Z` showed tip agreement at height 8, BTC 979,701,
+- Soak: **168-hour window running on `release-f4780b5b`**, started
+  `2026-12-11T17:57:55Z` and ending `2026-12-18T17:57:55Z`. The first
+  observation at `18:03:22Z` showed tip agreement at height 7, BTC 979,710,
   all three nodes BTC-synced, per-series samples `1/1`, zero restarts, and
-  zero failure findings; the `17:17:01Z` check agreed at height 45, BTC
-  979,706, per-series `8/8`, zero restarts. The prior `release-f47a068` fleet carried the live
-  two-node torrent workload (`b69545d2…`): node2 auto-adopted and seeded
-  4 MiB, node3 was added immediately with no re-add and still
-  downloaded/matched SHA-256 `e0178eda…`, and node1's catalog announcement
-  (`54c850b1…`) was indexed at block 6; a second announce correctly hit the
-  five-minute cooldown. The `release-f47a068` window was retired when the
-  daemon changed; the `release-ce0b4f3` and `release-edca530` windows were
-  retired for their own source changes. See `docs/soak-log.md` 2026-12-11.
+  zero failure findings. The same fleet carries the single-file two-node
+  workload (`eb673b8f…`): node2 adopted and seeded the 4 MiB file at the
+  standard download root, and node3 downloaded it in ~36s, matched SHA-256
+  `05623a…`, and created no `name/name` path. The prior `release-f47a068`
+  fleet passed the directory-style workload (`b69545d2…`) and the on-chain
+  catalog announcement (`54c850b1…`). The `release-6db444ae` and
+  `release-f47a068` windows were retired when the shipping daemon changed;
+  the `release-ce0b4f3` and `release-edca530` windows were retired for their
+  own source changes. See `docs/soak-log.md` 2026-12-11.
 
 ### Final candidate changes
 
@@ -226,7 +226,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   per-wallet cooldown, and the desktop unlock prompt retries the announcement
   after an unlock timeout. The adopt panel adds the torrent and starts seeding
   after verification, and can copy verified pieces from unowned legacy partial
-  data into a fresh managed directory. Tracker orphan cleanup now covers
+  data into a fresh managed directory. Single-file BEP-3 torrents use the
+  standard `<download-dir>/<name>` layout with a per-info-hash ownership
+  sidecar; complete single-file adoption works, and single-file partial
+  migration fails closed instead of writing a non-standard path. Tracker orphan cleanup now covers
   Linux, macOS, and Windows, with an app-instance guard against the
   two-instance race; an unexpectedly exited loopback tracker is restarted up
   to three times in ten minutes.

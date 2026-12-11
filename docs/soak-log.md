@@ -5205,4 +5205,43 @@ retired when the shipping daemon changed; see the `6db444ae` section below.
   `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
   `https://ntfy.sh/VTRSoakStatus`.
 
+No shipping-daemon change may land after this start. This window was later
+retired when the live two-node workload exposed the single-file-torrent
+layout bug; see the `f4780b5b` section below.
+
+## 2026-12-11 — release candidate `f4780b5b`
+
+- Image `vtorrent/node:release-f4780b5b`
+  (`sha256:f59f08ef51b82e472dd665d9a6fc88fced97b36b6d68db660201163c7ca64e20`),
+  daemon `b71a6eddc4a7e2bca7d34fc8ef8f806ab9c5349295a1f7571d1a4430bc4f939f`,
+  `btc-state-stage` `523668ac…`. Archived at
+  `target/release-f4780b5b-image.tar`
+  (`cbb88c02ca2494ea14feb06bed03b5f99c991056b0d1e97da0a3c093df12d48a`).
+- Desktop package `7d29676ccae3c58d7d55b045942d9257995b7a4f957b53d6c0d5092626f022f7`
+  (19.74 MiB) includes executable creator, adopt, and tracker binaries.
+- Full release gate on `f4780b5b` exited `0`: workspace tests, fmt/clippy,
+  audit, UI 114, Tauri 145, torrent tools 32 (including TLS and the 2-seeder
+  swarm), and package verification.
+- **Counted window:** `2026-12-11T17:57:55Z` → `2026-12-18T17:57:55Z`,
+  fleet `release-f4780b5b` (RPC base `25950`, torrent listener enabled),
+  evidence `target/release-f4780b5b`, Prometheus `127.0.0.1:23973`.
+- First observation `18:03:22Z`: tip agreement at height 7, Prometheus `3/3`,
+  per-series `1/1` samples, all nodes BTC-synced at 979,710, zero restarts,
+  RSS ~153–164 MiB.
+- **Single-file workload:** node2 adopted an existing 4 MiB single-file
+  torrent (`eb673b8f…`, payload SHA-256 `05623a…`) at
+  `downloads/soak-single.bin`, wrote the per-info-hash marker sidecar, and
+  reached `Seeding` at 100%. Node3 downloaded it in ~36s, reached `Seeding`,
+  matched the SHA-256, and created no `soak-single.bin/soak-single.bin` path.
+  This validates the `f4780b5b` disk-layout fix on the shipping image.
+- Desktop WebDriver E2E on `f4780b5b`: 2/2. The public faucet returned `502`
+  while seed1 replays; the paid claim remains `788babd9…` at block 39,417 from
+  the prior package.
+- The `release-6db444ae` window was retired after the same live workload
+  exposed the single-file layout bug; its evidence is kept at
+  `target/release-6db444ae` with `RETIRED.md` and does not count.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
+  `https://ntfy.sh/VTRSoakStatus`.
+
 No shipping-daemon change may land after this start.

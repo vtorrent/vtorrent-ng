@@ -1,15 +1,16 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `6db444ae` is built; the full release gate, image and
-package verification, the desktop E2E, and the first counted window are on
-this tree. The `f47a068` window was retired when the shipping daemon changed.**
+Status: **candidate `f4780b5b` is built; the full release gate, image and
+package verification, desktop E2E 2/2, the single-file two-node workload, and
+the first counted observation passed. The `6db444ae` and `f47a068` windows
+were retired when the shipping daemon changed.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping daemon source | `6db444ae` (`6db444ae`) |
-| Desktop/tooling source | `6db444ae` (BEP-9 metadata serving, catalog tracker output, adoption flow, tracker TLS, supervision) |
+| Shipping daemon source | `f4780b5b` (`f4780b5b`) |
+| Desktop/tooling source | `f4780b5b` (single-file torrent layout plus BEP-9 serving, catalog tracker output, adoption flow, tracker TLS, supervision) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -30,110 +31,111 @@ catalog desktop UI, one-step packaging), and `ce0b4f3` (5-second seeder
 registration scan, six-attempt leecher retry, owned-partial resume, dialog
 config fix), `f47a068` (magnet metadata sidecars, bounded catalog history
 and cooldown, cross-platform tracker cleanup, app-instance guard, catalog
-unlock retry), and `6db444ae` (BEP-9 metadata serving, type-tagged catalog
+unlock retry), `6db444ae` (BEP-9 metadata serving, type-tagged catalog
 tracker output, add-after-adopt and guided partial migration, labelled tracker
 tokens, built-in tracker TLS, loopback tracker supervision, and a wider swarm
-test margin). The shipping source carries `6d1c68b`, which writes the engine
+test margin), and `f4780b5b` (single-file torrents use the standard
+`<download-dir>/<name>` layout; complete single-file adoption is supported,
+and single-file partial migration fails closed). The shipping source carries `6d1c68b`, which writes the engine
 resume bitfield when existing data is adopted.
 
 ## Artifact
 
-- Image: `vtorrent/node:release-6db444ae`
+- Image: `vtorrent/node:release-f4780b5b`
 - Image digest:
-  `sha256:01507362a8b126506f08d975cb3a93ae1a93c309127022a1c28660e4584664d5`
+  `sha256:f59f08ef51b82e472dd665d9a6fc88fced97b36b6d68db660201163c7ca64e20`
 - Daemon:
-  `062437bc4c7b23570903c375d05adc6a69bcbb21409164cf2a8bd7daf7d5d88b`
+  `b71a6eddc4a7e2bca7d34fc8ef8f806ab9c5349295a1f7571d1a4430bc4f939f`
 - `btc-state-stage`:
   `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (19.73 MiB, SHA-256
-  `428186cc8480f708b20c57ae3612c24cc05a7c2f101da03064c777f65a576c87`),
-  built from `6db444ae` with the live `testnet.json` and the staged
+  (19.74 MiB, SHA-256
+  `7d29676ccae3c58d7d55b045942d9257995b7a4f957b53d6c0d5092626f022f7`),
+  built from `f4780b5b` with the live `testnet.json` and the staged
   `vtorrent-create-torrent`, `vtorrent-adopt-torrent`, and `vtorrent-tracker`
   resources (all executable inside the package). `scripts/package-desktop.sh`
   built the frontend, checked `dist`, staged the tools, and verified the
   package. The prior `20947de5…`, `aad67c1e…`, `581d720b…`, `776b7665…`,
   `f40aeb66…`, `05477127…`, `ea7f922c…`, `659e5707…`, `d3637d7a…`,
-  `fa1e2ccd…`, and their predecessors are retired.
-- Archived image: `target/release-6db444ae-image.tar` (123 MiB, SHA-256
-  `5b1844d719ca8a47d2fa01a0e383f3bf28e7f66d6804e19638078ed97e2a04c0`).
+  `fa1e2ccd…`, `428186cc…`, and their predecessors are retired.
+- Archived image: `target/release-f4780b5b-image.tar` (123 MiB, SHA-256
+  `cbb88c02ca2494ea14feb06bed03b5f99c991056b0d1e97da0a3c093df12d48a`).
   The archive is a durability copy; the content contract above remains the
   release identity.
 
 ## 168-hour soak
 
-**Running on `release-6db444ae`.** Window start `2026-12-11T16:32:39Z`,
-window end `2026-12-18T16:32:39Z` (epoch `1797006759`). Fleet
-`release-6db444ae` (RPC base `25950`, torrent listener enabled), evidence at
-`target/release-6db444ae` (persistent), Prometheus at
-`http://127.0.0.1:23973`. The first observation at `16:39:23Z` showed tip
-agreement at height 8, Prometheus targets `3/3`, per-series `1/1` samples with
-no gaps or down samples, all three nodes BTC-synced at 979,701, zero restarts,
-and RSS ~135–155 MiB. The `17:17:01Z` check agreed at height 45, BTC 979,706,
-per-series `8/8`, zero restarts, and RSS ~148–162 MiB.
+**Running on `release-f4780b5b`.** Window start `2026-12-11T17:57:55Z`,
+window end `2026-12-18T17:57:55Z` (epoch `1797011875`). Fleet
+`release-f4780b5b` (RPC base `25950`, torrent listener enabled), evidence at
+`target/release-f4780b5b` (persistent), Prometheus at
+`http://127.0.0.1:23973`. The first observation at `18:03:22Z` showed tip
+agreement at height 7, Prometheus targets `3/3`, per-series `1/1` samples with
+no gaps or down samples, all three nodes BTC-synced at 979,710, zero restarts,
+and RSS ~153–164 MiB.
 
-The `release-f47a068` window was retired when BEP-9 metadata serving, the
+The `release-6db444ae` window started `2026-12-11T16:32:39Z` and recorded
+clean observations at height 8 and 45, but the live two-node workload then
+exposed the single-file-torrent layout bug; it is kept at
+`target/release-6db444ae` with `RETIRED.md` and does not count. The
+`release-f47a068` window was retired when BEP-9 metadata serving, the
 type-tagged catalog tracker output, the shared payment builder, and the
-catalog index changed the shipping daemon; its two clean observations remain
-historical evidence at `target/release-f47a068` with `RETIRED.md` and do not
-count. The `release-ce0b4f3`, `release-edca530`, `release-bf197c6`, and
+catalog index changed the shipping daemon; its observations remain historical
+evidence at `target/release-f47a068` with `RETIRED.md`. The
+`release-ce0b4f3`, `release-edca530`, `release-bf197c6`, and
 `release-aa97dec` windows were retired for their own source changes. The
 `release-aa52b27` and `release-ccb0104` windows are historical.
 
 No shipping-daemon change may land after this start.
 
-Sign off at or after `2026-12-18T16:32:39Z` with the exact window environment:
+Sign off at or after `2026-12-18T17:57:55Z` with the exact window environment:
 
 ```bash
-SOAK_NAME=release-6db444ae \
+SOAK_NAME=release-f4780b5b \
 SOAK_RPC_BASE=25950 \
-SOAK_API_KEY_FILE=$PWD/target/release-6db444ae-secrets/api-key \
-SOAK_EVIDENCE=$PWD/target/release-6db444ae \
-SOAK_WINDOW_START=1797006759 \
-SOAK_IMAGE=vtorrent/node:release-6db444ae \
-EXPECTED_DAEMON_SHA256=062437bc4c7b23570903c375d05adc6a69bcbb21409164cf2a8bd7daf7d5d88b \
+SOAK_API_KEY_FILE=$PWD/target/release-f4780b5b-secrets/api-key \
+SOAK_EVIDENCE=$PWD/target/release-f4780b5b \
+SOAK_WINDOW_START=1797011875 \
+SOAK_IMAGE=vtorrent/node:release-f4780b5b \
+EXPECTED_DAEMON_SHA256=b71a6eddc4a7e2bca7d34fc8ef8f806ab9c5349295a1f7571d1a4430bc4f939f \
 EXPECTED_BTC_STAGE_SHA256=523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36 \
 SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 scripts/soak-finalize.sh
 ```
 
-The finalizer writes `target/release-6db444ae/signoff.md`, verifies the image
+The finalizer writes `target/release-f4780b5b/signoff.md`, verifies the image
 content, checks every observation for findings and gaps, and runs a final
 observation. Only after that file passes should the fleet be torn down with
-`docker rm -f release-6db444ae-1 release-6db444ae-2 release-6db444ae-3 &&
-docker network rm release-6db444ae`. The archived image tar and the evidence
+`docker rm -f release-f4780b5b-1 release-f4780b5b-2 release-f4780b5b-3 &&
+docker network rm release-f4780b5b`. The archived image tar and the evidence
 directory stay.
 
 ## Multi-peer torrent workload
 
-The `release-f47a068` fleet ran the real engine in addition to the chain
-workload; the same code paths are covered on this source by the protocol,
-disk, and live-swarm tests:
+The `release-f4780b5b` fleet runs the real engine in addition to the chain
+workload:
 
-- Node2 held an existing 4 MiB, 16-piece torrent (`b69545d2…`). Adding it
-  triggered automatic adoption, which verified every piece and wrote an
-  all-have resume bitfield (`ff ff`); it reached `Seeding` at 100% without
-  re-downloading.
-- Node3 was added **immediately afterward, with no remove/re-add**. The engine
-  retried while node2's seeder registration was picked up (the scan is five
-  seconds), then downloaded the full 4 MiB and reached `Seeding` at 100%.
-  Its file SHA-256 is
-  `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`, matching
-  the source; node2 uploaded the full 4 MiB.
-- Node1 announced the same torrent on-chain in transaction
-  `54c850b11448b1bbd0b30865b4f16cc98a29a0b704b11ffdc7c73af715a810d5`.
-  Block 6 was indexed and the entry was returned by all three nodes; a second
-  announce returned the five-minute per-wallet cooldown.
-- The `release-6db444ae` window starts with the same multi-peer nodes and
-  torrent listener enabled. The new protocol test
-  (`metadata_serving`) starts a real seeder with a raw info dict and asserts
-  the returned BEP-9 bytes are byte-identical; the live-swarm test covers the
-  completed download.
+- Node2 holds an existing 4 MiB, 16-piece **single-file** torrent
+  (`eb673b8f412f07eb24c4a151184b46d673890aa3`). Adding it triggered automatic
+  adoption, which verified every piece, wrote the all-have resume bitfield
+  (`ff ff`), and put the ownership sidecar at
+  `downloads/.vtorrent-torrent-<hash>`; it reached `Seeding` at 100% without
+  re-downloading. The payload SHA-256 is
+  `05623a743408531df0948af753c88e8d0497a200fa1f5cbe5e9c1fe62703f5a0`.
+- Node3 was added immediately afterward. It downloaded the full 4 MiB in
+  ~36 seconds, reached `Seeding` at 100%, and its file is at
+  `downloads/soak-single.bin` with the same SHA-256; there is no
+  `soak-single.bin/soak-single.bin` path.
+- The prior `release-f47a068` fleet also passed the directory-style two-node
+  workload (`b69545d2…`, SHA-256 `e0178eda…`) and the on-chain catalog
+  announcement (`54c850b1…`). The protocol test (`metadata_serving`) covers
+  byte-identical BEP-9 serving, and `live_swarm` now covers both the
+  directory-style and single-file layouts.
 
 ## Desktop journey
 
 The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on
-`6db444ae` (2/2). The public faucet still returned `502` while seed1 replays,
+`f4780b5b` (2/2). The public faucet still returned `502` while seed1 replays,
 so this run records the accepted availability non-claim. The paid-claim
 evidence remains from the prior candidate package:
 
@@ -184,19 +186,23 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 
 ## Verification evidence
 
-- Full release gate on `6db444ae`:
+- Full release gate on `f4780b5b`:
   `RUN_AUDIT=1 scripts/release-check.sh` exited `0` with all workspace tests,
-  fmt/clippy, dependency audit, UI **114** tests, the torrent tools suite
-  (including TLS and the 2-seeder swarm), and package verification of the
-  then-present `.deb`. The gate log is `target/release-6db444ae/gate.log`.
-  The rebuilt `6db444ae` package was verified separately below.
-- The rebuilt package `428186cc…` passed the independent package verification
-  (`target/release-6db444ae/package-build.log`), and the content-based image
-  check returned `result=ok` with daemon `062437bc…` and stage `523668ac…`.
-- Packaged-payload smoke: extraction found all three tools executable with the
-  same tracker hash as the TLS/token smoke (`3d848559…`); the desktop ELF has
-  no missing shared libraries (`target/release-6db444ae/package-smoke.txt`).
-- Desktop WebDriver E2E on `6db444ae`: **2/2**; the public faucet returned
+  fmt/clippy, dependency audit, UI **114** tests, Tauri **145** tests, the
+  torrent tools suite (including TLS and the 2-seeder swarm), and package
+  verification of the then-present `.deb`. The gate log is
+  `target/release-f4780b5b/gate.log`.
+- The rebuilt package `7d29676c…` passed the independent package verification
+  (`target/release-f4780b5b/package-build.log`), and the content-based image
+  check returned `result=ok` with daemon `b71a6edd…` and stage `523668ac…`
+  (`target/release-f4780b5b/image-verification.txt`).
+- Packaged-payload smoke: extraction found all three tools executable and the
+  desktop ELF has no missing shared libraries
+  (`target/release-f4780b5b/package-smoke.txt`). The packaged tracker
+  (`c084fad0…`) served HTTPS with `--tls-cert`/`--tls-key` +
+  `--token-file`: authorized scrape `200`, wrong token `403`
+  (`target/release-f4780b5b/tracker-smoke.txt`).
+- Desktop WebDriver E2E on `f4780b5b`: **2/2**; the public faucet returned
   `502` (accepted availability non-claim), and the paid claim remains
   `788babd9…` at block 39,417 from the prior package.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
@@ -215,19 +221,18 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   faucet `502`; the spec treats only rate limits or availability as a
   non-claim.
 - Torrent live swarm: `cargo test -p vtorrent-torrent --test live_swarm`
-  passes — real seeder listener, local HTTP tracker, real engine over TCP,
-  50,000-byte payload downloaded and SHA-verified, including DHT announce.
-  Pause/resume is covered by the RPC token/state test. The standalone
+  passes both layouts — a directory-style torrent and a single-file torrent
+  through a real seeder listener, local HTTP tracker, and real engine over
+  TCP. The single-file test asserts the file lands at the download root and
+  no `name/name` path is created. Pause/resume is covered by the RPC
+  token/state test. The standalone
   creator/tracker/adopt tools have **32 tests**, including tracker
   token/rate-limit security and a real 2-seeder/1-leecher swarm. Desktop torrent scope is recorded in `docs/torrent-status.md`.
-- Shipped tracker binary: a real `--tls-cert`/`--tls-key` +
-  `--token-file` run served HTTPS; the authorized scrape returned `200` and a
-  wrong token `403` (`target/release-6db444ae/tracker-smoke.txt`).
 - Existing-data adoption: `cargo test -p vtorrent-torrent --lib engine_disk`
-  passes 10 adoption tests, including the all-have and owned-partial assertions. A live
-  debug daemon added a 4 MiB torrent, verified/adopted the existing payload,
-  seeded at 100%, restarted with the wallet locked (`Paused`), and resumed to
-  `Seeding` on unlock.
+  passes 12 adoption tests, including the all-have, owned-partial, and
+  single-file assertions. The `release-f4780b5b` fleet added a 4 MiB
+  single-file torrent, verified/adopted the existing payload, seeded at 100%,
+  and node3 downloaded it to the standard root with the matching SHA-256.
 - On-chain catalog: RPC unit tests cover the codec, script parsing, indexing,
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the entry at block 3, and
@@ -246,7 +251,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   (`SOAK_MAX_GAP_HOURS`). The observer settles a one-block tip race for 3
   seconds before recording a disagreement.
 - `scripts/verify-release-image.sh` with both expected digests returned
-  `result=ok` (`target/release-6db444ae/image-verification.txt`).
+  `result=ok` (`target/release-f4780b5b/image-verification.txt`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
@@ -282,13 +287,13 @@ plus platform and entrypoint; Docker image IDs are informational.**
    executable inside it, and prints the SHA-256 and size. `SKIP_FRONTEND=1`
    and `SKIP_TOOLS=1` reuse already-checked inputs.
 3. Re-run the local gate with `RUN_DESKTOP_E2E=1
-   IMAGE=vtorrent/node:release-6db444ae scripts/release-check.sh`. It refuses a
+   IMAGE=vtorrent/node:release-f4780b5b scripts/release-check.sh`. It refuses a
    dirty tree (modified or untracked) unless `ALLOW_DIRTY=1`, checks
    `vtorrent-ui/dist` when it exists, runs `scripts/audit-deps.sh` by default
    (`RUN_AUDIT=0` only when the advisory database is unreachable), verifies the
    `.deb` tools when a package is present, and includes the torrent tools
    tests.
-4. Tag the release commit (the shipping daemon source is `6db444ae`; the tag
+4. Tag the release commit (the shipping daemon source is `f4780b5b`; the tag
    may be a later docs/ops commit that does not change the daemon), attach the
    `.deb` and any macOS/Windows assets produced for that tag, and publish
    `SHA256SUMS` plus its minisign signature.
@@ -301,15 +306,17 @@ Torrent pause/resume, DHT announce, the desktop seeder, force-remove, the
 desktop incentive settlement, the creator/adopt/tracker tools, the settlement
 budget/cap, session and settings persistence, automatic existing-data
 adoption, prompt seeder announcement, owned-partial resume, magnet metadata
-persistence, BEP-9 metadata serving from the seeder, the on-chain catalog with
+persistence, the standard single-file torrent layout with complete adoption,
+BEP-9 metadata serving from the seeder, the on-chain catalog with
 type-tagged tracker records, bounded history and cooldowns, labelled tracker
 tokens, built-in tracker TLS, per-IP rate limiting, crash supervision of the
 desktop tracker, cross-platform tracker cleanup, the app-instance guard,
 add-after-adopt, guided migration of unowned legacy partial data, the native
 file pickers, the fast/full gate split, and the multi-peer soak workload are in
 this candidate. The remaining torrent work is automatic (unattended) migration
-of unowned legacy partial data, a headless adopt RPC, and longer catalog
-retention/archival; it does not change consensus or wallet safety. The other
+of unowned legacy partial data, single-file partial migration, a headless
+adopt RPC, and longer catalog retention/archival; it does not change consensus
+or wallet safety. The other
 deferred items are operational or performance improvements (restart
 checkpoints, true faucet separation, sub-1 mbit body pipelining, barrier
 failure as a health error).
@@ -322,6 +329,8 @@ failure as a health error).
 - Barrier failure as a health error.
 - Automatic (unattended) migration of unowned legacy partial data; the guided
   desktop action and explicit `--partial` CLI are in this release.
+- Single-file partial migration (complete single-file adoption is in this
+  release; the partial path fails closed).
 - A headless adopt RPC (the desktop panel is covered).
 - Longer catalog retention and a compact/archived index (see
   `docs/torrent-status.md`).
