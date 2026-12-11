@@ -60,9 +60,14 @@ mkdir -p "$evidence"
     echo
     echo "Read-only check at \`${now_iso}\` (window start \`${since_iso}\`)."
     echo
-    echo "| Node | Height | Peers | Staking | BTC height | BTC synced | RSS | Restarts |"
-    echo "|---|---|---|---|---|---|---|---|"
 } >> "$out"
+
+declare -a peers_arr=()
+declare -a staking_arr=()
+declare -a btc_height_arr=()
+declare -a btc_synced_arr=()
+declare -a rss_arr=()
+declare -a restarts_arr=()
 
 for i in 1 2 3; do
     port=$((rpc_base + i))
@@ -74,16 +79,22 @@ for i in 1 2 3; do
     hash="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("best_block_hash",""))' <<<"$info")"
     heights+=("$height")
     hashes+=("$hash")
+    peers_arr+=("$peers")
 
     staking="$(curl -fsS --max-time 10 -H "X-Api-Key: $api_key" \
         "http://127.0.0.1:${port}/api/v1/staking/status")" || { fail=1; staking='{}'; }
     staking_state="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print("on" if d.get("enabled") else "off")' <<<"$staking")"
+    staking_arr+=("$staking_state")
     btc="$(curl -fsS --max-time 10 -H "X-Api-Key: $api_key" \
         "http://127.0.0.1:${port}/api/v1/btc/status")" || { fail=1; btc='{}'; }
     btc_height="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("best_height","?"))' <<<"$btc")"
     btc_synced="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("synced","?"))' <<<"$btc")"
+    btc_height_arr+=("$btc_height")
+    btc_synced_arr+=("$btc_synced")
     rss="$(docker stats --no-stream --format '{{.MemUsage}}' "$container" 2>/dev/null | cut -d/ -f1 | tr -d ' ' || echo '?')"
     restarts="$(docker inspect -f '{{.RestartCount}}' "$container" 2>/dev/null || echo '?')"
+    rss_arr+=("$rss")
+    restarts_arr+=("$restarts")
     [[ "$restarts" == "0" ]] || fail=1
 
     if [[ "$height" == "?" || -z "$height" ]]; then
@@ -156,10 +167,39 @@ for i in 1 2 3; do
         fi
     fi
 
-    printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' \
-        "$container" "$height" "$peers" "$staking_state" "$btc_height" \
-        "$btc_synced" "$rss" "$restarts" >> "$out"
+    # Rows are written after the tip settle below so the table and the
+    # agreement line cannot disagree about the same observation.
 done
+
+# A block can be staked while the per-node reads are in flight; a one-block
+# difference is propagation, not a split. Re-read the tips once after a short
+# settle before recording a disagreement.
+if [[ "${heights[0]}" != "${heights[1]}" || "${heights[1]}" != "${heights[2]}" \
+    || "${hashes[0]}" != "${hashes[1]}" || "${hashes[1]}" != "${hashes[2]}" ]]; then
+    sleep 3
+    for i in 1 2 3; do
+        info="$(curl -fsS --max-time 10 -H "X-Api-Key: $api_key" \
+            "http://127.0.0.1:$((rpc_base + i))/api/v1/info")" || continue
+        height="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("block_height","?"))' <<<"$info")"
+        hash="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("best_block_hash",""))' <<<"$info")"
+        if [[ "$height" =~ ^[0-9]+$ ]]; then
+            heights[$((i - 1))]="$height"
+            hashes[$((i - 1))]="$hash"
+        fi
+    done
+fi
+
+{
+    echo "| Node | Height | Peers | Staking | BTC height | BTC synced | RSS | Restarts |"
+    echo "|---|---|---|---|---|---|---|---|"
+    for i in 1 2 3; do
+        printf '| %s-%s | %s | %s | %s | %s | %s | %s | %s |\n' \
+            "$name" "$i" "${heights[$((i - 1))]}" "${peers_arr[$((i - 1))]}" \
+            "${staking_arr[$((i - 1))]}" "${btc_height_arr[$((i - 1))]}" \
+            "${btc_synced_arr[$((i - 1))]}" "${rss_arr[$((i - 1))]}" \
+            "${restarts_arr[$((i - 1))]}"
+    done
+} >> "$out"
 
 {
     echo

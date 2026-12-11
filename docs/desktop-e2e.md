@@ -28,13 +28,18 @@ The script:
    `HOME` under `target/desktop-e2e-home`;
 3. runs `pnpm test:desktop`.
 
-The spec creates a fresh testnet wallet, waits for the dashboard testnet card,
-clicks the real faucet button, and waits for either the claim result or a
-faucet error. A live claim looks like:
+The specs create a fresh testnet wallet, wait for the dashboard testnet card,
+click the real faucet button, and then launch a second app session that unlocks
+the persisted wallet and reaches the dashboard again. A live claim looks like:
 
 ```
-desktop faucet result: Claimed 100 VTR · txid b59df86a… · block 12201
+desktop faucet result: Claimed 100 VTR · txid 1fdb9dae… · block 33851
 ```
+
+The restart journey first tries a real pointer click on **Open Wallet**. If the
+webview is still being mapped under Xvfb the click can be dropped, so the spec
+falls back to a DOM click and dumps the page source/screenshot on failure. Ten
+isolated restart runs and the full two-journey suite pass with that fallback.
 
 Requires the public testnet to be reachable and host port `22526` to be free.
 The app log is at

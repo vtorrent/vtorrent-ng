@@ -1,10 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; the 168-hour soak is running on
-`aa97dec`. Not yet published.** These notes describe the daemon image
-`vtorrent/node:release-aa97dec` (`sha256:25d5ebae…`), daemon `985e19b7…`,
-`btc-state-stage` `523668ac…`, and desktop/tooling commit `0642770`
-(`vTorrent_2.0.0_amd64.deb` `05477127…`), rust 1.92.0. Update the SHA, image
+`bf197c6`. Not yet published.** These notes describe the daemon image
+`vtorrent/node:release-bf197c6` (`sha256:4039b2ad…`), daemon `9564f350…`,
+`btc-state-stage` `523668ac…`, and desktop/tooling commit `bf197c6`
+(`vTorrent_2.0.0_amd64.deb` `f40aeb66…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -165,10 +165,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Rust workspace: the full suite passed; formatting and Clippy are clean with warnings denied.
   This includes the cold-stake attestation E2E in debug and release mode, the offline P2CS and
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
-- Desktop UI: **96 tests**, lint and TypeScript clean.
+- Desktop UI: **104 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet, proves the embedded node
   advances past height 100, claims 100 VTR through the real faucet button
-  (txid `b9649177…`, block 33,127), then unlocks the persisted wallet in a
+  (txid `1fdb9dae…`, block 33,851), then unlocks the persisted wallet in a
   second session (restart journey). Runner: `scripts/desktop-e2e.sh`; see
   `docs/desktop-e2e.md`.
 - Torrent live swarm: a real seeder listener, a local HTTP tracker, and the
@@ -176,8 +176,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   including the DHT announce path (`cargo test -p vtorrent-torrent --test
   live_swarm`). Pause/resume has a daemon state/token test and desktop UI
   coverage.
-- Desktop settlement: **114 Tauri tests**, including the journal/ledger/
-  intents/worker, startup recovery, removal guard, and stop/app-exit flush.
+- Desktop settlement and tools: **129 Tauri tests**, including the
+  journal/ledger/intents/worker, startup recovery, removal guard,
+  stop/app-exit flush, and creator/tracker command validation.
 - Torrent tools: **21 tests** in `tools/torrent-tools`, including a real
   2-seeder/1-leecher swarm through the new HTTP tracker.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
@@ -186,17 +187,21 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-aa97dec`**, started
-  `2026-12-10T16:20:28Z` and ending `2026-12-17T16:20:28Z`. At the first
-  7-hour mark the fleet was at height 401, BTC 979,612, with zero restarts and
-  zero failure findings. The
+- Soak: **168-hour window running on `release-bf197c6`**, started
+  `2026-12-11T01:34:35Z` and ending `2026-12-18T01:34:35Z`. The first
+  observation at `01:44:41Z` showed tip agreement at height 11, BTC 979,623,
+  all three nodes BTC-synced, samples `6/6`, zero restarts, and zero failure
+  findings. The same fleet carries a live two-node torrent workload
+  (`b69545d2…`): node2 adopted and seeded 4 MiB, node3 downloaded and matched
+  SHA-256 `e0178eda…`. The `release-aa97dec` window was retired at `00:30Z`
+  when the adopted-data resume fix changed `vtorrent-torrent`. The
   `release-aa52b27` window was retired at `15:44Z` when torrent pause/resume,
   DHT announce, desktop seeding, and force-remove changed the daemon. The
   `release-ccb0104` window was retired at `11:50Z` after `cargo audit` found
   three `serde_json` 1.0.154 advisories; `aa52b27` pins 1.0.157 and
   `scripts/audit-deps.sh` passes. The `release-612cf5d` window was retired at
   `02:17Z` after the BTC handshake failure; `ccb0104` fixed the SPV relay flag
-  and peer discovery. See `docs/soak-log.md` 2026-12-10.
+  and peer discovery. See `docs/soak-log.md` 2026-12-10 and 2026-12-11.
 
 ### Final candidate changes
 
@@ -206,8 +211,12 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   debt-bearing session with passphrase/TOTP, and now settles incentives with
   the daemon's durable journal/ledger/payment worker, including recovery on
   restart and a flush on node stop/app exit. The Torrents page accepts
-  `.torrent` files and reports seeding/removal state accurately. Standalone
-  `vtorrent-create-torrent` and `vtorrent-tracker` tools ship with the source.
+  `.torrent` files and reports seeding/removal state accurately. **Torrent
+  Tools → Create & Track** exposes the bundled `vtorrent-create-torrent` and
+  `vtorrent-tracker` binaries with validated paths, URLs, and lifecycle.
+  Settlement budget/cap are editable for the session and applied on the next
+  node start. Adoption of verified existing data now writes the engine resume
+  bitfield, so the data seeds immediately instead of re-downloading.
 - The public testnet faucet pays `Q…` P2PQH addresses, and the desktop card has
   **Get test PQ VTR**. The RPC hot wallet now spends both its `V…` and `Q…`
   UTXOs, reports the Q balance, and returns Q change to a Q recipient.
@@ -283,10 +292,11 @@ Read these before trusting the release with meaningful value.
   of a known node is out of scope.
 - **Desktop torrent scope.** The desktop can download, pause/resume, seed
   inbound when explicitly enabled, settle incentives with the daemon's durable
-  journal/ledger/payment path, and force-remove a debt-bearing session. On-chain
-  discovery/catalog, the creator/tracker UI, and tracker hardening are not in
-  2.0.0; the creator and tracker ship as standalone CLI tools. See
-  `docs/torrent-status.md`.
+  journal/ledger/payment path, force-remove a debt-bearing session, create
+  torrents, and run the bundled local tracker. On-chain discovery/catalog,
+  automatic existing-data adoption (and bundling the adopt CLI), tracker
+  hardening, and a native file picker are not in 2.0.0. A hard kill of the app
+  can leave the loopback tracker child running. See `docs/torrent-status.md`.
 - **Windows desktop is not exercised.** The Linux `.deb` journey verifies the
   embedded node advances past height 100 and claims the live faucet; earlier
   candidates exercised Intel macOS click-through.

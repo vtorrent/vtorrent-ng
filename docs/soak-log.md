@@ -4999,3 +4999,47 @@ worker and the standalone creator/tracker tools. The daemon image remains
 `aa97dec`, so the 168-hour window is unaffected. At `2026-12-11T00:04Z` the
 fleet had 7 hourly observations plus the initial check, height 401, BTC
 979,612, zero restarts, and zero failure findings.
+
+## 2026-12-11 — release candidate `bf197c6`
+
+The `aa97dec` window was retired at `00:30Z` when the adopted-data
+resume-bitfield fix (`6d1c68b`) changed `vtorrent-torrent`. Its fleet, cron,
+and Prometheus were removed; the evidence is retained at
+`target/release-aa97dec` with `RETIRED.md`. The same tree then gained the
+creator/tracker UI and settlement budget/cap (`bf197c6`), passed the full
+workspace gate, and built and verified `vtorrent/node:release-bf197c6`.
+
+- Image `sha256:4039b2ad34dca7aebf6f016718aa17c56414391be96e0cda147bf043cc8ab83e`,
+  daemon `9564f3502362a4d1cc2587297d3847ed9163715649ee01edcca9e137c3be1ebf`,
+  `btc-state-stage` `523668ac…`. Archived at
+  `target/release-bf197c6-image.tar`
+  (`131a0d3eeb3688e16248362e33584860acd2f7257f66b0000b4357c3c557f01b`).
+- Public testnet upgraded to `bf197c6`; all three seeds agreed at height
+  33,911 with eight to nine peers.
+- Desktop `.deb` `f40aeb66…` (17.79 MiB) includes executable
+  `vtorrent-create-torrent` and `vtorrent-tracker` resources. WebDriver E2E
+  passed both journeys: claim `1fdb9dae…` at block 33,851 and the
+  persisted-wallet restart. The restart journey's dropped-first-click race was
+  fixed in `8f2a053` (10/10 isolated runs).
+- An initial fleet start at `01:22:53Z` was abandoned after 12 minutes: the
+  +8-minute check sampled while a block was propagating (heights 9/9/10). The
+  evidence is archived at `target/release-bf197c6-aborted-0122` and does not
+  count. The observer now re-reads the three tips after a 3-second settle
+  before it can record a disagreement; it still fails if the fleet does not
+  agree after the settle.
+- **Counted window:** `2026-12-11T01:34:35Z` → `2026-12-18T01:34:35Z`,
+  fleet `release-bf197c6` (RPC base `25950`, torrent listener enabled),
+  evidence `target/release-bf197c6`, Prometheus `127.0.0.1:23973`. The first
+  observation at `01:44:41Z` showed tip agreement at height 11, Prometheus
+  `3/3`, all three nodes BTC-synced at 979,623, samples `6/6`, zero restarts,
+  and RSS ~141–159 MiB.
+- **Live torrent workload:** node2 adopted a 4 MiB, 16-piece torrent
+  (`b69545d2…`) and reached `Seeding` at 100% without re-downloading; node3
+  downloaded it through the local tracker and matched SHA-256
+  `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`. Both
+  sessions remain registered while the fleet runs.
+- Observation cron `17 * * * *`; watchdog `47 * * * *`; daily digest `7 9 * *
+  *` local. Alerts go to `https://ntfy.sh/VTRSoakStatus`.
+
+No shipping-daemon change may land after this start; the observer change is
+evidence tooling only and the counted window starts after it.
