@@ -8,9 +8,9 @@ verification, public-testnet upgrade, and WebDriver E2E passed, and the fresh
 
 | Item | Value |
 |---|---|
-| Shipping source commit | `bf197c6` (`bf197c6c59700464a1165b80bb40afc87b1e60ec`) |
-| Desktop/tooling commit | `bf197c6` (creator/tracker UI, settlement budget/cap) |
-| Test-only tree commit | `8f2a053` (restart-journey click fallback) |
+| Shipping daemon source | `bf197c6` (`bf197c6c59700464a1165b80bb40afc87b1e60ec`) |
+| Desktop/tooling source | `1837664` (creator/tracker UI, budget/cap, faucet error rendering) |
+| Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
@@ -23,9 +23,10 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
 `relay=false` + parallel compact-filter peer discovery), `aa52b27`
 (`serde_json` 1.0.157 for RUSTSEC-2026-0649/-0650/-0659), `aa97dec`
 (torrent pause/resume, DHT announce, desktop seeder, force-remove UI), and
-`bf197c6` (creator/tracker UI, settlement budget/cap). The shipping source
-also carries `6d1c68b`, which writes the engine resume bitfield when existing
-data is adopted.
+`bf197c6` (creator/tracker UI, settlement budget/cap). The desktop tree
+also carries `1837664` (structured faucet rejections). The shipping source
+carries `6d1c68b`, which writes the engine resume bitfield when existing data
+is adopted.
 
 ## Artifact
 

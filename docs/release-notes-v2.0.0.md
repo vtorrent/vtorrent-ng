@@ -3,7 +3,7 @@
 **Status: final release candidate; the 168-hour soak is running on
 `bf197c6`. Not yet published.** These notes describe the daemon image
 `vtorrent/node:release-bf197c6` (`sha256:4039b2ad…`), daemon `9564f350…`,
-`btc-state-stage` `523668ac…`, and desktop/tooling commit `bf197c6`
+`btc-state-stage` `523668ac…`, and desktop/tooling commit `1837664`
 (`vTorrent_2.0.0_amd64.deb` `776b7665…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
