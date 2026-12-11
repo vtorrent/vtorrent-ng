@@ -1,10 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; the 168-hour soak is running on
-`ce0b4f3`. Not yet published.** These notes describe the daemon image
-`vtorrent/node:release-ce0b4f3` (`sha256:754381e7…`), daemon `36ac1075…`,
-`btc-state-stage` `523668ac…`, and desktop/tooling commit `ce0b4f3`
-(`vTorrent_2.0.0_amd64.deb` `20947de5…`), rust 1.92.0. Update the SHA, image
+`f47a068`. Not yet published.** These notes describe the daemon image
+`vtorrent/node:release-f47a068` (`sha256:3506711c…`), daemon `8c0f1f59…`,
+`btc-state-stage` `523668ac…`, and desktop/tooling commit `f47a068`
+(`vTorrent_2.0.0_amd64.deb` `fa1e2ccd…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -192,17 +192,16 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-ce0b4f3`**, started
-  `2026-12-11T10:45:50Z` and ending `2026-12-18T10:45:50Z`. The first
-  observation at `10:55:53Z` showed tip agreement at height 12, BTC 979,676,
+- Soak: **168-hour window running on `release-f47a068`**, started
+  `2026-12-11T13:16:08Z` and ending `2026-12-18T13:16:08Z`. The first
+  observation at `13:26:14Z` showed tip agreement at height 12, BTC 979,686,
   all three nodes BTC-synced, per-series samples `2/2`, zero restarts, and
   zero failure findings. The same fleet carries a live two-node torrent
   workload (`b69545d2…`): node2 auto-adopted and seeded 4 MiB, node3 was
   added immediately with no re-add and still downloaded/matched SHA-256
-  `e0178eda…`, and node1's catalog announcement (`88f09359…`) was indexed at
-  block 6 on all nodes. The `release-edca530` window was retired when the
-  prompt-seeder, retry, and owned-partial changes landed; the
-  `release-bf197c6` and `release-aa97dec` windows were retired for their own
+  `e0178eda…`, and node1's catalog announcement (`54c850b1…`) was indexed at
+  block 6; a second announce correctly hit the five-minute cooldown. The
+  `release-ce0b4f3` and `release-edca530` windows were retired for their own
   source changes. See `docs/soak-log.md` 2026-12-11.
 
 ### Final candidate changes

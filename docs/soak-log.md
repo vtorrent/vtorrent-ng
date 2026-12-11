@@ -5134,3 +5134,40 @@ six-attempt leecher retry, and owned-partial resume changed
   `https://ntfy.sh/VTRSoakStatus`.
 
 No shipping-daemon change may land after this start.
+
+### `release-ce0b4f3` retired for magnet/catalog/tracker polish
+
+The `release-ce0b4f3` window (two clean observations) was retired when magnet
+metadata sidecars, the bounded catalog history/cooldown, cross-platform
+tracker cleanup, the app-instance guard, and the catalog unlock retry changed
+the sources. Its evidence is kept at `target/release-ce0b4f3`; it does not
+count.
+
+## 2026-12-11 — release candidate `f47a068`
+
+- Image `sha256:3506711c9cb416350f0564d41c944ace1e6dcdaa5cfcfae5809b52fcabad2432`,
+  daemon `8c0f1f59fd08e99ee2e13d04d09fe737964c7ecce2b0c58f887a2744dcb1d1ad`,
+  `btc-state-stage` `523668ac…`. Archived at
+  `target/release-f47a068-image.tar`
+  (`a6fe39c1e90a64565863883c6d33a252bd520b14748223ae1625020131ae7c40`).
+- Desktop package `fa1e2ccd…` (18.80 MiB) includes executable creator, adopt,
+  and tracker binaries.
+- **Counted window:** `2026-12-11T13:16:08Z` → `2026-12-18T13:16:08Z`,
+  fleet `release-f47a068` (RPC base `25950`, torrent listener enabled),
+  evidence `target/release-f47a068`, Prometheus `127.0.0.1:23973`.
+- First observation `13:26:14Z`: tip agreement at height 12, Prometheus
+  `3/3`, per-series `2/2` samples, all nodes BTC-synced at 979,686, zero
+  restarts, RSS ~149–167 MiB.
+- **No-re-add workload:** node2 auto-adopted the 4 MiB payload and seeded at
+  100%; node3 was added immediately and downloaded/matched
+  `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`.
+- **On-chain catalog:** node1 announcement
+  `54c850b11448b1bbd0b30865b4f16cc98a29a0b704b11ffdc7c73af715a810d5`
+  indexed at block 6; a second announce returned the five-minute cooldown.
+- Public producer: its stale 6.9k store was replaced from seed2's 40,148-block
+  chain; the seed1/seed2 new-image replay is protected by the recent-block
+  progress watchdog.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local.
+
+No shipping-daemon change may land after this start.
