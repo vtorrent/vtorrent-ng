@@ -3,8 +3,12 @@
 #
 # Usage:
 #   scripts/release-check.sh
+#   FAST_GATE=1 scripts/release-check.sh
 #   RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-<sha> scripts/release-check.sh
 #   ALLOW_DIRTY=1 scripts/release-check.sh
+#
+# FAST_GATE=1 substitutes the fast test lane for the full workspace suite. Use
+# it while iterating; record the final release only with the full gate.
 #
 # The soak itself is separate; this validates the tree and artifacts. A dirty
 # tree (modified or untracked) fails before any check runs unless ALLOW_DIRTY=1
@@ -45,8 +49,13 @@ if [[ -d "$ROOT/vtorrent-ui/dist" ]]; then
     "$ROOT/scripts/check-frontend-dist.sh"
 fi
 
-echo "== workspace tests =="
-cargo test --workspace --all-features
+if [[ "${FAST_GATE:-0}" == "1" ]]; then
+    echo "== workspace tests (fast lane) =="
+    "$ROOT/scripts/test-fast.sh"
+else
+    echo "== workspace tests =="
+    cargo test --workspace --all-features
+fi
 
 echo "== frontend =="
 (cd vtorrent-ui && pnpm lint && pnpm test)

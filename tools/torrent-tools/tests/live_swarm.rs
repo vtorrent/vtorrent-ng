@@ -124,6 +124,7 @@ async fn two_seeders_and_one_leecher_transfer_through_the_tracker() {
                 format!("seeder-{index}"),
                 metainfo.clone(),
                 seed_root.clone(),
+                None,
             )
             .await;
         seeder_cancels.push(cancel);

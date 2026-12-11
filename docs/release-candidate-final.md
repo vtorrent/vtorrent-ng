@@ -294,16 +294,17 @@ desktop incentive settlement, the creator/adopt/tracker tools, the settlement
 budget/cap, session and settings persistence, automatic existing-data
 adoption, prompt seeder announcement, owned-partial resume, magnet metadata
 persistence, BEP-9 metadata serving from the seeder, the on-chain catalog with
-type-tagged tracker records, bounded history and cooldowns, tracker
-token/rate-limit hardening, cross-platform tracker cleanup, the app-instance
-guard, the native file pickers, and the multi-peer soak workload are in this
-candidate. The remaining torrent work is tracker TLS/per-client identity,
-automatic migration of unowned legacy partial data, automatic add-after-adopt,
-tracker supervision, and a fast/full gate split; it does not change consensus
-or wallet safety. The other deferred items are operational or performance
-improvements (restart checkpoints, true faucet separation, sub-1 mbit body
-pipelining, barrier failure as a health error). No further daemon change lands
-before sign-off; all ship in 2.0.1.
+type-tagged tracker records, bounded history and cooldowns, labelled tracker
+tokens, built-in tracker TLS, per-IP rate limiting, crash supervision of the
+desktop tracker, cross-platform tracker cleanup, the app-instance guard,
+add-after-adopt, guided migration of unowned legacy partial data, the native
+file pickers, the fast/full gate split, and the multi-peer soak workload are in
+this candidate. The remaining torrent work is automatic (unattended) migration
+of unowned legacy partial data, a headless adopt RPC, and longer catalog
+retention/archival; it does not change consensus or wallet safety. The other
+deferred items are operational or performance improvements (restart
+checkpoints, true faucet separation, sub-1 mbit body pipelining, barrier
+failure as a health error).
 
 ## 2.0.1 follow-ups
 
@@ -311,8 +312,8 @@ before sign-off; all ship in 2.0.1.
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
-- Tracker TLS and per-client token identity.
-- Unowned legacy partial migration on add.
-- Automatic add-after-adopt and tracker supervision.
-- Longer catalog retention/archival and a fast/full gate split (see
+- Automatic (unattended) migration of unowned legacy partial data; the guided
+  desktop action and explicit `--partial` CLI are in this release.
+- A headless adopt RPC (the desktop panel is covered).
+- Longer catalog retention and a compact/archived index (see
   `docs/torrent-status.md`).

@@ -15,9 +15,11 @@ publish = false
 vtorrent-torrent = { path = "../../vtorrent-torrent" }
 anyhow = "1"
 axum = "0.7"
+axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
 clap = { version = "4", features = ["derive", "env"] }
 hex = "0.4"
 serde_bencode = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 serde_json = "1"
 sha1 = "0.10"
 thiserror = "1"
@@ -29,6 +31,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
 
 [dev-dependencies]
+rcgen = "0.13"
 reqwest = { version = "0.12", features = ["json"] }
 tempfile = "3"
 tokio-util = "0.7"

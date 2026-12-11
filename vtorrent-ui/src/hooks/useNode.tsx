@@ -131,6 +131,17 @@ export interface CreateTorrentResult {
 export interface AdoptTorrentResult {
   infoHash: string
   output: string
+  torrentBase64: string
+  downloadDir: string
+}
+
+export interface MigrateTorrentResult {
+  infoHash: string
+  copiedPieces: number
+  missingPieces: number
+  output: string
+  torrentBase64: string
+  downloadDir: string
 }
 
 export interface LocalTrackerStatus {
@@ -502,9 +513,17 @@ export async function addTorrent(
   source: string,
   sourceType: 'magnet' | 'file',
   walletAddress: string,
+  downloadDir?: string | null,
 ): Promise<{ sessionId: string; infoHash: string; name: string }> {
   if (isTauri()) {
-    return camel(await tauriInvoke('add_torrent', { source, sourceType, walletAddress })) as { sessionId: string; infoHash: string; name: string }
+    return camel(
+      await tauriInvoke('add_torrent', {
+        source,
+        sourceType,
+        walletAddress,
+        downloadDir: downloadDir?.trim() ? downloadDir.trim() : null,
+      })
+    ) as { sessionId: string; infoHash: string; name: string }
   }
   return camel(
     await rpcPost<unknown>('/api/v1/torrent/add', {
@@ -589,6 +608,23 @@ export async function adoptTorrent(
       downloadDir: downloadDir?.trim() ? downloadDir.trim() : null,
     })
   ) as AdoptTorrentResult
+}
+
+export async function migrateTorrent(
+  torrentPath: string,
+  sourceDir: string,
+  downloadDir?: string | null
+): Promise<MigrateTorrentResult> {
+  if (!isTauri()) {
+    throw new Error('Torrent migration is available in the desktop app')
+  }
+  return camel(
+    await tauriInvoke<MigrateTorrentResult>('migrate_partial_torrent', {
+      torrentPath,
+      sourceDir,
+      downloadDir: downloadDir?.trim() ? downloadDir.trim() : null,
+    })
+  ) as MigrateTorrentResult
 }
 
 export async function getLocalTrackerStatus(): Promise<LocalTrackerStatus> {

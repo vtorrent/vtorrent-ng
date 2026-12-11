@@ -20,6 +20,8 @@ const TOOL_OUTPUT_LIMIT: usize = 64 * 1024;
 const CREATE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const ADOPT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const TRACKER_START_TIMEOUT: Duration = Duration::from_secs(10);
+const TRACKER_RESTART_LIMIT: u32 = 3;
+const TRACKER_RESTART_WINDOW: Duration = Duration::from_secs(600);
 const MIN_PIECE_LENGTH: u64 = 16 * 1024;
 const MAX_PIECE_LENGTH: u64 = 16 * 1024 * 1024;
 const DEFAULT_PIECE_LENGTH: u64 = 256 * 1024;
@@ -43,6 +45,21 @@ pub struct CreateTorrentResult {
 pub struct AdoptTorrentResult {
     pub info_hash: String,
     pub output: String,
+    /// Base64 of the source `.torrent`, so the desktop can add the adopted
+    /// torrent and start seeding in the same action.
+    pub torrent_base64: String,
+    pub download_dir: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrateTorrentResult {
+    pub info_hash: String,
+    pub copied_pieces: u32,
+    pub missing_pieces: u32,
+    pub output: String,
+    pub torrent_base64: String,
+    pub download_dir: String,
 }
 
 fn is_info_hash(value: &str) -> bool {
@@ -267,6 +284,13 @@ pub(crate) struct AdoptRequest {
     download_dir: PathBuf,
 }
 
+#[derive(Debug)]
+pub(crate) struct MigrateRequest {
+    torrent_path: PathBuf,
+    source_dir: PathBuf,
+    download_dir: PathBuf,
+}
+
 pub(crate) fn validate_adopt_request(
     torrent_path: &str,
     download_dir: &str,
@@ -343,6 +367,99 @@ pub(crate) fn validate_adopt_request(
         torrent_path: torrent,
         download_dir: download,
     })
+}
+
+pub(crate) fn validate_migrate_request(
+    torrent_path: &str,
+    source_dir: &str,
+    download_dir: &str,
+) -> Result<MigrateRequest> {
+    let adopt = validate_adopt_request(torrent_path, download_dir)?;
+    let source = source_dir.trim();
+    if source.is_empty() {
+        return Err(TauriError::InvalidInput(
+            "Legacy source directory is required".into(),
+        ));
+    }
+    let source = PathBuf::from(source);
+    if !source.is_absolute() {
+        return Err(TauriError::InvalidInput(
+            "Legacy source directory must be an absolute path".into(),
+        ));
+    }
+    let meta = std::fs::symlink_metadata(&source).map_err(|error| {
+        TauriError::InvalidInput(format!("Cannot read the legacy source directory: {error}"))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(TauriError::InvalidInput(
+            "Legacy source directory must not be a symlink".into(),
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(TauriError::InvalidInput(
+            "Legacy source path must be a directory".into(),
+        ));
+    }
+    let source = source.canonicalize().map_err(|error| {
+        TauriError::InvalidInput(format!(
+            "Cannot resolve the legacy source directory: {error}"
+        ))
+    })?;
+    if source == adopt.download_dir {
+        return Err(TauriError::InvalidInput(
+            "Legacy source and download directories must differ".into(),
+        ));
+    }
+    if source.starts_with(&adopt.download_dir) {
+        return Err(TauriError::InvalidInput(
+            "Legacy source must not be inside the download directory".into(),
+        ));
+    }
+    if adopt.download_dir.starts_with(&source) {
+        return Err(TauriError::InvalidInput(
+            "Download directory must not be inside the legacy source".into(),
+        ));
+    }
+    Ok(MigrateRequest {
+        torrent_path: adopt.torrent_path,
+        source_dir: source,
+        download_dir: adopt.download_dir,
+    })
+}
+
+fn read_torrent_base64(path: &Path) -> Result<String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    let data = std::fs::read(path)
+        .map_err(|error| TauriError::Torrent(format!("Cannot read the torrent file: {error}")))?;
+    if data.len() > 4 * 1024 * 1024 {
+        return Err(TauriError::Torrent("torrent exceeds 4 MiB".into()));
+    }
+    Ok(B64.encode(data))
+}
+
+pub(crate) fn parse_migrate_output(stdout: &str) -> Result<(u32, u32)> {
+    let line = stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("Copied "))
+        .ok_or_else(|| {
+            TauriError::Torrent(format!("{ADOPT_BIN} did not report the migration result"))
+        })?;
+    let mut words = line.split_whitespace();
+    let copied = words
+        .nth(1)
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(|| TauriError::Torrent("unreadable copied-piece count".into()))?;
+    let missing = line
+        .find("verified pieces; ")
+        .and_then(|index| {
+            line[index + "verified pieces; ".len()..]
+                .split_whitespace()
+                .next()
+        })
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(|| TauriError::Torrent("unreadable missing-piece count".into()))?;
+    Ok((copied, missing))
 }
 
 pub(crate) fn validate_tracker_bind(bind_address: &str) -> Result<SocketAddr> {
@@ -575,6 +692,42 @@ async fn run_adopt(binary: &Path, request: &AdoptRequest) -> Result<AdoptTorrent
     Ok(AdoptTorrentResult {
         info_hash,
         output: output.stdout.trim().to_string(),
+        torrent_base64: String::new(),
+        download_dir: String::new(),
+    })
+}
+
+async fn run_migrate(binary: &Path, request: &MigrateRequest) -> Result<MigrateTorrentResult> {
+    let mut command = Command::new(binary);
+    command
+        .arg("--partial")
+        .arg(&request.torrent_path)
+        .arg(&request.source_dir)
+        .arg(&request.download_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let output = run_tool(command, ADOPT_BIN, ADOPT_TIMEOUT).await?;
+    if !output.success {
+        return Err(TauriError::Torrent(format!(
+            "{ADOPT_BIN} failed: {}",
+            tool_error_detail(&output.stderr)
+        )));
+    }
+    let (copied_pieces, missing_pieces) = parse_migrate_output(&output.stdout)?;
+    let bytes = std::fs::read(&request.torrent_path)
+        .map_err(|error| TauriError::Torrent(format!("Cannot read the torrent file: {error}")))?;
+    let metainfo = vtorrent_torrent::metainfo::Metainfo::from_bytes(&bytes)
+        .map_err(|error| TauriError::Torrent(error.to_string()))?;
+    Ok(MigrateTorrentResult {
+        info_hash: hex::encode(metainfo.info_hash),
+        copied_pieces,
+        missing_pieces,
+        output: output.stdout.trim().to_string(),
+        torrent_base64: read_torrent_base64(&request.torrent_path)?,
+        download_dir: request.download_dir.to_string_lossy().into_owned(),
     })
 }
 
@@ -608,21 +761,13 @@ pub async fn create_torrent(
     run_creator(&binary, &request).await
 }
 
-#[tauri::command]
-pub async fn adopt_torrent(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    torrent_path: String,
-    download_dir: Option<String>,
-) -> Result<AdoptTorrentResult> {
-    use tauri::Manager;
-
-    let download_dir = match download_dir
+async fn resolve_download_dir(state: &AppState, download_dir: Option<String>) -> Result<String> {
+    match download_dir
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(dir) => dir.to_string(),
+        Some(dir) => Ok(dir.to_string()),
         None => {
             let guard = state.node.lock().await;
             let handle = guard
@@ -640,9 +785,21 @@ pub async fn adopt_torrent(
                     "Download directory is not configured; start the node or set one first".into(),
                 ));
             }
-            dir
+            Ok(dir)
         }
-    };
+    }
+}
+
+#[tauri::command]
+pub async fn adopt_torrent(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    torrent_path: String,
+    download_dir: Option<String>,
+) -> Result<AdoptTorrentResult> {
+    use tauri::Manager;
+
+    let download_dir = resolve_download_dir(state.inner(), download_dir).await?;
     let request = validate_adopt_request(&torrent_path, &download_dir)?;
     let resource_dir = app.path().resource_dir().ok();
     let binary = resolve_tool_binary(ADOPT_BIN, resource_dir.as_deref())?;
@@ -651,7 +808,38 @@ pub async fn adopt_torrent(
         download_dir = %request.download_dir.display(),
         "Adopting existing torrent data from the desktop"
     );
-    run_adopt(&binary, &request).await
+    let mut result = run_adopt(&binary, &request).await?;
+    result.torrent_base64 = read_torrent_base64(&request.torrent_path)?;
+    result.download_dir = request.download_dir.to_string_lossy().into_owned();
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn migrate_partial_torrent(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    torrent_path: String,
+    source_dir: String,
+    download_dir: Option<String>,
+) -> Result<MigrateTorrentResult> {
+    use tauri::Manager;
+
+    if !cfg!(target_os = "linux") {
+        return Err(TauriError::InvalidInput(
+            "Guided partial migration is only available on Linux; use the command-line tool on this platform".into(),
+        ));
+    }
+    let download_dir = resolve_download_dir(state.inner(), download_dir).await?;
+    let request = validate_migrate_request(&torrent_path, &source_dir, &download_dir)?;
+    let resource_dir = app.path().resource_dir().ok();
+    let binary = resolve_tool_binary(ADOPT_BIN, resource_dir.as_deref())?;
+    tracing::info!(
+        torrent = %request.torrent_path.display(),
+        source = %request.source_dir.display(),
+        download_dir = %request.download_dir.display(),
+        "Migrating verified pieces from legacy partial torrent data"
+    );
+    run_migrate(&binary, &request).await
 }
 
 pub(crate) fn parse_listening_address(line: &str) -> Option<String> {
@@ -831,19 +1019,69 @@ pub fn cleanup_stale_tracker(app_data_dir: &Path) {
     }
 }
 
+fn allow_tracker_restart(state: &AppState) -> bool {
+    let mut restart = state
+        .tracker_restarts
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let now = std::time::Instant::now();
+    if restart
+        .last
+        .is_some_and(|last| now.duration_since(last) >= TRACKER_RESTART_WINDOW)
+    {
+        restart.attempts = 0;
+    }
+    if restart.attempts >= TRACKER_RESTART_LIMIT {
+        return false;
+    }
+    restart.attempts += 1;
+    restart.last = Some(now);
+    true
+}
+
 async fn current_tracker_status(state: &AppState) -> Option<TrackerStatus> {
-    let mut guard = state.tracker.lock().await;
-    let process = guard.as_mut()?;
-    match process.child.try_wait() {
-        Ok(Some(status)) => {
-            tracing::info!("Local tracker exited: {status}");
-            *guard = None;
-            None
+    let (current, crashed) = {
+        let mut guard = state.tracker.lock().await;
+        let process = guard.as_mut()?;
+        match process.child.try_wait() {
+            Ok(Some(status)) => {
+                tracing::warn!("Local tracker exited unexpectedly: {status}");
+                let crashed = (process.binary.clone(), process.bind_address.clone());
+                *guard = None;
+                (None, Some(crashed))
+            }
+            Ok(None) => (Some(process.status()), None),
+            Err(error) => {
+                tracing::warn!("Could not inspect the local tracker process: {error}");
+                (Some(process.status()), None)
+            }
         }
-        Ok(None) => Some(process.status()),
+    };
+    let Some((binary, bind)) = crashed else {
+        return current;
+    };
+    if let Some(dir) = state_app_data_dir(state) {
+        clear_tracker_pid(&dir);
+    }
+    if !allow_tracker_restart(state) {
+        tracing::error!(
+            "Local tracker crashed too often; automatic restarts are paused for {} seconds",
+            TRACKER_RESTART_WINDOW.as_secs()
+        );
+        return None;
+    }
+    let Ok(bind) = bind.parse() else {
+        tracing::warn!("Cannot restart the local tracker: unreadable bind address {bind:?}");
+        return None;
+    };
+    match start_tracker_with_binary(state, bind, &binary).await {
+        Ok(status) => {
+            tracing::info!("Restarted the local tracker after an unexpected exit");
+            Some(status)
+        }
         Err(error) => {
-            tracing::warn!("Could not inspect the local tracker process: {error}");
-            Some(process.status())
+            tracing::warn!("Could not restart the local tracker: {error}");
+            None
         }
     }
 }
@@ -946,6 +1184,7 @@ pub(crate) async fn start_tracker_with_binary(
 
     let process = TrackerProcess {
         child,
+        binary: binary.to_path_buf(),
         bind_address: bind.to_string(),
         bound_address: bound_address.clone(),
         announce_url: format!("http://{bound_address}/announce"),
@@ -969,6 +1208,10 @@ pub async fn start_tracker(
     if let Some(status) = current_tracker_status(state.inner()).await {
         return Ok(status);
     }
+    *state
+        .tracker_restarts
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Default::default();
     let resource_dir = app.path().resource_dir().ok();
     let binary = resolve_tool_binary(TRACKER_BIN, resource_dir.as_deref())?;
     start_tracker_with_binary(state.inner(), bind, &binary).await
@@ -1305,6 +1548,112 @@ mod tests {
         assert!(error.to_string().contains("before reporting"), "{error}");
         assert!(error.to_string().contains("bind failed"), "{error}");
         assert!(state.tracker.lock().await.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unexpected_tracker_exit_is_restarted_once() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join(TRACKER_BIN);
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'vtorrent-tracker listening on http://127.0.0.1:43211'\nsleep 0.2\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let state = AppState::new();
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        start_tracker_with_binary(&state, bind, &script)
+            .await
+            .expect("the first tracker starts");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+
+        let status = current_tracker_status(&state)
+            .await
+            .expect("a crashed tracker is restarted");
+        assert!(status.running);
+        assert_eq!(status.bound_address.as_deref(), Some("127.0.0.1:43211"));
+
+        stop_tracker_state(&state).await.expect("the tracker stops");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_tracker_restart_budget_is_bounded() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join(TRACKER_BIN);
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'vtorrent-tracker listening on http://127.0.0.1:43211'\nsleep 0.1\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let state = AppState::new();
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        start_tracker_with_binary(&state, bind, &script)
+            .await
+            .expect("the tracker starts");
+        state.tracker_restarts.lock().unwrap().attempts = TRACKER_RESTART_LIMIT;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        assert!(
+            current_tracker_status(&state).await.is_none(),
+            "an exhausted restart budget leaves the tracker stopped"
+        );
+        assert!(stop_tracker_state(&state).await.is_none());
+    }
+
+    #[test]
+    fn migrate_output_parses_copied_and_missing_counts() {
+        assert_eq!(
+            parse_migrate_output("Copied 12 verified pieces; 3 pieces need downloading\n").unwrap(),
+            (12, 3)
+        );
+        assert!(parse_migrate_output("nothing useful").is_err());
+        assert!(
+            parse_migrate_output("Copied x verified pieces; 3 pieces need downloading").is_err()
+        );
+    }
+
+    #[test]
+    fn migrate_validation_requires_a_separate_absolute_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let torrent = directory.path().join("payload.torrent");
+        std::fs::write(&torrent, b"d4:infod4:name0:e").unwrap();
+        let download = directory.path().join("downloads");
+        std::fs::create_dir_all(&download).unwrap();
+        let source = directory.path().join("legacy");
+        std::fs::create_dir_all(&source).unwrap();
+
+        let error = validate_migrate_request(
+            torrent.to_str().unwrap(),
+            "legacy",
+            download.to_str().unwrap(),
+        )
+        .expect_err("relative source must fail");
+        assert!(error.to_string().contains("absolute"), "{error}");
+
+        let error = validate_migrate_request(
+            torrent.to_str().unwrap(),
+            download.to_str().unwrap(),
+            download.to_str().unwrap(),
+        )
+        .expect_err("source and download must differ");
+        assert!(error.to_string().contains("differ"), "{error}");
+
+        let valid = validate_migrate_request(
+            torrent.to_str().unwrap(),
+            source.to_str().unwrap(),
+            download.to_str().unwrap(),
+        )
+        .expect("separate source and download are accepted");
+        assert_eq!(valid.source_dir, source.canonicalize().unwrap());
     }
 
     #[test]

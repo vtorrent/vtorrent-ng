@@ -54,18 +54,28 @@ are keyed by `info_hash + peer_id`, and responses use BEP-23 compact peers
 
 #### Access control
 
-A shared token can gate both endpoints:
+Labelled tokens can gate both endpoints. A token file gives each client its
+own identity, so one client can be rotated or revoked without changing the
+others:
 
 ```bash
-VTORRENT_TRACKER_TOKEN='long-random-value' \
-  cargo run --bin vtorrent-tracker -- --listen 127.0.0.1:8080 --rate-limit 120
+cat > /etc/vtorrent/trackers.tokens <<'EOF'
+seedbox-a: long-random-value-a
+seedbox-b: long-random-value-b
+EOF
+chmod 600 /etc/vtorrent/trackers.tokens
+cargo run --bin vtorrent-tracker -- \
+  --listen 127.0.0.1:8080 --rate-limit 120 --token-file /etc/vtorrent/trackers.tokens
 ```
 
 | Flag | Environment variable | Meaning |
 |---|---|---|
-| `--token <TOKEN>` | `VTORRENT_TRACKER_TOKEN` | Require a shared token on announce and scrape |
+| `--token <TOKEN>` | `VTORRENT_TRACKER_TOKEN` | Add a shared token (labelled `shared`) |
+| `--token-file <PATH>` | `VTORRENT_TRACKER_TOKEN_FILE` | Add labelled tokens from a file (`label:token` per line; bare tokens get `token-N`) |
 | `--rate-limit <N>` | `VTORRENT_TRACKER_RATE_LIMIT` | Allow `N` announce/scrape requests per minute per IP |
 | `--trust-proxy` | — | Use the first `X-Forwarded-For` address for limits and peer addresses |
+| `--tls-cert <PEM>` | — | Serve HTTPS with this certificate chain (requires `--tls-key`) |
+| `--tls-key <PEM>` | — | Private key for `--tls-cert` |
 
 Clients present the token either as a query parameter or as a header:
 
@@ -76,10 +86,17 @@ GET /announce?info_hash=...    X-Tracker-Token: <TOKEN>
 
 A missing or wrong token returns HTTP 403 with a small bencoded failure body;
 the expected token is never echoed. No token configured means auth is disabled.
-Prefer the environment variable over `--token`: command-line arguments are
-visible in the process list. The token is compared in constant time, but it is
-shared by every client, so rotate it by restarting the tracker. A token in the
-query string can also end up in proxy access logs; the header avoids that.
+Prefer the environment variable or token file over `--token`: command-line
+arguments are visible in the process list. Tokens are compared in constant
+time, and each label is independent. A token in the query string can also end
+up in proxy access logs; the header avoids that.
+
+Built-in TLS is optional. With `--tls-cert`/`--tls-key` the tracker terminates
+TLS itself, so a non-loopback deployment does not need a reverse proxy just for
+encryption. The certificate still needs to be issued and renewed by the
+operator (for example with Let's Encrypt and a deploy hook); the tracker reads
+the files once at startup. Tokens are sent in the clear without TLS, so use
+TLS whenever the tracker is reachable beyond localhost.
 
 Rate limiting is **disabled by default** so the desktop's local tracker keeps
 its existing behavior. Enable it for any reachable deployment. Requests over
@@ -101,10 +118,11 @@ low limit can throttle a whole LAN.
 
 #### TLS
 
-The tracker does not terminate TLS. It is built on `axum`'s plain HTTP server
-and the crate has no TLS stack; adding `rustls`/`tokio-rustls` would pull a
-large new dependency set into these standalone tools. Terminate TLS at a
-reverse proxy instead and keep the tracker on loopback or a private network.
+The tracker terminates TLS itself when `--tls-cert` and `--tls-key` are given,
+so a small public tracker does not need a reverse proxy. A reverse proxy is
+still the better choice when it already handles certificate renewal, access
+logs, or multiple upstreams; keep the upstream on loopback and use
+`--trust-proxy` only there.
 
 Caddy (sets `X-Forwarded-For` itself):
 

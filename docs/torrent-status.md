@@ -31,8 +31,12 @@ claim more than the shipped code.
   that already carries this torrent's ownership marker, an incomplete download
   is re-verified and the good pieces are written to the resume bitfield. The
   same `vtorrent-adopt-torrent` CLI is bundled in the desktop resources and
-  exposed through **Torrent Tools → Adopt existing data**; unowned legacy
-  partial data still uses its explicit `--partial` migration.
+  exposed through **Torrent Tools → Adopt existing data**. The panel adds the
+  adopted torrent to the session list and starts seeding in the same action.
+  For unowned legacy partial data, the panel's optional source directory runs
+  the explicit `--partial` migration: verified pieces are copied into a fresh
+  managed directory, the target is never overwritten, and the remainder
+  downloads normally.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -49,10 +53,13 @@ claim more than the shipped code.
   `vtorrent-adopt-torrent` with tests and a real 2-seeder/1-leecher swarm
   test. All three are bundled as desktop resources and resolved through the
   binaries directory.
-- **Tracker hardening**: the standalone tracker supports optional shared-token
-  auth (`?token=` or `X-Tracker-Token`), per-IP fixed-window rate limiting with
-  `429`/`Retry-After`, bounded limiter state, and `--trust-proxy` for a
-  reverse proxy. TLS is terminated at a reverse proxy; the binary is HTTP-only.
+- **Tracker hardening**: the standalone tracker supports optional labelled
+  token auth (`?token=` or `X-Tracker-Token`) from `--token` and a
+  `label:token` file, per-IP fixed-window rate limiting with
+  `429`/`Retry-After`, bounded limiter state, `--trust-proxy` for a reverse
+  proxy, and optional built-in TLS (`--tls-cert`/`--tls-key`). The token file
+  gives each client its own identity so one token can be rotated without
+  changing the others.
 - **On-chain catalog**: announcements are standard 1-sat OP_RETURN outputs
   (`VTRT` + version + type + info hash + size + name, max 80 bytes). A second
   type-tagged OP_RETURN in the same transaction carries the live session's
@@ -79,18 +86,19 @@ claim more than the shipped code.
   serves pieces but not metadata.
 - Native file dialogs cover the creator source/output and adoption paths; the
   add-torrent flow still uses the existing text/magnet inputs.
-- Adoption verifies and prepares existing data but does not add the session
-  automatically; the user adds the torrent afterward (the resume bitfield is
-  already in place).
-- Tracker TLS is not built in. `--trust-proxy` must only be used behind a
-  proxy that overwrites `X-Forwarded-For`; the shared token has no per-client
-  identity and query-string tokens can leak into access logs.
+- Automatic adoption adds and seeds the session; if the wallet is locked the
+  data is still adopted and the UI says to unlock and add it from the list.
+- Tracker TLS is built in, but certificate issuance and renewal are the
+  operator's job; the tracker reads the PEM files once at startup. Query-string
+  tokens can still leak into access logs, so prefer the header.
 - A hard kill (`SIGKILL`) of the app can leave the loopback tracker child
   running. The desktop sweeps a stale `tracker.pid` on Linux and macOS and uses
   `tasklist`/`taskkill` on Windows. An app-instance PID guard stops a second UI
   instance from reaping the first instance's tracker.
 - Settlement budget/cap and seeding intent are persisted in the desktop
-  settings file; the tracker itself is not supervised by the app.
+  settings file. The desktop polls the tracker and restarts an unexpectedly
+  exited child up to three times in ten minutes; after that it stays stopped
+  until the user starts it again, so a broken binary cannot loop forever.
 - The seeder scans for completed registrations every 5 seconds; a leecher
   added in that window retries with backoff (six attempts) rather than
   stopping. Both were validated on the soak fleet.
@@ -129,9 +137,7 @@ claim more than the shipped code.
 
 - Catalog tracker URL/extra metadata, a bounded historical scan, and an
   explicit fee/spam policy.
-- Built-in tracker TLS and per-client token identity.
-- Auto-add the session after successful adoption.
 - Cross-platform stale tracker reaping without the two-instance race.
-- Migrate unowned legacy partial data automatically (the explicit `--partial`
-  CLI remains the safe path).
+- Add-after-adopt is covered for the desktop panel; the daemon has no adopt
+  RPC, so a headless add still uses the CLI and then adds the torrent.
 - Longer catalog retention and a compact/archived index.

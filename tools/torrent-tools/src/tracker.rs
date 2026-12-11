@@ -4,7 +4,7 @@
 //! expired after a configurable timeout, and every collection is bounded so an
 //! untrusted swarm cannot grow the tracker without limit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -98,8 +98,10 @@ pub struct TrackerConfig {
     pub max_swarms: usize,
     /// Background expiry cadence. `None` derives a value from `peer_timeout`.
     pub sweep_interval: Option<Duration>,
-    /// Shared token required by announce and scrape. `None` disables auth.
-    pub auth_token: Option<String>,
+    /// Labelled tokens accepted on announce and scrape. Empty disables auth.
+    /// A label identifies the client in logs and allows one client to be
+    /// rotated without changing every other token.
+    pub auth_tokens: Vec<(String, String)>,
     /// Per-IP request limit for announce and scrape. `None` disables limiting.
     pub rate_limit: Option<RateLimitConfig>,
     /// Trust the first `X-Forwarded-For` address for rate limits and peer addresses.
@@ -115,7 +117,7 @@ impl Default for TrackerConfig {
             max_peers_per_swarm: DEFAULT_MAX_PEERS_PER_SWARM,
             max_swarms: DEFAULT_MAX_SWARMS,
             sweep_interval: None,
-            auth_token: None,
+            auth_tokens: Vec::new(),
             rate_limit: None,
             trust_proxy: false,
         }
@@ -216,11 +218,17 @@ impl RateLimiter {
     }
 }
 
+#[derive(Debug, Clone)]
+struct AuthToken {
+    label: String,
+    token: Vec<u8>,
+}
+
 struct AppState {
     inner: Arc<Mutex<Inner>>,
     interval: u64,
     min_interval: u64,
-    auth_token: Option<Vec<u8>>,
+    auth_tokens: Vec<AuthToken>,
     rate_limit: Option<RateLimitConfig>,
     trust_proxy: bool,
     rate_limiter: Mutex<RateLimiter>,
@@ -312,10 +320,29 @@ impl Tracker {
                 "sweep_interval must be greater than zero".into(),
             ));
         }
-        if config.auth_token.as_deref().is_some_and(str::is_empty) {
-            return Err(TrackerError::InvalidConfig(
-                "auth_token must not be empty".into(),
-            ));
+        let mut labels = HashSet::new();
+        let mut tokens = HashSet::new();
+        for (label, token) in &config.auth_tokens {
+            if label.trim().is_empty() {
+                return Err(TrackerError::InvalidConfig(
+                    "token labels must not be empty".into(),
+                ));
+            }
+            if token.is_empty() {
+                return Err(TrackerError::InvalidConfig(format!(
+                    "token {label:?} must not be empty"
+                )));
+            }
+            if !labels.insert(label.clone()) {
+                return Err(TrackerError::InvalidConfig(format!(
+                    "duplicate token label {label:?}"
+                )));
+            }
+            if !tokens.insert(token.clone()) {
+                return Err(TrackerError::InvalidConfig(
+                    "duplicate token values are not allowed".into(),
+                ));
+            }
         }
         if let Some(limit) = &config.rate_limit {
             if limit.requests_per_minute == 0 {
@@ -347,10 +374,14 @@ impl Tracker {
             })),
             interval: config.interval,
             min_interval: config.min_interval,
-            auth_token: config
-                .auth_token
-                .as_ref()
-                .map(|token| token.as_bytes().to_vec()),
+            auth_tokens: config
+                .auth_tokens
+                .iter()
+                .map(|(label, token)| AuthToken {
+                    label: label.clone(),
+                    token: token.as_bytes().to_vec(),
+                })
+                .collect(),
             rate_limit: config.rate_limit,
             trust_proxy: config.trust_proxy,
             rate_limiter: Mutex::new(RateLimiter::new(Instant::now())),
@@ -369,45 +400,87 @@ impl Tracker {
         }
     }
 
-    /// Serve until the listener fails or the future is dropped.
-    pub async fn serve(self, listener: TcpListener) -> Result<(), TrackerError> {
-        let app = Router::new()
+    fn router(&self) -> Router {
+        Router::new()
             .route("/announce", get(announce_handler))
             .route("/scrape", get(scrape_handler))
-            .with_state(Arc::clone(&self.state));
+            .with_state(Arc::clone(&self.state))
+    }
 
-        let sweep_state = Arc::clone(&self.state);
-        let sweep_interval = self.sweep_interval;
-        let peer_timeout = self.peer_timeout;
-        let sweep = async move {
-            let mut ticker = tokio::time::interval(sweep_interval.max(Duration::from_millis(10)));
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticker.tick().await;
-                let now = Instant::now();
-                {
-                    let mut inner = sweep_state
-                        .inner
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    expire_peers(&mut inner, peer_timeout, now);
-                }
-                if let Some(config) = sweep_state.rate_limit.as_ref() {
-                    sweep_state
-                        .rate_limiter
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .prune_if_due(config.window, now);
-                }
-            }
-        };
-
+    /// Serve plain HTTP until the listener fails or the future is dropped.
+    pub async fn serve(self, listener: TcpListener) -> Result<(), TrackerError> {
+        let app = self.router();
+        let sweep = sweep_loop(
+            Arc::clone(&self.state),
+            self.sweep_interval,
+            self.peer_timeout,
+        );
         tokio::select! {
             result = axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
             ) => result.map_err(TrackerError::from),
             _ = sweep => Ok(()),
+        }
+    }
+
+    /// Serve HTTPS with a PEM certificate chain and private key. The caller
+    /// provides the bound listener so a port-0 deployment can report the
+    /// actual address before serving.
+    pub async fn serve_tls(
+        self,
+        listener: std::net::TcpListener,
+        cert_path: &std::path::Path,
+        key_path: &std::path::Path,
+    ) -> Result<(), TrackerError> {
+        use axum_server::tls_rustls::RustlsConfig;
+
+        // axum-server's no-provider feature requires the process provider.
+        // Ring is chosen explicitly; the deprecation only notes that ring does
+        // not implement post-quantum key exchange yet.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = RustlsConfig::from_pem_file(cert_path, key_path)
+            .await
+            .map_err(|error| {
+                TrackerError::InvalidConfig(format!("invalid TLS certificate or key: {error}"))
+            })?;
+        let app = self
+            .router()
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let sweep = sweep_loop(
+            Arc::clone(&self.state),
+            self.sweep_interval,
+            self.peer_timeout,
+        );
+        tokio::select! {
+            result = axum_server::from_tcp_rustls(listener, config).serve(app) => {
+                result.map_err(|error| TrackerError::Io(std::io::Error::other(error.to_string())))
+            }
+            _ = sweep => Ok(()),
+        }
+    }
+}
+
+async fn sweep_loop(state: Arc<AppState>, sweep_interval: Duration, peer_timeout: Duration) {
+    let mut ticker = tokio::time::interval(sweep_interval.max(Duration::from_millis(10)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticker.tick().await;
+        let now = Instant::now();
+        {
+            let mut inner = state
+                .inner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            expire_peers(&mut inner, peer_timeout, now);
+        }
+        if let Some(config) = state.rate_limit.as_ref() {
+            state
+                .rate_limiter
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .prune_if_due(config.window, now);
         }
     }
 }
@@ -537,27 +610,33 @@ fn preflight(
 ) -> Result<ParsedQuery, TrackerError> {
     check_rate_limit(state, client)?;
     let params = ParsedQuery::parse(raw)?;
-    check_token(state, headers, &params)?;
+    if let Some(label) = check_token(state, headers, &params)? {
+        tracing::debug!(client = label, "Authenticated tracker request");
+    }
     Ok(params)
 }
 
-fn check_token(
-    state: &AppState,
+fn check_token<'a>(
+    state: &'a AppState,
     headers: &HeaderMap,
     params: &ParsedQuery,
-) -> Result<(), TrackerError> {
-    let Some(expected) = state.auth_token.as_deref() else {
-        return Ok(());
-    };
+) -> Result<Option<&'a str>, TrackerError> {
+    if state.auth_tokens.is_empty() {
+        return Ok(None);
+    }
     let supplied_header = headers.get(TOKEN_HEADER).map(|value| value.as_bytes());
     let supplied_query = params.unique(b"token")?;
-    let accepted = supplied_header.is_some_and(|value| constant_time_eq(expected, value))
-        || supplied_query.is_some_and(|value| constant_time_eq(expected, value));
-    if accepted {
-        Ok(())
-    } else {
-        Err(TrackerError::Forbidden)
+    let mut matched = None;
+    for candidate in &state.auth_tokens {
+        let header_match =
+            supplied_header.is_some_and(|value| constant_time_eq(&candidate.token, value));
+        let query_match =
+            supplied_query.is_some_and(|value| constant_time_eq(&candidate.token, value));
+        if header_match || query_match {
+            matched = Some(candidate.label.as_str());
+        }
     }
+    matched.map(Some).ok_or(TrackerError::Forbidden)
 }
 
 fn check_rate_limit(state: &AppState, ip: IpAddr) -> Result<(), TrackerError> {

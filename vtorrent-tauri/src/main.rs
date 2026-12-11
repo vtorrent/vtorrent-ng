@@ -87,6 +87,7 @@ fn main() {
             // Standalone torrent tools
             commands::create_torrent,
             commands::adopt_torrent,
+            commands::migrate_partial_torrent,
             commands::start_tracker,
             commands::stop_tracker,
             commands::get_tracker_status,

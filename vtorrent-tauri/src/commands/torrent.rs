@@ -309,6 +309,7 @@ pub async fn add_torrent(
     source: String,
     source_type: String,
     wallet_address: String,
+    download_dir: Option<String>,
 ) -> Result<AddTorrentResult> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use vtorrent_torrent::metainfo::{MagnetLink, Metainfo};
@@ -405,7 +406,40 @@ pub async fn add_torrent(
             })
             .unwrap_or_default()
     };
-    let download_dir = handle.rpc_state.download_dir.read().await.clone();
+    let download_dir = match download_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(dir) => {
+            let dir = std::path::PathBuf::from(dir);
+            if !dir.is_absolute() {
+                return Err(TauriError::InvalidInput(
+                    "download_dir must be an absolute path".into(),
+                ));
+            }
+            match std::fs::symlink_metadata(&dir) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(TauriError::InvalidInput(
+                        "download_dir must not be a symlink".into(),
+                    ))
+                }
+                Ok(meta) if !meta.is_dir() => {
+                    return Err(TauriError::InvalidInput(
+                        "download_dir is not a directory".into(),
+                    ))
+                }
+                _ => {}
+            }
+            std::fs::create_dir_all(&dir).map_err(|error| {
+                TauriError::InvalidInput(format!("Cannot create download_dir: {error}"))
+            })?;
+            dir.canonicalize().map_err(|error| {
+                TauriError::InvalidInput(format!("Cannot resolve download_dir: {error}"))
+            })?
+        }
+        None => handle.rpc_state.download_dir.read().await.clone(),
+    };
     handle.rpc_state.torrent_sources.write().await.insert(
         session_id.clone(),
         vtorrent_rpc::state::TorrentSource {

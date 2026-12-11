@@ -28,7 +28,7 @@ async fn start_tracker(config: TrackerConfig) -> (SocketAddr, tokio::task::JoinH
 async fn token_is_accepted_via_query_and_header() {
     set_allow_private_tracker_targets(true);
     let (address, task) = start_tracker(TrackerConfig {
-        auth_token: Some(TOKEN.into()),
+        auth_tokens: vec![("test".into(), TOKEN.into())],
         ..TrackerConfig::default()
     })
     .await;

@@ -222,9 +222,12 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   second OP_RETURN so a catalog magnet can resolve in a vTorrent-only swarm.
   The catalog scans a bounded recent history, enforces a five-minute
   per-wallet cooldown, and the desktop unlock prompt retries the announcement
-  after an unlock timeout. Tracker
-  orphan cleanup now covers Linux, macOS, and Windows, with an app-instance
-  guard against the two-instance race.
+  after an unlock timeout. The adopt panel adds the torrent and starts seeding
+  after verification, and can copy verified pieces from unowned legacy partial
+  data into a fresh managed directory. Tracker orphan cleanup now covers
+  Linux, macOS, and Windows, with an app-instance guard against the
+  two-instance race; an unexpectedly exited loopback tracker is restarted up
+  to three times in ten minutes.
   The desktop can opt into inbound seeding, force-remove a debt-bearing
   session with passphrase/TOTP, and settles incentives with the daemon's
   durable journal/ledger/payment worker, including recovery on restart and a
@@ -235,8 +238,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   restarts and apply on the next node start. On-chain announcements use a
   1-sat OP_RETURN; the node indexes new blocks, rolls back entries on reorg,
   and the catalog panel can add a torrent as a magnet or announce a live
-  session. The standalone tracker supports optional shared-token auth,
-  per-IP rate limiting, and `--trust-proxy` behind a TLS reverse proxy.
+  session. The standalone tracker supports labelled tokens (`--token` or a
+  `label:token` file), per-IP rate limiting, `--trust-proxy` behind a reverse
+  proxy, and optional built-in TLS (`--tls-cert`/`--tls-key`).
 - The public testnet faucet pays `Q…` P2PQH addresses, and the desktop card has
   **Get test PQ VTR**. The RPC hot wallet now spends both its `V…` and `Q…`
   UTXOs, reports the Q balance, and returns Q change to a Q recipient.

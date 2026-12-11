@@ -56,6 +56,8 @@ pub struct NodeHandle {
 /// A running local HTTP tracker spawned from the bundled `vtorrent-tracker`.
 pub struct TrackerProcess {
     pub child: tokio::process::Child,
+    /// Binary used to start this process, retained for crash supervision.
+    pub binary: std::path::PathBuf,
     /// Address requested by the user (`host:port`, port may be 0).
     pub bind_address: String,
     /// Address reported by the tracker after binding.
@@ -85,6 +87,13 @@ impl Drop for TrackerProcess {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
     }
+}
+
+/// Crash-restart budget for the optional local tracker.
+#[derive(Debug, Default)]
+pub struct TrackerRestart {
+    pub attempts: u32,
+    pub last: Option<std::time::Instant>,
 }
 
 /// Global application state managed by Tauri.
@@ -125,6 +134,8 @@ pub struct AppState {
     pub torrent_seeder_cancel: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Local tracker child, if the user started one.
     pub tracker: TokioMutex<Option<TrackerProcess>>,
+    /// Bounded restart budget for a crashed tracker child.
+    pub tracker_restarts: Mutex<TrackerRestart>,
     /// Settlement budget applied the next time the node starts.
     incentive_budget_sats: AtomicU64,
     /// Per-payment settlement cap applied the next time the node starts.
@@ -241,6 +252,7 @@ impl AppState {
             prepared_pq_spends: Mutex::new(HashMap::new()),
             torrent_seeder_cancel: Mutex::new(None),
             tracker: TokioMutex::new(None),
+            tracker_restarts: Mutex::new(TrackerRestart::default()),
             incentive_budget_sats: AtomicU64::new(
                 crate::incentive::worker::DEFAULT_INCENTIVE_BUDGET_SATS,
             ),
