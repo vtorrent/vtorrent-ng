@@ -193,6 +193,9 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 - The rebuilt package `428186cc…` passed the independent package verification
   (`target/release-6db444ae/package-build.log`), and the content-based image
   check returned `result=ok` with daemon `062437bc…` and stage `523668ac…`.
+- Packaged-payload smoke: extraction found all three tools executable with the
+  same tracker hash as the TLS/token smoke (`3d848559…`); the desktop ELF has
+  no missing shared libraries (`target/release-6db444ae/package-smoke.txt`).
 - Desktop WebDriver E2E on `6db444ae`: **2/2**; the public faucet returned
   `502` (accepted availability non-claim), and the paid claim remains
   `788babd9…` at block 39,417 from the prior package.
