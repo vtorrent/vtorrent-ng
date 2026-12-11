@@ -38,11 +38,14 @@ data is adopted.
   `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
   (17.79 MiB, SHA-256
-  `f40aeb66b72378beb2078d6340a937216e08527386fa4a154131df987d546303`),
+  `776b76655d62704963849f030407987f5ef4bf958c2dee9155056b291a3f4d17`),
   built from `bf197c6` with the live `testnet.json` and the staged
   `binaries/vtorrent-create-torrent` + `binaries/vtorrent-tracker` resources
-  (both executable inside the package). The prior `05477127…` desktop package
-  and the `ea7f922c…`, `659e5707…`, and `d3637d7a…` packages are retired.
+  (both executable inside the package). The package was built from a
+  current `vtorrent-ui/dist` (`scripts/check-frontend-dist.sh` passed) and
+  stages the tools immediately before bundling. The prior `f40aeb66…` and
+  `05477127…` desktop packages and the `ea7f922c…`, `659e5707…`, and
+  `d3637d7a…` packages are retired.
 - Archived image: `target/release-bf197c6-image.tar` (122 MiB, SHA-256
   `131a0d3eeb3688e16248362e33584860acd2f7257f66b0000b4357c3c557f01b`).
   The archive is a durability copy; the content contract above remains the
@@ -175,12 +178,15 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
   are covered.
-- UI: **104 Vitest tests**, lint, TypeScript, and build clean.
+- UI: **105 Vitest tests**, lint, TypeScript, and build clean.
 - Desktop settlement and tools: **129 Tauri tests**, including the
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, and creator/tracker command validation.
-- Desktop WebDriver E2E: 2 passing; claim `1fdb9dae…` at block 33,851,
-  embedded node past height 100, and persisted-wallet restart.
+- Desktop WebDriver E2E: 2 passing; paid claim `1fdb9dae…` at block
+  33,851, embedded node past height 100, and persisted-wallet restart. Repeat
+  runs from the same host correctly report the public faucet per-IP cap; the
+  UI now renders that structured rejection instead of `[object Object]`, and
+  the spec accepts only a rate-limit response as a non-claim.
 - Torrent live swarm: `cargo test -p vtorrent-torrent --test live_swarm`
   passes — real seeder listener, local HTTP tracker, real engine over TCP,
   50,000-byte payload downloaded and SHA-verified, including DHT announce.

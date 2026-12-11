@@ -4,7 +4,7 @@
 `bf197c6`. Not yet published.** These notes describe the daemon image
 `vtorrent/node:release-bf197c6` (`sha256:4039b2ad…`), daemon `9564f350…`,
 `btc-state-stage` `523668ac…`, and desktop/tooling commit `bf197c6`
-(`vTorrent_2.0.0_amd64.deb` `f40aeb66…`), rust 1.92.0. Update the SHA, image
+(`vTorrent_2.0.0_amd64.deb` `776b7665…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -165,12 +165,14 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Rust workspace: the full suite passed; formatting and Clippy are clean with warnings denied.
   This includes the cold-stake attestation E2E in debug and release mode, the offline P2CS and
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
-- Desktop UI: **104 tests**, lint and TypeScript clean.
+- Desktop UI: **105 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet, proves the embedded node
   advances past height 100, claims 100 VTR through the real faucet button
   (txid `1fdb9dae…`, block 33,851), then unlocks the persisted wallet in a
-  second session (restart journey). Runner: `scripts/desktop-e2e.sh`; see
-  `docs/desktop-e2e.md`.
+  second session (restart journey). Repeat runs from the same host log the
+  public faucet per-IP cap instead of a claim; the UI now shows the real
+  rejection message, not `[object Object]`. Runner:
+  `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 - Torrent live swarm: a real seeder listener, a local HTTP tracker, and the
   real engine over TCP; a 50,000-byte payload is downloaded and SHA-verified,
   including the DHT announce path (`cargo test -p vtorrent-torrent --test

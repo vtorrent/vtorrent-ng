@@ -5016,8 +5016,10 @@ workspace gate, and built and verified `vtorrent/node:release-bf197c6`.
   (`131a0d3eeb3688e16248362e33584860acd2f7257f66b0000b4357c3c557f01b`).
 - Public testnet upgraded to `bf197c6`; all three seeds agreed at height
   33,911 with eight to nine peers.
-- Desktop `.deb` `f40aeb66…` (17.79 MiB) includes executable
-  `vtorrent-create-torrent` and `vtorrent-tracker` resources. WebDriver E2E
+- Desktop `.deb` `776b7665…` (17.79 MiB) includes executable
+  `vtorrent-create-torrent` and `vtorrent-tracker` resources. It was built
+  after a frontend rebuild and `scripts/check-frontend-dist.sh`; the faucet
+  rejection now renders the real message. The `f40aeb66…` package is retired. WebDriver E2E
   passed both journeys: claim `1fdb9dae…` at block 33,851 and the
   persisted-wallet restart. The restart journey's dropped-first-click race was
   fixed in `8f2a053` (10/10 isolated runs).
