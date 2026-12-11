@@ -933,6 +933,7 @@ mod tests {
             }],
             created_at: None,
             comment: None,
+            single_file: false,
             is_private: false,
         }
     }

@@ -57,6 +57,7 @@ fn metainfo(tracker_url: String, data: &[u8]) -> Metainfo {
         }],
         created_at: None,
         comment: Some("vtorrent live swarm test".into()),
+        single_file: false,
         is_private: false,
     }
 }
@@ -218,6 +219,166 @@ async fn live_swarm_downloads_and_verifies() {
         completed,
         Ok(true),
         "leecher did not reach Seeding; {session_report}"
+    );
+    assert_eq!(
+        result.as_deref(),
+        Some(data.as_slice()),
+        "downloaded file bytes differ; {session_report}"
+    );
+}
+
+fn single_file_metainfo(tracker_url: String, data: &[u8]) -> Metainfo {
+    let pieces: Vec<[u8; 20]> = data
+        .chunks(PIECE_LEN)
+        .map(|chunk| {
+            let digest = Sha1::digest(chunk);
+            let mut piece = [0u8; 20];
+            piece.copy_from_slice(&digest);
+            piece
+        })
+        .collect();
+    Metainfo {
+        info_hash: [0x5B; 20],
+        name: "single-file.bin".into(),
+        total_size: data.len() as u64,
+        piece_length: PIECE_LEN as u64,
+        piece_count: pieces.len() as u32,
+        pieces,
+        announce: Some(tracker_url),
+        announce_list: Vec::new(),
+        files: vec![TorrentFile {
+            path: vec!["single-file.bin".into()],
+            length: data.len() as u64,
+            md5sum: None,
+        }],
+        created_at: None,
+        comment: Some("vtorrent single-file live swarm test".into()),
+        single_file: true,
+        is_private: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_swarm_downloads_a_single_file_at_the_download_root() {
+    vtorrent_torrent::tracker::set_allow_private_tracker_targets(true);
+
+    let seeder_dir = tempfile::tempdir().unwrap();
+    let leecher_dir = tempfile::tempdir().unwrap();
+    let data = payload();
+    std::fs::write(seeder_dir.path().join("single-file.bin"), &data).unwrap();
+
+    let listener = bind_seeder("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let seeder_addr = listener.local_addr().unwrap();
+    let tracker_addr = spawn_tracker(seeder_addr).await;
+    let tracker_url = format!("http://127.0.0.1:{}/announce", tracker_addr.port());
+    let metainfo = single_file_metainfo(tracker_url, &data);
+
+    let seeder_sessions = Arc::new(RwLock::new(SessionManager::new()));
+    let mut seeder_session = TorrentSession::new(metainfo.clone(), WALLET.into());
+    seeder_session.id = "single-file-seeder".into();
+    seeder_sessions.write().await.add_session(seeder_session);
+    let registry = Arc::new(SeederRegistry::new());
+    registry
+        .register(
+            "single-file-seeder".into(),
+            metainfo.clone(),
+            seeder_dir.path().to_path_buf(),
+            None,
+        )
+        .await;
+    let seeder_cancel = CancellationToken::new();
+    let seeder_state = SeederState {
+        registry,
+        sessions: Arc::clone(&seeder_sessions),
+        limits: Arc::new(TorrentRateLimiter::new(0, 0)),
+        seed_ratio_target: Arc::new(RwLock::new(0.0)),
+        wallet_wif: Arc::new(RwLock::new(None)),
+        our_peer_id: [0xAC; 20],
+        receipt_throttle: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        cancel: seeder_cancel.clone(),
+    };
+    let seeder_task = tokio::spawn(run_seeder(
+        listener,
+        SeederConfig {
+            listen_addr: seeder_addr,
+            advertised_port: None,
+            max_connections: 8,
+        },
+        seeder_state,
+    ));
+
+    let leecher_sessions = Arc::new(RwLock::new(SessionManager::new()));
+    let leecher_session = TorrentSession::new(metainfo, WALLET.into());
+    let leecher_id = leecher_session.id.clone();
+    leecher_sessions.write().await.add_session(leecher_session);
+    let cancel = CancellationToken::new();
+    let engine = tokio::spawn(run_engine(
+        leecher_id.clone(),
+        Arc::clone(&leecher_sessions),
+        leecher_dir.path().to_path_buf(),
+        Arc::new(TorrentRateLimiter::new(0, 0)),
+        Arc::new(RwLock::new(0.0)),
+        cancel.clone(),
+        None,
+        None,
+    ));
+
+    let completed = tokio::time::timeout(Duration::from_secs(50), async {
+        loop {
+            let state = leecher_sessions
+                .read()
+                .await
+                .get_session(&leecher_id)
+                .map(|session| session.state)
+                .unwrap_or(SessionState::Error);
+            if state == SessionState::Seeding {
+                return true;
+            }
+            if state == SessionState::Stopped || state == SessionState::Error {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    let downloaded = leecher_dir.path().join("single-file.bin");
+    let result = std::fs::read(&downloaded).ok();
+    let nested = leecher_dir
+        .path()
+        .join("single-file.bin")
+        .join("single-file.bin")
+        .exists();
+    let session_report = {
+        let guard = leecher_sessions.read().await;
+        guard
+            .get_session(&leecher_id)
+            .map(|session| {
+                format!(
+                    "state={:?} downloaded={} uploaded={} peers={} error={:?}",
+                    session.state,
+                    session.bytes_downloaded,
+                    session.bytes_uploaded,
+                    session.peers.len(),
+                    session.error
+                )
+            })
+            .unwrap_or_else(|error| format!("session missing: {error}"))
+    };
+
+    engine.abort();
+    cancel.cancel();
+    seeder_task.abort();
+    seeder_cancel.cancel();
+
+    assert_eq!(
+        completed,
+        Ok(true),
+        "leecher did not reach Seeding; {session_report}"
+    );
+    assert!(
+        !nested,
+        "single-file torrent must not create a name/name path"
     );
     assert_eq!(
         result.as_deref(),

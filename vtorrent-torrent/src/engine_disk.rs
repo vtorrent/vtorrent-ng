@@ -66,11 +66,24 @@ pub async fn write_piece_to_disk(
 ) -> bool {
     let layout = FileLayout::new(&metainfo.files, metainfo.piece_length);
     // The torrent name is also untrusted and must not escape the download dir.
-    let Some(base) = safe_directory(download_dir, std::slice::from_ref(&metainfo.name), true).await
-    else {
+    let Some(base) = torrent_base(download_dir, metainfo, true).await else {
         return false;
     };
-    if !ensure_torrent_marker(&base, &metainfo.info_hash).await {
+    let marker = marker_path(&base, metainfo);
+    if metainfo.single_file {
+        let target = base.join(&metainfo.name);
+        let owned = read_marker(&marker)
+            .await
+            .is_ok_and(|value| value == marker_value(&metainfo.info_hash));
+        if !owned && tokio::fs::symlink_metadata(&target).await.is_ok() {
+            tracing::warn!(
+                "Refusing to overwrite unowned single-file torrent data {}; explicit verified adoption is required",
+                target.display()
+            );
+            return false;
+        }
+    }
+    if !ensure_torrent_marker(&base, &marker, metainfo, !metainfo.single_file).await {
         return false;
     }
     let mut all_ok = true;
@@ -144,6 +157,12 @@ pub async fn migrate_partial_torrent(
     {
         return Err(invalid());
     }
+    if metainfo.single_file {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "partial migration for single-file torrents is not supported; use complete adoption or re-download",
+        ));
+    }
     if std::fs::symlink_metadata(source)?.file_type().is_symlink() {
         return Err(std::io::Error::other(
             "source directory must not be a symlink",
@@ -164,7 +183,8 @@ pub async fn migrate_partial_torrent(
         let base = safe_directory(&stage, std::slice::from_ref(&metainfo.name), true)
             .await
             .ok_or_else(invalid)?;
-        if !ensure_torrent_marker(&base, &metainfo.info_hash).await {
+        let marker = marker_path(&base, metainfo);
+        if !ensure_torrent_marker(&base, &marker, metainfo, true).await {
             return Err(invalid());
         }
         let mut tracker = crate::scheduler::PieceTracker::new(metainfo.piece_count);
@@ -243,7 +263,7 @@ pub async fn read_piece_from_disk(
     piece_index: u32,
 ) -> Option<Vec<u8>> {
     let layout = FileLayout::new(&metainfo.files, metainfo.piece_length);
-    let base = safe_directory(download_dir, std::slice::from_ref(&metainfo.name), false).await?;
+    let base = torrent_base(download_dir, metainfo, false).await?;
     let piece_len = piece_length(metainfo, piece_index);
     let mut out = Vec::with_capacity(piece_len as usize);
     for (file_index, file_offset, byte_count) in layout.piece_segment_ranges(piece_index, piece_len)
@@ -280,7 +300,7 @@ pub async fn read_block_from_disk(
         return None;
     }
     let layout = FileLayout::new(&metainfo.files, metainfo.piece_length);
-    let base = safe_directory(download_dir, std::slice::from_ref(&metainfo.name), false).await?;
+    let base = torrent_base(download_dir, metainfo, false).await?;
     let piece_len = piece_length(metainfo, piece_index);
     let block_start = begin as u64;
     let block_end = block_start.checked_add(length as u64)?;
@@ -384,18 +404,55 @@ async fn read_marker(path: &std::path::Path) -> std::io::Result<String> {
     Ok(value)
 }
 
-async fn ensure_torrent_marker(base: &std::path::Path, info_hash: &[u8; 20]) -> bool {
-    let path = base.join(".vtorrent-torrent");
-    let expected = marker_value(info_hash);
-    match read_marker(&path).await {
+/// Resolve the directory that holds the torrent's files. Multi-file torrents
+/// use `name` as their root directory; a single-file torrent has no root
+/// directory and its file lives directly under the download directory.
+async fn torrent_base(
+    download_dir: &std::path::Path,
+    metainfo: &Metainfo,
+    create: bool,
+) -> Option<std::path::PathBuf> {
+    if metainfo.single_file {
+        if create {
+            tokio::fs::create_dir_all(download_dir).await.ok()?;
+        }
+        tokio::fs::canonicalize(download_dir).await.ok()
+    } else {
+        safe_directory(download_dir, std::slice::from_ref(&metainfo.name), create).await
+    }
+}
+
+/// The ownership marker is inside the torrent root for multi-file torrents and
+/// a per-info-hash sidecar for single-file torrents, which share the download
+/// directory with other files.
+fn marker_path(base: &std::path::Path, metainfo: &Metainfo) -> std::path::PathBuf {
+    if metainfo.single_file {
+        base.join(format!(
+            ".vtorrent-torrent-{}",
+            hex::encode(metainfo.info_hash)
+        ))
+    } else {
+        base.join(".vtorrent-torrent")
+    }
+}
+
+async fn ensure_torrent_marker(
+    base: &std::path::Path,
+    marker: &std::path::Path,
+    metainfo: &Metainfo,
+    refuse_nonempty: bool,
+) -> bool {
+    let expected = marker_value(&metainfo.info_hash);
+    match read_marker(marker).await {
         Ok(value) => return value == expected,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return false,
     }
-    if base
-        .read_dir()
-        .map(|mut entries| entries.next().is_some())
-        .unwrap_or(true)
+    if refuse_nonempty
+        && base
+            .read_dir()
+            .map(|mut entries| entries.next().is_some())
+            .unwrap_or(true)
     {
         tracing::warn!(
             "Refusing unowned torrent directory {}; explicit verified adoption is required",
@@ -407,11 +464,11 @@ async fn ensure_torrent_marker(base: &std::path::Path, info_hash: &[u8; 20]) -> 
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.custom_flags(libc::O_NOFOLLOW);
-    match options.open(&path).await {
+    match options.open(marker).await {
         Ok(mut file) => {
             file.write_all(expected.as_bytes()).await.is_ok() && file.sync_all().await.is_ok()
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => read_marker(&path)
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => read_marker(marker)
             .await
             .is_ok_and(|value| value == expected),
         Err(_) => false,
@@ -448,7 +505,7 @@ pub async fn adopt_existing_torrent(
     {
         return Err(invalid());
     }
-    let base = safe_directory(download_dir, std::slice::from_ref(&metainfo.name), false)
+    let base = torrent_base(download_dir, metainfo, false)
         .await
         .ok_or_else(invalid)?;
     for piece in 0..metainfo.piece_count {
@@ -456,8 +513,8 @@ pub async fn adopt_existing_torrent(
             return Err(invalid());
         }
     }
-    let path = base.join(".vtorrent-torrent");
-    match read_marker(&path).await {
+    let marker = marker_path(&base, metainfo);
+    match read_marker(&marker).await {
         Ok(value) if value == marker_value(&metainfo.info_hash) => return Ok(()),
         Ok(value) if value == "vtorrent\n" => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -467,7 +524,7 @@ pub async fn adopt_existing_torrent(
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     options.custom_flags(libc::O_NOFOLLOW);
-    let mut file = options.open(&path).await?;
+    let mut file = options.open(&marker).await?;
     file.write_all(marker_value(&metainfo.info_hash).as_bytes())
         .await?;
     file.sync_all().await?;
@@ -521,17 +578,15 @@ pub async fn adopt_partial_torrent(
     {
         return Err(invalid());
     }
-    let Some(base) =
-        safe_directory(download_dir, std::slice::from_ref(&metainfo.name), false).await
-    else {
+    let Some(base) = torrent_base(download_dir, metainfo, false).await else {
         return Ok(0);
     };
     // Only repair data that already carries this torrent's ownership marker.
     // Legacy unowned partial data must go through the explicit migration tool,
     // so an automatic add cannot claim another torrent's directory.
-    let marker_path = base.join(".vtorrent-torrent");
+    let marker = marker_path(&base, metainfo);
     let expected_marker = marker_value(&metainfo.info_hash);
-    match read_marker(&marker_path).await {
+    match read_marker(&marker).await {
         Ok(value) if value == expected_marker => {}
         _ => return Ok(0),
     }
@@ -603,6 +658,7 @@ mod adoption_tests {
             }],
             created_at: None,
             comment: None,
+            single_file: false,
             is_private: false,
         }
     }
@@ -679,6 +735,7 @@ mod adoption_tests {
             }],
             created_at: None,
             comment: None,
+            single_file: false,
             is_private: false,
         };
         std::fs::write(
@@ -864,6 +921,7 @@ mod adoption_tests {
             ],
             created_at: None,
             comment: None,
+            single_file: false,
             is_private: false,
         };
 
@@ -876,6 +934,70 @@ mod adoption_tests {
                 .await
                 .is_none(),
             "a block past the end of the piece must be rejected"
+        );
+    }
+
+    fn single_file_fixture(hash: u8) -> Metainfo {
+        Metainfo {
+            info_hash: [hash; 20],
+            name: "single.bin".into(),
+            total_size: 4,
+            piece_length: 4,
+            piece_count: 1,
+            pieces: vec![Sha1::digest(b"good").into()],
+            announce: None,
+            announce_list: vec![],
+            files: vec![TorrentFile {
+                path: vec!["single.bin".into()],
+                length: 4,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: true,
+            is_private: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn single_file_pieces_write_and_read_at_the_download_root() {
+        let root = tempfile::tempdir().unwrap();
+        let torrent = single_file_fixture(0x51);
+        assert!(write_piece_to_disk(&torrent, root.path(), 0, b"good").await);
+        assert!(root.path().join("single.bin").is_file());
+        assert!(!root.path().join("single.bin/single.bin").exists());
+        assert_eq!(
+            read_piece_from_disk(&torrent, root.path(), 0).await,
+            Some(b"good".to_vec())
+        );
+        assert!(root
+            .path()
+            .join(format!(
+                ".vtorrent-torrent-{}",
+                hex::encode(torrent.info_hash)
+            ))
+            .is_file());
+    }
+
+    #[tokio::test]
+    async fn single_file_complete_data_is_adopted_and_unowned_data_is_not_overwritten() {
+        let root = tempfile::tempdir().unwrap();
+        let torrent = single_file_fixture(0x52);
+        std::fs::write(root.path().join("single.bin"), b"good").unwrap();
+        adopt_existing_torrent(&torrent, root.path()).await.unwrap();
+        let resume = std::fs::read(resume_file_path(root.path(), &torrent.info_hash)).unwrap();
+        let mut tracker = PieceTracker::new(torrent.piece_count);
+        tracker.load_have_bitfield(&resume);
+        assert!(tracker.has_piece(0));
+
+        let other = single_file_fixture(0x53);
+        assert!(
+            !write_piece_to_disk(&other, root.path(), 0, b"evil").await,
+            "an unowned single-file target must not be overwritten"
+        );
+        assert_eq!(
+            std::fs::read(root.path().join("single.bin")).unwrap(),
+            b"good"
         );
     }
 }

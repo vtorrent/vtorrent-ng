@@ -66,6 +66,7 @@ fn metainfo(raw: &[u8], name: &str, data: &[u8]) -> Metainfo {
         }],
         created_at: None,
         comment: None,
+        single_file: false,
         is_private: false,
     }
 }

@@ -84,6 +84,10 @@ claim more than the shipped code.
 - The seeder can serve BEP-9 metadata only when the raw info dict was
   registered from the `.torrent` sidecar; a session that lost its sidecar
   serves pieces but not metadata.
+- Single-file torrents use the standard `<download-dir>/<name>` layout with a
+  per-info-hash `.vtorrent-torrent-<hash>` marker. Guided `--partial`
+  migration is directory-style only in this release; a single-file partial
+  download is refused rather than written to a non-standard path.
 - Native file dialogs cover the creator source/output and adoption paths; the
   add-torrent flow still uses the existing text/magnet inputs.
 - Automatic adoption adds and seeds the session; if the wallet is locked the

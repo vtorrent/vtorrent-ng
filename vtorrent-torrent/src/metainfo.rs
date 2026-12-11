@@ -36,6 +36,11 @@ pub struct Metainfo {
     pub comment: Option<String>,
     /// Whether this is a private torrent (BEP-27).
     pub is_private: bool,
+    /// True for a BEP-3 single-file torrent (`length` at the info root).
+    /// The file is stored directly under the download directory; multi-file
+    /// torrents use `name` as the root directory.
+    #[serde(default)]
+    pub single_file: bool,
 }
 
 /// A file within a torrent.
@@ -111,7 +116,8 @@ impl Metainfo {
         }
 
         // Determine if single-file or multi-file
-        let (files, total_size) = if info_dict.contains_key(&b"files".to_vec()) {
+        let single_file = !info_dict.contains_key(&b"files".to_vec());
+        let (files, total_size) = if !single_file {
             // Multi-file torrent
             let files_val = info_dict
                 .get(&b"files".to_vec())
@@ -237,6 +243,7 @@ impl Metainfo {
             created_at,
             comment,
             is_private,
+            single_file,
         })
     }
 
@@ -274,6 +281,7 @@ impl Metainfo {
             created_at: None,
             comment: None,
             is_private: false,
+            single_file: false,
         }
     }
 
@@ -696,6 +704,7 @@ mod tests {
             created_at: None,
             comment: None,
             is_private: false,
+            single_file: false,
         };
         let encoded = meta.info_hash_urlencoded();
         assert!(encoded.starts_with("%00%FF"));

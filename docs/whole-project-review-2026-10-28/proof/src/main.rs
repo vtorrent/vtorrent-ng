@@ -34,6 +34,7 @@ async fn main() {
         }],
         created_at: None,
         comment: None,
+        single_file: false,
         is_private: false,
     };
     assert!(!write_piece_to_disk(&metainfo, &download, 0, b"PWN!").await);
