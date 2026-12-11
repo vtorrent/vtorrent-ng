@@ -3,6 +3,7 @@
 
 use crate::engine::FileLayout;
 use crate::metainfo::Metainfo;
+use crate::scheduler::PieceTracker;
 use tokio::io::AsyncWriteExt;
 
 pub fn resume_file_path(
@@ -469,7 +470,24 @@ pub async fn adopt_existing_torrent(
     let mut file = options.open(&path).await?;
     file.write_all(marker_value(&metainfo.info_hash).as_bytes())
         .await?;
-    file.sync_all().await
+    file.sync_all().await?;
+    // The adopt marker only guards the torrent directory. The engine resumes
+    // from the bitfield at the download root, so adoption must create it too;
+    // otherwise a verified complete torrent is downloaded again.
+    let mut tracker = PieceTracker::new(metainfo.piece_count);
+    for index in 0..metainfo.piece_count {
+        tracker.mark_have(index);
+    }
+    let resume_path = resume_file_path(download_dir, &metainfo.info_hash);
+    let mut resume_options = tokio::fs::OpenOptions::new();
+    resume_options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    resume_options.custom_flags(libc::O_NOFOLLOW);
+    let mut resume_file = resume_options.open(&resume_path).await?;
+    resume_file
+        .write_all(&tracker.serialize_have_bitfield())
+        .await?;
+    resume_file.sync_all().await
 }
 
 fn valid_component(component: &str) -> bool {
@@ -546,6 +564,12 @@ mod adoption_tests {
         std::fs::write(root.join("payload/data"), b"good").unwrap();
         let torrent = fixture(1);
         adopt_existing_torrent(&torrent, &root).await.unwrap();
+        let resume = std::fs::read(resume_file_path(&root, &torrent.info_hash)).unwrap();
+        let mut tracker = PieceTracker::new(torrent.piece_count);
+        tracker.load_have_bitfield(&resume);
+        for index in 0..torrent.piece_count {
+            assert!(tracker.has_piece(index), "adoption must mark piece {index}");
+        }
         assert!(write_piece_to_disk(&torrent, &root, 0, b"good").await);
         assert!(!write_piece_to_disk(&fixture(2), &root, 0, b"evil").await);
         std::fs::remove_dir_all(root).unwrap();
