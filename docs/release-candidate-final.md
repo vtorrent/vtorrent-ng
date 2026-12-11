@@ -302,7 +302,10 @@ plus platform and entrypoint; Docker image IDs are informational.**
 4. Tag the release commit (the shipping daemon source is `f4780b5b`; the tag
    may be a later docs/ops commit that does not change the daemon), attach the
    `.deb` and any macOS/Windows assets produced for that tag, and publish
-   `SHA256SUMS` plus its minisign signature.
+   `SHA256SUMS` plus its minisign signature. The unsigned manifest and both
+   Linux assets are staged at `target/release-f4780b5b-assets/`; sign
+   `SHA256SUMS` with the release key and verify it with
+   `scripts/verify-release.sh` before publishing.
 5. Verify the published assets with `scripts/verify-release.sh`, and record
    the workflow run ID and the daemon/`btc-state-stage` content hashes.
 
