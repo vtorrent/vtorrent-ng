@@ -5172,3 +5172,35 @@ count.
   `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local.
 
 No shipping-daemon change may land after this start.
+
+## 2026-12-11 — release candidate `6db444ae`
+
+- Image `vtorrent/node:release-6db444ae`
+  (`sha256:01507362a8b126506f08d975cb3a93ae1a93c309127022a1c28660e4584664d5`),
+  daemon `062437bc4c7b23570903c375d05adc6a69bcbb21409164cf2a8bd7daf7d5d88b`,
+  `btc-state-stage` `523668ac…`. Archived at
+  `target/release-6db444ae-image.tar`
+  (`5b1844d719ca8a47d2fa01a0e383f3bf28e7f66d6804e19638078ed97e2a04c0`).
+- Desktop package `428186cc8480f708b20c57ae3612c24cc05a7c2f101da03064c777f65a576c87`
+  (19.73 MiB) includes executable creator, adopt, and tracker binaries.
+- Full release gate on `6db444ae` exited `0`: workspace tests, fmt/clippy,
+  audit, UI 114, torrent tools 32 (including TLS and the 2-seeder swarm), and
+  package verification.
+- **Counted window:** `2026-12-11T16:32:39Z` → `2026-12-18T16:32:39Z`,
+  fleet `release-6db444ae` (RPC base `25950`, torrent listener enabled),
+  evidence `target/release-6db444ae`, Prometheus `127.0.0.1:23973`.
+- First observation `16:39:23Z`: tip agreement at height 8, Prometheus `3/3`,
+  per-series `1/1` samples, all nodes BTC-synced at 979,701, zero restarts,
+  RSS ~135–155 MiB.
+- The `release-f47a068` window was retired when BEP-9 metadata serving, the
+  catalog tracker output, the shared payment builder, and the catalog index
+  changed the shipping daemon; its evidence is kept at
+  `target/release-f47a068` with `RETIRED.md` and does not count.
+- Desktop WebDriver E2E on `6db444ae`: 2/2. The public faucet returned `502`
+  while seed1 replays; the paid claim remains `788babd9…` at block 39,417 from
+  the prior package.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
+  `https://ntfy.sh/VTRSoakStatus`.
+
+No shipping-daemon change may land after this start.
