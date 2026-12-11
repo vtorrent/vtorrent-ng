@@ -5075,7 +5075,8 @@ adoption/catalog work changed the daemon and desktop sources. The new image is
   evidence `target/release-edca530`, Prometheus `127.0.0.1:23973`.
 - First observation `07:50:23Z`: tip agreement at height 12, Prometheus
   `3/3`, per-series `2/2` samples, all nodes BTC-synced at 979,657, zero
-  restarts, RSS ~155–163 MiB.
+  restarts, RSS ~155–163 MiB. The scheduled `08:17:01Z` check agreed at
+  height 38, BTC 979,659, per-series `7/7`, zero restarts, RSS ~151–160 MiB.
 - **Multi-peer workload:** node2 auto-adopted the existing 4 MiB payload and
   seeded at 100% (resume `ff ff`); node3 downloaded 4 MiB and matched SHA-256
   `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`. Both

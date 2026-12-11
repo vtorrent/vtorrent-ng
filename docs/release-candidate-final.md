@@ -268,13 +268,13 @@ plus platform and entrypoint; Docker image IDs are informational.**
    executable inside it, and prints the SHA-256 and size. `SKIP_FRONTEND=1`
    and `SKIP_TOOLS=1` reuse already-checked inputs.
 3. Re-run the local gate with `RUN_DESKTOP_E2E=1
-   IMAGE=vtorrent/node:release-bf197c6 scripts/release-check.sh`. It refuses a
+   IMAGE=vtorrent/node:release-edca530 scripts/release-check.sh`. It refuses a
    dirty tree (modified or untracked) unless `ALLOW_DIRTY=1`, checks
    `vtorrent-ui/dist` when it exists, runs `scripts/audit-deps.sh` by default
    (`RUN_AUDIT=0` only when the advisory database is unreachable), verifies the
    `.deb` tools when a package is present, and includes the torrent tools
    tests.
-4. Tag the shipping source `bf197c6`, attach the `.deb` and any macOS/Windows
+4. Tag the shipping source `edca530`, attach the `.deb` and any macOS/Windows
    assets produced for that tag, and publish `SHA256SUMS` plus its minisign
    signature.
 5. Verify the published assets with `scripts/verify-release.sh`, and record
