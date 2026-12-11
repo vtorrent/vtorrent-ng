@@ -3,10 +3,27 @@ describe('vTorrent desktop restart journey', () => {
   it('unlocks the persisted wallet and reaches the dashboard', async () => {
     const openCard = await $('#card-open')
     await openCard.waitForDisplayed({ timeout: 30000 })
-    await openCard.click()
 
     const pass = await $('input[placeholder="Enter your wallet passphrase"]')
-    await pass.waitForDisplayed({ timeout: 30000 })
+    // A real pointer click can be dropped while the webview is still being
+    // mapped under Xvfb. Fall back to a DOM click so the journey tests the
+    // unlock flow instead of the window-manager timing.
+    await openCard.click()
+    if (!(await pass.isDisplayed())) {
+      await browser.execute(() => {
+        document.getElementById('card-open')?.click()
+      })
+    }
+    try {
+      await pass.waitForDisplayed({ timeout: 30000 })
+    } catch (error) {
+      console.log(`restart url: ${await browser.getUrl()}`)
+      console.log(`restart source: ${(await browser.getPageSource()).slice(0, 4000)}`)
+      await browser.saveScreenshot(
+        '/home/pnoch/Development/vtorrent-ng/target/desktop-e2e/restart-failure.png',
+      )
+      throw error
+    }
     await pass.setValue('journey-webdriver-pass')
     await $('button[type="submit"]').click()
 
