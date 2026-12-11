@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { formatInvokeError } from '../api'
 import { formatVTR } from '../hooks/useWallet'
 import {
   requestTestnetFaucet,
@@ -75,7 +76,7 @@ export default function TestnetStatusCard({
       const result = await requestTestnetFaucet(config.faucetUrl, address)
       setClaim(result)
     } catch (reason: unknown) {
-      setClaimError(reason instanceof Error ? reason.message : String(reason))
+      setClaimError(formatInvokeError(reason, 'Faucet claim failed'))
     } finally {
       setBusy(false)
     }

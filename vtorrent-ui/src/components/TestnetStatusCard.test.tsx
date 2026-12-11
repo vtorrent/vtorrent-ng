@@ -109,6 +109,25 @@ describe('TestnetStatusCard', () => {
     expect(await screen.findByTestId('testnet-faucet-error')).toHaveTextContent('cooldown')
   })
 
+  it('renders a structured faucet rejection instead of [object Object]', async () => {
+    backend.claim.mockRejectedValue({
+      message:
+        'Testnet faucet rejected the request (429 Too Many Requests): IP cooldown',
+    })
+    render(
+      <TestnetStatusCard
+        network="testnet"
+        config={config}
+        node={node}
+        defaultAddress="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
+      />,
+    )
+    fireEvent.click(await screen.findByTestId('testnet-faucet-claim'))
+    const error = await screen.findByTestId('testnet-faucet-error')
+    expect(error).toHaveTextContent('IP cooldown')
+    expect(error).not.toHaveTextContent('[object Object]')
+  })
+
   it('claims the drip to the PQ address when requested', async () => {
     backend.claim.mockResolvedValue({
       address: 'Qpq',

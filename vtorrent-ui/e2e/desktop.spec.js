@@ -56,9 +56,28 @@ describe('vTorrent desktop testnet journey', () => {
         timeoutMsg: 'faucet result or error did not appear',
       },
     )
-    const text = (await result.isDisplayed())
-      ? await result.getText()
-      : await error.getText()
+    const claimed = await result.isDisplayed()
+    const shown = claimed ? result : error
+    // WebKitWebDriver's getText() can return a non-string for this element;
+    // read textContent directly so the claim is both asserted and logged.
+    const text = (await browser.execute(
+      el => (el && el.textContent ? el.textContent : ''),
+      shown,
+    )).trim()
+    if (!claimed) {
+      // The public faucet keeps a per-IP cap/cooldown. A repeat journey from
+      // the same host must still exercise the error path; only a rate-limit
+      // response is an expected non-claim, and the paid path has its own
+      // on-chain claim. Any other error fails the journey.
+      if (!/cooldown|per-IP cap|global limit/i.test(text)) {
+        throw new Error(`desktop faucet failed: ${text}`)
+      }
+      console.log(`desktop faucet result: ${text}`)
+      return
+    }
+    if (!/^Claimed .+ · txid [0-9a-f]{64} · block \d+$/.test(text)) {
+      throw new Error(`unexpected desktop faucet result: ${text}`)
+    }
     console.log(`desktop faucet result: ${text}`)
   })
 })
