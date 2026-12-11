@@ -5120,7 +5120,8 @@ six-attempt leecher retry, and owned-partial resume changed
   evidence `target/release-ce0b4f3`, Prometheus `127.0.0.1:23973`.
 - First observation `10:55:53Z`: tip agreement at height 12, Prometheus
   `3/3`, per-series `2/2` samples, all nodes BTC-synced at 979,676, zero
-  restarts, RSS ~144–152 MiB.
+  restarts, RSS ~144–152 MiB. The `11:17:02Z` check agreed at height 32,
+  per-series `6/6`, zero restarts, RSS ~137–143 MiB.
 - **No-re-add workload:** node2 auto-adopted the existing 4 MiB payload and
   seeded at 100%; node3 was added immediately, retried while the seeder
   announced, then downloaded 4 MiB and matched SHA-256
