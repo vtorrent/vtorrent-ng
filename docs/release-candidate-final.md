@@ -176,6 +176,11 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 
 ## Verification evidence
 
+- Final release gate:
+  `RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-bf197c6 scripts/release-check.sh`
+  passed on `3cc93ca`: workspace tests, fmt/clippy, UI 105, torrent tools 21,
+  E2E 2/2 (the repeat run logged the public faucet per-IP cap), image content
+  `result=ok`, and the final `.deb` `776b7665…`.
 - Full workspace gate on `bf197c6` passed: tests,
   `cargo fmt --all -- --check`, and workspace clippy with `-D warnings`.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
