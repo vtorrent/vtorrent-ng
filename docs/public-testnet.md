@@ -100,9 +100,10 @@ bash scripts/smoke/public-testnet-compose.sh
   service on `22526` is untouched.
 - Compose project `vtorrent-public-testnet` under
   `/opt/vtorrent-public-testnet`, upgraded 2026-12-11 to
-  `vtorrent/node:release-ce0b4f3` (daemon `36ac1075…`). The desktop app joins,
-  syncs, and claims from the live faucet. The seeds are replaying the new
-  image; the final E2E runs after they catch up.
+  `vtorrent/node:release-ce0b4f3` (daemon `36ac1075…`). The desktop app joins
+  and syncs; seed2/seed3 agree at height 40,148 with five peers. The producer
+  is replaying its local store and the faucet returned a temporary `502` in
+  the final E2E; the progress-aware watchdog leaves the replay alone.
 - Seeds: `seed3.vtorrent.org:23526` (faucet/producer), `:23527` and `:23528`
   (followers). P2P is TCP+UDP; RPC stays internal.
 - Faucet: `https://seed3.vtorrent.org/api/v1/testnet/faucet` (Caddy TLS,

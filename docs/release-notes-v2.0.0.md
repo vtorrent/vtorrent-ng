@@ -169,10 +169,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Desktop WebDriver E2E: creates a testnet wallet, proves the embedded node
   advances past height 100, claims 100 VTR through the real faucet button
   (txid `788babd9…`, block 39,417), then unlocks the persisted wallet in a
-  second session (restart journey), and opens Torrent Tools. Repeat runs from
-  the same host can hit the public faucet per-IP cap, and a producer replay
-  during an image upgrade can make the faucet unavailable; the UI shows the
-  real message and the E2E treats only those environment conditions as a
+  second session (restart journey), and opens Torrent Tools. The final run
+  logged the public producer replay as a temporary faucet `502`; the UI shows
+  the real message and the E2E treats only a rate limit or availability as a
   non-claim. Runner:
   `scripts/desktop-e2e.sh`; see `docs/desktop-e2e.md`.
 - Torrent live swarm: a real seeder listener, a local HTTP tracker, and the

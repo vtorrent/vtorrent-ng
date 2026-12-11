@@ -37,10 +37,11 @@ desktop faucet result: Claimed 100 VTR · txid 788babd9… · block 39417
 ```
 
 Repeat runs from the same host hit the public faucet's per-IP cap; during an
-image upgrade the producer may also be replaying its store and the faucet is
-temporarily unavailable. The spec accepts those two environment conditions as
-a non-claim and fails on any other error; the card renders the backend
-message. The paid success path is evidenced by the earlier on-chain claim.
+image upgrade the producer may also be replaying its store and the faucet
+returns a temporary `502`. The spec accepts those two environment conditions
+as a non-claim and fails on any other error; the card renders the backend
+message. The paid success path is evidenced by the on-chain claim
+`788babd9…` at block 39,417.
 
 The restart journey first tries a real pointer click on **Open Wallet**. If the
 webview is still being mapped under Xvfb the click can be dropped, so the spec

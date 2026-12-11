@@ -1,9 +1,9 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `ce0b4f3` is built; image verification, the desktop
-package, the public-testnet upgrade, the no-re-add multi-peer/catalog
-workload, and the first soak observation passed. The final gate/E2E are being
-re-run on this tree.**
+Status: **candidate `ce0b4f3` is built; the final release gate, image
+verification, desktop package, public-testnet upgrade, no-re-add
+multi-peer/catalog workload, and the first soak observations passed, and the
+168-hour soak is running.**
 
 ## Source and toolchain
 
@@ -178,12 +178,17 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 ## Verification evidence
 
 - Final release gate:
-  `RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-edca530 scripts/release-check.sh`
-  passed on `1b8f7a6`: workspace tests, fmt/clippy, dependency audit, UI 112,
+  `RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-ce0b4f3 scripts/release-check.sh`
+  passed on `2caf15a`: workspace tests, fmt/clippy, dependency audit, UI 112,
   torrent tools 28, E2E 2/2, image content `result=ok`, and the final `.deb`
-  `aad67c1e…` with all three tools executable. The E2E claimed 100 VTR on the
-  public testnet (`788babd9…`, block 39,417) and reached Torrent Tools.
-- Full workspace gate on `ce0b4f3`: the final gate is re-run on this tree.
+  `20947de5…` with all three tools executable. The final E2E logged the public
+  producer replay as a temporary faucet `502` (the spec accepts only rate
+  limits or availability as a non-claim) and reached Torrent Tools. The paid
+  claim evidence remains `788babd9…` at block 39,417 from the prior package;
+  the final app's claim path is unchanged.
+- Full workspace gate on `ce0b4f3` passed the final release gate: all
+  workspace tests, fmt/clippy, audit, UI 112, tools 28, E2E 2/2, image and
+  package verification.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
@@ -193,12 +198,12 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, persisted settlement limits, creator/tracker/adopt
   validation, and stale tracker cleanup.
-- Desktop WebDriver E2E: 2 passing; paid claim `788babd9…` at block 39,417,
-  embedded node past height 100, persisted-wallet restart, and Torrent Tools
-  (adopt + catalog panels). Repeat runs can hit the public faucet per-IP cap
-  or a producer replay; the UI renders those structured messages instead of
-  `[object Object]`, and the spec treats only those environment conditions as
-  a non-claim.
+- Desktop WebDriver E2E: 2 passing on the final package; paid claim
+  `788babd9…` at block 39,417 is the success evidence, embedded node past
+  height 100, persisted-wallet restart, and Torrent Tools (adopt + catalog
+  panels). The final run logged the public producer replay as a temporary
+  faucet `502`; the spec treats only rate limits or availability as a
+  non-claim.
 - Torrent live swarm: `cargo test -p vtorrent-torrent --test live_swarm`
   passes — real seeder listener, local HTTP tracker, real engine over TCP,
   50,000-byte payload downloaded and SHA-verified, including DHT announce.
