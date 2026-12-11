@@ -1,9 +1,8 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `edca530` is built; image verification, the desktop
-package, the public-testnet upgrade, the multi-peer/catalog workload, and the
-first soak observation passed. The final workspace gate and WebDriver E2E are
-being re-run on this tree.**
+Status: **candidate `edca530` is built; the final release gate, WebDriver
+E2E, image verification, desktop package, public-testnet upgrade, and
+multi-peer/catalog workload passed, and the 168-hour soak is running.**
 
 ## Source and toolchain
 
@@ -133,7 +132,7 @@ The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
 tree. The paid claim on the candidate build was:
 
 ```
-Claimed 100 VTR · txid d98904dc… · block 38982
+Claimed 100 VTR · txid 788babd9… · block 39417
 ```
 
 The claim is confirmed on-chain. The dialog-config-fixed package passed both
@@ -169,7 +168,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
   `vtorrent/node:release-edca530` (daemon `b7ae2aec…`). All three seeds were
-  at height 38,982 when the final E2E claim landed.
+  at height 39,417 when the final E2E claim landed.
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -180,10 +179,11 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 ## Verification evidence
 
 - Final release gate:
-  `RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-bf197c6 scripts/release-check.sh`
-  passed on `3cc93ca`: workspace tests, fmt/clippy, UI 112, torrent tools 28,
-  E2E 2/2 (the repeat run logged the public faucet per-IP cap), image content
-  `result=ok`, and the final `.deb` `776b7665…`.
+  `RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-edca530 scripts/release-check.sh`
+  passed on `1b8f7a6`: workspace tests, fmt/clippy, dependency audit, UI 112,
+  torrent tools 28, E2E 2/2, image content `result=ok`, and the final `.deb`
+  `aad67c1e…` with all three tools executable. The E2E claimed 100 VTR on the
+  public testnet (`788babd9…`, block 39,417) and reached Torrent Tools.
 - Full workspace gate on `edca530` passed: all workspace tests, then
   `cargo fmt --all -- --check` and workspace clippy with `-D warnings` after a
   formatting-only follow-up.
@@ -196,11 +196,12 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, persisted settlement limits, creator/tracker/adopt
   validation, and stale tracker cleanup.
-- Desktop WebDriver E2E: 2 passing; paid claim `1fdb9dae…` at block
-  33,851, embedded node past height 100, and persisted-wallet restart. Repeat
-  runs from the same host correctly report the public faucet per-IP cap; the
-  UI now renders that structured rejection instead of `[object Object]`, and
-  the spec accepts only a rate-limit response as a non-claim.
+- Desktop WebDriver E2E: 2 passing; paid claim `788babd9…` at block 39,417,
+  embedded node past height 100, persisted-wallet restart, and Torrent Tools
+  (adopt + catalog panels). Repeat runs can hit the public faucet per-IP cap
+  or a producer replay; the UI renders those structured messages instead of
+  `[object Object]`, and the spec treats only those environment conditions as
+  a non-claim.
 - Torrent live swarm: `cargo test -p vtorrent-torrent --test live_swarm`
   passes — real seeder listener, local HTTP tracker, real engine over TCP,
   50,000-byte payload downloaded and SHA-verified, including DHT announce.

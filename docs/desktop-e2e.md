@@ -33,7 +33,7 @@ click the real faucet button, and then launch a second app session that unlocks
 the persisted wallet and reaches the dashboard again. A live claim looks like:
 
 ```
-desktop faucet result: Claimed 100 VTR · txid d98904dc… · block 38982
+desktop faucet result: Claimed 100 VTR · txid 788babd9… · block 39417
 ```
 
 Repeat runs from the same host hit the public faucet's per-IP cap; during an
