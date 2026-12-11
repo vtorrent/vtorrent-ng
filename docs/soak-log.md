@@ -5192,7 +5192,8 @@ retired when the shipping daemon changed; see the `6db444ae` section below.
   evidence `target/release-6db444ae`, Prometheus `127.0.0.1:23973`.
 - First observation `16:39:23Z`: tip agreement at height 8, Prometheus `3/3`,
   per-series `1/1` samples, all nodes BTC-synced at 979,701, zero restarts,
-  RSS ~135–155 MiB.
+  RSS ~135–155 MiB. The scheduled `17:17:01Z` check agreed at height 45,
+  BTC 979,706, per-series `8/8`, zero restarts, RSS ~148–162 MiB.
 - The `release-f47a068` window was retired when BEP-9 metadata serving, the
   catalog tracker output, the shared payment builder, and the catalog index
   changed the shipping daemon; its evidence is kept at

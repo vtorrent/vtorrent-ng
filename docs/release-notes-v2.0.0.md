@@ -196,7 +196,8 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   `2026-12-11T16:32:39Z` and ending `2026-12-18T16:32:39Z`. The first
   observation at `16:39:23Z` showed tip agreement at height 8, BTC 979,701,
   all three nodes BTC-synced, per-series samples `1/1`, zero restarts, and
-  zero failure findings. The prior `release-f47a068` fleet carried the live
+  zero failure findings; the `17:17:01Z` check agreed at height 45, BTC
+  979,706, per-series `8/8`, zero restarts. The prior `release-f47a068` fleet carried the live
   two-node torrent workload (`b69545d2…`): node2 auto-adopted and seeded
   4 MiB, node3 was added immediately with no re-add and still
   downloaded/matched SHA-256 `e0178eda…`, and node1's catalog announcement
