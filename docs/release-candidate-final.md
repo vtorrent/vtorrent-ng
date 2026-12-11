@@ -216,6 +216,9 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   Pause/resume is covered by the RPC token/state test. The standalone
   creator/tracker/adopt tools have **32 tests**, including tracker
   token/rate-limit security and a real 2-seeder/1-leecher swarm. Desktop torrent scope is recorded in `docs/torrent-status.md`.
+- Shipped tracker binary: a real `--tls-cert`/`--tls-key` +
+  `--token-file` run served HTTPS; the authorized scrape returned `200` and a
+  wrong token `403` (`target/release-6db444ae/tracker-smoke.txt`).
 - Existing-data adoption: `cargo test -p vtorrent-torrent --lib engine_disk`
   passes 10 adoption tests, including the all-have and owned-partial assertions. A live
   debug daemon added a 4 MiB torrent, verified/adopted the existing payload,
