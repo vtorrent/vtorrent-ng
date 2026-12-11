@@ -125,17 +125,20 @@ The fleet runs the real engine in addition to the chain workload:
 ## Desktop journey
 
 The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
-build:
+tree. The paid claim on the candidate build was:
 
 ```
 Claimed 100 VTR · txid 1fdb9dae… · block 33851
 ```
 
-The claim is confirmed on-chain. The E2E requires the embedded node to advance
-past **height 100**, so the old "stuck at height 1" report is covered. The
-desktop settlement worker starts with the node; the app-exit path cancels
-torrent engines, flushes the incentive journal/ledger, and stops the node. A
-second session unlocked the persisted wallet, synced, and reached the
+The claim is confirmed on-chain. The rebuilt `.deb` passed both journeys
+again; the repeat run correctly logged the public faucet per-IP cap
+(`per-IP cap reached`) because the host had already claimed, and the card now
+shows that message instead of `[object Object]`. The E2E requires the embedded
+node to advance past **height 100**, so the old "stuck at height 1" report is
+covered. The desktop settlement worker starts with the node; the app-exit path
+cancels torrent engines, flushes the incentive journal/ledger, and stops the
+node. A second session unlocked the persisted wallet, synced, and reached the
 dashboard. The restart journey's first pointer click can be dropped while the
 webview is mapped under Xvfb; the spec now falls back to a DOM click. Ten
 isolated restart runs and the full two-journey suite pass with that fallback.
