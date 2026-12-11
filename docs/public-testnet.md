@@ -146,7 +146,25 @@ After the startup grace, it restarts `vtr-testnet-seed1` when its height has
 not advanced for three minutes or its RPC is unreachable. The data volume
 persists and the producer resumes. For a planned image upgrade that forces a
 store replay, disable `/etc/cron.d/vtr-testnet-watchdog` for the replay and
-restore it once the producer is back at the tip. For a manual standby, stop seed1 first, then recreate a synced
+restore it once the producer is back at the tip.
+
+### Producer upgrade preflight
+
+A progressing replay is not proof that the producer's store is current: on
+2026-12-11 seed1 started on a stale 6.9k-volume while the followers were at
+40,148 blocks. Run the preflight after starting the producer and before
+declaring the faucet ready:
+
+```bash
+scripts/testnet-producer-preflight.sh
+```
+
+It reads the producer and `vtr-testnet-seed2` through `docker exec` (override
+with `PRODUCER_RPC`/`FOLLOWER_RPC` for a host-local check), compares the block
+heights, and exits non-zero when the producer is more than `MAX_GAP` blocks
+behind (default 100) or the tips disagree at the same height. On a stale
+result, stop seed1 and restore its chain store from the follower; do not let
+the faucet serve the fork. For a manual standby, stop seed1 first, then recreate a synced
 follower with `FAUCET=1 TRUST_PROXY=1 PRODUCER_ADDRESS=...` and point Caddy at
 it. Never run two producers; they will fork the chain.
 
