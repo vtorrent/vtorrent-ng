@@ -5157,7 +5157,8 @@ count.
   evidence `target/release-f47a068`, Prometheus `127.0.0.1:23973`.
 - First observation `13:26:14Z`: tip agreement at height 12, Prometheus
   `3/3`, per-series `2/2` samples, all nodes BTC-synced at 979,686, zero
-  restarts, RSS ~149–167 MiB.
+  restarts, RSS ~149–167 MiB. The `14:17:01Z` check agreed at height 61,
+  BTC 979,688, per-series `12/12`, zero restarts, RSS ~159–167 MiB.
 - **No-re-add workload:** node2 auto-adopted the 4 MiB payload and seeded at
   100%; node3 was added immediately and downloaded/matched
   `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`.

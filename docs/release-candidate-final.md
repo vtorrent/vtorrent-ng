@@ -66,44 +66,46 @@ evidence. The `aa52b27` and `ccb0104` images likewise.
 
 ## 168-hour soak
 
-**Running on `release-ce0b4f3`.** Window start `2026-12-11T10:45:50Z`,
-window end `2026-12-18T10:45:50Z` (epoch `1796985950`). Fleet
-`release-ce0b4f3` (RPC base `25950`, torrent listener enabled), evidence at
-`target/release-ce0b4f3` (persistent), Prometheus at
-`http://127.0.0.1:23973`. The first observation at `2026-12-11T10:55:53Z`
+**Running on `release-f47a068`.** Window start `2026-12-11T13:16:08Z`,
+window end `2026-12-18T13:16:08Z` (epoch `1796994968`). Fleet
+`release-f47a068` (RPC base `25950`, torrent listener enabled), evidence at
+`target/release-f47a068` (persistent), Prometheus at
+`http://127.0.0.1:23973`. The first observation at `2026-12-11T13:26:14Z`
 showed tip agreement at height 12, Prometheus targets `3/3`, per-series
 samples `2/2` with no gaps or down samples, all three nodes BTC-synced at
-979,676, zero restarts, and RSS ~144–152 MiB.
+979,686, zero restarts, and RSS ~149–167 MiB. The `14:17:01Z` check agreed at
+height 61, BTC 979,688, per-series `12/12`, zero restarts, RSS ~159–167 MiB.
 
-The `release-edca530` window was retired when the 5-second seeder scan,
-six-attempt leecher retry, and owned-partial resume changed
-`vtorrent-torrent`; its evidence is kept at `target/release-edca530` with
-`RETIRED.md` and does not count. The `release-bf197c6` and `release-aa97dec`
-windows were retired for their own source changes; see `docs/soak-log.md`.
-The `release-aa52b27` and `release-ccb0104` windows are historical.
+The `release-ce0b4f3` window (two clean observations) was retired when magnet
+metadata sidecars, bounded catalog history/cooldown, cross-platform tracker
+cleanup, the app-instance guard, and the catalog unlock retry changed the
+sources; its evidence is kept at `target/release-ce0b4f3` with `RETIRED.md`
+and does not count. The `release-edca530`, `release-bf197c6`, and
+`release-aa97dec` windows were retired for their own source changes. The
+`release-aa52b27` and `release-ccb0104` windows are historical.
 
 No shipping-daemon change may land after this start.
 
-Sign off at or after `2026-12-18T10:45:50Z` with the exact window environment:
+Sign off at or after `2026-12-18T13:16:08Z` with the exact window environment:
 
 ```bash
-SOAK_NAME=release-ce0b4f3 \
+SOAK_NAME=release-f47a068 \
 SOAK_RPC_BASE=25950 \
-SOAK_API_KEY_FILE=$PWD/target/release-ce0b4f3-secrets/api-key \
-SOAK_EVIDENCE=$PWD/target/release-ce0b4f3 \
-SOAK_WINDOW_START=1796985950 \
-SOAK_IMAGE=vtorrent/node:release-ce0b4f3 \
-EXPECTED_DAEMON_SHA256=36ac1075f92d11054f46657d322bb19d09d77f79e07bb3acdcce1b615184e9ef \
+SOAK_API_KEY_FILE=$PWD/target/release-f47a068-secrets/api-key \
+SOAK_EVIDENCE=$PWD/target/release-f47a068 \
+SOAK_WINDOW_START=1796994968 \
+SOAK_IMAGE=vtorrent/node:release-f47a068 \
+EXPECTED_DAEMON_SHA256=8c0f1f59fd08e99ee2e13d04d09fe737964c7ecce2b0c58f887a2744dcb1d1ad \
 EXPECTED_BTC_STAGE_SHA256=523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36 \
 SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 scripts/soak-finalize.sh
 ```
 
-The finalizer writes `target/release-ce0b4f3/signoff.md`, verifies the image
+The finalizer writes `target/release-f47a068/signoff.md`, verifies the image
 content, checks every observation for findings and gaps, and runs a final
 observation. Only after that file passes should the fleet be torn down with
-`docker rm -f release-ce0b4f3-1 release-ce0b4f3-2 release-ce0b4f3-3 &&
-docker network rm release-ce0b4f3`. The archived image tar and the evidence
+`docker rm -f release-f47a068-1 release-f47a068-2 release-f47a068-3 &&
+docker network rm release-f47a068`. The archived image tar and the evidence
 directory stay.
 
 ## Multi-peer torrent workload
@@ -121,8 +123,9 @@ The fleet runs the real engine in addition to the chain workload:
   `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`, matching
   the source; node2 uploaded the full 4 MiB.
 - Node1 announced the same torrent on-chain in transaction
-  `88f093593d10d213faae388736d92ff4874c1f68a71f82a2b9a9bc164f78eb7f`.
-  Block 6 was indexed and the entry was returned by all three nodes.
+  `54c850b11448b1bbd0b30865b4f16cc98a29a0b704b11ffdc7c73af715a810d5`.
+  Block 6 was indexed and the entry was returned by all three nodes; a second
+  announce returned the five-minute per-wallet cooldown.
 - Both torrent sessions stay registered for the window. This confirms the
   prompt-seeder and retry fix removed the re-add requirement from the previous
   candidate.
@@ -168,8 +171,9 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-ce0b4f3` (daemon `36ac1075…`). The seeds are
-  replaying the new image; the final E2E runs after they catch up.
+  `vtorrent/node:release-f47a068` (daemon `8c0f1f59…`). Seed2/seed3 agree
+  at height 40,148 with five peers; the producer’s stale store was replaced
+  from seed2’s chain and seed1/seed2 are replaying the new image.
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -180,15 +184,15 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 ## Verification evidence
 
 - Final release gate:
-  `RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-ce0b4f3 scripts/release-check.sh`
-  passed on `2caf15a`: workspace tests, fmt/clippy, dependency audit, UI 112,
+  `RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-f47a068 scripts/release-check.sh`
+  passed on `7b3f7a8`: workspace tests, fmt/clippy, dependency audit, UI 112,
   torrent tools 28, E2E 2/2, image content `result=ok`, and the final `.deb`
-  `20947de5…` with all three tools executable. The final E2E logged the public
+  `fa1e2ccd…` with all three tools executable. The final E2E logged the public
   producer replay as a temporary faucet `502` (the spec accepts only rate
   limits or availability as a non-claim) and reached Torrent Tools. The paid
   claim evidence remains `788babd9…` at block 39,417 from the prior package;
   the final app's claim path is unchanged.
-- Full workspace gate on `ce0b4f3` passed the final release gate: all
+- Full workspace gate on `f47a068` passed the final release gate: all
   workspace tests, fmt/clippy, audit, UI 112, tools 28, E2E 2/2, image and
   package verification.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
@@ -235,7 +239,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   (`SOAK_MAX_GAP_HOURS`). The observer settles a one-block tip race for 3
   seconds before recording a disagreement.
 - `scripts/verify-release-image.sh` with both expected digests returned
-  `result=ok` (`target/release-ce0b4f3/image-verification.txt`).
+  `result=ok` (`target/release-f47a068/image-verification.txt`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
@@ -271,7 +275,7 @@ plus platform and entrypoint; Docker image IDs are informational.**
    executable inside it, and prints the SHA-256 and size. `SKIP_FRONTEND=1`
    and `SKIP_TOOLS=1` reuse already-checked inputs.
 3. Re-run the local gate with `RUN_DESKTOP_E2E=1
-   IMAGE=vtorrent/node:release-ce0b4f3 scripts/release-check.sh`. It refuses a
+   IMAGE=vtorrent/node:release-f47a068 scripts/release-check.sh`. It refuses a
    dirty tree (modified or untracked) unless `ALLOW_DIRTY=1`, checks
    `vtorrent-ui/dist` when it exists, runs `scripts/audit-deps.sh` by default
    (`RUN_AUDIT=0` only when the advisory database is unreachable), verifies the
