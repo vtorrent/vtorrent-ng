@@ -9,8 +9,8 @@ use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 use vtorrent_torrent_tools::tracker::{
-    Tracker, TrackerConfig, DEFAULT_INTERVAL, DEFAULT_MAX_PEERS_PER_SWARM, DEFAULT_MAX_SWARMS,
-    DEFAULT_MIN_INTERVAL, DEFAULT_PEER_TIMEOUT,
+    RateLimitConfig, Tracker, TrackerConfig, DEFAULT_INTERVAL, DEFAULT_MAX_PEERS_PER_SWARM,
+    DEFAULT_MAX_SWARMS, DEFAULT_MIN_INTERVAL, DEFAULT_PEER_TIMEOUT,
 };
 
 #[derive(Debug, Parser)]
@@ -43,6 +43,22 @@ struct Args {
     /// Maximum distinct torrents retained.
     #[arg(long, default_value_t = DEFAULT_MAX_SWARMS)]
     max_swarms: usize,
+
+    /// Shared token required by announce and scrape.
+    #[arg(long, env = "VTORRENT_TRACKER_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+
+    /// Per-IP announce/scrape limit per minute. Disabled by default.
+    #[arg(
+        long,
+        env = "VTORRENT_TRACKER_RATE_LIMIT",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    rate_limit: Option<u32>,
+
+    /// Trust the first X-Forwarded-For address for rate limiting.
+    #[arg(long)]
+    trust_proxy: bool,
 }
 
 #[tokio::main]
@@ -54,6 +70,7 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
+    let auth_enabled = args.token.is_some();
     let tracker = Tracker::new(TrackerConfig {
         interval: args.interval,
         min_interval: args.min_interval,
@@ -61,6 +78,9 @@ async fn main() -> Result<()> {
         max_peers_per_swarm: args.max_peers,
         max_swarms: args.max_swarms,
         sweep_interval: None,
+        auth_token: args.token,
+        rate_limit: args.rate_limit.map(RateLimitConfig::per_minute),
+        trust_proxy: args.trust_proxy,
     })?;
 
     let listener = TcpListener::bind(args.listen).await?;
@@ -72,6 +92,17 @@ async fn main() -> Result<()> {
         "  swarm cap: {} torrents x {} peers",
         args.max_swarms, args.max_peers
     );
+    if auth_enabled {
+        println!("  auth: shared token required (query or X-Tracker-Token)");
+    }
+    if let Some(limit) = args.rate_limit {
+        let source = if args.trust_proxy {
+            "X-Forwarded-For"
+        } else {
+            "socket peer"
+        };
+        println!("  rate limit: {limit} requests/minute per IP ({source})");
+    }
 
     tracker.serve(listener).await?;
     Ok(())

@@ -12,8 +12,12 @@ use crate::state::{AppState, TrackerProcess};
 
 const CREATOR_BIN: &str = "vtorrent-create-torrent";
 const TRACKER_BIN: &str = "vtorrent-tracker";
+const ADOPT_BIN: &str = "vtorrent-adopt-torrent";
+const TRACKER_PID_FILE: &str = "tracker.pid";
+const ADOPT_SUCCESS_MARKER: &str = "Verified and adopted complete torrent ";
 const TOOL_OUTPUT_LIMIT: usize = 64 * 1024;
 const CREATE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const ADOPT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const TRACKER_START_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_PIECE_LENGTH: u64 = 16 * 1024;
 const MAX_PIECE_LENGTH: u64 = 16 * 1024 * 1024;
@@ -33,6 +37,17 @@ pub struct CreateTorrentResult {
     pub output_path: String,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptTorrentResult {
+    pub info_hash: String,
+    pub output: String,
+}
+
+fn is_info_hash(value: &str) -> bool {
+    value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 #[derive(Debug, Deserialize)]
 struct CreatorJson {
     info_hash: String,
@@ -46,7 +61,7 @@ struct CreatorJson {
 
 impl CreatorJson {
     fn into_result(self) -> Result<CreateTorrentResult> {
-        if self.info_hash.len() != 40 || !self.info_hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        if !is_info_hash(&self.info_hash) {
             return Err(TauriError::Torrent(
                 "vtorrent-create-torrent returned an invalid info hash".into(),
             ));
@@ -245,6 +260,90 @@ fn validate_announce_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+pub(crate) struct AdoptRequest {
+    torrent_path: PathBuf,
+    download_dir: PathBuf,
+}
+
+pub(crate) fn validate_adopt_request(
+    torrent_path: &str,
+    download_dir: &str,
+) -> Result<AdoptRequest> {
+    let torrent_path = torrent_path.trim();
+    if torrent_path.is_empty() {
+        return Err(TauriError::InvalidInput("Torrent path is required".into()));
+    }
+    let torrent = PathBuf::from(torrent_path);
+    if !torrent.is_absolute() {
+        return Err(TauriError::InvalidInput(
+            "Torrent path must be an absolute path".into(),
+        ));
+    }
+    let meta = std::fs::symlink_metadata(&torrent)
+        .map_err(|error| TauriError::InvalidInput(format!("Cannot read torrent path: {error}")))?;
+    if meta.file_type().is_symlink() {
+        return Err(TauriError::InvalidInput(
+            "Torrent path must not be a symlink".into(),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(TauriError::InvalidInput(
+            "Torrent path must be a regular file".into(),
+        ));
+    }
+    if torrent.extension().and_then(|ext| ext.to_str()) != Some("torrent") {
+        return Err(TauriError::InvalidInput(
+            "Torrent path must end in .torrent".into(),
+        ));
+    }
+    let torrent = torrent.canonicalize().map_err(|error| {
+        TauriError::InvalidInput(format!("Cannot resolve torrent path: {error}"))
+    })?;
+
+    let download_dir = download_dir.trim();
+    if download_dir.is_empty() {
+        return Err(TauriError::InvalidInput(
+            "Download directory is required".into(),
+        ));
+    }
+    let download = PathBuf::from(download_dir);
+    if !download.is_absolute() {
+        return Err(TauriError::InvalidInput(
+            "Download directory must be an absolute path".into(),
+        ));
+    }
+    match std::fs::symlink_metadata(&download) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(TauriError::InvalidInput(
+                "Download directory must not be a symlink".into(),
+            ))
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(TauriError::InvalidInput(
+                "Download directory path is not a directory".into(),
+            ))
+        }
+        _ => {}
+    }
+    std::fs::create_dir_all(&download).map_err(|error| {
+        TauriError::InvalidInput(format!("Cannot create download directory: {error}"))
+    })?;
+    let download = download.canonicalize().map_err(|error| {
+        TauriError::InvalidInput(format!("Cannot resolve download directory: {error}"))
+    })?;
+    if download == torrent {
+        return Err(TauriError::InvalidInput(
+            "Download directory must differ from the torrent file".into(),
+        ));
+    }
+
+    Ok(AdoptRequest {
+        torrent_path: torrent,
+        download_dir: download,
+    })
+}
+
 pub(crate) fn validate_tracker_bind(bind_address: &str) -> Result<SocketAddr> {
     let bind_address = bind_address.trim();
     if bind_address.is_empty() {
@@ -362,6 +461,51 @@ async fn spawn_tool(mut command: Command, name: &str) -> Result<tokio::process::
     )))
 }
 
+struct ToolOutput {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+async fn run_tool(command: Command, name: &str, timeout: Duration) -> Result<ToolOutput> {
+    let mut child = spawn_tool(command, name).await?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| TauriError::Torrent(format!("{name} produced no stdout")))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| TauriError::Torrent(format!("{name} produced no stderr")))?;
+    let stdout_task = tokio::spawn(read_bounded(stdout, TOOL_OUTPUT_LIMIT));
+    let stderr_task = tokio::spawn(read_bounded(stderr, TOOL_OUTPUT_LIMIT));
+
+    let status = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(TauriError::Torrent(format!(
+                "{name} failed to run: {error}"
+            )));
+        }
+        Err(_) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(TauriError::Torrent(format!(
+                "{name} timed out after {}s",
+                timeout.as_secs()
+            )));
+        }
+    };
+
+    Ok(ToolOutput {
+        success: status.success(),
+        stdout: stdout_task.await.unwrap_or_default(),
+        stderr: stderr_task.await.unwrap_or_default(),
+    })
+}
+
 async fn run_creator(binary: &Path, request: &CreationRequest) -> Result<CreateTorrentResult> {
     let mut command = Command::new(binary);
     command
@@ -384,47 +528,53 @@ async fn run_creator(binary: &Path, request: &CreationRequest) -> Result<CreateT
         command.arg("--announce-list").arg(tier);
     }
 
-    let mut child = spawn_tool(command, CREATOR_BIN).await?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| TauriError::Torrent("Torrent creator produced no stdout".into()))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| TauriError::Torrent("Torrent creator produced no stderr".into()))?;
-    let stdout_task = tokio::spawn(read_bounded(stdout, TOOL_OUTPUT_LIMIT));
-    let stderr_task = tokio::spawn(read_bounded(stderr, TOOL_OUTPUT_LIMIT));
-
-    let status = match tokio::time::timeout(CREATE_TIMEOUT, child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            return Err(TauriError::Torrent(format!(
-                "Torrent creator failed to run: {error}"
-            )));
-        }
-        Err(_) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            return Err(TauriError::Torrent(
-                "Torrent creation timed out after one hour".into(),
-            ));
-        }
-    };
-    let stdout = stdout_task.await.unwrap_or_default();
-    let stderr = stderr_task.await.unwrap_or_default();
-    if !status.success() {
+    let output = run_tool(command, CREATOR_BIN, CREATE_TIMEOUT).await?;
+    if !output.success {
         return Err(TauriError::Torrent(format!(
             "{CREATOR_BIN} failed: {}",
-            tool_error_detail(&stderr)
+            tool_error_detail(&output.stderr)
         )));
     }
-    let parsed: CreatorJson = serde_json::from_str(stdout.trim()).map_err(|error| {
+    let parsed: CreatorJson = serde_json::from_str(output.stdout.trim()).map_err(|error| {
         TauriError::Torrent(format!("{CREATOR_BIN} returned unreadable output: {error}"))
     })?;
     parsed.into_result()
+}
+
+pub(crate) fn parse_adopt_hash(stdout: &str) -> Result<String> {
+    stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(ADOPT_SUCCESS_MARKER))
+        .map(str::trim)
+        .find(|hash| is_info_hash(hash))
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| {
+            TauriError::Torrent(format!("{ADOPT_BIN} did not report the adopted info hash"))
+        })
+}
+
+async fn run_adopt(binary: &Path, request: &AdoptRequest) -> Result<AdoptTorrentResult> {
+    let mut command = Command::new(binary);
+    command
+        .arg(&request.torrent_path)
+        .arg(&request.download_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let output = run_tool(command, ADOPT_BIN, ADOPT_TIMEOUT).await?;
+    if !output.success {
+        return Err(TauriError::Torrent(format!(
+            "{ADOPT_BIN} failed: {}",
+            tool_error_detail(&output.stderr)
+        )));
+    }
+    let info_hash = parse_adopt_hash(&output.stdout)?;
+    Ok(AdoptTorrentResult {
+        info_hash,
+        output: output.stdout.trim().to_string(),
+    })
 }
 
 #[tauri::command]
@@ -457,6 +607,52 @@ pub async fn create_torrent(
     run_creator(&binary, &request).await
 }
 
+#[tauri::command]
+pub async fn adopt_torrent(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    torrent_path: String,
+    download_dir: Option<String>,
+) -> Result<AdoptTorrentResult> {
+    use tauri::Manager;
+
+    let download_dir = match download_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(dir) => dir.to_string(),
+        None => {
+            let guard = state.node.lock().await;
+            let handle = guard
+                .as_ref()
+                .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+            let dir = handle
+                .rpc_state
+                .download_dir
+                .read()
+                .await
+                .to_string_lossy()
+                .into_owned();
+            if dir.trim().is_empty() {
+                return Err(TauriError::InvalidInput(
+                    "Download directory is not configured; start the node or set one first".into(),
+                ));
+            }
+            dir
+        }
+    };
+    let request = validate_adopt_request(&torrent_path, &download_dir)?;
+    let resource_dir = app.path().resource_dir().ok();
+    let binary = resolve_tool_binary(ADOPT_BIN, resource_dir.as_deref())?;
+    tracing::info!(
+        torrent = %request.torrent_path.display(),
+        download_dir = %request.download_dir.display(),
+        "Adopting existing torrent data from the desktop"
+    );
+    run_adopt(&binary, &request).await
+}
+
 pub(crate) fn parse_listening_address(line: &str) -> Option<String> {
     let marker = "listening on ";
     let start = line.find(marker)? + marker.len();
@@ -468,6 +664,96 @@ pub(crate) fn parse_listening_address(line: &str) -> Option<String> {
         return None;
     }
     Some(host.trim_end_matches('/').to_string())
+}
+
+pub(crate) fn parse_tracker_pid(contents: &str) -> Option<u32> {
+    let pid = contents.trim().parse::<u32>().ok()?;
+    (pid > 1).then_some(pid)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn is_tracker_command(arg0: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(arg0) else {
+        return false;
+    };
+    matches!(
+        Path::new(text).file_name().and_then(|name| name.to_str()),
+        Some("vtorrent-tracker") | Some("vtorrent-tracker.exe")
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn tracker_pid_is_live(pid: u32) -> bool {
+    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    is_tracker_command(cmdline.split(|byte| *byte == 0).next().unwrap_or_default())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tracker_pid_is_live(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn kill_tracker_pid(pid: u32) -> bool {
+    // SAFETY: kill(2) only delivers a signal to a PID whose command line was
+    // just verified to be the tracker; failures (ESRCH, EPERM) are ignored.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) == 0 }
+}
+
+fn tracker_pid_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(TRACKER_PID_FILE)
+}
+
+fn record_tracker_pid(app_data_dir: &Path, pid: u32) {
+    if let Err(error) = std::fs::create_dir_all(app_data_dir) {
+        tracing::warn!("Could not create the app data directory for the tracker PID: {error}");
+        return;
+    }
+    if let Err(error) = std::fs::write(tracker_pid_path(app_data_dir), pid.to_string()) {
+        tracing::warn!("Could not record the local tracker PID: {error}");
+    }
+}
+
+fn clear_tracker_pid(app_data_dir: &Path) {
+    match std::fs::remove_file(tracker_pid_path(app_data_dir)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::debug!("Could not remove the tracker PID file: {error}"),
+    }
+}
+
+fn state_app_data_dir(state: &AppState) -> Option<PathBuf> {
+    state
+        .app_data_dir
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// Stop a tracker orphaned by a hard app kill (SIGKILL) and clear its PID file.
+///
+/// This is best effort: an unreadable file, a PID that is not the tracker, or a
+/// platform without `/proc` all leave startup unaffected.
+pub fn cleanup_stale_tracker(app_data_dir: &Path) {
+    let path = tracker_pid_path(app_data_dir);
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    if let Some(pid) = parse_tracker_pid(&contents) {
+        if tracker_pid_is_live(pid) {
+            #[cfg(target_os = "linux")]
+            if kill_tracker_pid(pid) {
+                tracing::info!(pid, "Stopped an orphaned local tracker from a previous run");
+            }
+        }
+    }
+    if let Err(error) = std::fs::remove_file(&path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::debug!("Could not remove the stale tracker PID file: {error}");
+        }
+    }
 }
 
 async fn current_tracker_status(state: &AppState) -> Option<TrackerStatus> {
@@ -577,6 +863,12 @@ pub(crate) async fn start_tracker_with_binary(
         }
     });
 
+    if let Some(dir) = state_app_data_dir(state) {
+        if let Some(pid) = child.id() {
+            record_tracker_pid(&dir, pid);
+        }
+    }
+
     let process = TrackerProcess {
         child,
         bind_address: bind.to_string(),
@@ -615,7 +907,11 @@ pub async fn get_tracker_status(state: tauri::State<'_, AppState>) -> Result<Tra
 }
 
 pub(crate) async fn stop_tracker_state(state: &AppState) -> Option<TrackerStatus> {
-    let process = state.tracker.lock().await.take()?;
+    let process = state.tracker.lock().await.take();
+    if let Some(dir) = state_app_data_dir(state) {
+        clear_tracker_pid(&dir);
+    }
+    let process = process?;
     let status = process.status();
     process.stop().await;
     Some(TrackerStatus {
@@ -934,5 +1230,263 @@ mod tests {
         assert!(error.to_string().contains("before reporting"), "{error}");
         assert!(error.to_string().contains("bind failed"), "{error}");
         assert!(state.tracker.lock().await.is_none());
+    }
+
+    #[test]
+    fn adopt_rejects_relative_missing_and_non_torrent_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let download = directory.path().join("downloads");
+        let download = download.to_str().unwrap();
+
+        let error = validate_adopt_request("payload.torrent", download)
+            .expect_err("relative torrent path must fail");
+        assert!(error.to_string().contains("absolute"), "{error}");
+
+        let missing = directory.path().join("missing.torrent");
+        let error = validate_adopt_request(missing.to_str().unwrap(), download)
+            .expect_err("missing torrent path must fail");
+        assert!(
+            error.to_string().contains("Cannot read torrent path"),
+            "{error}"
+        );
+
+        let wrong_extension = directory.path().join("payload.bin");
+        std::fs::write(&wrong_extension, b"not a torrent").unwrap();
+        let error = validate_adopt_request(wrong_extension.to_str().unwrap(), download)
+            .expect_err("non-torrent path must fail");
+        assert!(error.to_string().contains(".torrent"), "{error}");
+
+        let torrent = directory.path().join("payload.torrent");
+        std::fs::write(&torrent, b"d4:infod4:name0:e").unwrap();
+        let error = validate_adopt_request(torrent.to_str().unwrap(), "downloads")
+            .expect_err("relative download directory must fail");
+        assert!(error.to_string().contains("absolute"), "{error}");
+    }
+
+    #[test]
+    fn adopt_accepts_a_regular_torrent_and_creates_the_download_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let torrent = directory.path().join("payload.torrent");
+        std::fs::write(&torrent, b"d4:infod4:name0:e").unwrap();
+        let download = directory.path().join("downloads");
+
+        let request = validate_adopt_request(torrent.to_str().unwrap(), download.to_str().unwrap())
+            .expect("a regular torrent and a new download directory are accepted");
+        assert_eq!(request.torrent_path, torrent.canonicalize().unwrap());
+        assert_eq!(request.download_dir, download.canonicalize().unwrap());
+        assert!(download.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adopt_rejects_symlinked_torrents_and_download_directories() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let torrent = directory.path().join("payload.torrent");
+        std::fs::write(&torrent, b"d4:infod4:name0:e").unwrap();
+        let link = directory.path().join("link.torrent");
+        symlink(&torrent, &link).unwrap();
+        let download = directory.path().join("downloads");
+
+        let error = validate_adopt_request(link.to_str().unwrap(), download.to_str().unwrap())
+            .expect_err("a symlinked torrent must fail");
+        assert!(error.to_string().contains("symlink"), "{error}");
+
+        let real_download = directory.path().join("real-downloads");
+        std::fs::create_dir_all(&real_download).unwrap();
+        let download_link = directory.path().join("downloads-link");
+        symlink(&real_download, &download_link).unwrap();
+        let error =
+            validate_adopt_request(torrent.to_str().unwrap(), download_link.to_str().unwrap())
+                .expect_err("a symlinked download directory must fail");
+        assert!(error.to_string().contains("symlink"), "{error}");
+    }
+
+    #[test]
+    fn adopt_output_hash_is_parsed_and_validated() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let stdout = format!("Verified and adopted complete torrent {hash}\n");
+        assert_eq!(parse_adopt_hash(&stdout).unwrap(), hash);
+        assert_eq!(
+            parse_adopt_hash(&format!(
+                "noise\nVerified and adopted complete torrent {hash}\n"
+            ))
+            .unwrap(),
+            hash
+        );
+
+        for stdout in [
+            "",
+            "Verified and adopted complete torrent not-a-hash\n",
+            "Verified and adopted complete torrent 0123\n",
+            "Copied 4 verified pieces; 2 pieces need downloading\n",
+        ] {
+            assert!(
+                parse_adopt_hash(stdout).is_err(),
+                "{stdout:?} must not produce an info hash"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_adopt_tool_is_invoked_without_a_shell() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let torrent = directory.path().join("payload.torrent");
+        std::fs::write(&torrent, b"d4:infod4:name0:e").unwrap();
+        let download = directory.path().join("downloads");
+        let script = directory.path().join(ADOPT_BIN);
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"Verified and adopted complete torrent 0123456789abcdef0123456789abcdef01234567\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let request =
+            validate_adopt_request(torrent.to_str().unwrap(), download.to_str().unwrap()).unwrap();
+
+        let result = run_adopt(&script, &request)
+            .await
+            .expect("the fake adopt tool reports a valid result");
+        assert_eq!(result.info_hash, "0123456789abcdef0123456789abcdef01234567");
+        assert!(result.output.contains("Verified and adopted"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adopt_failures_surface_the_bounded_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let torrent = directory.path().join("payload.torrent");
+        std::fs::write(&torrent, b"d4:infod4:name0:e").unwrap();
+        let download = directory.path().join("downloads");
+        let script = directory.path().join(ADOPT_BIN);
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'Torrent adoption refused: existing torrent data is incomplete' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let request =
+            validate_adopt_request(torrent.to_str().unwrap(), download.to_str().unwrap()).unwrap();
+
+        let error = run_adopt(&script, &request)
+            .await
+            .expect_err("a non-zero adopt must fail");
+        assert!(error.to_string().contains("incomplete"), "{error}");
+    }
+
+    #[test]
+    fn tracker_pid_file_contents_are_validated() {
+        assert_eq!(parse_tracker_pid("4321\n"), Some(4321));
+        assert_eq!(parse_tracker_pid("  77 "), Some(77));
+        for contents in ["", "0", "1", "-5", "not-a-pid", "999999999999999999999"] {
+            assert_eq!(parse_tracker_pid(contents), None, "{contents:?}");
+        }
+    }
+
+    #[test]
+    fn tracker_command_lines_are_recognized() {
+        for arg0 in [
+            &b"vtorrent-tracker"[..],
+            &b"/usr/lib/vTorrent/binaries/vtorrent-tracker"[..],
+            &b"./target/release/vtorrent-tracker.exe"[..],
+        ] {
+            assert!(is_tracker_command(arg0), "{arg0:?}");
+        }
+        for arg0 in [
+            &b""[..],
+            &b"vtorrent-tracker-helper"[..],
+            &b"/usr/bin/vtorrent-tauri"[..],
+            &b"not a path"[..],
+        ] {
+            assert!(!is_tracker_command(arg0), "{arg0:?}");
+        }
+    }
+
+    #[test]
+    fn a_stale_tracker_pid_file_is_cleaned_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(TRACKER_PID_FILE);
+
+        cleanup_stale_tracker(directory.path());
+        assert!(!path.exists(), "a missing PID file is not an error");
+
+        std::fs::write(&path, "999999999").unwrap();
+        cleanup_stale_tracker(directory.path());
+        assert!(!path.exists(), "a stale PID file is removed");
+
+        std::fs::write(&path, "not-a-pid").unwrap();
+        cleanup_stale_tracker(directory.path());
+        assert!(!path.exists(), "an unreadable PID file is removed");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cleanup_kills_a_process_that_claims_to_be_the_tracker() {
+        use std::os::unix::process::CommandExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        // `sleep` with a forged argv[0] gives /proc/<pid>/cmdline the tracker
+        // name without depending on the staged binaries in a test run.
+        let mut child = std::process::Command::new("sleep")
+            .arg0("vtorrent-tracker")
+            .arg("30")
+            .spawn()
+            .expect("the test can spawn sleep");
+        let pid = child.id();
+        std::fs::write(directory.path().join(TRACKER_PID_FILE), pid.to_string()).unwrap();
+
+        cleanup_stale_tracker(directory.path());
+        assert!(!directory.path().join(TRACKER_PID_FILE).exists());
+
+        let mut exit = None;
+        for _ in 0..100 {
+            if let Ok(Some(status)) = child.try_wait() {
+                exit = Some(status);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let exit = exit.expect("the orphaned tracker is killed");
+        assert!(
+            !exit.success(),
+            "the orphaned tracker is killed with a signal"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn starting_and_stopping_the_tracker_tracks_its_pid_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join(TRACKER_BIN);
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'vtorrent-tracker listening on http://127.0.0.1:43211'\nwhile true; do sleep 1; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let app_data = tempfile::tempdir().unwrap();
+        let state = AppState::new();
+        state.set_app_data_dir(app_data.path().to_path_buf());
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        start_tracker_with_binary(&state, bind, &script)
+            .await
+            .expect("the fake tracker reports its bound address");
+
+        let pid_path = app_data.path().join(TRACKER_PID_FILE);
+        let pid = std::fs::read_to_string(&pid_path).expect("the tracker PID is recorded");
+        assert!(parse_tracker_pid(&pid).is_some());
+
+        stop_tracker_state(&state).await.expect("the tracker stops");
+        assert!(!pid_path.exists(), "the PID file is removed on stop");
+        cleanup_stale_tracker(app_data.path());
     }
 }

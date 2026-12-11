@@ -178,7 +178,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 
 - Final release gate:
   `RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-bf197c6 scripts/release-check.sh`
-  passed on `3cc93ca`: workspace tests, fmt/clippy, UI 105, torrent tools 21,
+  passed on `3cc93ca`: workspace tests, fmt/clippy, UI 112, torrent tools 28,
   E2E 2/2 (the repeat run logged the public faucet per-IP cap), image content
   `result=ok`, and the final `.deb` `776b7665…`.
 - Full workspace gate on `bf197c6` passed: tests,
@@ -187,10 +187,11 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
   are covered.
-- UI: **105 Vitest tests**, lint, TypeScript, and build clean.
-- Desktop settlement and tools: **129 Tauri tests**, including the
+- UI: **112 Vitest tests**, lint, TypeScript, and build clean.
+- Desktop settlement and tools: **140 Tauri tests**, including the
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
-  the stop/app-exit flush, and creator/tracker command validation.
+  the stop/app-exit flush, persisted settlement limits, creator/tracker/adopt
+  validation, and stale tracker cleanup.
 - Desktop WebDriver E2E: 2 passing; paid claim `1fdb9dae…` at block
   33,851, embedded node past height 100, and persisted-wallet restart. Repeat
   runs from the same host correctly report the public faucet per-IP cap; the
@@ -200,28 +201,39 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   passes — real seeder listener, local HTTP tracker, real engine over TCP,
   50,000-byte payload downloaded and SHA-verified, including DHT announce.
   Pause/resume is covered by the RPC token/state test. The standalone
-  creator/tracker tools have **21 tests**, including a real 2-seeder/1-leecher
-  swarm. Desktop torrent scope is recorded in `docs/torrent-status.md`.
+  creator/tracker/adopt tools have **28 tests**, including tracker
+  token/rate-limit security and a real 2-seeder/1-leecher swarm. Desktop torrent scope is recorded in `docs/torrent-status.md`.
 - Existing-data adoption: `cargo test -p vtorrent-torrent --lib engine_disk`
-  passes 9 adoption tests, including the all-have resume assertion. On the
-  live fleet, node2 adopted 4 MiB and seeded immediately; node3 downloaded it
-  and matched `e0178eda…`.
+  passes 9 adoption tests, including the all-have resume assertion. A live
+  debug daemon added a 4 MiB torrent, verified/adopted the existing payload,
+  seeded at 100%, restarted with the wallet locked (`Paused`), and resumed to
+  `Seeding` on unlock.
+- On-chain catalog: RPC unit tests cover the codec, script parsing, indexing,
+  and reorg rollback. A live debug daemon announced a 4 MiB torrent
+  (`b69545d2…`), mined the transaction, returned the entry at block 3, and
+  restored the index after restart.
 - Release tooling: `scripts/verify-release-image.sh`,
-  `scripts/soak-finalize.sh` (dry-run validated), `scripts/release-check.sh`.
+  `scripts/soak-finalize.sh` (dry-run validated), `scripts/release-check.sh`,
+  and `scripts/package-desktop.sh` (one-step frontend + tools + `.deb` build
+  with package verification).
 - Soak gates now catch the ways a window could pass silently: the observer
-  fails when a node's BTC header tip or VTR chain height is unchanged for
-  three consecutive observations; the finalizer fails if **any** hourly block
-  recorded a failure finding, not just the final one; and it rejects a gap
-  between observations longer than two hours (`SOAK_MAX_GAP_HOURS`). The
-  observer settles a one-block tip race for 3 seconds before recording a
-  disagreement.
+  checks every expected `up{job="vtorrent-daemon"}` series separately, so any
+  `down` sample or more than 5% missing samples for one instance fails and
+  names that instance; it also fails when a node's BTC header tip or VTR chain
+  height is unchanged for three consecutive observations. The finalizer fails
+  if **any** hourly block recorded a failure finding, not just the final one,
+  and it rejects a gap between observations longer than two hours
+  (`SOAK_MAX_GAP_HOURS`). The observer settles a one-block tip race for 3
+  seconds before recording a disagreement.
 - `scripts/verify-release-image.sh` with both expected digests returned
   `result=ok` (`target/release-bf197c6/image-verification.txt`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
-  the public ntfy topic `https://ntfy.sh/VTRSoakStatus`; a `09:07` local daily
-  digest posts an OK/ATTENTION summary; the finalizer posts PASS/FAIL/DRY RUN.
+  the public ntfy topic `https://ntfy.sh/VTRSoakStatus`; the recommended stale
+  threshold is 3 hours (`SOAK_MAX_AGE_HOURS=3`, also the script default), so
+  pin the cron entry to it. A `09:07` local daily digest posts an
+  OK/ATTENTION summary; the finalizer posts PASS/FAIL/DRY RUN.
   Messages carry no host paths, keys, or wallet data.
 
 ## Artifact identity
@@ -244,26 +256,38 @@ plus platform and entrypoint; Docker image IDs are informational.**
 ## Release-day order
 
 1. After the window, run the finalizer command above and require `PASS`.
-2. Re-run the local gate with `RUN_DESKTOP_E2E=1
-   IMAGE=vtorrent/node:release-bf197c6 scripts/release-check.sh`; it includes
-   the torrent tools tests.
-3. Tag the shipping source `bf197c6`, attach the `.deb` and any macOS/Windows
+2. Build the Linux package with `scripts/package-desktop.sh`. It rebuilds the
+   frontend, re-runs the dist preflight, restages the torrent tools, builds the
+   `.deb`, verifies `vtorrent-create-torrent` and `vtorrent-tracker` are
+   executable inside it, and prints the SHA-256 and size. `SKIP_FRONTEND=1`
+   and `SKIP_TOOLS=1` reuse already-checked inputs.
+3. Re-run the local gate with `RUN_DESKTOP_E2E=1
+   IMAGE=vtorrent/node:release-bf197c6 scripts/release-check.sh`. It refuses a
+   dirty tree (modified or untracked) unless `ALLOW_DIRTY=1`, checks
+   `vtorrent-ui/dist` when it exists, runs `scripts/audit-deps.sh` by default
+   (`RUN_AUDIT=0` only when the advisory database is unreachable), verifies the
+   `.deb` tools when a package is present, and includes the torrent tools
+   tests.
+4. Tag the shipping source `bf197c6`, attach the `.deb` and any macOS/Windows
    assets produced for that tag, and publish `SHA256SUMS` plus its minisign
    signature.
-4. Verify the published assets with `scripts/verify-release.sh`, and record
+5. Verify the published assets with `scripts/verify-release.sh`, and record
    the workflow run ID and the daemon/`btc-state-stage` content hashes.
 
 ## Release-scope decision
 
 Torrent pause/resume, DHT announce, the desktop seeder, force-remove, the
-desktop incentive settlement, the creator/tracker UI, the settlement
-budget/cap, existing-data adoption, and the multi-peer soak workload are in
-this candidate. The remaining torrent work (on-chain discovery/catalog,
-automatic adoption/bundling of the adopt CLI, tracker hardening, and a native
-file picker) does not change consensus or wallet safety. The other deferred
-items are operational or performance improvements (restart checkpoints, true
-faucet separation, sub-1 mbit body pipelining, barrier failure as a health
-error). No further daemon change lands before sign-off; all ship in 2.0.1.
+desktop incentive settlement, the creator/adopt/tracker tools, the settlement
+budget/cap, session and settings persistence, automatic existing-data
+adoption, the on-chain catalog, tracker token/rate-limit hardening, the native
+file pickers, and the multi-peer soak workload are in this candidate. The
+remaining torrent work is catalog metadata/historical scanning, tracker TLS
+and per-client identity, automatic add-after-adopt, and cross-platform stale
+tracker cleanup; it does not change consensus or wallet safety. The other
+deferred items are operational or performance improvements (restart
+checkpoints, true faucet separation, sub-1 mbit body pipelining, barrier
+failure as a health error). No further daemon change lands before sign-off;
+all ship in 2.0.1.
 
 ## 2.0.1 follow-ups
 
@@ -271,7 +295,8 @@ error). No further daemon change lands before sign-off; all ship in 2.0.1.
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
-- On-chain discovery/catalog, automatic existing-data adoption, tracker
-  hardening, persistence of the settlement budget/cap, native file picker,
-  and loopback tracker child cleanup after `SIGKILL` (see
+- Catalog tracker metadata/extra fields and a bounded historical scan.
+- Built-in tracker TLS and per-client token identity.
+- Automatic add-after-adopt and cross-platform stale tracker cleanup.
+- Longer catalog retention and a compact/archived index (see
   `docs/torrent-status.md`).

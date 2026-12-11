@@ -1,0 +1,463 @@
+//! On-chain torrent catalog.
+//!
+//! Announcements are standard 1-sat OP_RETURN outputs with a compact payload:
+//! `VTRT` magic, version, 20-byte info hash, 8-byte LE total size, a one-byte
+//! name length, and up to 46 bytes of UTF-8 name. Blocks are scanned as they
+//! arrive; the index is persisted beside the node data.
+
+use axum::{extract::State, Json};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+use crate::error::{RpcError, RpcResult};
+use crate::state::{AppState, CatalogEntry, TorrentCatalog};
+
+pub const MAGIC: [u8; 4] = *b"VTRT";
+pub const VERSION: u8 = 1;
+pub const MAX_PAYLOAD: usize = 80;
+const HEADER: usize = 4 + 1 + 20 + 8 + 1;
+const MAX_NAME_BYTES: usize = MAX_PAYLOAD - HEADER;
+const MAX_ENTRIES: usize = 2_000;
+const MAX_CATCHUP_BLOCKS: u32 = 2_000;
+
+/// Encode a catalog announcement, truncating the name at a UTF-8 boundary.
+pub fn encode_announcement(
+    info_hash: &[u8; 20],
+    name: &str,
+    total_size: u64,
+) -> Result<Vec<u8>, String> {
+    if total_size == 0 {
+        return Err("total_size must be greater than zero".into());
+    }
+    let mut name_bytes = Vec::new();
+    for ch in name.trim().chars() {
+        let mut buf = [0u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        if name_bytes.len() + encoded.len() > MAX_NAME_BYTES {
+            break;
+        }
+        name_bytes.extend_from_slice(encoded.as_bytes());
+    }
+    let mut out = Vec::with_capacity(HEADER + name_bytes.len());
+    out.extend_from_slice(&MAGIC);
+    out.push(VERSION);
+    out.extend_from_slice(info_hash);
+    out.extend_from_slice(&total_size.to_le_bytes());
+    out.push(name_bytes.len() as u8);
+    out.extend_from_slice(&name_bytes);
+    Ok(out)
+}
+
+/// Decode an announcement from the raw OP_RETURN data.
+pub fn decode_announcement(data: &[u8]) -> Option<([u8; 20], String, u64)> {
+    if data.len() < HEADER || data[..4] != MAGIC || data[4] != VERSION {
+        return None;
+    }
+    let info_hash: [u8; 20] = data[5..25].try_into().ok()?;
+    let total_size = u64::from_le_bytes(data[25..33].try_into().ok()?);
+    if total_size == 0 {
+        return None;
+    }
+    let name_len = data[33] as usize;
+    if data.len() != HEADER + name_len {
+        return None;
+    }
+    let name = std::str::from_utf8(&data[HEADER..]).ok()?.to_string();
+    Some((info_hash, name, total_size))
+}
+
+/// Extract the data push from an `OP_RETURN <data>` script.
+pub fn op_return_payload(script: &[u8]) -> Option<&[u8]> {
+    if script.first() != Some(&0x6a) {
+        return None;
+    }
+    let rest = &script[1..];
+    match *rest.first()? {
+        0x00 => Some(&[]),
+        1..=75 => {
+            let len = rest[0] as usize;
+            rest.get(1..1 + len)
+        }
+        0x4c => {
+            let len = *rest.get(1)? as usize;
+            rest.get(2..2 + len)
+        }
+        0x4d => {
+            let len = u16::from_le_bytes([*rest.get(1)?, *rest.get(2)?]) as usize;
+            rest.get(3..3 + len)
+        }
+        _ => None,
+    }
+}
+
+fn announcement_script(
+    info_hash: &[u8; 20],
+    name: &str,
+    total_size: u64,
+) -> Result<Vec<u8>, String> {
+    let payload = encode_announcement(info_hash, name, total_size)?;
+    vtorrent_script::build_op_return(&payload)
+        .map(|script| script.as_bytes().to_vec())
+        .map_err(|error| error.to_string())
+}
+
+fn entries_for_block(
+    height: u32,
+    block_hash: &[u8; 32],
+    timestamp: u32,
+    transactions: &[vtorrent_node::block::Transaction],
+) -> Vec<CatalogEntry> {
+    let hash = hex::encode(block_hash);
+    let mut entries = Vec::new();
+    for tx in transactions {
+        let txid = hex::encode(tx.txid());
+        for output in &tx.outputs {
+            let Some(payload) = op_return_payload(&output.script_pubkey) else {
+                continue;
+            };
+            let Some((info_hash, name, total_size)) = decode_announcement(payload) else {
+                continue;
+            };
+            entries.push(CatalogEntry {
+                info_hash: hex::encode(info_hash),
+                name,
+                total_size,
+                txid: txid.clone(),
+                block_height: height,
+                block_hash: hash.clone(),
+                announced_at: timestamp,
+            });
+        }
+    }
+    entries
+}
+
+fn merge_entry(catalog: &mut TorrentCatalog, entry: CatalogEntry) {
+    if catalog
+        .entries
+        .iter()
+        .any(|existing| existing.txid == entry.txid)
+    {
+        return;
+    }
+    // Keep one row per torrent, preferring the most recent announcement.
+    if let Some(existing) = catalog
+        .entries
+        .iter_mut()
+        .find(|existing| existing.info_hash == entry.info_hash)
+    {
+        if entry.block_height >= existing.block_height {
+            *existing = entry;
+        }
+        return;
+    }
+    catalog.entries.insert(0, entry);
+    catalog.entries.truncate(MAX_ENTRIES);
+}
+
+async fn save_catalog(state: &AppState) -> std::io::Result<()> {
+    let Some(path) = state.torrent_catalog_path.as_ref() else {
+        return Ok(());
+    };
+    let catalog = state.torrent_catalog.read().await.clone();
+    let bytes = serde_json::to_vec_pretty(&catalog)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+/// Load the persisted index and catch up to the current tip. On a fresh
+/// install the catalog starts at the current tip; there is no historical scan.
+pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
+    let Some(path) = state.torrent_catalog_path.as_ref() else {
+        return Ok(());
+    };
+    let mut catalog = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<TorrentCatalog>(&bytes)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let (tip, hash) = {
+                let chain = state.chain.lock().await;
+                let tip = chain.best_height();
+                let hash = chain
+                    .block_hash_at_height(tip)
+                    .map(hex::encode)
+                    .unwrap_or_default();
+                (tip, hash)
+            };
+            let catalog = TorrentCatalog {
+                last_height: tip,
+                last_hash: hash,
+                ..TorrentCatalog::default()
+            };
+            *state.torrent_catalog.write().await = catalog;
+            return save_catalog(state).await;
+        }
+        Err(error) => return Err(error),
+    };
+
+    let (tip, tip_hash) = {
+        let chain = state.chain.lock().await;
+        let tip = chain.best_height();
+        let hash = chain
+            .block_hash_at_height(tip)
+            .map(hex::encode)
+            .unwrap_or_default();
+        (tip, hash)
+    };
+    // A reorg or a rollback while offline can leave entries above the current
+    // tip. Discard them before calculating the catch-up range.
+    catalog
+        .entries
+        .retain(|entry| entry.block_height <= tip);
+    if catalog.last_height > tip {
+        catalog.last_height = tip;
+        catalog.last_hash = tip_hash.clone();
+    }
+    let start = catalog
+        .last_height
+        .saturating_add(1)
+        .max(tip.saturating_sub(MAX_CATCHUP_BLOCKS).saturating_add(1));
+    if start <= tip {
+        for height in start..=tip {
+            let block = {
+                let chain = state.chain.lock().await;
+                chain.get_block_at_height_owned(height)
+            };
+            let Some(block) = block else {
+                continue;
+            };
+            let hash = block.header.hash();
+            for entry in
+                entries_for_block(height, &hash, block.header.timestamp, &block.transactions)
+            {
+                merge_entry(&mut catalog, entry);
+            }
+            catalog.last_height = height;
+            catalog.last_hash = hex::encode(hash);
+        }
+    }
+    if catalog.last_height < tip {
+        catalog.last_height = tip;
+        catalog.last_hash = tip_hash;
+    }
+    *state.torrent_catalog.write().await = catalog;
+    save_catalog(state).await
+}
+
+/// Index one accepted block. Called from the node event bridge.
+pub async fn index_catalog_block(
+    state: &AppState,
+    height: u32,
+    block_hash: &[u8; 32],
+    timestamp: u32,
+    transactions: &[vtorrent_node::block::Transaction],
+) {
+    let entries = entries_for_block(height, block_hash, timestamp, transactions);
+    let changed = !entries.is_empty();
+    {
+        let mut catalog = state.torrent_catalog.write().await;
+        for entry in entries {
+            merge_entry(&mut catalog, entry);
+        }
+        catalog.last_height = height;
+        catalog.last_hash = hex::encode(block_hash);
+    }
+    // Writes happen only when an announcement was found; the in-memory
+    // last_height advances on every block, and a restart safely rescans the
+    // (bounded) gap to recover any missed entries.
+    if changed {
+        if let Err(error) = save_catalog(state).await {
+            tracing::warn!("Could not persist the torrent catalog: {error}");
+        }
+    }
+}
+
+/// Remove entries from rolled-back blocks after a reorg, then index the fork.
+pub async fn rollback_catalog(state: &AppState, height: u32) {
+    {
+        let mut catalog = state.torrent_catalog.write().await;
+        catalog.entries.retain(|entry| entry.block_height < height);
+        catalog.last_height = height.saturating_sub(1);
+        catalog.last_hash.clear();
+    }
+    if let Err(error) = save_catalog(state).await {
+        tracing::warn!("Could not persist the rolled-back torrent catalog: {error}");
+    }
+}
+
+pub async fn list_catalog(State(state): State<Arc<AppState>>) -> Json<Vec<CatalogEntry>> {
+    Json(state.torrent_catalog.read().await.entries.clone())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnnounceCatalogRequest {
+    pub info_hash: String,
+    pub name: String,
+    pub total_size: u64,
+    pub passphrase: Zeroizing<String>,
+    pub otp_code: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnnounceCatalogResponse {
+    pub txid: String,
+    pub info_hash: String,
+    pub total_size: u64,
+    pub name: String,
+    pub fee_satoshis: u64,
+}
+
+pub async fn announce_catalog(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AnnounceCatalogRequest>,
+) -> RpcResult<Json<AnnounceCatalogResponse>> {
+    Ok(Json(announce_catalog_inner(&state, req).await?))
+}
+
+pub async fn announce_catalog_inner(
+    state: &AppState,
+    req: AnnounceCatalogRequest,
+) -> RpcResult<AnnounceCatalogResponse> {
+    crate::handlers::authorize_wallet_operation(
+        state,
+        req.passphrase.as_str(),
+        req.otp_code.as_deref(),
+    )
+    .await?;
+    let hash_bytes = hex::decode(req.info_hash.trim())
+        .map_err(|_| RpcError::BadRequest("info_hash must be 40 hex characters".into()))?;
+    let info_hash: [u8; 20] = hash_bytes
+        .try_into()
+        .map_err(|_| RpcError::BadRequest("info_hash must be 40 hex characters".into()))?;
+    if req.total_size == 0 {
+        return Err(RpcError::BadRequest(
+            "total_size must be greater than zero".into(),
+        ));
+    }
+    let script =
+        announcement_script(&info_hash, &req.name, req.total_size).map_err(RpcError::BadRequest)?;
+    let change_address = state
+        .wallet_change_address
+        .read()
+        .await
+        .clone()
+        .ok_or(RpcError::WalletLocked)?;
+    let wif = state
+        .wallet_wif
+        .read()
+        .await
+        .clone()
+        .ok_or(RpcError::WalletLocked)?;
+    let spendable = {
+        let chain = state.chain.lock().await;
+        chain.get_utxos_for_address(&change_address)
+    };
+    let tx = vtorrent_wallet_service::build_governance_payment(
+        &spendable,
+        script,
+        &change_address,
+        1,
+        vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
+        &[wif.as_str()],
+    )
+    .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    let txid = tx.txid();
+    let fee_satoshis: u64 = tx
+        .inputs
+        .iter()
+        .filter_map(|input| {
+            spendable
+                .iter()
+                .find(|utxo| utxo.txid == input.prev_txid && utxo.vout == input.prev_vout)
+                .map(|utxo| utxo.value)
+        })
+        .sum::<u64>()
+        .saturating_sub(tx.outputs.iter().map(|output| output.value).sum::<u64>());
+    crate::swap_recovery::submit_vtr(state, &tx).await?;
+    Ok(AnnounceCatalogResponse {
+        txid: hex::encode(txid),
+        info_hash: hex::encode(info_hash),
+        total_size: req.total_size,
+        name: req.name,
+        fee_satoshis,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vtorrent_node::block::{Transaction, TxOutput, TxType};
+
+    fn test_tx(info_hash: [u8; 20], name: &str, size: u64) -> Transaction {
+        Transaction {
+            version: 1,
+            tx_type: TxType::Standard,
+            inputs: Vec::new(),
+            outputs: vec![TxOutput {
+                value: 1,
+                script_pubkey: announcement_script(&info_hash, name, size).unwrap(),
+            }],
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_indexes_and_rolls_back_announcements() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.torrent_catalog_path = Some(dir.path().join("catalog.json"));
+        let hash = [0x42u8; 20];
+        let tx = test_tx(hash, "catalog-test", 4_194_304);
+        let block_hash = [0x11u8; 32];
+
+        index_catalog_block(&state, 10, &block_hash, 1_700_000_000, &[tx]).await;
+        {
+            let catalog = state.torrent_catalog.read().await;
+            assert_eq!(catalog.entries.len(), 1);
+            assert_eq!(catalog.entries[0].info_hash, hex::encode(hash));
+            assert_eq!(catalog.entries[0].name, "catalog-test");
+            assert_eq!(catalog.entries[0].total_size, 4_194_304);
+            assert_eq!(catalog.entries[0].block_height, 10);
+            assert_eq!(catalog.last_height, 10);
+        }
+
+        rollback_catalog(&state, 10).await;
+        assert!(state.torrent_catalog.read().await.entries.is_empty());
+        assert_eq!(state.torrent_catalog.read().await.last_height, 9);
+    }
+
+    #[test]
+    fn announcement_round_trips_and_truncates_utf8() {
+        let hash = [0x7Fu8; 20];
+        let payload = encode_announcement(&hash, &"é".repeat(40), 123).unwrap();
+        assert!(payload.len() <= MAX_PAYLOAD);
+        let (decoded, name, size) = decode_announcement(&payload).unwrap();
+        assert_eq!(decoded, hash);
+        assert_eq!(size, 123);
+        assert!(name.chars().all(|ch| ch == 'é'));
+        assert!(name.len() <= MAX_NAME_BYTES);
+    }
+
+    #[test]
+    fn non_catalog_op_return_is_ignored() {
+        let script = vtorrent_script::build_op_return(b"not-a-catalog")
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        assert!(decode_announcement(op_return_payload(&script).unwrap()).is_none());
+    }
+}

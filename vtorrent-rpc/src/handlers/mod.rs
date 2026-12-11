@@ -20,6 +20,7 @@ pub mod regtest;
 pub mod staking;
 pub mod swap;
 pub mod torrent;
+pub mod torrent_catalog;
 pub mod wallet;
 pub mod wallet_meta;
 

@@ -387,6 +387,49 @@ this node accepts inbound connections (`seeding`) plus how many completed
 torrents it currently serves (`seeded_torrents`). Inbound seeding is opt-in
 (`--torrent-listen`) and off by default.
 
+Sessions and settings are persisted in `<data-dir>/torrents.json`; `.torrent`
+sources are stored under `<data-dir>/torrents/`. Sessions restored while the
+wallet is locked stay `Paused` and resume on unlock.
+
+### GET /api/v1/torrent/catalog
+
+Returns the indexed on-chain catalog entries:
+
+```json
+[
+  {
+    "info_hash": "b69545d2b4fd16cac4b5a0aa45b05786843869ca",
+    "name": "payload.bin",
+    "total_size": 4194304,
+    "txid": "76a5ba73...",
+    "block_height": 3,
+    "block_hash": "a7947597...",
+    "announced_at": 1796972992
+  }
+]
+```
+
+### POST /api/v1/torrent/catalog/announce
+
+Build, sign, and submit a 1-sat OP_RETURN announcement. The transaction pays
+the normal network fee from the hot wallet and is permanent/public.
+
+**Request:**
+```json
+{
+  "info_hash": "40 hex characters",
+  "name": "payload.bin",
+  "total_size": 4194304,
+  "passphrase": "wallet passphrase",
+  "otp_code": "123456"
+}
+```
+
+`otp_code` is required only when the wallet has 2FA enabled. The entry appears
+after the announcement transaction is mined and the block is indexed. A fresh
+`data-dir` starts indexing at the current tip; it does not scan historical
+blocks.
+
 ---
 
 ## Atomic Swap

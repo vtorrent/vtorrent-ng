@@ -520,6 +520,9 @@ pub async fn start_node(
     rpc_state.network = network_name.to_string();
     rpc_state.regtest = regtest;
     rpc_state.staking_state_path = Some(data_dir.join("staking.json"));
+    rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));
+    rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
+    *rpc_state.download_dir.write().await = data_dir.join("downloads");
     *rpc_state.btc_network.write().await = btc_network;
     rpc_state
         .spv_chain
@@ -588,6 +591,20 @@ pub async fn start_node(
         resume_pq_staking(state.inner(), &rpc_state).await;
     }
 
+    if let Err(error) = vtorrent_rpc::handlers::torrent::load_torrent_state(&rpc_state).await {
+        tracing::warn!("Could not restore persisted desktop torrent sessions: {error}");
+    }
+    if let Err(error) = vtorrent_rpc::handlers::torrent_catalog::load_catalog(&rpc_state).await {
+        tracing::warn!("Could not restore the desktop torrent catalog: {error}");
+    }
+    if *rpc_state.torrent_seeding_requested.read().await {
+        if let Err(error) =
+            crate::commands::torrent::enable_desktop_seeder(state.inner(), &rpc_state).await
+        {
+            tracing::warn!("Could not restore desktop inbound seeding: {error}");
+        }
+    }
+
     let handle = NodeHandle {
         rpc_state: rpc_state.clone(),
         network: network_name.to_string(),
@@ -626,6 +643,7 @@ pub async fn start_node(
         let store = Arc::clone(&block_store);
         let bridge_barrier = persistence_barrier.clone();
         let chain = Arc::clone(&rpc_state.chain);
+        let catalog_state = rpc_state.clone();
         tokio::spawn(async move {
             loop {
                 match node_rx.recv().await {
@@ -653,13 +671,21 @@ pub async fn start_node(
                             } else {
                                 bridge_barrier.mark(*height);
                             }
+                            vtorrent_rpc::handlers::torrent_catalog::index_catalog_block(
+                                &catalog_state,
+                                *height,
+                                &block.header.hash(),
+                                block.header.timestamp,
+                                &block.transactions,
+                            )
+                            .await;
                         }
                         vtorrent_node::events::NodeEvent::Reorg {
                             rolled_back_blocks,
                             applied_fork_blocks,
                             ..
                         } => {
-                            for rb in rolled_back_blocks {
+                            for rb in rolled_back_blocks.iter() {
                                 if let Err(e) = store.rollback_tip(
                                     &rb.utxos_to_restore,
                                     &rb.utxos_to_remove,
@@ -673,7 +699,7 @@ pub async fn start_node(
                                     );
                                 }
                             }
-                            for fb in applied_fork_blocks {
+                            for fb in applied_fork_blocks.iter() {
                                 if let Err(e) = store.append_block(
                                     &fb.block,
                                     fb.height,
@@ -687,6 +713,25 @@ pub async fn start_node(
                                         e
                                     );
                                 }
+                            }
+                            if let Some(height) =
+                                rolled_back_blocks.iter().map(|rb| rb.height).min()
+                            {
+                                vtorrent_rpc::handlers::torrent_catalog::rollback_catalog(
+                                    &catalog_state,
+                                    height,
+                                )
+                                .await;
+                            }
+                            for fb in applied_fork_blocks.iter() {
+                                vtorrent_rpc::handlers::torrent_catalog::index_catalog_block(
+                                    &catalog_state,
+                                    fb.height,
+                                    &fb.block.header.hash(),
+                                    fb.block.header.timestamp,
+                                    &fb.block.transactions,
+                                )
+                                .await;
                             }
                             if let Some(fb) = applied_fork_blocks.last() {
                                 bridge_barrier.mark(fb.height);

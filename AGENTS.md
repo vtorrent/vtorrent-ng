@@ -42,7 +42,7 @@ tools outside the workspace:
 # Build the whole workspace
 cargo build --workspace
 
-# Run all tests (914 tests currently pass)
+# Run all tests
 cargo test --workspace
 
 # Fast feedback while iterating (~4 min; skips the recovery scenarios)
@@ -71,6 +71,9 @@ cd tools/torrent-tools && cargo test
 
 # Stage the torrent tools for a desktop bundle (create-torrent + local tracker)
 scripts/build-desktop-torrent-tools.sh
+
+# Build and verify the Linux desktop package (.deb)
+scripts/package-desktop.sh
 
 # Desktop WebDriver E2E (webkitgtk-webdriver + tauri-driver)
 scripts/desktop-e2e.sh

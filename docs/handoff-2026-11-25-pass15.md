@@ -95,7 +95,7 @@ gh run view 45540352575 --json status,conclusion,jobs
   - production: `10 16 * * *` `VTR_SOAK_WINDOW_START=1792550874`
   - candidate: `25 */6 * * *` `SOAK_NAME=review-be78829`
     `SOAK_WINDOW_START=1795569570`
-  - watchdog: `5 * * * *` `SOAK_MAX_AGE_HOURS=8`
+  - watchdog: `5 * * * *` `SOAK_MAX_AGE_HOURS=3`
 - **Old windows retired and must not count:** `review-e091936`,
   `review-80f9eef`, `review-a0724dd`. Their evidence is archived under
   `/mnt/temp/vtorrent-ng-evidence/`.

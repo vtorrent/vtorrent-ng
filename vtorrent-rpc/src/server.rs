@@ -228,6 +228,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/btc/rebroadcast", post(rebroadcast_btc))
         .route("/api/v1/torrent/sessions", get(list_torrent_sessions))
         .route(
+            "/api/v1/torrent/catalog",
+            get(torrent_catalog::list_catalog),
+        )
+        .route(
+            "/api/v1/torrent/catalog/announce",
+            post(torrent_catalog::announce_catalog),
+        )
+        .route(
             "/api/v1/torrent/settings",
             get(get_torrent_settings).post(set_torrent_settings),
         )

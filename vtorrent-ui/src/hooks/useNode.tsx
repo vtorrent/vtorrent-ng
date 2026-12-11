@@ -128,6 +128,11 @@ export interface CreateTorrentResult {
   outputPath: string
 }
 
+export interface AdoptTorrentResult {
+  infoHash: string
+  output: string
+}
+
 export interface LocalTrackerStatus {
   running: boolean
   bindAddress: string
@@ -569,6 +574,21 @@ export async function createTorrent(input: CreateTorrentRequest): Promise<Create
       private: input.private ?? false,
     })
   ) as CreateTorrentResult
+}
+
+export async function adoptTorrent(
+  torrentPath: string,
+  downloadDir?: string | null
+): Promise<AdoptTorrentResult> {
+  if (!isTauri()) {
+    throw new Error('Torrent adoption is available in the desktop app')
+  }
+  return camel(
+    await tauriInvoke<AdoptTorrentResult>('adopt_torrent', {
+      torrentPath,
+      downloadDir: downloadDir?.trim() ? downloadDir.trim() : null,
+    })
+  ) as AdoptTorrentResult
 }
 
 export async function getLocalTrackerStatus(): Promise<LocalTrackerStatus> {

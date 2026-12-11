@@ -165,7 +165,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Rust workspace: the full suite passed; formatting and Clippy are clean with warnings denied.
   This includes the cold-stake attestation E2E in debug and release mode, the offline P2CS and
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
-- Desktop UI: **105 tests**, lint and TypeScript clean.
+- Desktop UI: **112 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet, proves the embedded node
   advances past height 100, claims 100 VTR through the real faucet button
   (txid `1fdb9dae…`, block 33,851), then unlocks the persisted wallet in a
@@ -178,11 +178,13 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   including the DHT announce path (`cargo test -p vtorrent-torrent --test
   live_swarm`). Pause/resume has a daemon state/token test and desktop UI
   coverage.
-- Desktop settlement and tools: **129 Tauri tests**, including the
+- Desktop settlement and tools: **140 Tauri tests**, including the
   journal/ledger/intents/worker, startup recovery, removal guard,
-  stop/app-exit flush, and creator/tracker command validation.
-- Torrent tools: **21 tests** in `tools/torrent-tools`, including a real
-  2-seeder/1-leecher swarm through the new HTTP tracker.
+  stop/app-exit flush, persisted settlement limits, creator/tracker/adopt
+  command validation, and stale tracker cleanup.
+- Torrent tools: **28 tests** in `tools/torrent-tools`, including tracker
+  token/rate-limit security tests and a real 2-seeder/1-leecher swarm through
+  the HTTP tracker.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
   regtest and a taker claiming VTR from a separate node.
 - Fuzz targets: 10-minute runs (481,627 and 389,445,564 executions) across the peer codec, the
@@ -209,16 +211,24 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 
 - Torrents can be paused and resumed; pause cancels the engine and preserves
   the resume bitfield. Registered seeders advertise through the public DHT as
-  well as trackers. The desktop can opt into inbound seeding, force-remove a
-  debt-bearing session with passphrase/TOTP, and now settles incentives with
-  the daemon's durable journal/ledger/payment worker, including recovery on
-  restart and a flush on node stop/app exit. The Torrents page accepts
-  `.torrent` files and reports seeding/removal state accurately. **Torrent
-  Tools → Create & Track** exposes the bundled `vtorrent-create-torrent` and
-  `vtorrent-tracker` binaries with validated paths, URLs, and lifecycle.
-  Settlement budget/cap are editable for the session and applied on the next
-  node start. Adoption of verified existing data now writes the engine resume
-  bitfield, so the data seeds immediately instead of re-downloading.
+  well as trackers. Sessions and settings (source, wallet, per-session
+  download directory, paused state, rate limits, seed ratio, and desktop
+  seeding intent) persist in `<data-dir>/torrents.json` and are restored on
+  restart; sessions restored while the wallet is locked stay paused and resume
+  on unlock. Existing complete data is verified and adopted automatically
+  before the engine starts, so it seeds immediately instead of re-downloading.
+  The desktop can opt into inbound seeding, force-remove a debt-bearing
+  session with passphrase/TOTP, and settles incentives with the daemon's
+  durable journal/ledger/payment worker, including recovery on restart and a
+  flush on node stop/app exit. The Torrents page accepts `.torrent` files and
+  reports seeding/removal state accurately. **Torrent Tools** exposes the
+  bundled creator, adopt, and tracker binaries with validated paths, URLs,
+  native file pickers, and lifecycle. Settlement budget/cap persist across app
+  restarts and apply on the next node start. On-chain announcements use a
+  1-sat OP_RETURN; the node indexes new blocks, rolls back entries on reorg,
+  and the catalog panel can add a torrent as a magnet or announce a live
+  session. The standalone tracker supports optional shared-token auth,
+  per-IP rate limiting, and `--trust-proxy` behind a TLS reverse proxy.
 - The public testnet faucet pays `Q…` P2PQH addresses, and the desktop card has
   **Get test PQ VTR**. The RPC hot wallet now spends both its `V…` and `Q…`
   UTXOs, reports the Q balance, and returns Q change to a Q recipient.
@@ -295,10 +305,12 @@ Read these before trusting the release with meaningful value.
 - **Desktop torrent scope.** The desktop can download, pause/resume, seed
   inbound when explicitly enabled, settle incentives with the daemon's durable
   journal/ledger/payment path, force-remove a debt-bearing session, create
-  torrents, and run the bundled local tracker. On-chain discovery/catalog,
-  automatic existing-data adoption (and bundling the adopt CLI), tracker
-  hardening, and a native file picker are not in 2.0.0. A hard kill of the app
-  can leave the loopback tracker child running. See `docs/torrent-status.md`.
+  torrents, adopt verified existing data, run the bundled local tracker, and
+  browse/announce the on-chain catalog. Catalog metadata still comes from DHT
+  or the torrent's own trackers; a fresh data directory does not scan
+  historical announcements. Tracker TLS is terminated at a reverse proxy, and
+  stale tracker cleanup after `SIGKILL` is Linux-only. See
+  `docs/torrent-status.md`.
 - **Windows desktop is not exercised.** The Linux `.deb` journey verifies the
   embedded node advances past height 100 and claims the live faucet; earlier
   candidates exercised Intel macOS click-through.

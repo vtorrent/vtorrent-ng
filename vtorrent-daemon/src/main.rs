@@ -576,6 +576,8 @@ async fn main() -> anyhow::Result<()> {
 
     // Set the torrent download directory under the data dir.
     *rpc_state.download_dir.write().await = data_dir.join("downloads");
+    rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));
+    rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
 
     // The torrent tracker/peer policy rejects private and loopback targets by
     // default, which is correct on mainnet but makes a LAN or container fleet
@@ -691,6 +693,13 @@ async fn main() -> anyhow::Result<()> {
             "Bitcoin SPV wallet initialized from configured seed (network: {:?})",
             network
         );
+    }
+
+    if let Err(error) = vtorrent_rpc::handlers::torrent::load_torrent_state(&rpc_state).await {
+        tracing::warn!("Could not restore persisted torrent sessions: {error}");
+    }
+    if let Err(error) = vtorrent_rpc::handlers::torrent_catalog::load_catalog(&rpc_state).await {
+        tracing::warn!("Could not restore the torrent catalog: {error}");
     }
 
     // Share the DEX order book between the node (for gossip) and RPC (for the
@@ -809,6 +818,14 @@ async fn main() -> anyhow::Result<()> {
                                     );
                                 }
                             }
+                            vtorrent_rpc::handlers::torrent_catalog::index_catalog_block(
+                                &state_for_bridge,
+                                *height,
+                                &block.header.hash(),
+                                block.header.timestamp,
+                                &block.transactions,
+                            )
+                            .await;
                         }
 
                         // ── Track staking counters ─────────────────────────
@@ -982,6 +999,25 @@ async fn main() -> anyhow::Result<()> {
                                             e
                                         );
                                     }
+                                }
+                                if let Some(height) =
+                                    rolled_back_blocks.iter().map(|rb| rb.height).min()
+                                {
+                                    vtorrent_rpc::handlers::torrent_catalog::rollback_catalog(
+                                        &state_for_bridge,
+                                        height,
+                                    )
+                                    .await;
+                                }
+                                for fb in applied_fork_blocks.iter() {
+                                    vtorrent_rpc::handlers::torrent_catalog::index_catalog_block(
+                                        &state_for_bridge,
+                                        fb.height,
+                                        &fb.block.header.hash(),
+                                        fb.block.header.timestamp,
+                                        &fb.block.transactions,
+                                    )
+                                    .await;
                                 }
 
                                 Some(RpcNodeEvent::Reorg {

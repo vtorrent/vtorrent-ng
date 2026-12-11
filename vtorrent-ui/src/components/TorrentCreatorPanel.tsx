@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AlertCircle, CheckCircle, FilePlus2, RefreshCw } from 'lucide-react'
+import { AlertCircle, CheckCircle, FilePlus2, FolderOpen, RefreshCw } from 'lucide-react'
 import { formatInvokeError } from '../api'
 import { createTorrent, type CreateTorrentResult } from '../hooks/useNode'
 
@@ -20,6 +20,38 @@ export default function TorrentCreatorPanel() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<CreateTorrentResult | null>(null)
+
+  const pickSource = async (kind: 'file' | 'directory') => {
+    setError('')
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog')
+      const selected = await open({
+        title: kind === 'directory' ? 'Choose a source directory' : 'Choose a source file',
+        directory: kind === 'directory',
+        multiple: false,
+      })
+      if (typeof selected === 'string' && selected.trim()) setSource(selected)
+    } catch (err) {
+      setError(formatInvokeError(err, 'Could not open the file picker'))
+    }
+  }
+
+  const pickOutput = async () => {
+    setError('')
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog')
+      const selected = await save({
+        title: 'Save torrent as',
+        defaultPath: output.trim() || undefined,
+        filters: [{ name: 'Torrent', extensions: ['torrent'] }],
+      })
+      if (typeof selected === 'string' && selected.trim()) {
+        setOutput(selected.toLowerCase().endsWith('.torrent') ? selected : `${selected}.torrent`)
+      }
+    } catch (err) {
+      setError(formatInvokeError(err, 'Could not open the save dialog'))
+    }
+  }
 
   const submit = async () => {
     setError('')
@@ -72,15 +104,35 @@ export default function TorrentCreatorPanel() {
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
           <label htmlFor="torrent-creator-source" className="label">Source path</label>
-          <input
-            id="torrent-creator-source"
-            data-testid="torrent-creator-source"
-            className="input-field font-mono text-xs"
-            value={source}
-            onChange={event => setSource(event.target.value)}
-            placeholder="/absolute/path/to/file-or-directory"
-            disabled={busy}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id="torrent-creator-source"
+              data-testid="torrent-creator-source"
+              className="input-field font-mono text-xs flex-1 min-w-0"
+              value={source}
+              onChange={event => setSource(event.target.value)}
+              placeholder="/absolute/path/to/file-or-directory"
+              disabled={busy}
+            />
+            <button
+              type="button"
+              data-testid="torrent-creator-source-browse"
+              className="btn-secondary text-xs flex items-center gap-1.5"
+              onClick={() => pickSource('file')}
+              disabled={busy}
+            >
+              <FolderOpen size={13} /> Browse
+            </button>
+            <button
+              type="button"
+              data-testid="torrent-creator-source-folder"
+              className="btn-secondary text-xs"
+              onClick={() => pickSource('directory')}
+              disabled={busy}
+            >
+              Folder
+            </button>
+          </div>
         </div>
         <div className="sm:col-span-2">
           <label htmlFor="torrent-creator-announce" className="label">Announce URL</label>
@@ -111,15 +163,26 @@ export default function TorrentCreatorPanel() {
         </div>
         <div>
           <label htmlFor="torrent-creator-output" className="label">Output .torrent path</label>
-          <input
-            id="torrent-creator-output"
-            data-testid="torrent-creator-output"
-            className="input-field font-mono text-xs"
-            value={output}
-            onChange={event => setOutput(event.target.value)}
-            placeholder="/absolute/path/payload.torrent"
-            disabled={busy}
-          />
+          <div className="flex items-center gap-2">
+            <input
+              id="torrent-creator-output"
+              data-testid="torrent-creator-output"
+              className="input-field font-mono text-xs flex-1 min-w-0"
+              value={output}
+              onChange={event => setOutput(event.target.value)}
+              placeholder="/absolute/path/payload.torrent"
+              disabled={busy}
+            />
+            <button
+              type="button"
+              data-testid="torrent-creator-output-browse"
+              className="btn-secondary text-xs flex items-center gap-1.5"
+              onClick={pickOutput}
+              disabled={busy}
+            >
+              <FolderOpen size={13} /> Browse
+            </button>
+          </div>
         </div>
         <div>
           <label htmlFor="torrent-creator-piece-length" className="label">

@@ -135,8 +135,98 @@ pub async fn set_torrent_settings(
         .set_rates(download_limit_bytes_per_sec, upload_limit_bytes_per_sec);
     *handle.rpc_state.seed_ratio_target.write().await = seed_ratio_target.clamp(0.0, 100.0);
     state.set_incentive_limits(incentive_budget_sats, incentive_payment_cap_sats);
+    if let Err(error) = vtorrent_rpc::handlers::torrent::save_torrent_state(&handle.rpc_state).await
+    {
+        tracing::warn!("Could not persist desktop torrent settings: {error}");
+    }
     drop(guard);
     get_torrent_settings(state).await
+}
+
+pub(crate) async fn enable_desktop_seeder(
+    state: &crate::state::AppState,
+    rpc_state: &vtorrent_rpc::state::AppState,
+) -> Result<()> {
+    if rpc_state.torrent_seeder.read().await.is_some() {
+        return Ok(());
+    }
+    let listen: std::net::SocketAddr = "0.0.0.0:22630".parse().unwrap();
+    let listener = vtorrent_torrent::seed::bind_seeder(listen)
+        .await
+        .map_err(|error| TauriError::Torrent(error.to_string()))?;
+    let registry = Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
+    let download_dir = rpc_state.download_dir.read().await.clone();
+    let completed: Vec<(String, vtorrent_torrent::metainfo::Metainfo)> = {
+        let sessions = rpc_state.torrent_sessions.read().await;
+        sessions
+            .list_sessions()
+            .iter()
+            .filter_map(|session| {
+                let metainfo = &session.metainfo;
+                let usable = session.is_complete()
+                    && metainfo.total_size > 0
+                    && metainfo.piece_count > 0
+                    && metainfo.pieces.len() == metainfo.piece_count as usize;
+                usable.then(|| (session.id.clone(), metainfo.clone()))
+            })
+            .collect()
+    };
+    for (id, metainfo) in completed {
+        registry.register(id, metainfo, download_dir.clone()).await;
+    }
+    *rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    *state
+        .torrent_seeder_cancel
+        .lock()
+        .map_err(|_| TauriError::NodeError("torrent seeder lock poisoned".into()))? =
+        Some(cancel.clone());
+    let seeder_state = vtorrent_torrent::seed::SeederState {
+        registry,
+        sessions: Arc::clone(&rpc_state.torrent_sessions),
+        limits: Arc::clone(&rpc_state.torrent_limits),
+        seed_ratio_target: Arc::clone(&rpc_state.seed_ratio_target),
+        wallet_wif: Arc::clone(&rpc_state.wallet_wif),
+        our_peer_id: vtorrent_torrent::peer_wire::random_peer_id(),
+        receipt_throttle: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        cancel,
+    };
+    let config = vtorrent_torrent::seed::SeederConfig {
+        listen_addr: listen,
+        advertised_port: None,
+        max_connections: 32,
+    };
+    tokio::spawn(async move {
+        if let Err(error) = vtorrent_torrent::seed::run_seeder(listener, config, seeder_state).await
+        {
+            tracing::warn!("Desktop torrent seeder stopped: {error}");
+        }
+    });
+    *rpc_state.torrent_seeding_requested.write().await = true;
+    if let Err(error) = vtorrent_rpc::handlers::torrent::save_torrent_state(rpc_state).await {
+        tracing::warn!("Could not persist desktop seeding intent: {error}");
+    }
+    Ok(())
+}
+
+pub(crate) async fn disable_desktop_seeder(
+    state: &crate::state::AppState,
+    rpc_state: &vtorrent_rpc::state::AppState,
+) -> Result<()> {
+    if let Some(cancel) = state
+        .torrent_seeder_cancel
+        .lock()
+        .map_err(|_| TauriError::NodeError("torrent seeder lock poisoned".into()))?
+        .take()
+    {
+        cancel.cancel();
+    }
+    *rpc_state.torrent_seeder.write().await = None;
+    *rpc_state.torrent_seeding_requested.write().await = false;
+    if let Err(error) = vtorrent_rpc::handlers::torrent::save_torrent_state(rpc_state).await {
+        tracing::warn!("Could not persist desktop seeding intent: {error}");
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -149,73 +239,9 @@ pub async fn set_torrent_seeding(
         .as_ref()
         .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
     if enabled {
-        if handle.rpc_state.torrent_seeder.read().await.is_some() {
-            drop(guard);
-            return get_torrent_settings(state).await;
-        }
-        let listen: std::net::SocketAddr = "0.0.0.0:22630".parse().unwrap();
-        let listener = vtorrent_torrent::seed::bind_seeder(listen)
-            .await
-            .map_err(|error| TauriError::Torrent(error.to_string()))?;
-        let registry = Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
-        let download_dir = handle.rpc_state.download_dir.read().await.clone();
-        let completed: Vec<(String, vtorrent_torrent::metainfo::Metainfo)> = {
-            let sessions = handle.rpc_state.torrent_sessions.read().await;
-            sessions
-                .list_sessions()
-                .iter()
-                .filter_map(|session| {
-                    let metainfo = &session.metainfo;
-                    let usable = session.is_complete()
-                        && metainfo.total_size > 0
-                        && metainfo.piece_count > 0
-                        && metainfo.pieces.len() == metainfo.piece_count as usize;
-                    usable.then(|| (session.id.clone(), metainfo.clone()))
-                })
-                .collect()
-        };
-        for (id, metainfo) in completed {
-            registry.register(id, metainfo, download_dir.clone()).await;
-        }
-        *handle.rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
-        let cancel = tokio_util::sync::CancellationToken::new();
-        *state
-            .torrent_seeder_cancel
-            .lock()
-            .map_err(|_| TauriError::NodeError("torrent seeder lock poisoned".into()))? =
-            Some(cancel.clone());
-        let seeder_state = vtorrent_torrent::seed::SeederState {
-            registry,
-            sessions: Arc::clone(&handle.rpc_state.torrent_sessions),
-            limits: Arc::clone(&handle.rpc_state.torrent_limits),
-            seed_ratio_target: Arc::clone(&handle.rpc_state.seed_ratio_target),
-            wallet_wif: Arc::clone(&handle.rpc_state.wallet_wif),
-            our_peer_id: vtorrent_torrent::peer_wire::random_peer_id(),
-            receipt_throttle: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            cancel,
-        };
-        let config = vtorrent_torrent::seed::SeederConfig {
-            listen_addr: listen,
-            advertised_port: None,
-            max_connections: 32,
-        };
-        tokio::spawn(async move {
-            if let Err(error) =
-                vtorrent_torrent::seed::run_seeder(listener, config, seeder_state).await
-            {
-                tracing::warn!("Desktop torrent seeder stopped: {error}");
-            }
-        });
+        enable_desktop_seeder(state.inner(), &handle.rpc_state).await?;
     } else {
-        if let Some(cancel) = state
-            .torrent_seeder_cancel
-            .lock()
-            .map_err(|_| TauriError::NodeError("torrent seeder lock poisoned".into()))?
-            .take()
-        {
-            cancel.cancel();
-        }
-        *handle.rpc_state.torrent_seeder.write().await = None;
+        disable_desktop_seeder(state.inner(), &handle.rpc_state).await?;
     }
     drop(guard);
     get_torrent_settings(state).await
@@ -274,6 +300,7 @@ pub async fn add_torrent(
     use vtorrent_torrent::metainfo::{MagnetLink, Metainfo};
     use vtorrent_torrent::session::TorrentSession;
 
+    let mut torrent_bytes: Option<Vec<u8>> = None;
     let metainfo = if source_type == "magnet" {
         let magnet = MagnetLink::parse(&source).map_err(|e| TauriError::Torrent(e.to_string()))?;
         Metainfo::from_magnet_link(&magnet)
@@ -281,10 +308,12 @@ pub async fn add_torrent(
         let bytes = B64
             .decode(&source)
             .map_err(|e| TauriError::Torrent(e.to_string()))?;
+        torrent_bytes = Some(bytes.clone());
         Metainfo::from_bytes(&bytes).map_err(|e| TauriError::Torrent(e.to_string()))?
     };
 
     let info_hash = hex::encode(metainfo.info_hash);
+    let info_hash_bytes = metainfo.info_hash;
     let name = metainfo.name.clone();
 
     let guard = state.node.lock().await;
@@ -348,6 +377,34 @@ pub async fn add_torrent(
         })?
     };
 
+    let persisted_source = if source_type == "magnet" {
+        source.clone()
+    } else {
+        torrent_bytes
+            .as_deref()
+            .and_then(|bytes| {
+                vtorrent_rpc::handlers::torrent::write_torrent_sidecar(
+                    &handle.rpc_state,
+                    &info_hash_bytes,
+                    bytes,
+                )
+            })
+            .unwrap_or_default()
+    };
+    let download_dir = handle.rpc_state.download_dir.read().await.clone();
+    handle.rpc_state.torrent_sources.write().await.insert(
+        session_id.clone(),
+        vtorrent_rpc::state::TorrentSource {
+            source_type: source_type.clone(),
+            source: persisted_source,
+            download_dir: Some(download_dir.clone()),
+        },
+    );
+    if let Err(error) = vtorrent_rpc::handlers::torrent::save_torrent_state(&handle.rpc_state).await
+    {
+        tracing::warn!("Could not persist desktop torrent state: {error}");
+    }
+
     let cancel = tokio_util::sync::CancellationToken::new();
     handle
         .rpc_state
@@ -355,7 +412,6 @@ pub async fn add_torrent(
         .write()
         .await
         .insert(session_id.clone(), cancel.clone());
-    let download_dir = handle.rpc_state.download_dir.read().await.clone();
     // Same completion/seeding path as the daemon.
     vtorrent_rpc::handlers::torrent::spawn_torrent_engine(
         handle.rpc_state.clone(),
@@ -491,6 +547,11 @@ async fn remove_torrent_inner(
     // Stop serving immediately, exactly like the RPC path.
     if let Some(seeder) = handle.rpc_state.torrent_seeder.read().await.clone() {
         seeder.unregister_session(&info_hash, &id).await;
+    }
+    handle.rpc_state.torrent_sources.write().await.remove(&id);
+    if let Err(error) = vtorrent_rpc::handlers::torrent::save_torrent_state(&handle.rpc_state).await
+    {
+        tracing::warn!("Could not persist desktop torrent removal: {error}");
     }
     Ok(())
 }

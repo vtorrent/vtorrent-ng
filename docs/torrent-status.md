@@ -14,6 +14,18 @@ claim more than the shipped code.
   opt-in inbound seeder (`--torrent-listen`, default off) that re-hashes pieces
   before serving them. Registered torrents are advertised through trackers and
   the public DHT (`announce_peer`).
+- **Session and settings persistence**: the RPC daemon and desktop write
+  `<data-dir>/torrents.json` with the source, wallet address, per-session
+  download directory, paused state, creation time, rate limits, seed ratio,
+  and the desktop seeding intent. A restart rebuilds the sessions; `.torrent`
+  sources are stored as sidecars under `<data-dir>/torrents/`. Sessions loaded
+  while the wallet is locked stay `Paused` and resume automatically on unlock.
+- **Existing data adoption is automatic**: before the engine starts it verifies
+  every piece of an existing complete download and writes both the ownership
+  marker and the engine's `<info-hash>.vtorrent` resume bitfield. A verified
+  torrent seeds immediately instead of restarting from zero. The same
+  `vtorrent-adopt-torrent` CLI is bundled in the desktop resources and exposed
+  through **Torrent Tools → Adopt existing data**.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -21,72 +33,87 @@ claim more than the shipped code.
 - **Desktop**: add magnet or `.torrent`, list sessions/progress/speeds/peers,
   pause/resume, remove debt-free sessions, force-remove a debt-bearing session
   with passphrase/TOTP (explicit write-off), and edit download directory, rate
-  limits, and seed ratio. Inbound seeding is an explicit opt-in toggle and
-  reports how many torrents are served. The desktop runs the same durable
+  limits, seed ratio, and settlement budget/cap. Inbound seeding is an explicit
+  opt-in toggle, persisted across restarts. The desktop runs the same durable
   incentive journal/ledger/payment worker as the daemon, installs the removal
   guard, settles with the configured budget/cap, and flushes on stop/app exit.
 - **Creator and tracker tools**: `tools/torrent-tools` provides
-  `vtorrent-create-torrent` (files/directories to a validated `.torrent`) and
-  `vtorrent-tracker` (standalone HTTP announce/scrape tracker) with tests and a
-  real 2-seeder/1-leecher swarm test. They are deliberately outside the
-  workspace, so the daemon image and soak lock are untouched; CI runs them in a
-  dedicated job. The desktop bundles both binaries and exposes them through
-  **Torrent Tools → Create & Track**.
-- **Existing data**: `vtorrent-adopt-torrent` verifies every piece and writes
-  both the ownership marker and the engine's `<info-hash>.vtorrent` resume
-  bitfield. Adoption now makes a verified complete torrent seed immediately
-  instead of re-downloading it. The CLI is built from `vtorrent-torrent` and is
-  not yet bundled with the desktop or daemon image, and the add path does not
-  auto-adopt; that wiring is a 2.0.1 item.
+  `vtorrent-create-torrent`, `vtorrent-tracker`, and
+  `vtorrent-adopt-torrent` with tests and a real 2-seeder/1-leecher swarm
+  test. All three are bundled as desktop resources and resolved through the
+  binaries directory.
+- **Tracker hardening**: the standalone tracker supports optional shared-token
+  auth (`?token=` or `X-Tracker-Token`), per-IP fixed-window rate limiting with
+  `429`/`Retry-After`, bounded limiter state, and `--trust-proxy` for a
+  reverse proxy. TLS is terminated at a reverse proxy; the binary is HTTP-only.
+- **On-chain catalog**: announcements are standard 1-sat OP_RETURN outputs
+  (`VTRT` + version + info hash + size + name, max 80 bytes). The RPC exposes
+  `GET /api/v1/torrent/catalog` and `POST /api/v1/torrent/catalog/announce`;
+  the daemon/desktop index new blocks into `torrent-catalog.json`, roll back
+  entries on reorg, and the desktop Torrent Tools page lists entries, adds them
+  as magnet links, and announces a live session. Announcements cost a normal
+  fee and are permanent/public; the announcing wallet and torrent name are
+  visible on-chain. A fresh index starts at the current tip; there is no
+  historical scan.
 
-## Not wired in the desktop
+## Limits and not-wired behavior
 
-- On-chain discovery/catalog and the on-chain torrent registry are not
-  implemented; DHT is peer discovery only.
-- Existing data is adopted through the operator CLI, not automatically on add.
-- Tracker hardening (TLS, access control, per-IP rate limiting) is required
-  before exposing it beyond localhost.
-- A hard kill (`SIGKILL`) of the desktop can leave the loopback tracker child
-  running; normal exit and the Stop button kill it.
+- The catalog payload has no tracker URL or piece length. Adding a catalog
+  entry relies on DHT and the torrent's own trackers for metadata; a node with
+  both disabled cannot fetch a catalog-only torrent.
+- The catalog is announcement-only: there is no moderation, reputation, or
+  on-chain registry of files beyond the OP_RETURN record. A fresh data
+  directory does not scan historical blocks.
+- Native file dialogs cover the creator source/output and adoption paths; the
+  add-torrent flow still uses the existing text/magnet inputs.
+- Adoption verifies and prepares existing data but does not add the session
+  automatically; the user adds the torrent afterward (the resume bitfield is
+  already in place).
+- Tracker TLS is not built in. `--trust-proxy` must only be used behind a
+  proxy that overwrites `X-Forwarded-For`; the shared token has no per-client
+  identity and query-string tokens can leak into access logs.
+- A hard kill (`SIGKILL`) of the app can leave the loopback tracker child
+  running. The desktop now sweeps a stale `tracker.pid` on Linux startup; macOS
+  and Windows only clear the file. Two app instances can make the second sweep
+  kill the first instance's tracker.
+- Settlement budget/cap and seeding intent are persisted in the desktop
+  settings file; the tracker itself is not supervised by the app.
 
 ## Validation
 
 - `cargo test -p vtorrent-torrent` — 160 tests, including disk/resume,
-  scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. The adoption
-  tests assert that the resume bitfield marks every adopted piece and that the
-  engine can load it.
+  scheduler, peer-wire, tracker, DHT, seeder, and incentive tests.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`
   after the 35-second final-receipt grace. The seeder also exercises the DHT
   announce path.
-- Pause/resume: the RPC handler test verifies `Paused` plus engine-token
-  cancellation; resume restarts the engine from the persisted bitfield.
-- UI: add, pause/resume, `.torrent`, force-remove, seeding settings, creator,
-  tracker, and settlement budget/cap are covered by Vitest and the desktop
-  WebDriver journey.
-- Desktop settlement: `cargo test -p vtorrent-tauri` (**129 tests**) covers the
+- Session persistence: RPC unit tests round-trip a paused session, settings,
+  and the source map; a live debug daemon added a 4 MiB torrent, auto-adopted
+  the existing payload, seeded at 100%, restarted with the wallet locked
+  (`Paused`), and resumed to `Seeding` on unlock.
+- On-chain catalog: RPC unit tests cover the codec, script parsing, indexing,
+  and reorg rollback. A live debug daemon announced a 4 MiB torrent
+  (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
+  and restored the index after a restart.
+- Desktop settlement and tools: **140 Tauri tests**, including the
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
-  the stop/app-exit flush, and the creator/tracker command validation and
-  lifecycle.
-- Torrent tools: `cargo test` in `tools/torrent-tools` (**21 tests**),
-  including a real 2-seeder/1-leecher swarm through the new tracker.
+  the stop/app-exit flush, creator/tracker/adopt command validation, stale
+  tracker cleanup, and persisted settlement limits.
+- UI: **112 Vitest tests**, lint, TypeScript, and build clean, including the
+  creator, adoption, tracker, catalog, and settings panels.
+- Torrent tools: **28 tests** in `tools/torrent-tools`, including real HTTP
+  tracker security tests and the 2-seeder/1-leecher swarm.
 - **Multi-peer soak workload:** node2 adopted a 4 MiB, 16-piece torrent
-  (`b69545d2…`) and reached `Seeding` at 100% in about 60 seconds without
-  re-downloading. Node3 joined with no data, downloaded the torrent through
-  the local tracker, and its file matches the source SHA-256
-  (`e0178eda…`). Both nodes report `Seeding` at 100% while the 168-hour fleet
-  runs with `seed_torrent=1`.
-- The live swarm and tool-swarm tests remain the protocol-level coverage; the
-  soak workload adds real two-node transfer and adoption evidence over the full
-  window.
+  (`b69545d2…`) and seeded at 100% without re-downloading. Node3 downloaded it
+  through the local tracker and matched SHA-256 `e0178eda…`. Both stay
+  registered while the fleet runs with `seed_torrent=1`.
 
 ## 2.0.1 candidates
 
-- On-chain discovery/catalog and the on-chain torrent registry.
-- Bundle `vtorrent-adopt-torrent` and auto-adopt verified complete data on add
-  (or expose it in the desktop).
-- Tracker TLS/access control/per-IP rate limiting before non-local exposure.
-- Native file picker and a persisted settlement budget/cap (the current
-  budget/cap is session-scoped and applies on the next node start).
-- Reap the loopback tracker child after an app `SIGKILL`.
+- Catalog tracker URL/extra metadata, a bounded historical scan, and an
+  explicit fee/spam policy.
+- Built-in tracker TLS and per-client token identity.
+- Auto-add the session after successful adoption.
+- Cross-platform stale tracker reaping without the two-instance race.
+- Longer catalog retention and a compact/archived index.

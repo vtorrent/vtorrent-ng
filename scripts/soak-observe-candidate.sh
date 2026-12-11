@@ -9,6 +9,11 @@
 #
 # Read-only. Appends a markdown block to $SOAK_EVIDENCE/observations.md and
 # exits non-zero if a node is down, tips disagree, or a container restarted.
+#
+# Prometheus coverage is checked per instance. SOAK_PROM_INSTANCES overrides the
+# expected series labels (default: candidate1:22525 candidate2:22525
+# candidate3:22525); each must have no `down` sample and at most 5% missing
+# samples over the window.
 set -euo pipefail
 
 name="${SOAK_NAME:?set SOAK_NAME}"
@@ -214,16 +219,57 @@ fi
         echo "- Tip agreement: **NO** (heights ${heights[*]})."
         fail=1
     fi
-    up="$(curl -fsS --max-time 10 --get --data-urlencode 'query=up{job="vtorrent-daemon"}' \
-        "${prom}/api/v1/query" 2>/dev/null \
-        | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(sum(1 for x in r if x["value"][1]=="1"))' \
-        2>/dev/null || echo 0)"
-    echo "- Prometheus targets up: \`${up}/3\`."
-    [[ "$up" == "3" ]] || fail=1
+    # Per-instance target check: a count of 3 can hide one series replacing
+    # another (an old environment still scraped while a new target is down).
+    expected_instances="${SOAK_PROM_INSTANCES:-candidate1:22525 candidate2:22525 candidate3:22525}"
+    expected_count=$(wc -w <<<"$expected_instances" | tr -d '[:space:]')
+    up_json="$(curl -fsS --max-time 10 --get --data-urlencode 'query=up{job="vtorrent-daemon"}' \
+        "${prom}/api/v1/query" 2>/dev/null)" || up_json='{"data":{"result":[]}}'
+    up_report="$(python3 -c '
+import json, sys
+expected = sys.argv[1].split()
+result = json.load(sys.stdin)["data"]["result"]
+seen = {s.get("metric", {}).get("instance", "?"): s["value"][1] for s in result}
+missing = [i for i in expected if i not in seen]
+down = [i for i in expected if i in seen and seen[i] != "1"]
+extra = [i for i in seen if i not in expected]
+print(len(expected) - len(missing) - len(down))
+for i in missing:
+    print("MISSING", i)
+for i in down:
+    print("DOWN", i)
+for i in extra:
+    print("EXTRA", i)
+' "$expected_instances" <<<"$up_json" 2>/dev/null || printf '0\n')"
+    up_ok="$(sed -n '1p' <<<"$up_report")"
+    echo "- Prometheus targets up: \`${up_ok:-0}/${expected_count}\`."
+    if [[ "${up_ok:-0}" != "$expected_count" ]]; then
+        fail=1
+        if ! grep -qE '^(MISSING|DOWN|EXTRA) ' <<<"$up_report"; then
+            echo "- **Prometheus target check failed**"
+        fi
+    fi
+    while read -r kind instance; do
+        case "$kind" in
+            MISSING)
+                echo "- **Prometheus target ${instance} is missing**"
+                fail=1
+                ;;
+            DOWN)
+                echo "- **Prometheus target ${instance} is down**"
+                fail=1
+                ;;
+            EXTRA)
+                echo "- **Unexpected Prometheus target ${instance}** (expected ${expected_instances// /, })"
+                fail=1
+                ;;
+        esac
+    done < <(tail -n +2 <<<"$up_report")
 
     # A daily point-in-time sample cannot see a node that was down between
-    # runs. Query the whole window at 5-minute resolution and reject any down
-    # sample or a coverage gap (Prometheus itself unavailable / data lost).
+    # runs. Query the whole window at 5-minute resolution and check every
+    # expected instance separately: an aggregate count lets one node's gap hide
+    # behind the other two nodes' samples.
     range_json="$(curl -fsS --max-time 20 --get \
         --data-urlencode 'query=up{job="vtorrent-daemon"}' \
         --data-urlencode "start=${range_start}" \
@@ -234,43 +280,85 @@ fi
     # constant: image pulls and scrape alignment have pushed the first sample
     # ten minutes into a window. Coverage is therefore measured from the first
     # real sample, and a window with no samples at all is reported separately.
-    range="$(python3 -c '
+    range_report="$(python3 -c '
 import json, sys
 start, end, step = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+expected = sys.argv[4].split()
 result = json.load(sys.stdin)["data"]["result"]
-series = len(result)
-timestamps = [float(t) for s in result for t, _ in s["values"]]
-values = [v for s in result for _, v in s["values"]]
-down = sum(1 for v in values if v == "0")
-first = int(min(timestamps)) if timestamps else 0
-expected = ((end - first) // step + 1) * series if timestamps else 0
-print(series, expected, len(values), down, max(0, expected - len(values)), first)
-' "$range_start" "$now_epoch" 300 <<<"$range_json" 2>/dev/null || echo "0 0 0 0 0 0")"
-    read -r series expected got down gap first_sample <<<"$range"
-    if [[ "${first_sample:-0}" -gt 0 ]]; then
-        observed_grace=$(( first_sample - window_start ))
-        coverage_from=$(date -u -d "@${first_sample}" +%Y-%m-%dT%H:%M:%SZ)
+by_instance = {}
+for series in result:
+    by_instance[series.get("metric", {}).get("instance", "?")] = series
+
+firsts = [float(t) for series in result if series.get("metric", {}).get("instance") in expected
+         for t, _ in series.get("values", [])]
+coverage_start = max(start, int(min(firsts))) if firsts else start
+expected_samples = (end - coverage_start) // step + 1 if firsts else 0
+print(f"S|{len(result)}|{coverage_start}|{expected_samples}")
+for instance in expected:
+    series = by_instance.pop(instance, None)
+    if series is None:
+        print(f"{instance}|0|{expected_samples}|{expected_samples}|0|absent")
+        continue
+    values = [v for _, v in series.get("values", [])]
+    down = sum(1 for v in values if v == "0")
+    got = len(values)
+    print(f"{instance}|{got}|{expected_samples}|{max(0, expected_samples - got)}|{down}|present")
+for instance in by_instance:
+    values = [v for _, v in by_instance[instance].get("values", [])]
+    down = sum(1 for v in values if v == "0")
+    got = len(values)
+    print(f"{instance}|{got}|{expected_samples}|{max(0, expected_samples - got)}|{down}|unexpected")
+' "$range_start" "$now_epoch" 300 "$expected_instances" <<<"$range_json" 2>/dev/null \
+        || printf 'S|0|%s|0\n' "$range_start")"
+    range_summary="$(sed -n '1p' <<<"$range_report")"
+    IFS='|' read -r range_tag series coverage_start expected_samples <<<"$range_summary"
+    if [[ "${range_tag:-}" != "S" ]]; then
+        echo "- **Prometheus range query failed**"
+        fail=1
+        series=0
+        coverage_start="$range_start"
+        expected_samples=0
+    fi
+    if [[ "$coverage_start" =~ ^[0-9]+$ ]] && (( coverage_start > 0 )); then
+        coverage_from=$(date -u -d "@${coverage_start}" +%Y-%m-%dT%H:%M:%SZ)
+        observed_grace=$(( coverage_start - window_start ))
     else
-        observed_grace=$(( startup_grace ))
         coverage_from="never"
+        observed_grace=$(( startup_grace ))
     fi
-    echo "- Prometheus range (\`${since_iso}\` to \`${now_iso}\`, 5 min step): series \`${series}\`, first sample \`${coverage_from}\` (+${observed_grace}s after deploy), samples \`${got}/${expected}\`, down \`${down}\`, missing \`${gap}\`."
-    if [[ "$series" != "3" ]]; then
-        echo "- Prometheus range is incomplete: expected 3 candidate series."
+    echo "- Prometheus range (\`${since_iso}\` to \`${now_iso}\`, 5 min step): series \`${series}\`, coverage from \`${coverage_from}\` (+${observed_grace}s after deploy), expected \`${expected_samples}\` sample(s) per series."
+    if [[ "$series" != "$expected_count" ]]; then
+        echo "- **Prometheus range has ${series} series; expected ${expected_count}**"
         fail=1
     fi
-    if (( down > 0 )); then
-        echo "- **Down samples detected in the window**; this observation fails."
+    if (( expected_samples == 0 )); then
+        echo "- **No Prometheus samples in the window yet**"
         fail=1
     fi
-    if (( series > 0 && expected <= 0 )); then
-        echo "- **No Prometheus samples in the window yet**; wait for the first scrape."
-        fail=1
-    fi
-    if (( expected > 0 && got * 100 < expected * 95 )); then
-        echo "- **Coverage gap exceeds 5%** (Prometheus unavailable or data lost)."
-        fail=1
-    fi
+    while IFS='|' read -r instance got expected missing down state; do
+        [[ -z "$instance" ]] && continue
+        if [[ "$state" == "unexpected" ]]; then
+            echo "- **Unexpected Prometheus series ${instance}** (expected ${expected_instances// /, })"
+            fail=1
+            continue
+        fi
+        if [[ "$state" == "absent" ]]; then
+            if (( expected_samples > 0 )); then
+                echo "- **Prometheus series ${instance} is absent from the range**"
+            fi
+            fail=1
+            continue
+        fi
+        echo "- Series \`${instance}\`: samples \`${got}/${expected}\`, missing \`${missing}\`, down \`${down}\`."
+        if (( down > 0 )); then
+            echo "- **Prometheus down sample for ${instance}**"
+            fail=1
+        fi
+        if (( expected > 0 && missing * 20 > expected )); then
+            echo "- **Prometheus coverage gap for ${instance} exceeds 5% (${missing}/${expected} missing)**"
+            fail=1
+        fi
+    done < <(tail -n +2 <<<"$range_report")
     echo "- Container restarts must all be \`0\`; any nonzero exits this check."
 } >> "$out"
 

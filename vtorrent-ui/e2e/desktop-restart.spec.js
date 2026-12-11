@@ -37,6 +37,15 @@ describe('vTorrent desktop restart journey', () => {
       timeout: 120000,
       timeoutMsg: 'restarted desktop node did not advance past height 1',
     })
-    console.log('restart journey: persisted wallet unlocked, node syncing, dashboard reached')
+    // The protected Torrent Tools route also proves the unlock survived the
+    // navigation and that the new adopt/catalog panels render.
+    await browser.execute(() => {
+      document.querySelector('a[href="/torrents/tools"]')?.click()
+    })
+    const catalog = await $('[data-testid="torrent-catalog-panel"]')
+    await catalog.waitForDisplayed({ timeout: 30000 })
+    const adopt = await $('[data-testid="adopt-torrent-path"]')
+    await adopt.waitForDisplayed({ timeout: 30000 })
+    console.log('restart journey: persisted wallet unlocked, node syncing, torrent tools reached')
   })
 })

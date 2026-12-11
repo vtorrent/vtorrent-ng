@@ -5040,8 +5040,18 @@ workspace gate, and built and verified `vtorrent/node:release-bf197c6`.
   downloaded it through the local tracker and matched SHA-256
   `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`. Both
   sessions remain registered while the fleet runs.
-- Observation cron `17 * * * *`; watchdog `47 * * * *`; daily digest `7 9 * *
-  *` local. Alerts go to `https://ntfy.sh/VTRSoakStatus`.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with the recommended
+  `SOAK_MAX_AGE_HOURS=3` (also the script default); daily digest `7 9 * * *`
+  local. Alerts go to `https://ntfy.sh/VTRSoakStatus`.
 
 No shipping-daemon change may land after this start; the observer change is
 evidence tooling only and the counted window starts after it.
+
+### `release-bf197c6` retired for the torrent hardening
+
+The `release-bf197c6` window was retired when session/settings persistence,
+automatic adoption, the on-chain catalog, tracker token/rate-limit hardening,
+native file pickers, and the desktop adoption/catalog panels changed the
+daemon and desktop sources. The evidence at `target/release-bf197c6` is kept
+with `RETIRED.md`; it does not count. A new image and a fresh 168-hour window
+replace it.

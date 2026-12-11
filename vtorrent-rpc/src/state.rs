@@ -109,6 +109,39 @@ impl TestnetFaucetState {
     }
 }
 
+/// Original source for a live torrent session, kept so the session can be
+/// rebuilt after a node restart. For `.torrent` adds the source is the sidecar
+/// path under `<data-dir>/torrents`; for magnets it is the URI.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TorrentSource {
+    pub source_type: String,
+    pub source: String,
+    pub download_dir: Option<std::path::PathBuf>,
+}
+
+/// One on-chain torrent announcement, indexed from an OP_RETURN output.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct CatalogEntry {
+    pub info_hash: String,
+    pub name: String,
+    pub total_size: u64,
+    pub txid: String,
+    pub block_height: u32,
+    pub block_hash: String,
+    pub announced_at: u32,
+}
+
+/// Index of on-chain torrent announcements, persisted beside the node data.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct TorrentCatalog {
+    #[serde(default)]
+    pub entries: Vec<CatalogEntry>,
+    #[serde(default)]
+    pub last_height: u32,
+    #[serde(default)]
+    pub last_hash: String,
+}
+
 /// Shared application state for the RPC API server.
 ///
 /// `chain` and `mempool` use `Arc<Mutex<...>>` so they can be shared directly
@@ -139,6 +172,18 @@ pub struct AppState {
     /// Inbound seeder registry when the operator enabled `--torrent-listen`.
     /// Registered torrents are served to inbound peers.
     pub torrent_seeder: Arc<RwLock<Option<Arc<vtorrent_torrent::seed::SeederRegistry>>>>,
+    /// Path used to persist the torrent session list and settings.
+    pub torrent_state_path: Option<PathBuf>,
+    /// Indexed on-chain torrent announcements.
+    pub torrent_catalog: Arc<RwLock<TorrentCatalog>>,
+    /// Path used to persist the catalog index.
+    pub torrent_catalog_path: Option<PathBuf>,
+    /// Original source for each live session, keyed by session id.
+    pub torrent_sources: Arc<RwLock<std::collections::HashMap<String, TorrentSource>>>,
+    /// Sessions loaded from disk that must resume when the wallet unlocks.
+    pub torrent_resume_on_unlock: Arc<RwLock<std::collections::HashSet<String>>>,
+    /// Desktop setting: accept inbound torrent connections after a restart.
+    pub torrent_seeding_requested: Arc<RwLock<bool>>,
     /// Optional ledger-aware guard for torrent removal. The daemon installs a
     /// check against its durable incentive ledger; the desktop has no ledger
     /// and falls back to the session's own outstanding-incentive check.
@@ -301,6 +346,12 @@ impl AppState {
             seed_ratio_target: Arc::new(RwLock::new(0.0)),
             torrent_cancels: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_seeder: Arc::new(RwLock::new(None)),
+            torrent_state_path: None,
+            torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
+            torrent_catalog_path: None,
+            torrent_sources: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            torrent_resume_on_unlock: Arc::new(RwLock::new(std::collections::HashSet::new())),
+            torrent_seeding_requested: Arc::new(RwLock::new(false)),
             torrent_removal_guard: Arc::new(std::sync::Mutex::new(None)),
             spv_chain: Arc::new(RwLock::new(SpvChain::new())),
             stake_proofs: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -383,6 +434,12 @@ impl AppState {
             seed_ratio_target: Arc::new(RwLock::new(0.0)),
             torrent_cancels: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_seeder: Arc::new(RwLock::new(None)),
+            torrent_state_path: None,
+            torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
+            torrent_catalog_path: None,
+            torrent_sources: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            torrent_resume_on_unlock: Arc::new(RwLock::new(std::collections::HashSet::new())),
+            torrent_seeding_requested: Arc::new(RwLock::new(false)),
             torrent_removal_guard: Arc::new(std::sync::Mutex::new(None)),
             spv_chain: Arc::new(RwLock::new(SpvChain::new())),
             stake_proofs: Arc::new(RwLock::new(std::collections::HashMap::new())),

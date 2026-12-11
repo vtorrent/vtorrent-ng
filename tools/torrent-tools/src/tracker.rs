@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, RawQuery, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -27,6 +27,8 @@ pub const DEFAULT_PEER_TIMEOUT: Duration = Duration::from_secs(1_800);
 pub const DEFAULT_MAX_PEERS_PER_SWARM: usize = 2_000;
 /// Default cap on tracked swarms.
 pub const DEFAULT_MAX_SWARMS: usize = 10_000;
+/// Default cap on distinct client addresses tracked by the rate limiter.
+pub const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 65_536;
 /// Maximum peers returned in one announce response.
 pub const MAX_PEERS_PER_RESPONSE: usize = 200;
 /// Maximum hashes accepted in one scrape request.
@@ -39,6 +41,10 @@ const MAX_QUERY_BYTES: usize = 8 * 1024;
 const MAX_QUERY_PARAMS: usize = 64;
 /// Maximum decoded length of a single parameter value.
 const MAX_PARAM_VALUE: usize = 1_024;
+/// Header carrying the shared tracker token.
+const TOKEN_HEADER: &str = "x-tracker-token";
+/// Header carrying the original client address when behind a trusted proxy.
+const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 
 /// Tracker errors.
 #[derive(Debug, thiserror::Error)]
@@ -47,8 +53,34 @@ pub enum TrackerError {
     BadRequest(String),
     #[error("invalid tracker configuration: {0}")]
     InvalidConfig(String),
+    #[error("invalid or missing tracker token")]
+    Forbidden,
+    #[error("rate limit exceeded")]
+    RateLimited(Duration),
     #[error("tracker I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Per-IP request limit for announce and scrape.
+#[derive(Debug, Clone)]
+pub struct RateLimitConfig {
+    /// Requests allowed per address within `window`.
+    pub requests_per_minute: u32,
+    /// Window over which requests are counted (normally 60 seconds).
+    pub window: Duration,
+    /// Maximum distinct client addresses tracked. Expired buckets are pruned.
+    pub max_entries: usize,
+}
+
+impl RateLimitConfig {
+    /// A limit of `requests_per_minute` requests per fixed 60-second window.
+    pub fn per_minute(requests_per_minute: u32) -> Self {
+        Self {
+            requests_per_minute,
+            window: Duration::from_secs(60),
+            max_entries: DEFAULT_MAX_RATE_LIMIT_ENTRIES,
+        }
+    }
 }
 
 /// Tracker configuration.
@@ -66,6 +98,12 @@ pub struct TrackerConfig {
     pub max_swarms: usize,
     /// Background expiry cadence. `None` derives a value from `peer_timeout`.
     pub sweep_interval: Option<Duration>,
+    /// Shared token required by announce and scrape. `None` disables auth.
+    pub auth_token: Option<String>,
+    /// Per-IP request limit for announce and scrape. `None` disables limiting.
+    pub rate_limit: Option<RateLimitConfig>,
+    /// Trust the first `X-Forwarded-For` address for rate limits and peer addresses.
+    pub trust_proxy: bool,
 }
 
 impl Default for TrackerConfig {
@@ -77,6 +115,9 @@ impl Default for TrackerConfig {
             max_peers_per_swarm: DEFAULT_MAX_PEERS_PER_SWARM,
             max_swarms: DEFAULT_MAX_SWARMS,
             sweep_interval: None,
+            auth_token: None,
+            rate_limit: None,
+            trust_proxy: false,
         }
     }
 }
@@ -112,10 +153,77 @@ struct Inner {
     max_swarms: usize,
 }
 
+struct RateLimiter {
+    buckets: HashMap<IpAddr, RateBucket>,
+    last_prune: Instant,
+}
+
+struct RateBucket {
+    window_started: Instant,
+    count: u32,
+}
+
+impl RateLimiter {
+    fn new(now: Instant) -> Self {
+        Self {
+            buckets: HashMap::new(),
+            last_prune: now,
+        }
+    }
+
+    fn check(
+        &mut self,
+        ip: IpAddr,
+        config: &RateLimitConfig,
+        now: Instant,
+    ) -> Result<(), Duration> {
+        self.prune_if_due(config.window, now);
+        if !self.buckets.contains_key(&ip) && self.buckets.len() >= config.max_entries {
+            self.prune(now, config.window);
+            if self.buckets.len() >= config.max_entries {
+                return Err(config.window);
+            }
+        }
+        let bucket = self.buckets.entry(ip).or_insert(RateBucket {
+            window_started: now,
+            count: 0,
+        });
+        let elapsed = now.saturating_duration_since(bucket.window_started);
+        if elapsed >= config.window {
+            bucket.window_started = now;
+            bucket.count = 0;
+        }
+        if bucket.count >= config.requests_per_minute {
+            return Err(config
+                .window
+                .saturating_sub(elapsed)
+                .max(Duration::from_secs(1)));
+        }
+        bucket.count += 1;
+        Ok(())
+    }
+
+    fn prune_if_due(&mut self, window: Duration, now: Instant) {
+        if now.saturating_duration_since(self.last_prune) >= window {
+            self.prune(now, window);
+            self.last_prune = now;
+        }
+    }
+
+    fn prune(&mut self, now: Instant, window: Duration) {
+        self.buckets
+            .retain(|_, bucket| now.saturating_duration_since(bucket.window_started) < window);
+    }
+}
+
 struct AppState {
     inner: Arc<Mutex<Inner>>,
     interval: u64,
     min_interval: u64,
+    auth_token: Option<Vec<u8>>,
+    rate_limit: Option<RateLimitConfig>,
+    trust_proxy: bool,
+    rate_limiter: Mutex<RateLimiter>,
 }
 
 /// Cloneable handle for inspecting a running tracker (tests, monitoring).
@@ -204,6 +312,28 @@ impl Tracker {
                 "sweep_interval must be greater than zero".into(),
             ));
         }
+        if config.auth_token.as_deref().is_some_and(str::is_empty) {
+            return Err(TrackerError::InvalidConfig(
+                "auth_token must not be empty".into(),
+            ));
+        }
+        if let Some(limit) = &config.rate_limit {
+            if limit.requests_per_minute == 0 {
+                return Err(TrackerError::InvalidConfig(
+                    "rate_limit requests_per_minute must be greater than zero".into(),
+                ));
+            }
+            if limit.window.is_zero() {
+                return Err(TrackerError::InvalidConfig(
+                    "rate_limit window must be greater than zero".into(),
+                ));
+            }
+            if limit.max_entries == 0 {
+                return Err(TrackerError::InvalidConfig(
+                    "rate_limit max_entries must be greater than zero".into(),
+                ));
+            }
+        }
 
         let sweep_interval = config.sweep_interval.unwrap_or_else(|| {
             (config.peer_timeout / 2).clamp(Duration::from_millis(50), Duration::from_secs(60))
@@ -217,6 +347,13 @@ impl Tracker {
             })),
             interval: config.interval,
             min_interval: config.min_interval,
+            auth_token: config
+                .auth_token
+                .as_ref()
+                .map(|token| token.as_bytes().to_vec()),
+            rate_limit: config.rate_limit,
+            trust_proxy: config.trust_proxy,
+            rate_limiter: Mutex::new(RateLimiter::new(Instant::now())),
         });
         Ok(Self {
             state,
@@ -247,11 +384,21 @@ impl Tracker {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
-                let mut inner = sweep_state
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                expire_peers(&mut inner, peer_timeout, Instant::now());
+                let now = Instant::now();
+                {
+                    let mut inner = sweep_state
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    expire_peers(&mut inner, peer_timeout, now);
+                }
+                if let Some(config) = sweep_state.rate_limit.as_ref() {
+                    sweep_state
+                        .rate_limiter
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .prune_if_due(config.window, now);
+                }
             }
         };
 
@@ -355,27 +502,116 @@ impl ParsedQuery {
 async fn announce_handler(
     State(state): State<Arc<AppState>>,
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    match handle_announce(&state, remote, raw.as_deref()) {
+    let client = client_ip(remote, &headers, state.trust_proxy);
+    let result = preflight(&state, client, &headers, raw.as_deref())
+        .and_then(|params| handle_announce(&state, client, &params));
+    match result {
         Ok(value) => bencoded(StatusCode::OK, &value),
         Err(error) => tracker_error_response(error),
     }
 }
 
-async fn scrape_handler(State(state): State<Arc<AppState>>, RawQuery(raw): RawQuery) -> Response {
-    match handle_scrape(&state, raw.as_deref()) {
+async fn scrape_handler(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let client = client_ip(remote, &headers, state.trust_proxy);
+    let result = preflight(&state, client, &headers, raw.as_deref())
+        .and_then(|params| handle_scrape(&state, &params));
+    match result {
         Ok(value) => bencoded(StatusCode::OK, &value),
         Err(error) => tracker_error_response(error),
     }
+}
+
+fn preflight(
+    state: &AppState,
+    client: IpAddr,
+    headers: &HeaderMap,
+    raw: Option<&str>,
+) -> Result<ParsedQuery, TrackerError> {
+    check_rate_limit(state, client)?;
+    let params = ParsedQuery::parse(raw)?;
+    check_token(state, headers, &params)?;
+    Ok(params)
+}
+
+fn check_token(
+    state: &AppState,
+    headers: &HeaderMap,
+    params: &ParsedQuery,
+) -> Result<(), TrackerError> {
+    let Some(expected) = state.auth_token.as_deref() else {
+        return Ok(());
+    };
+    let supplied_header = headers.get(TOKEN_HEADER).map(|value| value.as_bytes());
+    let supplied_query = params.unique(b"token")?;
+    let accepted = supplied_header.is_some_and(|value| constant_time_eq(expected, value))
+        || supplied_query.is_some_and(|value| constant_time_eq(expected, value));
+    if accepted {
+        Ok(())
+    } else {
+        Err(TrackerError::Forbidden)
+    }
+}
+
+fn check_rate_limit(state: &AppState, ip: IpAddr) -> Result<(), TrackerError> {
+    let Some(config) = state.rate_limit.as_ref() else {
+        return Ok(());
+    };
+    state
+        .rate_limiter
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .check(ip, config, Instant::now())
+        .map_err(TrackerError::RateLimited)
+}
+
+fn client_ip(remote: SocketAddr, headers: &HeaderMap, trust_proxy: bool) -> IpAddr {
+    if trust_proxy {
+        if let Some(ip) = headers
+            .get(FORWARDED_FOR_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .and_then(|value| value.trim().parse::<IpAddr>().ok())
+        {
+            return normalize_ip(ip);
+        }
+    }
+    normalize_ip(remote.ip())
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+        ip => ip,
+    }
+}
+
+fn constant_time_eq(expected: &[u8], supplied: &[u8]) -> bool {
+    if expected.len() != supplied.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (left, right) in expected.iter().zip(supplied) {
+        difference |= left ^ right;
+    }
+    difference == 0
 }
 
 fn handle_announce(
     state: &AppState,
-    remote: SocketAddr,
-    raw: Option<&str>,
+    peer_ip: IpAddr,
+    params: &ParsedQuery,
 ) -> Result<Value, TrackerError> {
-    let params = ParsedQuery::parse(raw)?;
     let info_hash = parse_info_hash(params.required("info_hash")?)?;
     let peer_id = parse_peer_id(params.required("peer_id")?)?;
     let port = parse_u64("port", params.required("port")?, u16::MAX as u64)?;
@@ -443,10 +679,6 @@ fn handle_announce(
         inner.swarms.insert(info_hash, Swarm::default());
     }
 
-    let peer_ip = match remote.ip() {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(remote.ip()),
-        ip => ip,
-    };
     let max_peers_per_swarm = inner.max_peers_per_swarm;
 
     let swarm = inner
@@ -498,8 +730,7 @@ fn handle_announce(
     Ok(announce_value(state, complete, incomplete, peers, peers6))
 }
 
-fn handle_scrape(state: &AppState, raw: Option<&str>) -> Result<Value, TrackerError> {
-    let params = ParsedQuery::parse(raw)?;
+fn handle_scrape(state: &AppState, params: &ParsedQuery) -> Result<Value, TrackerError> {
     let requested: Vec<[u8; 20]> = params
         .all(b"info_hash")
         .map(parse_info_hash)
@@ -720,11 +951,28 @@ fn tracker_error_response(error: TrackerError) -> Response {
         TrackerError::InvalidConfig(message) => {
             bencoded(StatusCode::INTERNAL_SERVER_ERROR, &failure_value(&message))
         }
+        TrackerError::Forbidden => bencoded(
+            StatusCode::FORBIDDEN,
+            &failure_value("invalid or missing token"),
+        ),
+        TrackerError::RateLimited(retry_after) => rate_limited_response(retry_after),
         TrackerError::Io(error) => bencoded(
             StatusCode::INTERNAL_SERVER_ERROR,
             &failure_value(&error.to_string()),
         ),
     }
+}
+
+fn rate_limited_response(retry_after: Duration) -> Response {
+    let seconds = retry_after.as_secs().max(1);
+    let mut response = bencoded(
+        StatusCode::TOO_MANY_REQUESTS,
+        &failure_value("rate limit exceeded"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
 }
 
 fn failure_value(message: &str) -> Value {
@@ -802,5 +1050,62 @@ mod tests {
         let (compact, peers6) = compact_peers(&swarm, &[0x22; 20], 50);
         assert!(peers6.is_empty());
         assert_eq!(compact, vec![127, 0, 0, 1, 0x1A, 0xE1]);
+    }
+
+    #[test]
+    fn rate_limiter_bounds_state_and_recovers() {
+        let now = Instant::now();
+        let config = RateLimitConfig {
+            requests_per_minute: 2,
+            window: Duration::from_millis(100),
+            max_entries: 2,
+        };
+        let mut limiter = RateLimiter::new(now);
+        let first: IpAddr = "192.0.2.1".parse().unwrap();
+        let second: IpAddr = "192.0.2.2".parse().unwrap();
+        let third: IpAddr = "192.0.2.3".parse().unwrap();
+
+        assert!(limiter.check(first, &config, now).is_ok());
+        assert!(limiter.check(first, &config, now).is_ok());
+        assert_eq!(
+            limiter.check(first, &config, now),
+            Err(Duration::from_secs(1))
+        );
+        assert!(limiter.check(second, &config, now).is_ok());
+        assert!(
+            limiter.check(third, &config, now).is_err(),
+            "new addresses are refused once the capped map is full"
+        );
+        assert_eq!(limiter.buckets.len(), 2);
+
+        let later = now + Duration::from_millis(150);
+        assert!(limiter.check(third, &config, later).is_ok());
+        assert_eq!(limiter.buckets.len(), 1, "expired buckets are pruned");
+    }
+
+    #[test]
+    fn token_comparison_requires_an_exact_match() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secre"));
+        assert!(!constant_time_eq(b"secret", b"secreu"));
+        assert!(!constant_time_eq(b"secret", b""));
+    }
+
+    #[test]
+    fn forwarded_for_is_only_used_when_trusted() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            FORWARDED_FOR_HEADER,
+            HeaderValue::from_static("203.0.113.9, 10.0.0.1"),
+        );
+        let remote: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        assert_eq!(
+            client_ip(remote, &headers, false),
+            "127.0.0.1".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            client_ip(remote, &headers, true),
+            "203.0.113.9".parse::<IpAddr>().unwrap()
+        );
     }
 }

@@ -1,0 +1,67 @@
+import { isTauri, tauriInvoke } from '../api'
+
+export interface TorrentCatalogEntry {
+  infoHash: string
+  name: string
+  totalSize: number
+  txid: string
+  blockHeight: number
+  blockHash: string
+  announcedAt: number
+}
+
+export interface TorrentCatalogAnnouncement {
+  txid: string
+  infoHash: string
+  totalSize: number
+  name: string
+  feeSatoshis: number
+}
+
+function camelEntry(raw: Record<string, unknown>): TorrentCatalogEntry {
+  return {
+    infoHash: String(raw.info_hash ?? ''),
+    name: String(raw.name ?? ''),
+    totalSize: Number(raw.total_size ?? 0),
+    txid: String(raw.txid ?? ''),
+    blockHeight: Number(raw.block_height ?? 0),
+    blockHash: String(raw.block_hash ?? ''),
+    announcedAt: Number(raw.announced_at ?? 0),
+  }
+}
+
+/** On-chain torrent announcements indexed by the embedded node. Tauri-only. */
+export async function listTorrentCatalog(): Promise<TorrentCatalogEntry[]> {
+  if (!isTauri()) {
+    throw new Error('The on-chain torrent catalog requires the desktop app')
+  }
+  const raw = await tauriInvoke<Record<string, unknown>[]>('list_torrent_catalog')
+  return (raw ?? []).map(camelEntry)
+}
+
+/** Announce a live torrent on-chain. The passphrase authorises the fee spend. */
+export async function announceTorrentCatalog(
+  infoHash: string,
+  name: string,
+  totalSize: number,
+  passphrase: string,
+  otpCode?: string,
+): Promise<TorrentCatalogAnnouncement> {
+  if (!isTauri()) {
+    throw new Error('The on-chain torrent catalog requires the desktop app')
+  }
+  const raw = await tauriInvoke<Record<string, unknown>>('announce_torrent_catalog', {
+    infoHash,
+    name,
+    totalSize,
+    passphrase,
+    otpCode,
+  })
+  return {
+    txid: String(raw.txid ?? ''),
+    infoHash: String(raw.info_hash ?? infoHash),
+    totalSize: Number(raw.total_size ?? totalSize),
+    name: String(raw.name ?? name),
+    feeSatoshis: Number(raw.fee_satoshis ?? 0),
+  }
+}

@@ -7,12 +7,16 @@
 # the external SOAK_DEADMAN_URL; this watchdog is the local complement.
 #
 #   SOAK_EVIDENCE=/mnt/temp/vtorrent-ng-evidence/soak-<commit> \
+#   SOAK_MAX_AGE_HOURS=3 \
 #   SOAK_NTFY_URL=https://ntfy.sh/... \
 #   scripts/soak-watchdog.sh
+#
+# SOAK_MAX_AGE_HOURS defaults to 3. Pinning it in cron keeps the threshold
+# explicit when the observation interval changes.
 set -euo pipefail
 
 evidence="${SOAK_EVIDENCE:?set SOAK_EVIDENCE}"
-max_hours="${SOAK_MAX_AGE_HOURS:-12}"
+max_hours="${SOAK_MAX_AGE_HOURS:-3}"
 if ! [[ "$max_hours" =~ ^[0-9]+$ ]] || [ "$max_hours" -lt 1 ]; then
     echo "SOAK_MAX_AGE_HOURS must be a positive integer" >&2
     exit 2

@@ -5,11 +5,15 @@ use vtorrent_tauri_lib::{commands, state::AppState};
 
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
         .setup(|app| {
             use tauri::Manager;
             let dir = app.path().app_data_dir()?;
             init_logging(&dir);
+            // A hard kill of the previous app process leaves the loopback
+            // tracker running; stop it before spawning another one.
+            commands::cleanup_stale_tracker(&dir);
             app.state::<AppState>().set_app_data_dir(dir);
             Ok(())
         })
@@ -76,8 +80,11 @@ fn main() {
             commands::resume_torrent,
             commands::remove_torrent,
             commands::force_remove_torrent,
+            commands::list_torrent_catalog,
+            commands::announce_torrent_catalog,
             // Standalone torrent tools
             commands::create_torrent,
+            commands::adopt_torrent,
             commands::start_tracker,
             commands::stop_tracker,
             commands::get_tracker_status,

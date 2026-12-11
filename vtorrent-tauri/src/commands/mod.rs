@@ -7,6 +7,7 @@ pub mod staking;
 #[cfg(feature = "test-util")]
 pub mod test_support;
 pub mod torrent;
+pub mod torrent_catalog;
 pub mod torrent_tools;
 pub mod wallet;
 
@@ -17,5 +18,6 @@ pub use node::*;
 pub use settings::*;
 pub use staking::*;
 pub use torrent::*;
+pub use torrent_catalog::*;
 pub use torrent_tools::*;
 pub use wallet::*;

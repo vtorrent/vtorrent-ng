@@ -788,6 +788,7 @@ pub async fn unlock_with_passphrase(
     *state.wallet_unlock_expiry.write().await = expires_at;
 
     resume_staking_if_requested(state).await;
+    crate::handlers::torrent::resume_torrents_after_unlock(state).await;
 
     Ok(expires_at)
 }

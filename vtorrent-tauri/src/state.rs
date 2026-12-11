@@ -11,6 +11,8 @@ use tokio::sync::Mutex as TokioMutex;
 use vtorrent_rpc::state::AppState as RpcAppState;
 use vtorrent_wallet::wallet::{Wallet, WalletFile};
 
+const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
+
 /// A signed transaction prepared for a reviewed send quote.
 pub struct PreparedSend {
     pub tx: vtorrent_node::block::Transaction,
@@ -261,11 +263,56 @@ impl AppState {
             .store(budget_sats, Ordering::Relaxed);
         self.incentive_payment_cap_sats
             .store(payment_cap_sats, Ordering::Relaxed);
+        let dir = self.app_data_dir.lock().unwrap().clone();
+        if let Some(dir) = dir {
+            let body = serde_json::json!({
+                "incentive_budget_sats": budget_sats,
+                "incentive_payment_cap_sats": payment_cap_sats,
+            });
+            let path = dir.join(DESKTOP_SETTINGS_FILE);
+            let write = || -> std::io::Result<()> {
+                std::fs::create_dir_all(&dir)?;
+                let bytes = serde_json::to_vec_pretty(&body)
+                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+                std::fs::write(&path, bytes)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                }
+                Ok(())
+            };
+            if let Err(error) = write() {
+                tracing::warn!("Could not persist desktop settlement limits: {error}");
+            }
+        }
     }
 
     /// Record the application data directory used to confine wallet paths.
+    /// Loading the persisted settlement limits here keeps them across restarts.
     pub fn set_app_data_dir(&self, dir: std::path::PathBuf) {
-        *self.app_data_dir.lock().unwrap() = Some(dir);
+        *self.app_data_dir.lock().unwrap() = Some(dir.clone());
+        let path = dir.join(DESKTOP_SETTINGS_FILE);
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return;
+        };
+        let budget = value.get("incentive_budget_sats").and_then(|v| v.as_u64());
+        let cap = value
+            .get("incentive_payment_cap_sats")
+            .and_then(|v| v.as_u64());
+        if let (Some(budget), Some(cap)) = (budget, cap) {
+            let valid = cap >= vtorrent_torrent::incentive::MIN_PAYMENT_SATS
+                && budget >= cap
+                && budget <= vtorrent_core::network::mainnet::MAX_SUPPLY;
+            if valid {
+                self.incentive_budget_sats.store(budget, Ordering::Relaxed);
+                self.incentive_payment_cap_sats
+                    .store(cap, Ordering::Relaxed);
+            }
+        }
     }
 }
 

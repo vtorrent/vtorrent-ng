@@ -5,7 +5,9 @@ edition = "2021"
 description = "vTorrent 2.0 Tauri desktop application backend"
 
 [package.metadata.cargo-machete]
-ignored = ["serde_json"]
+# `serde_json` is used through Tauri/plugin macros; `tauri-plugin-fs` is a
+# version constraint on the dialog plugin's transitive dependency.
+ignored = ["serde_json", "tauri-plugin-fs"]
 
 [lib]
 name = "vtorrent_tauri_lib"
@@ -40,6 +42,14 @@ secp256k1 = { workspace = true }
 
 # Tauri v2 framework
 tauri       = { version = "2", features = [] }
+# Pinned to the last dialog release whose MSRV is compatible with the pinned
+# Rust 1.92 toolchain. Its `tauri-plugin-fs` requirement is a caret range, so
+# the transitive dependency is pinned below or Cargo selects 2.8.0 (MSRV 1.94).
+tauri-plugin-dialog = { version = "=2.6.0", features = [] }
+# Transitive requirement of `tauri-plugin-dialog`. Pinned only so its caret
+# range cannot resolve `tauri-plugin-fs` 2.8.0, which requires Rust 1.94. The
+# app never calls this plugin directly, hence the cargo-machete exemption.
+tauri-plugin-fs = { version = "=2.4.5" }
 axum        = { version = "0.7", features = ["json"] }
 
 serde       = { version = "1", features = ["derive"] }
@@ -57,6 +67,9 @@ tracing-appender = { workspace = true }
 # Test-only helpers for the automated desktop journeys. Never enabled in a
 # release build; the commands refuse paths outside the app data directory.
 test-util = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

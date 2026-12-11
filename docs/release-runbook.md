@@ -33,12 +33,14 @@ Do not start until all of these are true. Each has a written owner elsewhere.
 
 ```bash
 cd /home/pnoch/Development/vtorrent-ng
-git status --porcelain          # must show no modified tracked files
+git status --porcelain          # must be empty: modified and untracked both block
 git log --oneline -1            # record this SHA; it is the release SHA
 ```
 
-- [ ] Working tree clean. Only the known untracked scratch dirs
-      (`checkpoint.md`, `graft/`, `research/`) may appear.
+- [ ] Working tree clean. `scripts/release-check.sh` exits before running
+      anything if any tracked file is modified or any untracked path exists.
+      Move the known scratch dirs (`checkpoint.md`, `graft/`, `research/`) out
+      of the tree. `ALLOW_DIRTY=1` exists for local iteration, not for release.
 - [ ] CI on that SHA is green: `gh run list --branch main --limit 1`.
 - [ ] `scripts/check-toolchain-consistency.sh` passes.
 
@@ -124,10 +126,17 @@ gh run list --limit 3          # --branch takes branches, not tags
 - [ ] Draft contains the expected assets: macOS (Intel + Apple Silicon) DMG,
       Windows NSIS `.exe`, Linux `.deb` and `.AppImage`, plus `Cargo.lock`.
 - [ ] Release notes in the draft match `docs/release-notes-v2.0.0.md`.
+- [ ] `./scripts/audit-deps.sh` passes. `scripts/release-check.sh` runs it by
+      default; `RUN_AUDIT=0` is only for an unreachable advisory database, and
+      the skipped audit must be run separately before publishing.
 - [ ] Before packaging, `./scripts/check-frontend-dist.sh` passes. It fails if
       `vtorrent-ui/dist` is missing, older than any source file, or still
       contains sourcemaps — the failure mode is a bundle built around a stale
-      frontend, which nothing else would catch.
+      frontend, which nothing else would catch. The one-step path,
+      `./scripts/package-desktop.sh`, rebuilds the frontend first, runs this
+      check, restages the torrent tools, builds the `.deb`, verifies
+      `vtorrent-create-torrent` and `vtorrent-tracker` are executable inside
+      it, and prints the package SHA-256 and size.
 - [ ] Install at least one artifact from the draft and launch it before
       publishing.
 
