@@ -60,6 +60,7 @@ describe('TorrentCatalogPanel', () => {
         infoHash: 'bb'.repeat(20),
         name: 'catalog.bin',
         totalSize: 2_048,
+        tracker: 'http://tracker.example/announce',
         txid: 'tx-1',
         blockHeight: 12,
         blockHash: 'cc'.repeat(32),
@@ -82,7 +83,7 @@ describe('TorrentCatalogPanel', () => {
     fireEvent.click(screen.getByTestId('torrent-catalog-add'))
     await waitFor(() =>
       expect(backend.add).toHaveBeenCalledWith(
-        `magnet:?xt=urn:btih:${'bb'.repeat(20)}&dn=catalog.bin`,
+        `magnet:?xt=urn:btih:${'bb'.repeat(20)}&dn=catalog.bin&tr=http%3A%2F%2Ftracker.example%2Fannounce`,
         'magnet',
         '',
       ),

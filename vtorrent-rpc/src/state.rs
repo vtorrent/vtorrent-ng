@@ -125,6 +125,8 @@ pub struct CatalogEntry {
     pub info_hash: String,
     pub name: String,
     pub total_size: u64,
+    #[serde(default)]
+    pub tracker: Option<String>,
     pub txid: String,
     pub block_height: u32,
     pub block_hash: String,

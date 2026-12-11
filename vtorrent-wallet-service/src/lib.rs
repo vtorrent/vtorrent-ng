@@ -147,11 +147,32 @@ pub fn build_governance_payment(
     fee_rate: u64,
     wifs: &[&str],
 ) -> Result<vtorrent_node::block::Transaction, vtorrent_wallet::error::WalletError> {
+    build_governance_payments(
+        utxos,
+        &[(script_pubkey, deposit_satoshis)],
+        change_address,
+        fee_rate,
+        wifs,
+    )
+}
+
+/// Build a transaction with one or more verbatim script outputs (for example a
+/// catalog OP_RETURN plus its tracker OP_RETURN). The caller must validate
+/// every script before passing it here.
+pub fn build_governance_payments(
+    utxos: &[vtorrent_node::chain::Utxo],
+    scripts: &[(Vec<u8>, u64)],
+    change_address: &str,
+    fee_rate: u64,
+    wifs: &[&str],
+) -> Result<vtorrent_node::block::Transaction, vtorrent_wallet::error::WalletError> {
     let mut builder = TxBuilder::new()
-        .recipient_script(script_pubkey, deposit_satoshis)
         .change_address(change_address)
         .fee_rate(fee_rate)
         .min_absolute_fee(MIN_ABSOLUTE_FEE_SATS);
+    for (script, amount) in scripts {
+        builder = builder.recipient_script(script.clone(), *amount);
+    }
     for wif in wifs {
         builder = builder.sign_with_wif(wif);
     }

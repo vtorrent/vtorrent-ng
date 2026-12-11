@@ -69,8 +69,10 @@ export default function TorrentCatalogPanel() {
     }
   }, [])
 
-  const stream = (entry: TorrentCatalogEntry) =>
-    `magnet:?xt=urn:btih:${entry.infoHash}&dn=${encodeURIComponent(entry.name)}`
+  const stream = (entry: TorrentCatalogEntry) => {
+    const tracker = entry.tracker ? `&tr=${encodeURIComponent(entry.tracker)}` : ''
+    return `magnet:?xt=urn:btih:${entry.infoHash}&dn=${encodeURIComponent(entry.name)}${tracker}`
+  }
 
   const handleAdd = async (entry: TorrentCatalogEntry) => {
     setAdding(entry.infoHash)

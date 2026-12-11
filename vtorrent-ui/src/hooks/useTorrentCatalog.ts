@@ -4,6 +4,7 @@ export interface TorrentCatalogEntry {
   infoHash: string
   name: string
   totalSize: number
+  tracker: string | null
   txid: string
   blockHeight: number
   blockHash: string
@@ -23,6 +24,7 @@ function camelEntry(raw: Record<string, unknown>): TorrentCatalogEntry {
     infoHash: String(raw.info_hash ?? ''),
     name: String(raw.name ?? ''),
     totalSize: Number(raw.total_size ?? 0),
+    tracker: typeof raw.tracker === 'string' ? raw.tracker : null,
     txid: String(raw.txid ?? ''),
     blockHeight: Number(raw.block_height ?? 0),
     blockHash: String(raw.block_hash ?? ''),

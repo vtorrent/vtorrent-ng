@@ -16,8 +16,10 @@ use crate::state::{AppState, CatalogEntry, TorrentCatalog};
 pub const MAGIC: [u8; 4] = *b"VTRT";
 pub const VERSION: u8 = 1;
 pub const MAX_PAYLOAD: usize = 80;
-const HEADER: usize = 4 + 1 + 20 + 8 + 1;
+const HEADER: usize = 4 + 1 + 1 + 20 + 8 + 1;
 const MAX_NAME_BYTES: usize = MAX_PAYLOAD - HEADER;
+const TYPE_TORRENT: u8 = 1;
+const TYPE_TRACKER: u8 = 2;
 const MAX_ENTRIES: usize = 2_000;
 const MAX_CATCHUP_BLOCKS: u32 = 2_000;
 const ANNOUNCE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(300);
@@ -63,6 +65,7 @@ pub fn encode_announcement(
     let mut out = Vec::with_capacity(HEADER + name_bytes.len());
     out.extend_from_slice(&MAGIC);
     out.push(VERSION);
+    out.push(TYPE_TORRENT);
     out.extend_from_slice(info_hash);
     out.extend_from_slice(&total_size.to_le_bytes());
     out.push(name_bytes.len() as u8);
@@ -72,20 +75,47 @@ pub fn encode_announcement(
 
 /// Decode an announcement from the raw OP_RETURN data.
 pub fn decode_announcement(data: &[u8]) -> Option<([u8; 20], String, u64)> {
-    if data.len() < HEADER || data[..4] != MAGIC || data[4] != VERSION {
+    if data.len() < HEADER || data[..4] != MAGIC || data[4] != VERSION || data[5] != TYPE_TORRENT {
         return None;
     }
-    let info_hash: [u8; 20] = data[5..25].try_into().ok()?;
-    let total_size = u64::from_le_bytes(data[25..33].try_into().ok()?);
+    let info_hash: [u8; 20] = data[6..26].try_into().ok()?;
+    let total_size = u64::from_le_bytes(data[26..34].try_into().ok()?);
     if total_size == 0 {
         return None;
     }
-    let name_len = data[33] as usize;
+    let name_len = data[34] as usize;
     if data.len() != HEADER + name_len {
         return None;
     }
     let name = std::str::from_utf8(&data[HEADER..]).ok()?.to_string();
     Some((info_hash, name, total_size))
+}
+
+/// Encode a tracker URL as a second, type-tagged OP_RETURN payload.
+pub fn encode_tracker(url: &str) -> Option<Vec<u8>> {
+    let url = url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("udp://")) {
+        return None;
+    }
+    if url.len() > MAX_PAYLOAD - 6 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(6 + url.len());
+    out.extend_from_slice(&MAGIC);
+    out.push(VERSION);
+    out.push(TYPE_TRACKER);
+    out.extend_from_slice(url.as_bytes());
+    Some(out)
+}
+
+/// Decode a tracker URL payload.
+pub fn decode_tracker(data: &[u8]) -> Option<String> {
+    if data.len() <= 6 || data[..4] != MAGIC || data[4] != VERSION || data[5] != TYPE_TRACKER {
+        return None;
+    }
+    let url = std::str::from_utf8(&data[6..]).ok()?.to_string();
+    (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("udp://"))
+        .then_some(url)
 }
 
 /// Extract the data push from an `OP_RETURN <data>` script.
@@ -123,6 +153,13 @@ fn announcement_script(
         .map_err(|error| error.to_string())
 }
 
+fn tracker_script(url: &str) -> Option<Vec<u8>> {
+    let payload = encode_tracker(url)?;
+    vtorrent_script::build_op_return(&payload)
+        .ok()
+        .map(|script| script.as_bytes().to_vec())
+}
+
 fn entries_for_block(
     height: u32,
     block_hash: &[u8; 32],
@@ -133,17 +170,24 @@ fn entries_for_block(
     let mut entries = Vec::new();
     for tx in transactions {
         let txid = hex::encode(tx.txid());
+        let mut primary = Vec::new();
+        let mut tracker = None;
         for output in &tx.outputs {
             let Some(payload) = op_return_payload(&output.script_pubkey) else {
                 continue;
             };
-            let Some((info_hash, name, total_size)) = decode_announcement(payload) else {
-                continue;
-            };
+            if let Some((info_hash, name, total_size)) = decode_announcement(payload) {
+                primary.push((info_hash, name, total_size));
+            } else if let Some(url) = decode_tracker(payload) {
+                tracker = Some(url);
+            }
+        }
+        for (info_hash, name, total_size) in primary {
             entries.push(CatalogEntry {
                 info_hash: hex::encode(info_hash),
                 name,
                 total_size,
+                tracker: tracker.clone(),
                 txid: txid.clone(),
                 block_height: height,
                 block_hash: hash.clone(),
@@ -369,6 +413,20 @@ pub async fn announce_catalog_inner(
     check_announce_cooldown(state, &change_address).map_err(RpcError::BadRequest)?;
     let script =
         announcement_script(&info_hash, &req.name, req.total_size).map_err(RpcError::BadRequest)?;
+    let tracker = {
+        let sessions = state.torrent_sessions.read().await;
+        sessions
+            .list_sessions()
+            .iter()
+            .find(|session| session.metainfo.info_hash == info_hash)
+            .and_then(|session| session.metainfo.all_trackers().into_iter().next())
+    };
+    let mut scripts = vec![(script, 1u64)];
+    if let Some(url) = tracker.as_deref() {
+        if let Some(script) = tracker_script(url) {
+            scripts.push((script, 1u64));
+        }
+    }
     let wif = state
         .wallet_wif
         .read()
@@ -379,11 +437,10 @@ pub async fn announce_catalog_inner(
         let chain = state.chain.lock().await;
         chain.get_utxos_for_address(&change_address)
     };
-    let tx = vtorrent_wallet_service::build_governance_payment(
+    let tx = vtorrent_wallet_service::build_governance_payments(
         &spendable,
-        script,
+        &scripts,
         &change_address,
-        1,
         vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
         &[wif.as_str()],
     )
@@ -475,6 +532,42 @@ mod tests {
         let error = check_announce_cooldown(&state, "Vaddress").unwrap_err();
         assert!(error.contains("cooldown"), "{error}");
         assert!(check_announce_cooldown(&state, "Vother").is_ok());
+    }
+
+    #[tokio::test]
+    async fn catalog_indexes_the_tracker_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.torrent_catalog_path = Some(dir.path().join("catalog.json"));
+        let hash = [0x44u8; 20];
+        let primary = announcement_script(&hash, "with-tracker", 1024).unwrap();
+        let tracker = tracker_script("http://tracker.example/announce").unwrap();
+        let tx = Transaction {
+            version: 1,
+            tx_type: TxType::Standard,
+            inputs: Vec::new(),
+            outputs: vec![
+                TxOutput {
+                    value: 1,
+                    script_pubkey: primary,
+                },
+                TxOutput {
+                    value: 1,
+                    script_pubkey: tracker,
+                },
+            ],
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        };
+        index_catalog_block(&state, 7, &[0x22; 32], 1_700_000_000, &[tx]).await;
+        let catalog = state.torrent_catalog.read().await;
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(
+            catalog.entries[0].tracker.as_deref(),
+            Some("http://tracker.example/announce")
+        );
     }
 
     #[test]
