@@ -284,10 +284,11 @@ plus platform and entrypoint; Docker image IDs are informational.**
 Torrent pause/resume, DHT announce, the desktop seeder, force-remove, the
 desktop incentive settlement, the creator/adopt/tracker tools, the settlement
 budget/cap, session and settings persistence, automatic existing-data
-adoption, the on-chain catalog, tracker token/rate-limit hardening, the native
-file pickers, and the multi-peer soak workload are in this candidate. The
-remaining torrent work is catalog metadata/historical scanning, tracker TLS
-and per-client identity, automatic add-after-adopt, and cross-platform stale
+adoption, prompt seeder announcement, owned-partial resume, the on-chain
+catalog, tracker token/rate-limit hardening, the native file pickers, and the
+multi-peer soak workload are in this candidate. The remaining torrent work is
+catalog metadata/historical scanning, tracker TLS and per-client identity,
+automatic migration of unowned legacy partial data, and cross-platform stale
 tracker cleanup; it does not change consensus or wallet safety. The other
 deferred items are operational or performance improvements (restart
 checkpoints, true faucet separation, sub-1 mbit body pipelining, barrier

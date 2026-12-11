@@ -398,7 +398,10 @@ fn imported_wallet_rebind_keeps_openable_btc_state() {
     for network in [bitcoin::Network::Bitcoin, bitcoin::Network::Regtest] {
         let path = btc_utxo_path(Some(&wallet_path), network, &seed_after);
         assert!(path.exists());
-        vtorrent_btc::wallet::BtcWallet::with_persistence(seed_after, network, path).unwrap();
+        // Drop the wallet before the next network opens its own state file.
+        let opened =
+            vtorrent_btc::wallet::BtcWallet::with_persistence(seed_after, network, path).unwrap();
+        drop(opened);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

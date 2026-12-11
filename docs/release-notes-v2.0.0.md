@@ -220,7 +220,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   seeding intent) persist in `<data-dir>/torrents.json` and are restored on
   restart; sessions restored while the wallet is locked stay paused and resume
   on unlock. Existing complete data is verified and adopted automatically
-  before the engine starts, so it seeds immediately instead of re-downloading.
+  before the engine starts, so it seeds immediately instead of re-downloading;
+  an owned partial download is verified and its good pieces are resumed. A
+  completed seed announces within 5 seconds, and a leecher added in that
+  window retries with backoff rather than stopping.
   The desktop can opt into inbound seeding, force-remove a debt-bearing
   session with passphrase/TOTP, and settles incentives with the daemon's
   durable journal/ledger/payment worker, including recovery on restart and a

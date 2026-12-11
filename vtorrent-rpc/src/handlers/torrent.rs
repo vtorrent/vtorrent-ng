@@ -418,7 +418,25 @@ pub async fn spawn_torrent_engine(
                         info_hash = %hex::encode(metainfo.info_hash),
                         "Adopted existing torrent data"
                     ),
-                    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                        match vtorrent_torrent::engine_disk::adopt_partial_torrent(
+                            metainfo,
+                            &download_dir,
+                        )
+                        .await
+                        {
+                            Ok(0) => {}
+                            Ok(verified) => tracing::info!(
+                                info_hash = %hex::encode(metainfo.info_hash),
+                                verified,
+                                "Adopted verified pieces from a partial torrent"
+                            ),
+                            Err(error) => tracing::debug!(
+                                info_hash = %hex::encode(metainfo.info_hash),
+                                "Partial torrent data was not adopted: {error}"
+                            ),
+                        }
+                    }
                     Err(error) => tracing::debug!(
                         info_hash = %hex::encode(metainfo.info_hash),
                         "Existing torrent data was not adopted: {error}"
@@ -431,7 +449,7 @@ pub async fn spawn_torrent_engine(
         // tracker/listener setup, and a tracker can briefly return no peers.
         // Retry a zero-progress session with backoff before surfacing a
         // terminal error; otherwise it could sit silently `Stopped`.
-        const MAX_ATTEMPTS: u32 = 5;
+        const MAX_ATTEMPTS: u32 = 6;
         let mut attempt = 0;
         loop {
             attempt += 1;

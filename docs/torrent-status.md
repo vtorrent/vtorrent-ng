@@ -23,9 +23,12 @@ claim more than the shipped code.
 - **Existing data adoption is automatic**: before the engine starts it verifies
   every piece of an existing complete download and writes both the ownership
   marker and the engine's `<info-hash>.vtorrent` resume bitfield. A verified
-  torrent seeds immediately instead of restarting from zero. The same
-  `vtorrent-adopt-torrent` CLI is bundled in the desktop resources and exposed
-  through **Torrent Tools → Adopt existing data**.
+  torrent seeds immediately instead of restarting from zero. For a directory
+  that already carries this torrent's ownership marker, an incomplete download
+  is re-verified and the good pieces are written to the resume bitfield. The
+  same `vtorrent-adopt-torrent` CLI is bundled in the desktop resources and
+  exposed through **Torrent Tools → Adopt existing data**; unowned legacy
+  partial data still uses its explicit `--partial` migration.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -78,11 +81,9 @@ claim more than the shipped code.
   kill the first instance's tracker.
 - Settlement budget/cap and seeding intent are persisted in the desktop
   settings file; the tracker itself is not supervised by the app.
-- A newly completed seed can take up to 60 seconds to appear in trackers
-  (the seeder scans for new registrations every 60 seconds). A leecher
-  started in the same minute can exhaust the engine retry window; re-add it
-  after the seeder announces. Announcing on registration/shorter scan is a
-  2.0.1 item.
+- The seeder scans for completed registrations every 5 seconds; a leecher
+  added in that window retries with backoff (six attempts) rather than
+  stopping. Both were validated on the soak fleet.
 
 ## Validation
 
@@ -121,6 +122,6 @@ claim more than the shipped code.
 - Built-in tracker TLS and per-client token identity.
 - Auto-add the session after successful adoption.
 - Cross-platform stale tracker reaping without the two-instance race.
-- Announce a completed seed immediately instead of waiting for the 60-second
-  scan, and extend the leecher retry window across that gap.
+- Migrate unowned legacy partial data automatically (the explicit `--partial`
+  CLI remains the safe path).
 - Longer catalog retention and a compact/archived index.

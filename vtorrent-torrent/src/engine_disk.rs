@@ -490,6 +490,75 @@ pub async fn adopt_existing_torrent(
     resume_file.sync_all().await
 }
 
+/// Adopt the verified pieces of an incomplete directory download. Returns the
+/// number of pieces marked as have; zero means there was no usable data.
+pub async fn adopt_partial_torrent(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+) -> std::io::Result<u32> {
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "existing torrent data is incomplete, mismatched, or unsafe",
+        )
+    };
+    if metainfo.piece_length == 0
+        || metainfo.piece_length > 16 * 1024 * 1024
+        || metainfo.total_size == 0
+        || metainfo.piece_count == 0
+        || metainfo.piece_count > 1_000_000
+        || metainfo.pieces.len() != metainfo.piece_count as usize
+        || metainfo
+            .total_size
+            .checked_add(metainfo.piece_length - 1)
+            .map(|n| n / metainfo.piece_length)
+            != Some(u64::from(metainfo.piece_count))
+        || metainfo
+            .files
+            .iter()
+            .try_fold(0u64, |total, file| total.checked_add(file.length))
+            != Some(metainfo.total_size)
+    {
+        return Err(invalid());
+    }
+    let Some(base) =
+        safe_directory(download_dir, std::slice::from_ref(&metainfo.name), false).await
+    else {
+        return Ok(0);
+    };
+    // Only repair data that already carries this torrent's ownership marker.
+    // Legacy unowned partial data must go through the explicit migration tool,
+    // so an automatic add cannot claim another torrent's directory.
+    let marker_path = base.join(".vtorrent-torrent");
+    let expected_marker = marker_value(&metainfo.info_hash);
+    match read_marker(&marker_path).await {
+        Ok(value) if value == expected_marker => {}
+        _ => return Ok(0),
+    }
+
+    let mut tracker = PieceTracker::new(metainfo.piece_count);
+    let mut verified = 0;
+    for piece in 0..metainfo.piece_count {
+        if piece_on_disk_matches(metainfo, download_dir, piece).await {
+            tracker.mark_have(piece);
+            verified += 1;
+        }
+    }
+    if verified == 0 {
+        return Ok(0);
+    }
+
+    let resume_path = resume_file_path(download_dir, &metainfo.info_hash);
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(&resume_path).await?;
+    file.write_all(&tracker.serialize_have_bitfield()).await?;
+    file.sync_all().await?;
+    Ok(verified)
+}
+
 fn valid_component(component: &str) -> bool {
     !component.is_empty()
         && component != "."
@@ -583,6 +652,48 @@ mod adoption_tests {
         assert!(!write_piece_to_disk(&fixture(1), &root, 0, b"good").await);
         adopt_existing_torrent(&fixture(1), &root).await.unwrap();
         assert!(write_piece_to_disk(&fixture(1), &root, 0, b"good").await);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn partial_data_adopts_only_verified_pieces() {
+        let root = root();
+        std::fs::write(root.join("payload/data"), b"goodBAD!last").unwrap();
+        let torrent = Metainfo {
+            info_hash: [0x33; 20],
+            name: "payload".into(),
+            total_size: 12,
+            piece_length: 4,
+            piece_count: 3,
+            pieces: vec![
+                Sha1::digest(b"good").into(),
+                Sha1::digest(b"bad!").into(),
+                Sha1::digest(b"last").into(),
+            ],
+            announce: None,
+            announce_list: vec![],
+            files: vec![TorrentFile {
+                path: vec!["data".into()],
+                length: 12,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            is_private: false,
+        };
+        std::fs::write(
+            root.join("payload/.vtorrent-torrent"),
+            marker_value(&torrent.info_hash),
+        )
+        .unwrap();
+        let verified = adopt_partial_torrent(&torrent, &root).await.unwrap();
+        assert_eq!(verified, 2, "only the good pieces may be adopted");
+        let resume = std::fs::read(resume_file_path(&root, &torrent.info_hash)).unwrap();
+        let mut tracker = PieceTracker::new(torrent.piece_count);
+        tracker.load_have_bitfield(&resume);
+        assert!(tracker.has_piece(0));
+        assert!(!tracker.has_piece(1), "corrupt piece must stay missing");
+        assert!(tracker.has_piece(2));
         std::fs::remove_dir_all(root).unwrap();
     }
 

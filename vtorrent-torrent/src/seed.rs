@@ -41,7 +41,7 @@ use vtorrent_core::keys::PrivateKey;
 /// How often we re-announce to trackers while seeding.
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1_800);
 /// How often the announce task looks for newly registered torrents.
-const ANNOUNCE_SCAN: Duration = Duration::from_secs(60);
+const ANNOUNCE_SCAN: Duration = Duration::from_secs(5);
 /// Retry cadence for a receipt that a peer has not yet observed.
 const RECEIPT_RETRY: Duration = Duration::from_secs(1);
 /// An idle connection is dropped after this long.
