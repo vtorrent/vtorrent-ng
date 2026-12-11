@@ -169,8 +169,9 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-bf197c6` (daemon `9564f350…`), all three seeds
-  agreeing at height 33,911 with eight to nine peers after the upgrade.
+  `vtorrent/node:release-edca530` (daemon `b7ae2aec…`). Seed2 and seed3 agree
+  at height 38,402 with five peers; the producer is replaying its local store
+  after the upgrade and catches up from them.
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -185,8 +186,9 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   passed on `3cc93ca`: workspace tests, fmt/clippy, UI 112, torrent tools 28,
   E2E 2/2 (the repeat run logged the public faucet per-IP cap), image content
   `result=ok`, and the final `.deb` `776b7665…`.
-- Full workspace gate on `bf197c6` passed: tests,
-  `cargo fmt --all -- --check`, and workspace clippy with `-D warnings`.
+- Full workspace gate on `edca530` passed: all workspace tests, then
+  `cargo fmt --all -- --check` and workspace clippy with `-D warnings` after a
+  formatting-only follow-up.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
@@ -230,7 +232,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   (`SOAK_MAX_GAP_HOURS`). The observer settles a one-block tip race for 3
   seconds before recording a disagreement.
 - `scripts/verify-release-image.sh` with both expected digests returned
-  `result=ok` (`target/release-bf197c6/image-verification.txt`).
+  `result=ok` (`target/release-edca530/image-verification.txt`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
