@@ -187,7 +187,10 @@ which `tauri.conf.json` bundles as a resource. The app resolves them from
 
 ## Residual tracker work
 
-- TLS is terminated at a reverse proxy; the binary is HTTP-only.
+- Built-in TLS covers transport; certificate issuance and renewal remain
+  operator work, and the PEM files are read once at startup.
 - The tracker is in-memory; peers are lost when it stops.
 - `--trust-proxy` must only be used behind a proxy that overwrites
   `X-Forwarded-For`.
+- Token files are plain text; keep them mode `0600` and rotate by restarting
+  the tracker.
