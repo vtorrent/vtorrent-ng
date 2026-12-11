@@ -217,9 +217,7 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
     };
     // A reorg or a rollback while offline can leave entries above the current
     // tip. Discard them before calculating the catch-up range.
-    catalog
-        .entries
-        .retain(|entry| entry.block_height <= tip);
+    catalog.entries.retain(|entry| entry.block_height <= tip);
     if catalog.last_height > tip {
         catalog.last_height = tip;
         catalog.last_hash = tip_hash.clone();

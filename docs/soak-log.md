@@ -5055,3 +5055,39 @@ native file pickers, and the desktop adoption/catalog panels changed the
 daemon and desktop sources. The evidence at `target/release-bf197c6` is kept
 with `RETIRED.md`; it does not count. A new image and a fresh 168-hour window
 replace it.
+
+## 2026-12-11 — release candidate `edca530`
+
+The `bf197c6` window was retired when session/settings persistence, automatic
+adoption, the on-chain catalog, tracker hardening, and the desktop
+adoption/catalog work changed the daemon and desktop sources. The new image is
+`vtorrent/node:release-edca530`:
+
+- Image `sha256:72314975ef25c378e52b9c54914c83bad2b201b211ed90a89dfd0dfef7ee4d41`,
+  daemon `b7ae2aec28ddaa95ff90850db6a99e269a58017674a17bee97391c40e9fb017a`,
+  `btc-state-stage` `523668ac…`. Archived at
+  `target/release-edca530-image.tar`
+  (`aaf9d292c9588ccf639400a201a4c8507c862bee87c8d8267ba723af589bb1d2`).
+- Desktop package `581d720b…` (18.76 MiB) includes executable creator, adopt,
+  and tracker binaries.
+- **Counted window:** `2026-12-11T07:40:15Z` → `2026-12-18T07:40:15Z`,
+  fleet `release-edca530` (RPC base `25950`, torrent listener enabled),
+  evidence `target/release-edca530`, Prometheus `127.0.0.1:23973`.
+- First observation `07:50:23Z`: tip agreement at height 12, Prometheus
+  `3/3`, per-series `2/2` samples, all nodes BTC-synced at 979,657, zero
+  restarts, RSS ~155–163 MiB.
+- **Multi-peer workload:** node2 auto-adopted the existing 4 MiB payload and
+  seeded at 100% (resume `ff ff`); node3 downloaded 4 MiB and matched SHA-256
+  `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`. Both
+  remain seeding.
+- **On-chain catalog:** node1 announced the same torrent in transaction
+  `0cc39bee1850b21c333197be36b993d141685bc563b3cb0f1034cdfc2b95ceb5`;
+  block 12 was indexed and the entry returned by all three nodes.
+- The first node3 add raced the seeder's 60-second announce scan and exhausted
+  its retry window; re-adding after the seeder announced worked. The scan
+  interval is a 2.0.1 item.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
+  `https://ntfy.sh/VTRSoakStatus`.
+
+No shipping-daemon change may land after this start.
