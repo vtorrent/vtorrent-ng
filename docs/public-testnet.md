@@ -148,6 +148,23 @@ persists and the producer resumes. For a planned image upgrade that forces a
 store replay, disable `/etc/cron.d/vtr-testnet-watchdog` for the replay and
 restore it once the producer is back at the tip.
 
+### Replay recovery
+
+A producer store that replays from block 1 after a restore can take longer
+than the watchdog's 20-minute startup grace. When the log shows steady
+`Block accepted` progress but the RPC is still down, disable the watchdog for
+the replay instead of letting it restart the container and start over:
+
+```bash
+mv /etc/cron.d/vtr-testnet-watchdog /etc/cron.d/vtr-testnet-watchdog.disabled-replay
+# wait until the producer RPC answers and the preflight below passes
+mv /etc/cron.d/vtr-testnet-watchdog.disabled-replay /etc/cron.d/vtr-testnet-watchdog
+```
+
+Keep the disabled file in place only for the replay; re-enable it as soon as
+the producer is at the follower tip. Never start a second producer while the
+first may still be running.
+
 ### Producer upgrade preflight
 
 A progressing replay is not proof that the producer's store is current: on
