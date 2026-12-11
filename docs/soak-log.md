@@ -5171,7 +5171,8 @@ count.
 - Observation cron `17 * * * *`; watchdog `47 * * * *` with
   `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local.
 
-No shipping-daemon change may land after this start.
+No shipping-daemon change may land after this start. This window was later
+retired when the shipping daemon changed; see the `6db444ae` section below.
 
 ## 2026-12-11 — release candidate `6db444ae`
 
