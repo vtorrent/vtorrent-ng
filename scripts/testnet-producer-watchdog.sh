@@ -18,6 +18,10 @@ MAX_STALL_SECS="${MAX_STALL_SECS:-180}"
 # this grace the watchdog would restart the producer again during that replay
 # and the seed would never finish booting.
 STARTUP_GRACE_SECS="${STARTUP_GRACE_SECS:-1200}"
+# A long replay can outlast the startup grace. Recent block accepts prove the
+# daemon is making progress, so the watchdog must not restart it just because
+# the RPC listener is not up yet.
+REPLAY_PROGRESS_SECS="${REPLAY_PROGRESS_SECS:-300}"
 
 mkdir -p "$(dirname "$STATE_FILE")"
 exec 9>"${STATE_FILE}.lock"
@@ -37,6 +41,13 @@ height=$(docker exec "$CONTAINER" sh -c \
     2>/dev/null | sed -n 's/.*"block_height":\([0-9]*\).*/\1/p' || true)
 
 if [ -z "$height" ]; then
+    # A long replay can outlast the startup grace. Recent block accepts prove
+    # the daemon is still booting, not dead, so do not restart it mid-replay.
+    if docker logs --since "${REPLAY_PROGRESS_SECS}s" "$CONTAINER" 2>&1 \
+        | grep -q "Block accepted"; then
+        echo "$(date -u +%FT%TZ) producer RPC unavailable but recent block progress; still replaying"
+        exit 0
+    fi
     echo "$(date -u +%FT%TZ) producer RPC unavailable; restarting $CONTAINER"
     docker restart "$CONTAINER" >/dev/null
     rm -f "$STATE_FILE"

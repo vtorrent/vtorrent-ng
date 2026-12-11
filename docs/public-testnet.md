@@ -110,9 +110,12 @@ bash scripts/smoke/public-testnet-compose.sh
 - Desktop `testnet.json`: epoch `2026-12-09T00:00:00Z`, reset
   `2027-01-08T00:00:00Z`.
 - Watchdog: `/etc/cron.d/vtr-testnet-watchdog` runs the producer watchdog every
-  minute. The startup grace is 20 minutes (`STARTUP_GRACE_SECS=1200`): a
-  25k-block store replay takes longer than the old 10-minute grace, and the
-  watchdog restarted the producer mid-replay during the 2026-12-10 upgrade.
+  minute. The startup grace is 20 minutes (`STARTUP_GRACE_SECS=1200`), and a
+  long replay is additionally protected by a recent-block-progress check
+  (`REPLAY_PROGRESS_SECS=300`): if the RPC is not up yet but the container has
+  accepted a block in the last five minutes, the watchdog leaves it alone.
+  This prevents the mid-replay restarts seen during the 2026-12-10 and
+  2026-12-11 upgrades.
 - Verified at launch: all three tips agree, `V…` and `Q…` claims mint, and a
   follower import/send of 150 VTR is confirmed by the producer.
 
