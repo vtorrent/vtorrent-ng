@@ -199,9 +199,11 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   zero failure findings. The same fleet carries the single-file two-node
   workload (`eb673b8f…`): node2 adopted and seeded the 4 MiB file at the
   standard download root, and node3 downloaded it in ~36s, matched SHA-256
-  `05623a…`, and created no `name/name` path. The prior `release-f47a068`
-  fleet passed the directory-style workload (`b69545d2…`) and the on-chain
-  catalog announcement (`54c850b1…`). The `release-6db444ae` and
+  `05623a…`, and created no `name/name` path. Node2 announced it on-chain in
+  transaction `17319586…`; block 336 was indexed with the tracker URL by all
+  three nodes, and a second announce hit the cooldown. The prior
+  `release-f47a068` fleet passed the directory-style workload (`b69545d2…`)
+  and the catalog announcement (`54c850b1…`). The `release-6db444ae` and
   `release-f47a068` windows were retired when the shipping daemon changed;
   the `release-ce0b4f3` and `release-edca530` windows were retired for their
   own source changes. See `docs/soak-log.md` 2026-12-11.

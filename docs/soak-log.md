@@ -5234,6 +5234,12 @@ layout bug; see the `f4780b5b` section below.
   reached `Seeding` at 100%. Node3 downloaded it in ~36s, reached `Seeding`,
   matched the SHA-256, and created no `soak-single.bin/soak-single.bin` path.
   This validates the `f4780b5b` disk-layout fix on the shipping image.
+- **On-chain catalog with tracker:** node2 announced the same torrent in
+  transaction
+  `17319586bc2dd025bcc316c4630118c1e709efb5a9f7b5cc7aa39f89ddc779e7`;
+  block 336 was indexed by all three nodes with
+  `tracker=http://192.168.64.1:6969/announce`. A second announce returned the
+  five-minute cooldown (`wait 224 more seconds`).
 - Desktop WebDriver E2E on `f4780b5b`: 2/2. The public faucet returned `502`
   while seed1 replays; the paid claim remains `788babd9…` at block 39,417 from
   the prior package.

@@ -126,11 +126,17 @@ workload:
   ~36 seconds, reached `Seeding` at 100%, and its file is at
   `downloads/soak-single.bin` with the same SHA-256; there is no
   `soak-single.bin/soak-single.bin` path.
+- Node2 announced the same torrent on-chain in transaction
+  `17319586bc2dd025bcc316c4630118c1e709efb5a9f7b5cc7aa39f89ddc779e7`.
+  Block 336 was indexed by all three nodes with
+  `tracker=http://192.168.64.1:6969/announce`, and a second announce returned
+  the five-minute cooldown. This is the live check of the type-tagged tracker
+  OP_RETURN and the UI magnet field.
 - The prior `release-f47a068` fleet also passed the directory-style two-node
-  workload (`b69545d2…`, SHA-256 `e0178eda…`) and the on-chain catalog
-  announcement (`54c850b1…`). The protocol test (`metadata_serving`) covers
-  byte-identical BEP-9 serving, and `live_swarm` now covers both the
-  directory-style and single-file layouts.
+  workload (`b69545d2…`, SHA-256 `e0178eda…`) and its catalog announcement
+  (`54c850b1…`). The protocol test (`metadata_serving`) covers byte-identical
+  BEP-9 serving, and `live_swarm` now covers both the directory-style and
+  single-file layouts.
 
 ## Desktop journey
 
