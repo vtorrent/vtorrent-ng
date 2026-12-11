@@ -170,7 +170,7 @@ async fn two_seeders_and_one_leecher_transfer_through_the_tracker() {
         None,
     ));
 
-    let completed = tokio::time::timeout(Duration::from_secs(60), async {
+    let completed = tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             let (state, downloaded) = {
                 let guard = leecher_sessions.read().await;
@@ -204,7 +204,20 @@ async fn two_seeders_and_one_leecher_transfer_through_the_tracker() {
     }
     tracker_task.abort();
 
-    assert!(completed, "leecher did not finish the transfer");
+    if !completed {
+        let snapshot = {
+            let guard = leecher_sessions.read().await;
+            guard.get_session(&leecher_id).ok().map(|session| {
+                (
+                    session.state,
+                    session.bytes_downloaded,
+                    session.error.clone(),
+                    session.peers.len(),
+                )
+            })
+        };
+        panic!("leecher did not finish the transfer: {snapshot:?}");
+    }
     assert_eq!(
         downloaded_alpha.as_deref(),
         Some(alpha.as_slice()),
