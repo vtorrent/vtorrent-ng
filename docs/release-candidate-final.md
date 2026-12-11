@@ -1,16 +1,16 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `ce0b4f3` is built; the final release gate, image
-verification, desktop package, public-testnet upgrade, no-re-add
-multi-peer/catalog workload, and the first soak observations passed, and the
-168-hour soak is running.**
+Status: **candidate `f47a068` is built; image verification, the desktop
+package, the public-testnet upgrade, the no-re-add multi-peer/catalog
+workload, and the first soak observation passed. The final gate/E2E are being
+re-run on this tree.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping daemon source | `ce0b4f3` (`ce0b4f3c583cb2141d915e1ddfd9c44836867663`) |
-| Desktop/tooling source | `ce0b4f3` (5s seeder scan, six-attempt retry, owned-partial resume; includes the dialog-config fix) |
+| Shipping daemon source | `f47a068` (`f47a068`) |
+| Desktop/tooling source | `f47a068` (magnet metadata sidecars, catalog history/cooldown, cross-platform cleanup, app guard, unlock retry) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -29,36 +29,38 @@ faucet rejections), and `edca530` (torrent session/settings persistence, automat
 on-chain catalog, tracker token/rate-limit hardening, adopt/native-picker/
 catalog desktop UI, one-step packaging), and `ce0b4f3` (5-second seeder
 registration scan, six-attempt leecher retry, owned-partial resume, dialog
-config fix). The shipping
+config fix), and `f47a068` (magnet metadata sidecars, bounded catalog history
+and cooldown, cross-platform tracker cleanup, app-instance guard, catalog
+unlock retry). The shipping
 source carries `6d1c68b`, which writes the engine resume bitfield when
 existing data is adopted.
 
 ## Artifact
 
-- Image: `vtorrent/node:release-ce0b4f3`
+- Image: `vtorrent/node:release-f47a068`
 - Image digest:
-  `sha256:754381e758e24ee92b8fb6e73376ea03fcaea653eb15abf03b44a4216f83c8e3`
+  `sha256:3506711c9cb416350f0564d41c944ace1e6dcdaa5cfcfae5809b52fcabad2432`
 - Daemon:
-  `36ac1075f92d11054f46657d322bb19d09d77f79e07bb3acdcce1b615184e9ef`
+  `8c0f1f59fd08e99ee2e13d04d09fe737964c7ecce2b0c58f887a2744dcb1d1ad`
 - `btc-state-stage`:
   `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (18.77 MiB, SHA-256
-  `20947de5376a60d69b1ab6f590d40761e54ab8fa947caf9fee1e4424cfd93458`),
-  built from `ce0b4f3` with the live `testnet.json` and the staged
+  (18.80 MiB, SHA-256
+  `fa1e2ccd2d971106cc882408427e6d359d4db2ee60fcfb80ef6e3caa2c324e6a`),
+  built from `f47a068` with the live `testnet.json` and the staged
   `vtorrent-create-torrent`, `vtorrent-adopt-torrent`, and `vtorrent-tracker`
   resources (all executable inside the package). `scripts/package-desktop.sh`
   built the frontend, checked `dist`, staged the tools, and verified the
-  package. The prior `aad67c1e…`, `581d720b…`, `776b7665…`, `f40aeb66…`, and `05477127…` desktop
+  package. The prior `20947de5…`, `aad67c1e…`, `581d720b…`, `776b7665…`, `f40aeb66…`, and `05477127…` desktop
   packages and the `ea7f922c…`, `659e5707…`, and `d3637d7a…` packages are
   retired.
-- Archived image: `target/release-ce0b4f3-image.tar` (123 MiB, SHA-256
-  `e50dac8d071817799642e2eeab0b25660d43139719aca43b8f1b4ce3404b5bd1`).
+- Archived image: `target/release-f47a068-image.tar` (123 MiB, SHA-256
+  `a6fe39c1e90a64565863883c6d33a252bd520b14748223ae1625020131ae7c40`).
   The archive is a durability copy; the content contract above remains the
   release identity.
 
-The retired `edca530` image (`sha256:72314975…`, daemon `b7ae2aec…`), `bf197c6`
-image (`sha256:4039b2ad…`, daemon `9564f350…`), and `aa97dec` image
+The retired `ce0b4f3` image (`sha256:754381e7…`, daemon `36ac1075…`),
+`edca530` image (`sha256:72314975…`, daemon `b7ae2aec…`), `bf197c6` image (`sha256:4039b2ad…`, daemon `9564f350…`), and `aa97dec` image
 (`sha256:25d5ebae…`, daemon `985e19b7…`) remain archived as historical
 evidence. The `aa52b27` and `ccb0104` images likewise.
 
