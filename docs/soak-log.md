@@ -5095,6 +5095,10 @@ adoption/catalog work changed the daemon and desktop sources. The new image is
 - Observation cron `17 * * * *`; watchdog `47 * * * *` with
   `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
   `https://ntfy.sh/VTRSoakStatus`.
+- Early finalizer dry run at +5h (`SOAK_ALLOW_EARLY=1`, observation-count gate
+  relaxed for the dry run): **DRY RUN PASS**, longest observation gap 60m,
+  zero restarts, image `result=ok`
+  (`target/release-f4780b5b/signoff-dry-run.md`).
 
 No shipping-daemon change may land after this start.
 
@@ -5132,6 +5136,10 @@ six-attempt leecher retry, and owned-partial resume changed
 - Observation cron `17 * * * *`; watchdog `47 * * * *` with
   `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
   `https://ntfy.sh/VTRSoakStatus`.
+- Early finalizer dry run at +5h (`SOAK_ALLOW_EARLY=1`, observation-count gate
+  relaxed for the dry run): **DRY RUN PASS**, longest observation gap 60m,
+  zero restarts, image `result=ok`
+  (`target/release-f4780b5b/signoff-dry-run.md`).
 
 No shipping-daemon change may land after this start.
 
@@ -5204,6 +5212,10 @@ retired when the shipping daemon changed; see the `6db444ae` section below.
 - Observation cron `17 * * * *`; watchdog `47 * * * *` with
   `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
   `https://ntfy.sh/VTRSoakStatus`.
+- Early finalizer dry run at +5h (`SOAK_ALLOW_EARLY=1`, observation-count gate
+  relaxed for the dry run): **DRY RUN PASS**, longest observation gap 60m,
+  zero restarts, image `result=ok`
+  (`target/release-f4780b5b/signoff-dry-run.md`).
 
 No shipping-daemon change may land after this start. This window was later
 retired when the live two-node workload exposed the single-file-torrent
@@ -5249,5 +5261,9 @@ layout bug; see the `f4780b5b` section below.
 - Observation cron `17 * * * *`; watchdog `47 * * * *` with
   `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
   `https://ntfy.sh/VTRSoakStatus`.
+- Early finalizer dry run at +5h (`SOAK_ALLOW_EARLY=1`, observation-count gate
+  relaxed for the dry run): **DRY RUN PASS**, longest observation gap 60m,
+  zero restarts, image `result=ok`
+  (`target/release-f4780b5b/signoff-dry-run.md`).
 
 No shipping-daemon change may land after this start.

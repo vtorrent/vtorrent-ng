@@ -258,6 +258,9 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   seconds before recording a disagreement.
 - `scripts/verify-release-image.sh` with both expected digests returned
   `result=ok` (`target/release-f4780b5b/image-verification.txt`).
+- Early finalizer dry run on `f4780b5b` at +5h: **DRY RUN PASS**, longest
+  observation gap 60m, zero restarts, image content verified
+  (`target/release-f4780b5b/signoff-dry-run.md`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
