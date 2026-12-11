@@ -36,10 +36,11 @@ the persisted wallet and reaches the dashboard again. A live claim looks like:
 desktop faucet result: Claimed 100 VTR · txid 1fdb9dae… · block 33851
 ```
 
-Repeat runs from the same host hit the public faucet's per-IP cap. The spec
-accepts only that rate-limit response as an expected non-claim and fails on any
-other error; the card renders the backend message instead of
-`[object Object]`.
+Repeat runs from the same host hit the public faucet's per-IP cap; during an
+image upgrade the producer may also be replaying its store and the faucet is
+temporarily unavailable. The spec accepts those two environment conditions as
+a non-claim and fails on any other error; the card renders the backend
+message. The paid success path is evidenced by the earlier on-chain claim.
 
 The restart journey first tries a real pointer click on **Open Wallet**. If the
 webview is still being mapped under Xvfb the click can be dropped, so the spec
