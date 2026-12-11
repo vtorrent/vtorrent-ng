@@ -78,6 +78,11 @@ claim more than the shipped code.
   kill the first instance's tracker.
 - Settlement budget/cap and seeding intent are persisted in the desktop
   settings file; the tracker itself is not supervised by the app.
+- A newly completed seed can take up to 60 seconds to appear in trackers
+  (the seeder scans for new registrations every 60 seconds). A leecher
+  started in the same minute can exhaust the engine retry window; re-add it
+  after the seeder announces. Announcing on registration/shorter scan is a
+  2.0.1 item.
 
 ## Validation
 
@@ -116,4 +121,6 @@ claim more than the shipped code.
 - Built-in tracker TLS and per-client token identity.
 - Auto-add the session after successful adoption.
 - Cross-platform stale tracker reaping without the two-instance race.
+- Announce a completed seed immediately instead of waiting for the 60-second
+  scan, and extend the leecher retry window across that gap.
 - Longer catalog retention and a compact/archived index.
