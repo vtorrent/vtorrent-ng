@@ -281,9 +281,10 @@ plus platform and entrypoint; Docker image IDs are informational.**
    (`RUN_AUDIT=0` only when the advisory database is unreachable), verifies the
    `.deb` tools when a package is present, and includes the torrent tools
    tests.
-4. Tag the shipping source `6db444ae`, attach the `.deb` and any macOS/Windows
-   assets produced for that tag, and publish `SHA256SUMS` plus its minisign
-   signature.
+4. Tag the release commit (the shipping daemon source is `6db444ae`; the tag
+   may be a later docs/ops commit that does not change the daemon), attach the
+   `.deb` and any macOS/Windows assets produced for that tag, and publish
+   `SHA256SUMS` plus its minisign signature.
 5. Verify the published assets with `scripts/verify-release.sh`, and record
    the workflow run ID and the daemon/`btc-state-stage` content hashes.
 
