@@ -1439,13 +1439,24 @@ mod tests {
             .spawn()
             .expect("the test can spawn sleep");
         let pid = child.id();
+        // The parent can observe the PID before the child's /proc cmdline has
+        // been replaced with the forged argv[0]; wait for the tracker name so
+        // this test exercises the cleanup rather than a startup race.
+        for _ in 0..100 {
+            if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+                if is_tracker_command(cmdline.split(|byte| *byte == 0).next().unwrap_or_default()) {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         std::fs::write(directory.path().join(TRACKER_PID_FILE), pid.to_string()).unwrap();
 
         cleanup_stale_tracker(directory.path());
         assert!(!directory.path().join(TRACKER_PID_FILE).exists());
 
         let mut exit = None;
-        for _ in 0..100 {
+        for _ in 0..200 {
             if let Ok(Some(status)) = child.try_wait() {
                 exit = Some(status);
                 break;
