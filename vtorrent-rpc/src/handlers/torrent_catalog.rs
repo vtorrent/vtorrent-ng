@@ -215,9 +215,10 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
                 let chain = state.chain.lock().await;
                 chain.best_height()
             };
-            let mut catalog = TorrentCatalog::default();
-            catalog.last_height = tip.saturating_sub(MAX_CATCHUP_BLOCKS);
-            catalog
+            TorrentCatalog {
+                last_height: tip.saturating_sub(MAX_CATCHUP_BLOCKS),
+                ..TorrentCatalog::default()
+            }
         }
         Err(error) => return Err(error),
     };
