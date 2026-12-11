@@ -551,6 +551,7 @@ impl PeerConnection {
 /// writes them to disk, and seeds. Updates the session's state and progress in
 /// place. This is a best-effort engine: it drives the full lifecycle but does
 /// not implement every BEP extension.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_engine(
     session_id: String,
     sessions: Arc<RwLock<SessionManager>>,
