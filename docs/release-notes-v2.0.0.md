@@ -1,10 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; the 168-hour soak is running on
-`edca530`. Not yet published.** These notes describe the daemon image
-`vtorrent/node:release-edca530` (`sha256:72314975…`), daemon `b7ae2aec…`,
-`btc-state-stage` `523668ac…`, and desktop/tooling commit `0908bc1`
-(`vTorrent_2.0.0_amd64.deb` `aad67c1e…`), rust 1.92.0. Update the SHA, image
+`ce0b4f3`. Not yet published.** These notes describe the daemon image
+`vtorrent/node:release-ce0b4f3` (`sha256:754381e7…`), daemon `36ac1075…`,
+`btc-state-stage` `523668ac…`, and desktop/tooling commit `ce0b4f3`
+(`vTorrent_2.0.0_amd64.deb` `20947de5…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -193,23 +193,18 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-edca530`**, started
-  `2026-12-11T07:40:15Z` and ending `2026-12-18T07:40:15Z`. The first
-  observation at `07:50:23Z` showed tip agreement at height 12, BTC 979,657,
+- Soak: **168-hour window running on `release-ce0b4f3`**, started
+  `2026-12-11T10:45:50Z` and ending `2026-12-18T10:45:50Z`. The first
+  observation at `10:55:53Z` showed tip agreement at height 12, BTC 979,676,
   all three nodes BTC-synced, per-series samples `2/2`, zero restarts, and
   zero failure findings. The same fleet carries a live two-node torrent
-  workload (`b69545d2…`): node2 auto-adopted and seeded 4 MiB, node3
-  downloaded and matched SHA-256 `e0178eda…`, and node1's catalog
-  announcement (`0cc39bee…`) was indexed at block 12 on all nodes. The
-  `release-bf197c6` window was retired when the session/catalog/tracker and
-  desktop work changed the sources. The `release-aa97dec` window was retired
-  at `00:30Z` when the adopted-data resume fix changed `vtorrent-torrent`.
-  The `release-aa52b27` window was retired at `15:44Z` when torrent
-  pause/resume, DHT announce, desktop seeding, and force-remove changed the
-  daemon. The `release-ccb0104` window was retired at `11:50Z` after
-  `cargo audit` found three `serde_json` 1.0.154 advisories; `aa52b27` pins
-  1.0.157 and `scripts/audit-deps.sh` passes. See `docs/soak-log.md`
-  2026-12-10 and 2026-12-11.
+  workload (`b69545d2…`): node2 auto-adopted and seeded 4 MiB, node3 was
+  added immediately with no re-add and still downloaded/matched SHA-256
+  `e0178eda…`, and node1's catalog announcement (`88f09359…`) was indexed at
+  block 6 on all nodes. The `release-edca530` window was retired when the
+  prompt-seeder, retry, and owned-partial changes landed; the
+  `release-bf197c6` and `release-aa97dec` windows were retired for their own
+  source changes. See `docs/soak-log.md` 2026-12-11.
 
 ### Final candidate changes
 

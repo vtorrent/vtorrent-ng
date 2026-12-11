@@ -308,21 +308,18 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **running on `edca530`**.
-      Window `2026-12-11T07:40:15Z` → `2026-12-18T07:40:15Z`; fleet
-      `release-edca530` (torrent listener enabled), evidence
-      `target/release-edca530` (persistent). The first observation agreed at
-      height 12 with all three nodes BTC-synced at 979,657, per-series
-      Prometheus coverage `2/2`, and zero restarts. The `release-bf197c6`
-      window was retired when session/catalog/tracker and desktop work
-      changed the sources; the `release-aa97dec` window was retired when the
-      adopted-data resume fix changed `vtorrent-torrent`. The
-      `release-aa52b27` window was retired when torrent pause/resume, DHT
-      announce, the desktop seeder, and force-remove changed the daemon; the
-      `release-ccb0104` window was retired after `serde_json` 1.0.154
-      advisories. Candidate image `vtorrent/node:release-edca530`
-      (`sha256:72314975ef25c378e52b9c54914c83bad2b201b211ed90a89dfd0dfef7ee4d41`),
-      daemon `b7ae2aec…`, code `edca530`. No shipping-daemon change may land
+- [~] **Final daemon 168 h soak** — **running on `ce0b4f3`**.
+      Window `2026-12-11T10:45:50Z` → `2026-12-18T10:45:50Z`; fleet
+      `release-ce0b4f3` (torrent listener enabled), evidence
+      `target/release-ce0b4f3` (persistent). The first observation agreed at
+      height 12 with all three nodes BTC-synced at 979,676, per-series
+      Prometheus coverage `2/2`, and zero restarts. The `release-edca530`
+      window was retired when the prompt-seeder/retry/owned-partial changes
+      landed; the `release-bf197c6` and `release-aa97dec` windows were
+      retired for their own source changes. Candidate image
+      `vtorrent/node:release-ce0b4f3`
+      (`sha256:754381e758e24ee92b8fb6e73376ea03fcaea653eb15abf03b44a4216f83c8e3`),
+      daemon `36ac1075…`, code `ce0b4f3`. No shipping-daemon change may land
       during the window. See `docs/soak-log.md` 2026-12-11.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
@@ -500,9 +497,9 @@ developing; the release waits for the window, nobody else does.
       publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
       `docs/btc-legacy-migration.md`. Mainnet promotion requires the explicit
       `--confirm-mainnet-review` assertion after the review record exists.
-      Candidate image `vtorrent/node:release-edca530`
-      (`sha256:72314975ef25c378e52b9c54914c83bad2b201b211ed90a89dfd0dfef7ee4d41`),
-      daemon `b7ae2aec…`, `btc-state-stage` `523668ac…`.
+      Candidate image `vtorrent/node:release-ce0b4f3`
+      (`sha256:754381e758e24ee92b8fb6e73376ea03fcaea653eb15abf03b44a4216f83c8e3`),
+      daemon `36ac1075…`, `btc-state-stage` `523668ac…`.
 - [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a
       scan with no successful batch for 30 minutes instead of elapsed time, so a
       long initial scan that keeps progressing stays quiet. `promtool` covers
@@ -698,7 +695,7 @@ release image.
 | Blocker | Owner | Notes |
 |---|---|---|
 | RC18 frontier AI review disposition | Maintainer | Required before final v2.0.0; see RC18 review policy |
-| `bincode` 1.x unmaintained in the daemon graph | Code | `RUSTSEC-2025-0141`, warning only, no known exploit. **Accepted and frozen for the launch cut (2026-11-07; re-confirmed 2026-11-09). There is no 2.x migration to make.** bincode 2.0.1 was the last real release and bincode 3.0.0 is a tombstone that publishes only a README and a compile error, so upgrading gains no maintenance. The crate is also not just a wire format here: `txid`, block `hash`, `sighash`, and the stored chain bytes are SHA256 over bincode 1.x output, and `scripts/verify-genesis.py` re-implements that encoding independently to check genesis. Any change of serializer or configuration changes those hashes and therefore needs a new genesis and a coordinated fork, not a dependency bump. Compensating controls: pinned `=1.3.3`, every remote decode goes through the capped `decode_v2` helper, the frame codec rejects payloads above `MAX_PAYLOAD_SIZE`, and the amplification case is covered by `test_decode_v2_rejects_oversized_declared_length`. Retained as a documented residual risk; if an exploitable advisory appears, the response is a consensus change with a fresh genesis. See `docs/soak-log.md` 2026-11-02. Current `cargo audit --file release/Cargo.lock` result after the `serde_json` 1.0.157 bump (`aa52b27`, carried into `edca530`): **no unignored vulnerabilities, 1 ignored (RUSTSEC-2026-0620, see the row below), 9 allowed warnings**; the warnings are unmaintained `bincode`/`chrono`/`proc-macro-error`, unsound-but-unreachable `glib`/`rand` 0.7.3, and yanked `serde`/`pin-project-lite` lock metadata, none in the daemon's vulnerable path. See `docs/security-review-request-2026-10-27.md` §Dependency audit warnings. |
+| `bincode` 1.x unmaintained in the daemon graph | Code | `RUSTSEC-2025-0141`, warning only, no known exploit. **Accepted and frozen for the launch cut (2026-11-07; re-confirmed 2026-11-09). There is no 2.x migration to make.** bincode 2.0.1 was the last real release and bincode 3.0.0 is a tombstone that publishes only a README and a compile error, so upgrading gains no maintenance. The crate is also not just a wire format here: `txid`, block `hash`, `sighash`, and the stored chain bytes are SHA256 over bincode 1.x output, and `scripts/verify-genesis.py` re-implements that encoding independently to check genesis. Any change of serializer or configuration changes those hashes and therefore needs a new genesis and a coordinated fork, not a dependency bump. Compensating controls: pinned `=1.3.3`, every remote decode goes through the capped `decode_v2` helper, the frame codec rejects payloads above `MAX_PAYLOAD_SIZE`, and the amplification case is covered by `test_decode_v2_rejects_oversized_declared_length`. Retained as a documented residual risk; if an exploitable advisory appears, the response is a consensus change with a fresh genesis. See `docs/soak-log.md` 2026-11-02. Current `cargo audit --file release/Cargo.lock` result after the `serde_json` 1.0.157 bump (`aa52b27`, carried into `ce0b4f3`): **no unignored vulnerabilities, 1 ignored (RUSTSEC-2026-0620, see the row below), 9 allowed warnings**; the warnings are unmaintained `bincode`/`chrono`/`proc-macro-error`, unsound-but-unreachable `glib`/`rand` 0.7.3, and yanked `serde`/`pin-project-lite` lock metadata, none in the daemon's vulnerable path. See `docs/security-review-request-2026-10-27.md` §Dependency audit warnings. |
 | `curve25519-dalek` 4.1.3 AVX-512 advisory | Code | `RUSTSEC-2026-0620` (issued 2026-11-29). **Not reachable in our configuration:** for 4.x the affected backend requires a *nightly* compiler, and the release image and CI build on stable; our only consumer is `x25519-dalek`, whose x-only scalar multiplication the advisory explicitly lists as unaffected. `cargo audit` flags it by version, so CI ignores this single ID with the rationale in `.github/workflows/build.yml`. The fix is `x25519-dalek` 3.0.0 + `curve25519-dalek` 5.1.0, which changes the daemon bytes and therefore needs its own soak window: deferred, not dismissed. |
 | Atomic-swap confirmation and full recovery | Code | Timing, reservations, encrypted recovery, per-chain observations, automatic BTC monitoring, and fee-approved VTR refund replacement have local fixes. BTC refund fee replacement is intentionally unsupported (a safety interlock, not a gap). Adversarial multi-node validation remains open in `docs/security-review-2026-09-05.md` |
 

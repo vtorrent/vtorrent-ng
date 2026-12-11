@@ -5097,3 +5097,39 @@ adoption/catalog work changed the daemon and desktop sources. The new image is
   `https://ntfy.sh/VTRSoakStatus`.
 
 No shipping-daemon change may land after this start.
+
+### `release-edca530` retired for prompt seeder/partial resume
+
+The `release-edca530` window (start `2026-12-11T07:40:15Z`, three clean
+observations) was retired when the five-second seeder registration scan,
+six-attempt leecher retry, and owned-partial resume changed
+`vtorrent-torrent`. Its evidence is kept at `target/release-edca530` with
+`RETIRED.md`; it does not count.
+
+## 2026-12-11 — release candidate `ce0b4f3`
+
+- Image `sha256:754381e758e24ee92b8fb6e73376ea03fcaea653eb15abf03b44a4216f83c8e3`,
+  daemon `36ac1075f92d11054f46657d322bb19d09d77f79e07bb3acdcce1b615184e9ef`,
+  `btc-state-stage` `523668ac…`. Archived at
+  `target/release-ce0b4f3-image.tar`
+  (`e50dac8d071817799642e2eeab0b25660d43139719aca43b8f1b4ce3404b5bd1`).
+- Desktop package `20947de5…` (18.77 MiB) includes executable creator, adopt,
+  and tracker binaries.
+- **Counted window:** `2026-12-11T10:45:50Z` → `2026-12-18T10:45:50Z`,
+  fleet `release-ce0b4f3` (RPC base `25950`, torrent listener enabled),
+  evidence `target/release-ce0b4f3`, Prometheus `127.0.0.1:23973`.
+- First observation `10:55:53Z`: tip agreement at height 12, Prometheus
+  `3/3`, per-series `2/2` samples, all nodes BTC-synced at 979,676, zero
+  restarts, RSS ~144–152 MiB.
+- **No-re-add workload:** node2 auto-adopted the existing 4 MiB payload and
+  seeded at 100%; node3 was added immediately, retried while the seeder
+  announced, then downloaded 4 MiB and matched SHA-256
+  `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`.
+- **On-chain catalog:** node1 announced transaction
+  `88f093593d10d213faae388736d92ff4874c1f68a71f82a2b9a9bc164f78eb7f`;
+  block 6 was indexed on all three nodes.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
+  `https://ntfy.sh/VTRSoakStatus`.
+
+No shipping-daemon change may land after this start.

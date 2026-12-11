@@ -1,15 +1,16 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `edca530` is built; the final release gate, WebDriver
-E2E, image verification, desktop package, public-testnet upgrade, and
-multi-peer/catalog workload passed, and the 168-hour soak is running.**
+Status: **candidate `ce0b4f3` is built; image verification, the desktop
+package, the public-testnet upgrade, the no-re-add multi-peer/catalog
+workload, and the first soak observation passed. The final gate/E2E are being
+re-run on this tree.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping daemon source | `edca530` (`edca530bd017e1a76dc157ebd62f98d986d40325`) |
-| Desktop/tooling source | `0908bc1` (edca530 features + dialog-config startup fix) |
+| Shipping daemon source | `ce0b4f3` (`ce0b4f3c583cb2141d915e1ddfd9c44836867663`) |
+| Desktop/tooling source | `ce0b4f3` (5s seeder scan, six-attempt retry, owned-partial resume; includes the dialog-config fix) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -24,84 +25,83 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
 (`serde_json` 1.0.157 for RUSTSEC-2026-0649/-0650/-0659), `aa97dec`
 (torrent pause/resume, DHT announce, desktop seeder, force-remove UI),
 `bf197c6` (creator/tracker UI, settlement budget/cap), `1837664` (structured
-faucet rejections), and `edca530` (torrent session/settings persistence,
-automatic adoption, on-chain catalog, tracker token/rate-limit hardening,
-adopt/native-picker/catalog desktop UI, one-step packaging). The shipping
+faucet rejections), and `edca530` (torrent session/settings persistence, automatic adoption,
+on-chain catalog, tracker token/rate-limit hardening, adopt/native-picker/
+catalog desktop UI, one-step packaging), and `ce0b4f3` (5-second seeder
+registration scan, six-attempt leecher retry, owned-partial resume, dialog
+config fix). The shipping
 source carries `6d1c68b`, which writes the engine resume bitfield when
 existing data is adopted.
 
 ## Artifact
 
-- Image: `vtorrent/node:release-edca530`
+- Image: `vtorrent/node:release-ce0b4f3`
 - Image digest:
-  `sha256:72314975ef25c378e52b9c54914c83bad2b201b211ed90a89dfd0dfef7ee4d41`
+  `sha256:754381e758e24ee92b8fb6e73376ea03fcaea653eb15abf03b44a4216f83c8e3`
 - Daemon:
-  `b7ae2aec28ddaa95ff90850db6a99e269a58017674a17bee97391c40e9fb017a`
+  `36ac1075f92d11054f46657d322bb19d09d77f79e07bb3acdcce1b615184e9ef`
 - `btc-state-stage`:
   `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (18.76 MiB, SHA-256
-  `aad67c1e46765a858b2701c3c1daebdbc747bd95bce6bb7650976362ce99b85e`),
-  built from `0908bc1` with the live `testnet.json` and the staged
+  (18.77 MiB, SHA-256
+  `20947de5376a60d69b1ab6f590d40761e54ab8fa947caf9fee1e4424cfd93458`),
+  built from `ce0b4f3` with the live `testnet.json` and the staged
   `vtorrent-create-torrent`, `vtorrent-adopt-torrent`, and `vtorrent-tracker`
   resources (all executable inside the package). `scripts/package-desktop.sh`
   built the frontend, checked `dist`, staged the tools, and verified the
-  package. The prior `581d720b…` (dialog config), `776b7665…`, `f40aeb66…`, and `05477127…` desktop
+  package. The prior `aad67c1e…`, `581d720b…`, `776b7665…`, `f40aeb66…`, and `05477127…` desktop
   packages and the `ea7f922c…`, `659e5707…`, and `d3637d7a…` packages are
   retired.
-- Archived image: `target/release-edca530-image.tar` (122 MiB, SHA-256
-  `aaf9d292c9588ccf639400a201a4c8507c862bee87c8d8267ba723af589bb1d2`).
+- Archived image: `target/release-ce0b4f3-image.tar` (123 MiB, SHA-256
+  `e50dac8d071817799642e2eeab0b25660d43139719aca43b8f1b4ce3404b5bd1`).
   The archive is a durability copy; the content contract above remains the
   release identity.
 
-The retired `bf197c6` image (`sha256:4039b2ad…`, daemon `9564f350…`) and the
-`aa97dec` image (`sha256:25d5ebae…`, daemon `985e19b7…`) remain archived as
-historical evidence. The `aa52b27` and `ccb0104` images likewise.
+The retired `edca530` image (`sha256:72314975…`, daemon `b7ae2aec…`), `bf197c6`
+image (`sha256:4039b2ad…`, daemon `9564f350…`), and `aa97dec` image
+(`sha256:25d5ebae…`, daemon `985e19b7…`) remain archived as historical
+evidence. The `aa52b27` and `ccb0104` images likewise.
 
 ## 168-hour soak
 
-**Running on `release-edca530`.** Window start `2026-12-11T07:40:15Z`,
-window end `2026-12-18T07:40:15Z` (epoch `1796974815`). Fleet
-`release-edca530` (RPC base `25950`, torrent listener enabled), evidence at
-`target/release-edca530` (persistent), Prometheus at
-`http://127.0.0.1:23973`. The first observation at `2026-12-11T07:50:23Z`
+**Running on `release-ce0b4f3`.** Window start `2026-12-11T10:45:50Z`,
+window end `2026-12-18T10:45:50Z` (epoch `1796985950`). Fleet
+`release-ce0b4f3` (RPC base `25950`, torrent listener enabled), evidence at
+`target/release-ce0b4f3` (persistent), Prometheus at
+`http://127.0.0.1:23973`. The first observation at `2026-12-11T10:55:53Z`
 showed tip agreement at height 12, Prometheus targets `3/3`, per-series
-samples `2/2` with no gaps or down samples, **all three nodes BTC-synced at
-979,657**, zero restarts, and RSS ~155–163 MiB.
+samples `2/2` with no gaps or down samples, all three nodes BTC-synced at
+979,676, zero restarts, and RSS ~144–152 MiB.
 
-The `release-bf197c6` window was retired when session/settings persistence,
-automatic adoption, the on-chain catalog, tracker hardening, and the desktop
-adoption/catalog work changed the daemon and desktop sources. Its evidence is
-kept at `target/release-bf197c6` with `RETIRED.md` and does not count. The
-earlier aborted `bf197c6` start at `01:22:53Z` remains archived at
-`target/release-bf197c6-aborted-0122`; the counted successor window used the
-observer's 3-second tip settle and passed. The `release-aa97dec` window was
-retired at `00:30Z` when the adopted-data resume fix changed
-`vtorrent-torrent`. The `release-aa52b27` and `release-ccb0104` windows are
-described in `docs/soak-log.md`; none count.
+The `release-edca530` window was retired when the 5-second seeder scan,
+six-attempt leecher retry, and owned-partial resume changed
+`vtorrent-torrent`; its evidence is kept at `target/release-edca530` with
+`RETIRED.md` and does not count. The `release-bf197c6` and `release-aa97dec`
+windows were retired for their own source changes; see `docs/soak-log.md`.
+The `release-aa52b27` and `release-ccb0104` windows are historical.
 
 No shipping-daemon change may land after this start.
 
-Sign off at or after `2026-12-18T07:40:15Z` with the exact window environment:
+Sign off at or after `2026-12-18T10:45:50Z` with the exact window environment:
 
 ```bash
-SOAK_NAME=release-edca530 \
+SOAK_NAME=release-ce0b4f3 \
 SOAK_RPC_BASE=25950 \
-SOAK_API_KEY_FILE=$PWD/target/release-edca530-secrets/api-key \
-SOAK_EVIDENCE=$PWD/target/release-edca530 \
-SOAK_WINDOW_START=1796974815 \
-SOAK_IMAGE=vtorrent/node:release-edca530 \
-EXPECTED_DAEMON_SHA256=b7ae2aec28ddaa95ff90850db6a99e269a58017674a17bee97391c40e9fb017a \
+SOAK_API_KEY_FILE=$PWD/target/release-ce0b4f3-secrets/api-key \
+SOAK_EVIDENCE=$PWD/target/release-ce0b4f3 \
+SOAK_WINDOW_START=1796985950 \
+SOAK_IMAGE=vtorrent/node:release-ce0b4f3 \
+EXPECTED_DAEMON_SHA256=36ac1075f92d11054f46657d322bb19d09d77f79e07bb3acdcce1b615184e9ef \
 EXPECTED_BTC_STAGE_SHA256=523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36 \
 SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 scripts/soak-finalize.sh
 ```
 
-The finalizer writes `target/release-edca530/signoff.md`, verifies the image
+The finalizer writes `target/release-ce0b4f3/signoff.md`, verifies the image
 content, checks every observation for findings and gaps, and runs a final
 observation. Only after that file passes should the fleet be torn down with
-`docker rm -f release-edca530-1 release-edca530-2 release-edca530-3 &&
-docker network rm release-edca530`. The archived image tar and the evidence
+`docker rm -f release-ce0b4f3-1 release-ce0b4f3-2 release-ce0b4f3-3 &&
+docker network rm release-ce0b4f3`. The archived image tar and the evidence
 directory stay.
 
 ## Multi-peer torrent workload
@@ -109,22 +109,21 @@ directory stay.
 The fleet runs the real engine in addition to the chain workload:
 
 - Node2 holds an existing 4 MiB, 16-piece torrent (`b69545d2…`). Adding it
-  triggered the automatic adoption path, which verified every piece and wrote
-  an all-have resume bitfield (`ff ff`); the session reached `Seeding` at 100%
-  without re-downloading.
-- Node3 joined with no data. Its first add raced the seeder's 60-second
-  announce scan and exhausted the engine retry window; after node2's seeder
-  announced, remove/re-add completed and node3 reached `Seeding` at 100%. Its
-  file SHA-256 is
+  triggered automatic adoption, which verified every piece and wrote an
+  all-have resume bitfield (`ff ff`); it reached `Seeding` at 100% without
+  re-downloading.
+- Node3 was added **immediately afterward, with no remove/re-add**. The engine
+  retried while node2's seeder registration was picked up (the scan is now
+  five seconds), then downloaded the full 4 MiB and reached `Seeding` at 100%.
+  Its file SHA-256 is
   `e0178edaa3b49f67bc2f16a3ee8352ffba6d330d839a940d387672e766965229`, matching
   the source; node2 uploaded the full 4 MiB.
 - Node1 announced the same torrent on-chain in transaction
-  `0cc39bee1850b21c333197be36b993d141685bc563b3cb0f1034cdfc2b95ceb5`.
-  Block 12 was indexed and the entry was returned by all three nodes.
-- Both torrent sessions stay registered for the window. This is the first soak
-  fleet to carry a real two-node transfer, automatic adoption, and an indexed
-  catalog announcement alongside the three-node chain. The 60-second seeder
-  announce scan is a 2.0.1 latency item.
+  `88f093593d10d213faae388736d92ff4874c1f68a71f82a2b9a9bc164f78eb7f`.
+  Block 6 was indexed and the entry was returned by all three nodes.
+- Both torrent sessions stay registered for the window. This confirms the
+  prompt-seeder and retry fix removed the re-add requirement from the previous
+  candidate.
 
 ## Desktop journey
 
@@ -167,8 +166,8 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-edca530` (daemon `b7ae2aec…`). All three seeds were
-  at height 39,417 when the final E2E claim landed.
+  `vtorrent/node:release-ce0b4f3` (daemon `36ac1075…`). The seeds are
+  replaying the new image; the final E2E runs after they catch up.
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -184,9 +183,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   torrent tools 28, E2E 2/2, image content `result=ok`, and the final `.deb`
   `aad67c1e…` with all three tools executable. The E2E claimed 100 VTR on the
   public testnet (`788babd9…`, block 39,417) and reached Torrent Tools.
-- Full workspace gate on `edca530` passed: all workspace tests, then
-  `cargo fmt --all -- --check` and workspace clippy with `-D warnings` after a
-  formatting-only follow-up.
+- Full workspace gate on `ce0b4f3`: the final gate is re-run on this tree.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
@@ -209,7 +206,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   creator/tracker/adopt tools have **28 tests**, including tracker
   token/rate-limit security and a real 2-seeder/1-leecher swarm. Desktop torrent scope is recorded in `docs/torrent-status.md`.
 - Existing-data adoption: `cargo test -p vtorrent-torrent --lib engine_disk`
-  passes 9 adoption tests, including the all-have resume assertion. A live
+  passes 10 adoption tests, including the all-have and owned-partial assertions. A live
   debug daemon added a 4 MiB torrent, verified/adopted the existing payload,
   seeded at 100%, restarted with the wallet locked (`Paused`), and resumed to
   `Seeding` on unlock.
@@ -231,7 +228,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   (`SOAK_MAX_GAP_HOURS`). The observer settles a one-block tip race for 3
   seconds before recording a disagreement.
 - `scripts/verify-release-image.sh` with both expected digests returned
-  `result=ok` (`target/release-edca530/image-verification.txt`).
+  `result=ok` (`target/release-ce0b4f3/image-verification.txt`).
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
@@ -267,7 +264,7 @@ plus platform and entrypoint; Docker image IDs are informational.**
    executable inside it, and prints the SHA-256 and size. `SKIP_FRONTEND=1`
    and `SKIP_TOOLS=1` reuse already-checked inputs.
 3. Re-run the local gate with `RUN_DESKTOP_E2E=1
-   IMAGE=vtorrent/node:release-edca530 scripts/release-check.sh`. It refuses a
+   IMAGE=vtorrent/node:release-ce0b4f3 scripts/release-check.sh`. It refuses a
    dirty tree (modified or untracked) unless `ALLOW_DIRTY=1`, checks
    `vtorrent-ui/dist` when it exists, runs `scripts/audit-deps.sh` by default
    (`RUN_AUDIT=0` only when the advisory database is unreachable), verifies the
