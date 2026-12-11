@@ -3,8 +3,8 @@
 **Status: final release candidate; the 168-hour soak is running on
 `edca530`. Not yet published.** These notes describe the daemon image
 `vtorrent/node:release-edca530` (`sha256:72314975…`), daemon `b7ae2aec…`,
-`btc-state-stage` `523668ac…`, and desktop/tooling commit `edca530`
-(`vTorrent_2.0.0_amd64.deb` `581d720b…`), rust 1.92.0. Update the SHA, image
+`btc-state-stage` `523668ac…`, and desktop/tooling commit `0908bc1`
+(`vTorrent_2.0.0_amd64.deb` `aad67c1e…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -168,7 +168,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Desktop UI: **112 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet, proves the embedded node
   advances past height 100, claims 100 VTR through the real faucet button
-  (txid `1fdb9dae…`, block 33,851), then unlocks the persisted wallet in a
+  (txid `d98904dc…`, block 38,982), then unlocks the persisted wallet in a
   second session (restart journey). Repeat runs from the same host log the
   public faucet per-IP cap, and a producer replay during an image upgrade can
   make the faucet temporarily unavailable; the UI shows the real message and

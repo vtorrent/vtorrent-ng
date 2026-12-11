@@ -5068,8 +5068,9 @@ adoption/catalog work changed the daemon and desktop sources. The new image is
   `btc-state-stage` `523668ac…`. Archived at
   `target/release-edca530-image.tar`
   (`aaf9d292c9588ccf639400a201a4c8507c862bee87c8d8267ba723af589bb1d2`).
-- Desktop package `581d720b…` (18.76 MiB) includes executable creator, adopt,
-  and tracker binaries.
+- Desktop package `aad67c1e…` (18.76 MiB) includes executable creator, adopt,
+  and tracker binaries. The prior `581d720b…` package is retired (it carried
+  the dialog-config startup panic).
 - **Counted window:** `2026-12-11T07:40:15Z` → `2026-12-18T07:40:15Z`,
   fleet `release-edca530` (RPC base `25950`, torrent listener enabled),
   evidence `target/release-edca530`, Prometheus `127.0.0.1:23973`.

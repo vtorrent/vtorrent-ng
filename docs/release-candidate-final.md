@@ -10,7 +10,7 @@ being re-run on this tree.**
 | Item | Value |
 |---|---|
 | Shipping daemon source | `edca530` (`edca530bd017e1a76dc157ebd62f98d986d40325`) |
-| Desktop/tooling source | `edca530` (session persistence, catalog, adopt/picker, tracker hardening) |
+| Desktop/tooling source | `0908bc1` (edca530 features + dialog-config startup fix) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -42,12 +42,12 @@ existing data is adopted.
   `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
   (18.76 MiB, SHA-256
-  `581d720b22179446bee186e295115dfcf381811169dcb1e19f45a8e9c36448a2`),
-  built from `edca530` with the live `testnet.json` and the staged
+  `aad67c1e46765a858b2701c3c1daebdbc747bd95bce6bb7650976362ce99b85e`),
+  built from `0908bc1` with the live `testnet.json` and the staged
   `vtorrent-create-torrent`, `vtorrent-adopt-torrent`, and `vtorrent-tracker`
   resources (all executable inside the package). `scripts/package-desktop.sh`
   built the frontend, checked `dist`, staged the tools, and verified the
-  package. The prior `776b7665…`, `f40aeb66…`, and `05477127…` desktop
+  package. The prior `581d720b…` (dialog config), `776b7665…`, `f40aeb66…`, and `05477127…` desktop
   packages and the `ea7f922c…`, `659e5707…`, and `d3637d7a…` packages are
   retired.
 - Archived image: `target/release-edca530-image.tar` (122 MiB, SHA-256
@@ -133,15 +133,14 @@ The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
 tree. The paid claim on the candidate build was:
 
 ```
-Claimed 100 VTR · txid 1fdb9dae… · block 33851
+Claimed 100 VTR · txid d98904dc… · block 38982
 ```
 
-The claim is confirmed on-chain. The rebuilt `.deb` passed both journeys
-again; the repeat run correctly logged the public faucet per-IP cap
-(`per-IP cap reached`) because the host had already claimed, and the card now
-shows that message instead of `[object Object]`. The E2E requires the embedded
-node to advance past **height 100**, so the old "stuck at height 1" report is
-covered. The desktop settlement worker starts with the node; the app-exit path
+The claim is confirmed on-chain. The dialog-config-fixed package passed both
+journeys; the restart journey also opened Torrent Tools and asserted the adopt
+and catalog panels. The card now shows structured faucet rejections instead of
+`[object Object]`. The E2E requires the embedded node to advance past **height
+100**, so the old "stuck at height 1" report is covered. The desktop settlement worker starts with the node; the app-exit path
 cancels torrent engines, flushes the incentive journal/ledger, and stops the
 node. A second session unlocked the persisted wallet, synced, and reached the
 dashboard. The restart journey's first pointer click can be dropped while the
@@ -169,9 +168,8 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 ## Public testnet
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
-  `vtorrent/node:release-edca530` (daemon `b7ae2aec…`). Seed2 and seed3 agree
-  at height 38,402 with five peers; the producer is replaying its local store
-  after the upgrade and catches up from them.
+  `vtorrent/node:release-edca530` (daemon `b7ae2aec…`). All three seeds were
+  at height 38,982 when the final E2E claim landed.
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
