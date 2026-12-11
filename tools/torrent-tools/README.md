@@ -26,6 +26,9 @@ cargo run --bin vtorrent-create-torrent -- ./payload \
 - Writes the torrent atomically and validates it through
   `vtorrent_torrent::metainfo::Metainfo::from_bytes` before publishing.
 - Prints info hash, piece count/size, total size, and output path.
+- `--json` prints one machine-readable object instead
+  (`info_hash`, `name`, `piece_count`, `piece_length`, `total_size`,
+  `file_count`, `output`); the desktop app uses it through `create_torrent`.
 
 ### `vtorrent-tracker`
 
@@ -55,11 +58,26 @@ tracker announce/scrape through the real `HttpTracker` client, malformed query
 rejection, peer expiry, and a live swarm with two seeders and one leecher
 driven by the shipping seeder/engine code.
 
+## Desktop integration
+
+The Tauri app exposes **Create torrent** and **Local tracker** panels
+(`/torrents/tools`). It runs these binaries; it does not link the crate, so the
+root workspace, daemon image, and release lockfile are unaffected.
+
+Stage the binaries before packaging:
+
+```bash
+scripts/build-desktop-torrent-tools.sh
+```
+
+The script copies both release binaries into `vtorrent-tauri/binaries/`, which
+`tauri.conf.json` bundles as a resource. The app resolves them from
+`$RESOURCE/binaries/` (or `VTORRENT_TORRENT_TOOLS_DIR`), and falls back to
+`tools/torrent-tools/target/{release,debug}/` in debug builds.
+
 ## Follow-ups to ship
 
 - Package both binaries in the release artifacts / Docker image (this crate is
   intentionally not a workspace member, so the image build must opt in).
-- Add the tracker URL and creator flow to the desktop UI / CLI once product
-  decides where torrents are published.
 - Decide whether the tracker should support TLS termination, access control, or
   persistence before exposing it beyond localhost.

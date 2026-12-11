@@ -45,6 +45,10 @@ struct Args {
     /// Output path. A directory receives `<name>.torrent`.
     #[arg(long, short)]
     output: Option<PathBuf>,
+
+    /// Print one machine-readable JSON object instead of the summary lines.
+    #[arg(long)]
+    json: bool,
 }
 
 fn parse_piece_length_arg(raw: &str) -> Result<u64, String> {
@@ -87,6 +91,20 @@ async fn main() -> Result<()> {
 
     let created = create_torrent(&args.input, &options)
         .with_context(|| format!("creating torrent for {}", args.input.display()))?;
+
+    if args.json {
+        let payload = serde_json::json!({
+            "info_hash": created.info_hash_hex(),
+            "name": created.name,
+            "piece_count": created.piece_count,
+            "piece_length": options.piece_length,
+            "total_size": created.total_size,
+            "file_count": created.file_count,
+            "output": created.path.display().to_string(),
+        });
+        println!("{payload}");
+        return Ok(());
+    }
 
     println!("info hash: {}", created.info_hash_hex());
     println!(

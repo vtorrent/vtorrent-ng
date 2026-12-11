@@ -570,8 +570,8 @@ pub async fn start_node(
     let incentive_shutdown = crate::incentive::worker::start(
         &rpc_state,
         &data_dir,
-        crate::incentive::worker::DEFAULT_INCENTIVE_BUDGET_SATS,
-        crate::incentive::worker::DEFAULT_INCENTIVE_PAYMENT_CAP_SATS,
+        state.incentive_budget_sats(),
+        state.incentive_payment_cap_sats(),
     )
     .await
     .map_err(|error| {

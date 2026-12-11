@@ -35,10 +35,36 @@ pub struct TorrentSettingsResult {
     pub download_limit_bytes_per_sec: u64,
     pub upload_limit_bytes_per_sec: u64,
     pub seed_ratio_target: f64,
+    /// Session-persisted settlement budget applied on the next node start.
+    pub incentive_budget_sats: u64,
+    /// Session-persisted per-payment cap applied on the next node start.
+    pub incentive_payment_cap_sats: u64,
     /// Whether this node accepts inbound torrent connections.
     pub seeding: bool,
     /// Completed torrents currently served to inbound peers.
     pub seeded_torrents: usize,
+}
+
+const MAX_INCENTIVE_BUDGET_SATS: u64 = vtorrent_core::network::mainnet::MAX_SUPPLY;
+
+pub(crate) fn validate_incentive_limits(budget_sats: u64, payment_cap_sats: u64) -> Result<()> {
+    if payment_cap_sats < vtorrent_torrent::incentive::MIN_PAYMENT_SATS {
+        return Err(TauriError::InvalidInput(format!(
+            "Per-payment settlement cap must be at least {} satoshis",
+            vtorrent_torrent::incentive::MIN_PAYMENT_SATS
+        )));
+    }
+    if budget_sats < payment_cap_sats {
+        return Err(TauriError::InvalidInput(
+            "Settlement budget must be at least the per-payment cap".into(),
+        ));
+    }
+    if budget_sats > MAX_INCENTIVE_BUDGET_SATS {
+        return Err(TauriError::InvalidInput(format!(
+            "Settlement budget cannot exceed {MAX_INCENTIVE_BUDGET_SATS} satoshis"
+        )));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -69,6 +95,8 @@ pub async fn get_torrent_settings(
         download_limit_bytes_per_sec,
         upload_limit_bytes_per_sec,
         seed_ratio_target,
+        incentive_budget_sats: state.incentive_budget_sats(),
+        incentive_payment_cap_sats: state.incentive_payment_cap_sats(),
         seeding,
         seeded_torrents,
     })
@@ -81,7 +109,14 @@ pub async fn set_torrent_settings(
     download_limit_bytes_per_sec: u64,
     upload_limit_bytes_per_sec: u64,
     seed_ratio_target: f64,
+    incentive_budget_sats: Option<u64>,
+    incentive_payment_cap_sats: Option<u64>,
 ) -> Result<TorrentSettingsResult> {
+    let incentive_budget_sats =
+        incentive_budget_sats.unwrap_or_else(|| state.incentive_budget_sats());
+    let incentive_payment_cap_sats =
+        incentive_payment_cap_sats.unwrap_or_else(|| state.incentive_payment_cap_sats());
+    validate_incentive_limits(incentive_budget_sats, incentive_payment_cap_sats)?;
     let download_dir = download_dir.trim();
     if download_dir.is_empty() {
         return Err(TauriError::InvalidInput(
@@ -99,6 +134,7 @@ pub async fn set_torrent_settings(
         .torrent_limits
         .set_rates(download_limit_bytes_per_sec, upload_limit_bytes_per_sec);
     *handle.rpc_state.seed_ratio_target.write().await = seed_ratio_target.clamp(0.0, 100.0);
+    state.set_incentive_limits(incentive_budget_sats, incentive_payment_cap_sats);
     drop(guard);
     get_torrent_settings(state).await
 }
@@ -462,7 +498,7 @@ async fn remove_torrent_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vtorrent_torrent::incentive::MIN_PAYMENT_SATS;
+    use vtorrent_torrent::incentive::{COIN, MIN_PAYMENT_SATS};
     use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
 
     fn test_metainfo() -> Metainfo {
@@ -549,6 +585,89 @@ mod tests {
         assert!(
             rpc.torrent_sessions.read().await.get_session(&id).is_ok(),
             "the session must survive a refused removal"
+        );
+    }
+
+    #[test]
+    fn settlement_limits_default_to_the_daemon_values() {
+        let state = AppState::new();
+        assert_eq!(
+            state.incentive_budget_sats(),
+            crate::incentive::worker::DEFAULT_INCENTIVE_BUDGET_SATS
+        );
+        assert_eq!(
+            state.incentive_payment_cap_sats(),
+            crate::incentive::worker::DEFAULT_INCENTIVE_PAYMENT_CAP_SATS
+        );
+        assert_eq!(state.incentive_budget_sats(), 10 * COIN);
+        assert_eq!(state.incentive_payment_cap_sats(), COIN);
+    }
+
+    #[test]
+    fn settlement_limits_reject_a_cap_above_the_budget() {
+        assert!(validate_incentive_limits(10 * COIN, COIN).is_ok());
+        assert!(validate_incentive_limits(2 * COIN, 3 * COIN).is_err());
+        assert!(validate_incentive_limits(COIN, COIN - 1).is_ok());
+        assert!(validate_incentive_limits(COIN, MIN_PAYMENT_SATS - 1).is_err());
+        assert!(validate_incentive_limits(MIN_PAYMENT_SATS - 1, 1).is_err());
+        assert!(validate_incentive_limits(u64::MAX, COIN).is_err());
+    }
+
+    #[tokio::test]
+    async fn settlement_limits_persist_across_settings_reads() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: vtorrent_rpc::state::AppState::new(),
+            network: "vtorrent-mainnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
+        });
+        let downloads = tempfile::tempdir().unwrap();
+
+        let updated = set_torrent_settings(
+            state.clone(),
+            downloads.path().to_string_lossy().into_owned(),
+            0,
+            0,
+            0.0,
+            Some(25 * COIN),
+            Some(2 * COIN),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.incentive_budget_sats, 25 * COIN);
+        assert_eq!(updated.incentive_payment_cap_sats, 2 * COIN);
+        assert_eq!(state.incentive_budget_sats(), 25 * COIN);
+        assert_eq!(state.incentive_payment_cap_sats(), 2 * COIN);
+
+        let reread = get_torrent_settings(state.clone()).await.unwrap();
+        assert_eq!(reread.incentive_budget_sats, 25 * COIN);
+        assert_eq!(reread.incentive_payment_cap_sats, 2 * COIN);
+
+        let error = set_torrent_settings(
+            state.clone(),
+            downloads.path().to_string_lossy().into_owned(),
+            0,
+            0,
+            0.0,
+            Some(2 * COIN),
+            Some(3 * COIN),
+        )
+        .await
+        .expect_err("a cap above the budget must be rejected");
+        assert!(error.to_string().contains("at least"), "{error}");
+        assert_eq!(
+            state.incentive_budget_sats(),
+            25 * COIN,
+            "a rejected update must not change the persisted budget"
         );
     }
 }

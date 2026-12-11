@@ -1,8 +1,9 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { describeError } from '../api'
 import {
   Upload, Download, Play, Pause, Trash2, Plus,
-  Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle
+  Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle, Wrench
 } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import TorrentSettingsPanel from '../components/TorrentSettingsPanel'
@@ -158,6 +159,13 @@ export default function TorrentPage() {
           >
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
           </button>
+          <Link
+            to="/torrents/tools"
+            className="btn-secondary flex items-center gap-2 text-xs"
+          >
+            <Wrench size={14} />
+            Create &amp; Track
+          </Link>
           <button
             onClick={() => setShowAdd(!showAdd)}
             className="btn-primary flex items-center gap-2"

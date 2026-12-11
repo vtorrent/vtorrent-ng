@@ -3,12 +3,28 @@ import { AlertCircle, CheckCircle, Gauge, RefreshCw } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
 import { setTorrentSeeding, setTorrentSettings, useTorrentSettings } from '../hooks/useNode'
 
+const COIN_SATS = 100_000_000
+
+function formatVtrAmount(sats: number): string {
+  return String(Number((sats / COIN_SATS).toFixed(8)))
+}
+
+function parseVtrAmount(value: string): number | null {
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const amount = Number(trimmed)
+  if (!Number.isFinite(amount) || amount < 0) return null
+  return Math.round(amount * COIN_SATS)
+}
+
 export default function TorrentSettingsPanel() {
   const { data: settings, loading, error, refresh } = useTorrentSettings(30_000)
   const [dirDraft, setDirDraft] = useState<string | null>(null)
   const [downloadDraft, setDownloadDraft] = useState<string | null>(null)
   const [uploadDraft, setUploadDraft] = useState<string | null>(null)
   const [ratioDraft, setRatioDraft] = useState<string | null>(null)
+  const [budgetDraft, setBudgetDraft] = useState<string | null>(null)
+  const [capDraft, setCapDraft] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [saveError, setSaveError] = useState('')
@@ -21,6 +37,8 @@ export default function TorrentSettingsPanel() {
   const uploadValue = uploadDraft
     ?? String(Math.round((settings?.uploadLimitBytesPerSec ?? 0) / 1024))
   const ratioValue = ratioDraft ?? String(settings?.seedRatioTarget ?? 0)
+  const budgetValue = budgetDraft ?? formatVtrAmount(settings?.incentiveBudgetSats ?? 10 * COIN_SATS)
+  const capValue = capDraft ?? formatVtrAmount(settings?.incentivePaymentCapSats ?? COIN_SATS)
 
   const toggleSeeding = async () => {
     setSeedingBusy(true)
@@ -39,18 +57,39 @@ export default function TorrentSettingsPanel() {
     setSaving(true)
     setMessage('')
     setSaveError('')
+    const budgetSats = parseVtrAmount(budgetValue)
+    const capSats = parseVtrAmount(capValue)
+    if (budgetSats === null || capSats === null) {
+      setSaveError('Settlement budget and cap must be positive VTR amounts')
+      setSaving(false)
+      return
+    }
+    if (capSats < 10_000) {
+      setSaveError('Per-payment cap must be at least 0.0001 VTR')
+      setSaving(false)
+      return
+    }
+    if (budgetSats < capSats) {
+      setSaveError('Settlement budget must be at least the per-payment cap')
+      setSaving(false)
+      return
+    }
     try {
       const updated = await setTorrentSettings({
         downloadDir: dirValue.trim(),
         downloadLimitBytesPerSec: Math.max(0, Math.round(Number(downloadValue) * 1024)),
         uploadLimitBytesPerSec: Math.max(0, Math.round(Number(uploadValue) * 1024)),
         seedRatioTarget: Math.max(0, Number(ratioValue) || 0),
+        incentiveBudgetSats: budgetSats,
+        incentivePaymentCapSats: capSats,
       })
-      setMessage('Torrent settings saved.')
+      setMessage('Torrent settings saved. Settlement limits apply on the next node start.')
       setDirDraft(updated.downloadDir)
       setDownloadDraft(String(Math.round(updated.downloadLimitBytesPerSec / 1024)))
       setUploadDraft(String(Math.round(updated.uploadLimitBytesPerSec / 1024)))
       setRatioDraft(String(updated.seedRatioTarget))
+      setBudgetDraft(formatVtrAmount(updated.incentiveBudgetSats))
+      setCapDraft(formatVtrAmount(updated.incentivePaymentCapSats))
       refresh()
     } catch (err) {
       setSaveError(formatInvokeError(err, 'Could not save torrent settings'))
@@ -126,6 +165,32 @@ export default function TorrentSettingsPanel() {
             disabled={saving}
           />
         </div>
+        <div>
+          <label htmlFor="torrent-incentive-budget" className="label">Settlement budget (VTR)</label>
+          <input
+            id="torrent-incentive-budget"
+            data-testid="torrent-incentive-budget"
+            className="input-field font-mono text-xs"
+            inputMode="decimal"
+            value={budgetValue}
+            onChange={event => setBudgetDraft(event.target.value)}
+            placeholder="10"
+            disabled={saving}
+          />
+        </div>
+        <div>
+          <label htmlFor="torrent-incentive-cap" className="label">Per-payment cap (VTR)</label>
+          <input
+            id="torrent-incentive-cap"
+            data-testid="torrent-incentive-cap"
+            className="input-field font-mono text-xs"
+            inputMode="decimal"
+            value={capValue}
+            onChange={event => setCapDraft(event.target.value)}
+            placeholder="1"
+            disabled={saving}
+          />
+        </div>
         <div className="flex items-end">
           <button
             data-testid="torrent-settings-save"
@@ -141,6 +206,10 @@ export default function TorrentSettingsPanel() {
       <p className="text-xs text-gray-400">
         0 means unlimited. The global seed ratio target stops uploads once a
         session reaches that upload/download ratio.
+      </p>
+      <p className="text-xs text-gray-400">
+        Settlement budget and per-payment cap default to the daemon values
+        (10 VTR / 1 VTR). Changes take effect the next time the node starts.
       </p>
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs text-gray-400">

@@ -1,7 +1,7 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard, Shield, Download, ArrowLeftRight,
-  Lock, Wifi, WifiOff, RefreshCw, Cpu, Zap, Gift, Bitcoin, Palette, Coins, Bell, Landmark, History, Settings,
+  Lock, Wifi, WifiOff, RefreshCw, Cpu, Zap, Gift, Bitcoin, Palette, Coins, Bell, Landmark, History, Settings, Wrench,
 } from 'lucide-react'
 import { useWallet, formatVTR } from '../hooks/useWallet'
 import { useNodeInfo } from '../hooks/useNode'
@@ -25,6 +25,7 @@ const navGroups = [
     items: [
       { to: '/staking',   icon: Zap,             label: 'Staking'   },
       { to: '/torrents',  icon: Download,        label: 'Torrents'  },
+      { to: '/torrents/tools', icon: Wrench,     label: 'Torrent Tools' },
       { to: '/earnings',  icon: Coins,           label: 'Earnings'  },
     ],
   },

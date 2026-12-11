@@ -96,6 +96,10 @@ export interface TorrentSettingsUpdate {
   downloadLimitBytesPerSec: number
   uploadLimitBytesPerSec: number
   seedRatioTarget: number
+  /** Process-wide settlement budget, applied on the next node start. */
+  incentiveBudgetSats: number
+  /** Per-payment settlement cap, applied on the next node start. */
+  incentivePaymentCapSats: number
 }
 
 export interface TorrentSettings extends TorrentSettingsUpdate {
@@ -103,6 +107,33 @@ export interface TorrentSettings extends TorrentSettingsUpdate {
   seeding: boolean
   /** Completed torrents currently served to inbound peers. */
   seededTorrents: number
+}
+
+export interface CreateTorrentRequest {
+  source: string
+  announce: string
+  announceList: string[]
+  output: string
+  pieceLength?: number | null
+  private?: boolean
+}
+
+export interface CreateTorrentResult {
+  infoHash: string
+  name: string
+  pieceCount: number
+  pieceLength: number
+  totalSize: number
+  fileCount: number
+  outputPath: string
+}
+
+export interface LocalTrackerStatus {
+  running: boolean
+  bindAddress: string
+  boundAddress: string | null
+  announceUrl: string | null
+  scrapeUrl: string | null
 }
 
 export interface DexOrder {
@@ -225,6 +256,8 @@ export async function setTorrentSettings(settings: TorrentSettingsUpdate): Promi
       downloadLimitBytesPerSec: settings.downloadLimitBytesPerSec,
       uploadLimitBytesPerSec: settings.uploadLimitBytesPerSec,
       seedRatioTarget: settings.seedRatioTarget,
+      incentiveBudgetSats: settings.incentiveBudgetSats,
+      incentivePaymentCapSats: settings.incentivePaymentCapSats,
     })) as TorrentSettings
   }
   return camel(await rpcPost<unknown>('/api/v1/torrent/settings', {
@@ -518,6 +551,52 @@ export async function setTorrentSeeding(enabled: boolean): Promise<TorrentSettin
     throw new Error('Inbound seeding is controlled by the daemon command line')
   }
   return camel(await tauriInvoke<TorrentSettings>('set_torrent_seeding', { enabled })) as TorrentSettings
+}
+
+// ─── Standalone torrent tools ────────────────────────────────────────────────
+
+export async function createTorrent(input: CreateTorrentRequest): Promise<CreateTorrentResult> {
+  if (!isTauri()) {
+    throw new Error('Torrent creation is available in the desktop app')
+  }
+  return camel(
+    await tauriInvoke<CreateTorrentResult>('create_torrent', {
+      source: input.source,
+      announce: input.announce,
+      announceList: input.announceList,
+      output: input.output,
+      pieceLength: input.pieceLength ?? null,
+      private: input.private ?? false,
+    })
+  ) as CreateTorrentResult
+}
+
+export async function getLocalTrackerStatus(): Promise<LocalTrackerStatus> {
+  if (!isTauri()) {
+    throw new Error('The local tracker is available in the desktop app')
+  }
+  return camel(await tauriInvoke<LocalTrackerStatus>('get_tracker_status')) as LocalTrackerStatus
+}
+
+export async function startLocalTracker(bindAddress: string): Promise<LocalTrackerStatus> {
+  if (!isTauri()) {
+    throw new Error('The local tracker is available in the desktop app')
+  }
+  return camel(
+    await tauriInvoke<LocalTrackerStatus>('start_tracker', { bindAddress })
+  ) as LocalTrackerStatus
+}
+
+export async function stopLocalTracker(): Promise<LocalTrackerStatus> {
+  if (!isTauri()) {
+    throw new Error('The local tracker is available in the desktop app')
+  }
+  return camel(await tauriInvoke<LocalTrackerStatus>('stop_tracker')) as LocalTrackerStatus
+}
+
+export function useLocalTracker(intervalMs = 5_000) {
+  const fetcher = useCallback(() => getLocalTrackerStatus(), [])
+  return usePoll<LocalTrackerStatus | null>(fetcher, null, intervalMs)
 }
 
 // ─── DEX actions ─────────────────────────────────────────────────────────────

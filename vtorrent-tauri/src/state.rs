@@ -5,6 +5,7 @@
 /// between the node task and the Tauri command handlers so that all data
 /// (chain, mempool, DEX, torrents, staking) is always consistent.
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tokio::sync::Mutex as TokioMutex;
 use vtorrent_rpc::state::AppState as RpcAppState;
@@ -50,6 +51,40 @@ pub struct NodeHandle {
     pub incentive_shutdown: Option<crate::incentive::worker::IncentiveShutdown>,
 }
 
+/// A running local HTTP tracker spawned from the bundled `vtorrent-tracker`.
+pub struct TrackerProcess {
+    pub child: tokio::process::Child,
+    /// Address requested by the user (`host:port`, port may be 0).
+    pub bind_address: String,
+    /// Address reported by the tracker after binding.
+    pub bound_address: String,
+    pub announce_url: String,
+    pub scrape_url: String,
+}
+
+impl TrackerProcess {
+    pub fn status(&self) -> crate::commands::torrent_tools::TrackerStatus {
+        crate::commands::torrent_tools::TrackerStatus {
+            running: true,
+            bind_address: self.bind_address.clone(),
+            bound_address: Some(self.bound_address.clone()),
+            announce_url: Some(self.announce_url.clone()),
+            scrape_url: Some(self.scrape_url.clone()),
+        }
+    }
+
+    pub async fn stop(mut self) {
+        let _ = self.child.start_kill();
+        let _ = self.child.wait().await;
+    }
+}
+
+impl Drop for TrackerProcess {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
 /// Global application state managed by Tauri.
 pub struct AppState {
     /// The active wallet, if one has been loaded and unlocked.
@@ -86,6 +121,12 @@ pub struct AppState {
     pub prepared_pq_spends: Mutex<HashMap<String, PreparedPqSpend>>,
     /// Cancels the desktop's optional inbound torrent seeder.
     pub torrent_seeder_cancel: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    /// Local tracker child, if the user started one.
+    pub tracker: TokioMutex<Option<TrackerProcess>>,
+    /// Settlement budget applied the next time the node starts.
+    incentive_budget_sats: AtomicU64,
+    /// Per-payment settlement cap applied the next time the node starts.
+    incentive_payment_cap_sats: AtomicU64,
 }
 
 impl AppState {
@@ -197,7 +238,29 @@ impl AppState {
             prepared_sends: Mutex::new(HashMap::new()),
             prepared_pq_spends: Mutex::new(HashMap::new()),
             torrent_seeder_cancel: Mutex::new(None),
+            tracker: TokioMutex::new(None),
+            incentive_budget_sats: AtomicU64::new(
+                crate::incentive::worker::DEFAULT_INCENTIVE_BUDGET_SATS,
+            ),
+            incentive_payment_cap_sats: AtomicU64::new(
+                crate::incentive::worker::DEFAULT_INCENTIVE_PAYMENT_CAP_SATS,
+            ),
         }
+    }
+
+    pub fn incentive_budget_sats(&self) -> u64 {
+        self.incentive_budget_sats.load(Ordering::Relaxed)
+    }
+
+    pub fn incentive_payment_cap_sats(&self) -> u64 {
+        self.incentive_payment_cap_sats.load(Ordering::Relaxed)
+    }
+
+    pub fn set_incentive_limits(&self, budget_sats: u64, payment_cap_sats: u64) {
+        self.incentive_budget_sats
+            .store(budget_sats, Ordering::Relaxed);
+        self.incentive_payment_cap_sats
+            .store(payment_cap_sats, Ordering::Relaxed);
     }
 
     /// Record the application data directory used to confine wallet paths.

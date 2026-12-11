@@ -76,6 +76,11 @@ fn main() {
             commands::resume_torrent,
             commands::remove_torrent,
             commands::force_remove_torrent,
+            // Standalone torrent tools
+            commands::create_torrent,
+            commands::start_tracker,
+            commands::stop_tracker,
+            commands::get_tracker_status,
             // DEX order book
             commands::get_dex_orders,
             commands::place_dex_order,
@@ -137,8 +142,11 @@ fn main() {
                 }
                 // Quiesce torrent engines, flush the incentive worker, and
                 // release the node on a normal window close.
-                if let Err(error) = commands::stop_node(state).await {
+                if let Err(error) = commands::stop_node(state.clone()).await {
                     tracing::debug!("node stop on exit: {}", error);
+                }
+                if let Err(error) = commands::stop_tracker(state).await {
+                    tracing::debug!("tracker stop on exit: {}", error);
                 }
             });
         }

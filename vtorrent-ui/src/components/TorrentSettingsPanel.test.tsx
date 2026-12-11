@@ -15,6 +15,8 @@ vi.mock('../hooks/useNode', () => ({
       downloadLimitBytesPerSec: 0,
       uploadLimitBytesPerSec: 0,
       seedRatioTarget: 0,
+      incentiveBudgetSats: 1_000_000_000,
+      incentivePaymentCapSats: 100_000_000,
       seeding: false,
       seededTorrents: 0,
     },
@@ -47,6 +49,12 @@ describe('torrent settings panel', () => {
     fireEvent.change(screen.getByTestId('torrent-seed-ratio'), {
       target: { value: '1.5' },
     })
+    fireEvent.change(screen.getByTestId('torrent-incentive-budget'), {
+      target: { value: '25' },
+    })
+    fireEvent.change(screen.getByTestId('torrent-incentive-cap'), {
+      target: { value: '2' },
+    })
     fireEvent.click(screen.getByTestId('torrent-settings-save'))
 
     await waitFor(() => expect(backend.set).toHaveBeenCalledWith({
@@ -54,7 +62,23 @@ describe('torrent settings panel', () => {
       downloadLimitBytesPerSec: 102400,
       uploadLimitBytesPerSec: 51200,
       seedRatioTarget: 1.5,
+      incentiveBudgetSats: 2_500_000_000,
+      incentivePaymentCapSats: 200_000_000,
     }))
-    expect(await screen.findByText('Torrent settings saved.')).toBeInTheDocument()
+    expect(await screen.findByText(/Settlement limits apply on the next node start/)).toBeInTheDocument()
+  })
+
+  it('rejects a settlement cap above the budget without invoking the backend', async () => {
+    render(<TorrentSettingsPanel />)
+    fireEvent.change(screen.getByTestId('torrent-incentive-budget'), {
+      target: { value: '1' },
+    })
+    fireEvent.change(screen.getByTestId('torrent-incentive-cap'), {
+      target: { value: '2' },
+    })
+    fireEvent.click(screen.getByTestId('torrent-settings-save'))
+
+    expect(await screen.findByText(/must be at least the per-payment cap/)).toBeInTheDocument()
+    expect(backend.set).not.toHaveBeenCalled()
   })
 })

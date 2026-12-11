@@ -43,6 +43,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": [
+      "binaries"
+    ],
     "category": "Finance",
     "shortDescription": "vTorrent 2.0 \u2014 Decentralized torrent client with built-in VTR wallet and P2P trading",
     "longDescription": "vTorrent is a next-generation cryptocurrency client that combines a full VTR wallet, incentivized BitTorrent seeding, and peer-to-peer atomic swap trading \u2014 all without relying on centralized exchanges.",

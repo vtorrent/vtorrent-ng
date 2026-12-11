@@ -48,3 +48,7 @@ append_spv.py
 # Python bytecode from the soak tooling tests
 __pycache__/
 *.pyc
+
+# Staged desktop tool binaries (built by scripts/build-desktop-torrent-tools.sh)
+vtorrent-tauri/binaries/*
+!vtorrent-tauri/binaries/README.md

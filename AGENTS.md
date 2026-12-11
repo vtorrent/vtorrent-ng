@@ -69,6 +69,9 @@ cd vtorrent-ui && pnpm lint
 # Standalone torrent tools (outside the workspace)
 cd tools/torrent-tools && cargo test
 
+# Stage the torrent tools for a desktop bundle (create-torrent + local tracker)
+scripts/build-desktop-torrent-tools.sh
+
 # Desktop WebDriver E2E (webkitgtk-webdriver + tauri-driver)
 scripts/desktop-e2e.sh
 ```

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TorrentPage from './TorrentPage'
 import { addTorrent, pauseTorrent, removeTorrent, forceRemoveTorrent } from '../hooks/useNode'
@@ -42,6 +43,8 @@ vi.mock('../hooks/useNode', () => ({
       downloadLimitBytesPerSec: 0,
       uploadLimitBytesPerSec: 0,
       seedRatioTarget: 0,
+      incentiveBudgetSats: 1_000_000_000,
+      incentivePaymentCapSats: 100_000_000,
       seeding: false,
       seededTorrents: 0,
     },
@@ -57,11 +60,19 @@ vi.mock('../hooks/useWallet', () => ({
   formatVTR: (satoshis: number) => `${satoshis / 100_000_000} VTR`,
 }))
 
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <TorrentPage />
+    </MemoryRouter>
+  )
+}
+
 describe('torrent controls', () => {
   afterEach(cleanup)
 
   it('pauses a running torrent', async () => {
-    render(<TorrentPage />)
+    renderPage()
     const pause = screen.getByRole('button', { name: /Pause/ })
     expect(pause).not.toBeDisabled()
     fireEvent.click(pause)
@@ -70,7 +81,7 @@ describe('torrent controls', () => {
 
   it('offers force removal when normal removal fails', async () => {
     vi.mocked(removeTorrent).mockRejectedValueOnce(new Error('outstanding debt'))
-    render(<TorrentPage />)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: /Remove Test torrent/ }))
     expect(await screen.findByText(/Force-remove/)).toBeInTheDocument()
     fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), {
@@ -87,7 +98,7 @@ describe('torrent controls', () => {
   })
 
   it('accepts a .torrent file and sends it as base64', async () => {
-    render(<TorrentPage />)
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: /Add Torrent/ }))
     const bytes = new Uint8Array([0x64, 0x65])
     const file = new File([bytes], 'sample.torrent', {
