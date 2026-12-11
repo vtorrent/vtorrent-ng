@@ -60,7 +60,8 @@ claim more than the shipped code.
   covered by Vitest and the desktop WebDriver journey.
 - Desktop settlement: `cargo test -p vtorrent-tauri` (114 tests) covers the
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
-  and the stop/app-exit flush.
+  and the stop/app-exit flush. The first-day soak fleet also ran with the
+  torrent listener enabled and zero failures.
 - Torrent tools: `cargo test` in `tools/torrent-tools` (21 tests), including a
   real 2-seeder/1-leecher swarm through the new tracker.
 - The final 168-hour soak fleet runs with **`seed_torrent=1`** (the inbound

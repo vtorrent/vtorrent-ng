@@ -8,6 +8,7 @@ and the fresh 168-hour soak is running.**
 | Item | Value |
 |---|---|
 | Shipping source commit | `aa97dec` (`aa97decfdef0f2414563fa188cd66b1b4a131895`) |
+| Desktop/tooling commit | `0642770` (desktop settlement, creator/tracker tools) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
@@ -31,10 +32,11 @@ The P2P/storage/BTC fixes include `42814bd`, `36b9772`, `922833b`, `727c979`,
 - `btc-state-stage`:
   `523668ac93c1f8d4bab8fdb4f456ce802365f332604656fe6782b0bcb267dd36`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (14.77 MiB, SHA-256
-  `ea7f922cbd65a509b1b5df772aadbafa2ded9c652a76def47aaab4012c4ce1f9`),
-  built from `aa97dec` with the live `testnet.json`. The `aa52b27` package
-  (`659e5707…`) and the `ccb0104` package (`d3637d7a…`) are retired.
+  (15.01 MiB, SHA-256
+  `05477127c865a557eaf1ce17e390fdc135d0bc96e320c0d4beb941946fb2c460`),
+  built from `0642770` with the live `testnet.json`. The prior `ea7f922c…`
+  and `659e5707…` packages and the `ccb0104` package (`d3637d7a…`) are
+  retired.
 - Archived image: `target/release-aa97dec-image.tar` (122 MiB, SHA-256
   `f6eeaee0296cc755b22e8cfe6ceddb9a393a321eb52736d554a12f0da8bf6bd3`).
   The archive is a durability copy; the content contract above remains the
@@ -92,12 +94,14 @@ The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
 build:
 
 ```
-Claimed 100 VTR · txid ca1ba87c… · block 27550
+Claimed 100 VTR · txid b9649177… · block 33127
 ```
 
 The claim is confirmed on-chain. The E2E requires the embedded node to advance
-past **height 100** (reached in 12.2 s), so the old "stuck at height 1" report
-is covered. A second session unlocked the persisted wallet, synced, and
+past **height 100** (reached in 12.4 s), so the old "stuck at height 1" report
+is covered. The desktop settlement worker starts with the node; the app-exit
+path now cancels torrent engines, flushes the incentive journal/ledger, and
+stops the node. A second session unlocked the persisted wallet, synced, and
 reached the dashboard. The app writes a daily rotated
 `<app-data>/vtorrent.log.YYYY-MM-DD`. See `docs/desktop-e2e.md`.
 
@@ -121,7 +125,7 @@ reached the dashboard. The app writes a daily rotated
 
 - Host: `vtr-seed3` (`seed3.vtorrent.org`, `5.161.90.55`); image
   `vtorrent/node:release-aa97dec` (daemon `985e19b7…`), all three seeds
-  agreeing at height 27,550 with six to seven peers after the upgrade.
+  agreeing at height 33,127 with six to seven peers after the upgrade.
 - Seeds: `seed3.vtorrent.org:23526-23528`; faucet:
   `https://seed3.vtorrent.org/api/v1/testnet/faucet`.
 - The mainnet seed service on `22526` is untouched.
@@ -131,20 +135,23 @@ reached the dashboard. The app writes a daily rotated
 
 ## Verification evidence
 
-- Full workspace gate on `aa97dec` passed: tests, `cargo fmt --check`, and
-  workspace clippy with `-D warnings`.
+- Full workspace gate on the final tree (`0642770`; daemon image `aa97dec`)
+  passed: tests, `cargo fmt --check`, and workspace clippy with `-D warnings`.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
   are covered.
 - UI: 96 Vitest tests, lint, TypeScript, and build clean.
-- Desktop WebDriver E2E: 2 passing; claim `ca1ba87c…` at block 27,550,
-  embedded node past height 100, and persisted-wallet restart.
+- Desktop WebDriver E2E: 2 passing; claim `b9649177…` at block 33,127,
+  embedded node past height 100, and persisted-wallet restart. The desktop
+  settlement worker is started with the node and flushed on exit.
 - Torrent live swarm: `cargo test -p vtorrent-torrent --test live_swarm`
   passes — real seeder listener, local HTTP tracker, real engine over TCP,
   50,000-byte payload downloaded and SHA-verified, including DHT announce.
-  Pause/resume is covered by the RPC token/state test. Desktop torrent scope
-  is recorded in `docs/torrent-status.md`.
+  Pause/resume is covered by the RPC token/state test. Desktop settlement is
+  covered by **114 Tauri tests**; the standalone creator/tracker tools have
+  **21 tests**, including a real 2-seeder/1-leecher swarm. Desktop torrent
+  scope is recorded in `docs/torrent-status.md`.
 - Release tooling: `scripts/verify-release-image.sh`,
   `scripts/soak-finalize.sh` (dry-run validated), `scripts/release-check.sh`.
 - Soak gates now catch the ways a window could pass silently: the observer
@@ -182,7 +189,8 @@ plus platform and entrypoint; Docker image IDs are informational.**
 
 1. After the window, run the finalizer command above and require `PASS`.
 2. Re-run the local gate with `RUN_DESKTOP_E2E=1
-   IMAGE=vtorrent/node:release-aa97dec scripts/release-check.sh`.
+   IMAGE=vtorrent/node:release-aa97dec scripts/release-check.sh`; it includes
+   the torrent tools tests.
 3. Tag the shipping source, attach the `.deb` and any macOS/Windows assets
    produced for that tag, and publish `SHA256SUMS` plus its minisign
    signature.
@@ -206,6 +214,6 @@ daemon change lands before sign-off; all ship in 2.0.1.
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
-- On-chain discovery/catalog, creator/tracker UI, tracker hardening, and a
-  multi-peer torrent workload in the 168-hour soak (see
-  `docs/torrent-status.md`).
+- On-chain discovery/catalog, creator/tracker UI, tracker hardening, desktop
+  settlement budget/cap setting, and a multi-peer torrent workload in the
+  168-hour soak (see `docs/torrent-status.md`).

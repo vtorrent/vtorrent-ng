@@ -1,10 +1,11 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; the 168-hour soak is running on
-`aa97dec`. Not yet published.** These notes describe code commit `aa97dec`,
-image `vtorrent/node:release-aa97dec` (`sha256:25d5ebae…`), daemon
-`985e19b7…`, `btc-state-stage` `523668ac…`, rust 1.92.0. Update the SHA,
-image digest, and checksums at tag time.
+`aa97dec`. Not yet published.** These notes describe the daemon image
+`vtorrent/node:release-aa97dec` (`sha256:25d5ebae…`), daemon `985e19b7…`,
+`btc-state-stage` `523668ac…`, and desktop/tooling commit `0642770`
+(`vTorrent_2.0.0_amd64.deb` `05477127…`), rust 1.92.0. Update the SHA, image
+digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
 
@@ -167,7 +168,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Desktop UI: **96 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet, proves the embedded node
   advances past height 100, claims 100 VTR through the real faucet button
-  (txid `ca1ba87c…`, block 27,550), then unlocks the persisted wallet in a
+  (txid `b9649177…`, block 33,127), then unlocks the persisted wallet in a
   second session (restart journey). Runner: `scripts/desktop-e2e.sh`; see
   `docs/desktop-e2e.md`.
 - Torrent live swarm: a real seeder listener, a local HTTP tracker, and the
@@ -175,6 +176,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   including the DHT announce path (`cargo test -p vtorrent-torrent --test
   live_swarm`). Pause/resume has a daemon state/token test and desktop UI
   coverage.
+- Desktop settlement: **114 Tauri tests**, including the journal/ledger/
+  intents/worker, startup recovery, removal guard, and stop/app-exit flush.
+- Torrent tools: **21 tests** in `tools/torrent-tools`, including a real
+  2-seeder/1-leecher swarm through the new HTTP tracker.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
   regtest and a taker claiming VTR from a separate node.
 - Fuzz targets: 10-minute runs (481,627 and 389,445,564 executions) across the peer codec, the
@@ -182,7 +187,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
 - Soak: **168-hour window running on `release-aa97dec`**, started
-  `2026-12-10T16:20:28Z` and ending `2026-12-17T16:20:28Z`. The
+  `2026-12-10T16:20:28Z` and ending `2026-12-17T16:20:28Z`. At the first
+  7-hour mark the fleet was at height 401, BTC 979,612, with zero restarts and
+  zero failure findings. The
   `release-aa52b27` window was retired at `15:44Z` when torrent pause/resume,
   DHT announce, desktop seeding, and force-remove changed the daemon. The
   `release-ccb0104` window was retired at `11:50Z` after `cargo audit` found

@@ -227,3 +227,18 @@ warning. The UI remains explicit that the daemon ledger settles incentives.
 WebDriver passed both journeys: node past height 100, claim
 `ca1ba87c…` at block 27,550, and persisted-wallet restart. UI tests are
 **96 passing**.
+
+## Desktop settlement and torrent tools
+
+Artifact: `vTorrent_2.0.0_amd64.deb`, SHA-256
+`05477127c865a557eaf1ce17e390fdc135d0bc96e320c0d4beb941946fb2c460`
+(15.01 MiB), built from `0642770`.
+
+The desktop now runs the daemon's durable incentive journal/ledger/payment
+worker, flushes it on node stop and app exit, and cancels torrent engines before
+the flush. Standalone `vtorrent-create-torrent` and `vtorrent-tracker` tools
+ship outside the workspace; their tests include a real 2-seeder/1-leecher
+swarm.
+
+WebDriver passed both journeys: node past height 100, claim `b9649177…` at
+block 33,127, restart. UI tests 96; Tauri tests 114; torrent tools tests 21.

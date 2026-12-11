@@ -4991,3 +4991,11 @@ listener enabled), evidence `target/release-aa97dec`, Prometheus
 `127.0.0.1:23973`. The first observation at `16:30:31Z` showed tip agreement at
 height 11, Prometheus `3/3`, **all three nodes BTC-synced at 979,575**, no
 missing samples, zero restarts, and RSS ~131–149 MiB.
+
+### Desktop settlement/tools refresh at the first-day mark
+
+The desktop `.deb` was rebuilt with the daemon-equivalent incentive settlement
+worker and the standalone creator/tracker tools. The daemon image remains
+`aa97dec`, so the 168-hour window is unaffected. At `2026-12-11T00:04Z` the
+fleet had 7 hourly observations plus the initial check, height 401, BTC
+979,612, zero restarts, and zero failure findings.
