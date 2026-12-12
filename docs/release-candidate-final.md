@@ -1,6 +1,6 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `85cae3fb` is being gated. It adds single-file partial
+Status: **candidate `ca479c3a` is being gated. It adds single-file partial
 migration, verified unowned-partial adoption, a headless adopt RPC, and a
 10,000-block catalog window. The `f4780b5b`, `6db444ae`, and `f47a068` windows
 were retired when the shipping daemon changed.**
@@ -9,8 +9,8 @@ were retired when the shipping daemon changed.**
 
 | Item | Value |
 |---|---|
-| Shipping daemon source | `85cae3fb` (`85cae3fb`) |
-| Desktop/tooling source | `85cae3fb` (single-file migration, unowned-partial adoption, headless adopt RPC, 10,000-block catalog, plus BEP-9 serving, tracker TLS, supervision) |
+| Shipping daemon source | `ca479c3a` (`ca479c3a`) |
+| Desktop/tooling source | `ca479c3a` (single-file migration, unowned-partial adoption, headless adopt RPC, 10,000-block catalog, plus BEP-9 serving, tracker TLS, supervision) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -36,7 +36,7 @@ tracker output, add-after-adopt and guided partial migration, labelled tracker
 tokens, built-in tracker TLS, loopback tracker supervision, and a wider swarm
 test margin), `f4780b5b` (single-file torrents use the standard
 `<download-dir>/<name>` layout; complete single-file adoption is supported),
-and `85cae3fb` (single-file partial migration, verified unowned-partial
+and `ca479c3a` (single-file partial migration, verified unowned-partial
 adoption, headless `torrent/adopt`, and a 10,000-block catalog window). The shipping source carries `6d1c68b`, which writes the engine
 resume bitfield when existing data is adopted.
 

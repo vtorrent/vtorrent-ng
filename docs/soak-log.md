@@ -5274,6 +5274,6 @@ layout bug; see the `f4780b5b` section below.
   (`target/release-f4780b5b/signoff-dry-run.md`).
 
 No shipping-daemon change may land after this start. This window was later
-retired when `85cae3fb` added single-file partial migration, verified
+retired when `ca479c3a` added single-file partial migration, verified
 unowned-partial adoption, the headless adopt RPC, and a 10,000-block catalog
-window; see the `85cae3fb` section below.
+window; see the `ca479c3a` section below.
