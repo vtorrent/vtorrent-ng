@@ -5323,3 +5323,47 @@ window; see the `9a1a24ba` section below.
 No shipping-daemon change may land after this start. This window was later
 retired when review found that catalog and governance spends could select the
 last staking coin; `49ffbc7b` fixes the selection.
+
+## 2026-12-12 — release candidate `49ffbc7b`
+
+- Image `vtorrent/node:release-49ffbc7b`
+  (`sha256:9483deaa65129ff04908db54a160c59e7a743e6bfa310b052af7a4c9139f2b76`),
+  daemon `0d066543ed0eed93cf43305215d0448b6cb312fa3b8b0cdc2a946c520e90607a`,
+  `btc-state-stage` `fe091a6f…`. Archived at
+  `target/release-49ffbc7b-image.tar`
+  (`c76dfcda90a7f667381157c986b511def4fd2aaddf377387cc43a164a723becf`).
+- Desktop package `cb93f7b32bab3c4b8e672e22e3b9ea840f862a856e37a541d19ac40edd180be3`
+  (19.81 MiB) includes executable creator, adopt, and tracker binaries with
+  per-token rate limits and SIGHUP TLS reload.
+- Full release gate on `49ffbc7b` exited `0`: workspace tests, fmt/clippy,
+  audit, UI 114, Tauri 145, torrent tools 34, tools lockfile audit, and
+  package verification.
+- **Counted window:** `2026-12-12T04:31:09Z` → `2026-12-19T04:31:09Z`,
+  fleet `release-49ffbc7b` (RPC base `25950`, torrent listener enabled),
+  evidence `target/release-49ffbc7b`, Prometheus `127.0.0.1:23973`.
+- First observation `04:36:36Z`: tip agreement at height 8, Prometheus `3/3`,
+  per-series `1/1` samples, all nodes BTC-synced at 979,752, zero restarts,
+  RSS ~120–159 MiB.
+- **Single-file/unowned workload:** node3 seeded the complete 4 MiB file
+  (`40750503…`, SHA-256 `83378b23…`); node2 started from an unowned partial
+  copy, logged `verified=2`, downloaded the rest, and matched the SHA-256;
+  node1 joined by magnet only and fetched the info dict via BEP-9; the
+  headless adopt RPC returned `adopted_pieces: 4` for the 1 MiB torrent
+  (`eb6e1467…`, SHA-256 `807e302e…`).
+- **Catalog/stake reserve:** node2 announced `40750503…` in transaction
+  `11c8bda9dbc5e5c212fe886f2d972da7ec11e84f74908a2537d9dd700753188b`;
+  it mined at block 7 with the tracker and used a non-stake payment input.
+  The single-staking-coin refusal is covered by
+  `governance_payment_preserves_the_only_stake_coin`.
+- Desktop WebDriver E2E on `49ffbc7b`: 2/2 with paid claim
+  `1a06de58072fa0b95c682d5d8e790744ab43e948695080841fa97d1db6b0b451` at
+  block `43373`; the producer confirmed the coinbase output.
+- Early finalizer dry run: **DRY RUN PASS** (`signoff-dry-run.md`).
+- The `release-9a1a24ba` window was retired when the catalog/governance
+  staking-coin spend conflict was fixed; its evidence is kept at
+  `target/release-9a1a24ba` with `RETIRED.md` and does not count.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
+  `https://ntfy.sh/VTRSoakStatus`.
+
+No shipping-daemon change may land after this start.
