@@ -63,6 +63,10 @@ echo "== frontend =="
 if [[ -d "$ROOT/tools/torrent-tools" ]]; then
     echo "== torrent tools =="
     (cd "$ROOT/tools/torrent-tools" && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test)
+    if [[ "${RUN_AUDIT:-1}" == "1" ]]; then
+        echo "== torrent tools dependency audit =="
+        (cd "$ROOT/tools/torrent-tools" && cargo audit --file Cargo.lock)
+    fi
 fi
 
 if [[ "${RUN_DESKTOP_E2E:-0}" == "1" ]]; then
