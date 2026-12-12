@@ -5313,6 +5313,8 @@ window; see the `9a1a24ba` section below.
   `de2d2cb9e0f85e6e90713b3f6835bac27d556b23ca323e0804d3e3b05c780dcf` at
   block `42098`; the producer confirmed the coinbase output.
 - Early finalizer dry run: **DRY RUN PASS** (`signoff-dry-run.md`).
+- Deterministic faucet fixture: `FAUCET_FIXTURE=1` E2E passed 1/1; the
+  production package is unchanged.
 - The `release-f4780b5b` window was retired when this batch changed the
   shipping daemon; its evidence is kept at `target/release-f4780b5b` with
   `RETIRED.md` and does not count.
@@ -5361,6 +5363,8 @@ last staking coin; `49ffbc7b` fixes the selection.
   `1a06de58072fa0b95c682d5d8e790744ab43e948695080841fa97d1db6b0b451` at
   block `43373` is confirmed on-chain from the same daemon/faucet path.
 - Early finalizer dry run: **DRY RUN PASS** (`signoff-dry-run.md`).
+- Deterministic faucet fixture: `FAUCET_FIXTURE=1` E2E passed 1/1; the
+  production package is unchanged.
 - The `release-9a1a24ba` window was retired when the catalog/governance
   staking-coin spend conflict was fixed; its evidence is kept at
   `target/release-9a1a24ba` with `RETIRED.md` and does not count.

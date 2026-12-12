@@ -221,6 +221,10 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 - Desktop WebDriver E2E on the final UI/tools package: **2/2**; the public
   faucet per-IP cap was the accepted non-claim. The paid claim `1a06de58…` at
   block `43373` is from the same daemon/faucet path on `cb93f7b3`.
+- Deterministic faucet fixture: `FAUCET_FIXTURE=1 scripts/desktop-e2e.sh`
+  passed **1/1** with the fixed local claim, without the public faucet or the
+  height-100 wait. The `e2e-faucet-fixture` feature is test-only and absent
+  from the release package; the package remains `6fe5f7da…`.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
