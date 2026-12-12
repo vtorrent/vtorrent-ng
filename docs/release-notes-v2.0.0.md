@@ -4,7 +4,7 @@
 `9a1a24ba`. Not yet published.** These notes describe the daemon image
 `vtorrent/node:release-9a1a24ba` (`sha256:eed7eb86…`), daemon `b6469aee…`,
 `btc-state-stage` `fe091a6f…`, and desktop/tooling commit `9a1a24ba`
-(`vTorrent_2.0.0_amd64.deb` `cadd14f8…`), rust 1.92.0. Update the SHA, image
+(`vTorrent_2.0.0_amd64.deb` `5966e6a7…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -254,7 +254,8 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   and the catalog panel can add a torrent as a magnet or announce a live
   session. The standalone tracker supports labelled tokens (`--token` or a
   `label:token` file), per-IP rate limiting, `--trust-proxy` behind a reverse
-  proxy, and optional built-in TLS (`--tls-cert`/`--tls-key`).
+  proxy, optional built-in TLS (`--tls-cert`/`--tls-key`), per-token rate
+  limits, and `SIGHUP` certificate reload.
 - The public testnet faucet pays `Q…` P2PQH addresses, and the desktop card has
   **Get test PQ VTR**. The RPC hot wallet now spends both its `V…` and `Q…`
   UTXOs, reports the Q balance, and returns Q change to a Q recipient.

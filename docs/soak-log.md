@@ -5286,8 +5286,9 @@ window; see the `9a1a24ba` section below.
   `btc-state-stage` `fe091a6f…`. Archived at
   `target/release-9a1a24ba-image.tar`
   (`5f71769dd3f142b983c0cc9969ea93abcd9fc720e19d27f13932bd61b5e2d671`).
-- Desktop package `cadd14f87ffb4ec85813df5e2e3e22ab5e9201a010e99b60c25d228b068bef58`
-  (19.79 MiB) includes executable creator, adopt, and tracker binaries.
+- Desktop package `5966e6a7a06e380b6c9a9a64b95615850e12bca3616bd61346307734e3f1f481`
+  (19.80 MiB) includes executable creator, adopt, and tracker binaries with
+  per-token rate limits and SIGHUP TLS reload.
 - Full release gate on `9a1a24ba` exited `0`: workspace tests, fmt/clippy,
   audit, UI 114, Tauri 145, torrent tools 33 (including TLS, token validation,
   and the 2-seeder swarm), the tools lockfile audit, and package verification.

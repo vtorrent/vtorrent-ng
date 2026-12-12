@@ -63,7 +63,8 @@ claim more than the shipped code.
   `429`/`Retry-After`, bounded limiter state, `--trust-proxy` for a reverse
   proxy, and optional built-in TLS (`--tls-cert`/`--tls-key`). The token file
   gives each client its own identity so one token can be rotated without
-  changing the others.
+  changing the others; `--token-rate-limit` adds a per-label budget, and
+  `SIGHUP` reloads the TLS PEM files without dropping the swarm.
 - **On-chain catalog**: announcements are standard 1-sat OP_RETURN outputs
   (`VTRT` + version + type + info hash + size + name, max 80 bytes). A second
   type-tagged OP_RETURN in the same transaction carries the live session's
@@ -135,9 +136,9 @@ claim more than the shipped code.
   tracker cleanup, and persisted settlement limits.
 - UI: **114 Vitest tests**, lint, TypeScript, and build clean, including the
   creator, adoption, tracker, catalog, and settings panels.
-- Torrent tools: **33 tests** in `tools/torrent-tools`, including real HTTP
-  tracker security tests, TLS, token validation, and the 2-seeder/1-leecher
-  swarm.
+- Torrent tools: **34 tests** in `tools/torrent-tools`, including real HTTP
+  tracker security tests, TLS and certificate reload, per-label rate limits,
+  token validation, and the 2-seeder/1-leecher swarm.
 - **Multi-peer soak workload:** node2 adopted a 4 MiB, 16-piece torrent
   (`b69545d2…`) and seeded at 100% without re-downloading. Node3 downloaded it
   through the local tracker and matched SHA-256 `e0178eda…`. Both stay

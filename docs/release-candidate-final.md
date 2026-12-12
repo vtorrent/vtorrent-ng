@@ -53,8 +53,8 @@ existing data is adopted.
 - `btc-state-stage`:
   `fe091a6f4bb891fa534ab031de9714abdfb244f9328fa55c9780bb4535fe463b`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (19.79 MiB, SHA-256
-  `cadd14f87ffb4ec85813df5e2e3e22ab5e9201a010e99b60c25d228b068bef58`),
+  (19.80 MiB, SHA-256
+  `5966e6a7a06e380b6c9a9a64b95615850e12bca3616bd61346307734e3f1f481`),
   built from `9a1a24ba` with the live `testnet.json` and the staged
   `vtorrent-create-torrent`, `vtorrent-adopt-torrent`, and `vtorrent-tracker`
   resources (all executable inside the package). `scripts/package-desktop.sh`
@@ -203,15 +203,17 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   torrent tools suite (including TLS, the 2-seeder swarm, and token-config
   validation), the tools lockfile audit, and package verification of the
   then-present `.deb`. The gate log is `target/release-9a1a24ba/gate.log`.
-- The rebuilt package `cadd14f8…` passed independent verification
-  (`target/release-9a1a24ba/package-build.log`), and the content-based image
+- The rebuilt package `5966e6a7…` passed independent verification
+  (`target/release-9a1a24ba/package-build-final.log`), and the content-based image
   check returned `result=ok` with daemon `b6469aee…` and stage `fe091a6f…`
   (`target/release-9a1a24ba/image-verification.txt`).
 - Packaged-payload smoke: all three tools executable, no missing desktop
-  libraries (`target/release-9a1a24ba/package-smoke.txt`). The packaged
-  tracker (`05b650f6…`) served HTTPS with `--tls-cert`/`--tls-key` +
-  `--token-file`: authorized scrape `200`, wrong token `403`
-  (`target/release-9a1a24ba/tracker-smoke.txt`).
+  libraries (`target/release-9a1a24ba/package-smoke-final.txt`). The packaged
+  tracker (`138f70e8…`) served HTTPS with `--tls-cert`/`--tls-key` +
+  `--token-file`, accepted a SIGHUP reload, and kept the swarm serving:
+  authorized scrape `200`, wrong token `403`, post-reload scrape `200`
+  (`target/release-9a1a24ba/tracker-smoke-final.txt`). The tracker hardening
+  is tools-only; the daemon/app binaries and the paid claim are unchanged.
 - Desktop WebDriver E2E on `9a1a24ba`: **2/2** with a paid claim,
   `de2d2cb9…` at block `42098`, confirmed on-chain by the public producer.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
@@ -231,10 +233,10 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   TCP. The single-file test asserts the file lands at the download root and
   no `name/name` path is created. Pause/resume is covered by the RPC
   token/state test. The standalone
-  creator/tracker/adopt tools have **33 tests**, including tracker
+  creator/tracker/adopt tools have **34 tests**, including tracker
   token/rate-limit security, duplicate/empty token configuration, and a real
-  2-seeder/1-leecher swarm. The gate log recorded 32 before the token-config
-  test was added; the final gate includes 33. Desktop torrent scope is recorded in `docs/torrent-status.md`.
+  2-seeder/1-leecher swarm. The gate log recorded 32 before the token-config and per-label rate-limit
+  tests were added; the final gate includes 34. Desktop torrent scope is recorded in `docs/torrent-status.md`.
 - Existing-data adoption: `cargo test -p vtorrent-torrent --lib engine_disk`
   passes the all-have, owned-partial, single-file, and unowned-partial
   assertions. The `release-9a1a24ba` fleet seeded a complete 4 MiB single-file
@@ -264,6 +266,10 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   `result=ok` (`target/release-9a1a24ba/image-verification.txt`).
 - Early finalizer dry run on `9a1a24ba`: **DRY RUN PASS**, image content and
   the first observation verified (`target/release-9a1a24ba/signoff-dry-run.md`).
+- Trusted-replay correctness is covered by the PoS and non-PoS chain tests and
+  the store healing suites. A timing run against the public 6.9k backup was
+  inconclusive because that backup loads as height 0; the producer timing will
+  be measured at deployment.
 - `scripts/soak-status.sh` reports BTC height/sync and the observation age and
   failure count, so a dead cron is visible in a manual check.
 - Alerting: hourly observation failures and a `:47` stale watchdog publish to
