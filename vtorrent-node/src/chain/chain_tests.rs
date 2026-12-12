@@ -763,6 +763,37 @@ fn test_pos_block_with_signed_coinstake_accepted() {
     );
     assert_eq!(replay.get_utxo_set(), chain.get_utxo_set());
     assert_eq!(replay.best_hash(), chain.best_hash());
+
+    let mut broken = Chain::new().unwrap();
+    broken.begin_trusted_replay();
+    broken
+        .add_block(chain.get_block_at_height(1).unwrap().clone())
+        .unwrap();
+    broken
+        .add_block(chain.get_block_at_height(2).unwrap().clone())
+        .unwrap();
+    broken.utxo_set.clear();
+    assert!(
+        !broken.finish_trusted_replay(),
+        "a PoS tip with a mismatched UTXO set must force full replay"
+    );
+}
+
+#[test]
+fn trusted_replay_accepts_a_non_pos_tip_without_a_utxo_commitment() {
+    let mut source = Chain::new_regtest().unwrap();
+    source
+        .mint_to_address("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k", 1_000_000)
+        .unwrap();
+    let block = source.get_block_at_height(1).unwrap().clone();
+    let mut replay = Chain::new_regtest().unwrap();
+    replay.begin_trusted_replay();
+    replay.add_block(block).unwrap();
+    assert!(
+        replay.finish_trusted_replay(),
+        "a coinbase tip has no commitment to check"
+    );
+    assert_eq!(replay.get_utxo_set(), source.get_utxo_set());
 }
 
 #[test]

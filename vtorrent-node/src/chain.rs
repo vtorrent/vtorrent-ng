@@ -856,12 +856,19 @@ impl Chain {
     /// rebuilt UTXO set does not match the tip header's committed root, which
     /// requires the caller to fall back to a full validated replay.
     pub fn finish_trusted_replay(&mut self) -> bool {
-        let expected = self
+        let tip = self
             .best_hash()
-            .and_then(|tip| self.headers.get(&tip).map(|header| header.utxo_root));
-        let computed = self.recompute_utxo_root();
+            .and_then(|tip| self.headers.get(&tip).cloned());
         self.trusted_replay = false;
-        expected.is_some_and(|root| root == computed)
+        let Some(header) = tip else {
+            return false;
+        };
+        // Testnet producer/faucet blocks are coinbase blocks and do not carry a
+        // UTXO commitment; the block hashes already authenticate the replay.
+        if !header.is_pos() {
+            return true;
+        }
+        header.utxo_root == self.recompute_utxo_root()
     }
 
     /// Drop block bodies outside the retention window.
