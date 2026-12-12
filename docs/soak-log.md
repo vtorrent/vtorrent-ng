@@ -5239,7 +5239,8 @@ layout bug; see the `f4780b5b` section below.
   evidence `target/release-f4780b5b`, Prometheus `127.0.0.1:23973`.
 - First observation `18:03:22Z`: tip agreement at height 7, Prometheus `3/3`,
   per-series `1/1` samples, all nodes BTC-synced at 979,710, zero restarts,
-  RSS ~153–164 MiB.
+  RSS ~153–164 MiB. The `00:17:01Z` check agreed at height 372, BTC 979,733,
+  per-series `75/75`, zero restarts, RSS ~105–131 MiB.
 - **Single-file workload:** node2 adopted an existing 4 MiB single-file
   torrent (`eb673b8f…`, payload SHA-256 `05623a…`) at
   `downloads/soak-single.bin`, wrote the per-info-hash marker sidecar, and

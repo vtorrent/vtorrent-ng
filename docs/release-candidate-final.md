@@ -72,7 +72,8 @@ window end `2026-12-18T17:57:55Z` (epoch `1797011875`). Fleet
 `http://127.0.0.1:23973`. The first observation at `18:03:22Z` showed tip
 agreement at height 7, Prometheus targets `3/3`, per-series `1/1` samples with
 no gaps or down samples, all three nodes BTC-synced at 979,710, zero restarts,
-and RSS ~153–164 MiB.
+and RSS ~153–164 MiB. The `00:17:01Z` check agreed at height 372, BTC
+979,733, per-series `75/75`, zero restarts, and RSS ~105–131 MiB.
 
 The `release-6db444ae` window started `2026-12-11T16:32:39Z` and recorded
 clean observations at height 8 and 45, but the live two-node workload then
