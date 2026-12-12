@@ -539,3 +539,81 @@ fn integer(value: &Value, key: &[u8]) -> i64 {
         ),
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshot_persists_and_reloads_swarm_state() {
+    set_allow_private_tracker_targets(true);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tracker-state.json");
+    let (_, address, task) = start_tracker(TrackerConfig {
+        state_file: Some(path.clone()),
+        persist_interval: Some(Duration::from_millis(50)),
+        peer_timeout: Duration::from_secs(60),
+        ..TrackerConfig::default()
+    })
+    .await;
+    let client = HttpTracker::new().unwrap();
+    let info_hash = [0x51; 20];
+    client
+        .announce(&announce_request(
+            address,
+            info_hash,
+            [0x52; 20],
+            7051,
+            0,
+            AnnounceEvent::Started,
+            50,
+        ))
+        .await
+        .expect("announce");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    task.abort();
+    assert!(path.is_file(), "snapshot file was not written");
+
+    let reloaded = Tracker::new(TrackerConfig {
+        state_file: Some(path),
+        peer_timeout: Duration::from_secs(60),
+        ..TrackerConfig::default()
+    })
+    .unwrap();
+    assert_eq!(reloaded.handle().peer_counts(&info_hash), (1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshot_drops_peers_older_than_the_timeout() {
+    set_allow_private_tracker_targets(true);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tracker-state.json");
+    let (_, address, task) = start_tracker(TrackerConfig {
+        state_file: Some(path.clone()),
+        persist_interval: Some(Duration::from_millis(50)),
+        peer_timeout: Duration::from_secs(60),
+        ..TrackerConfig::default()
+    })
+    .await;
+    let client = HttpTracker::new().unwrap();
+    let info_hash = [0x61; 20];
+    client
+        .announce(&announce_request(
+            address,
+            info_hash,
+            [0x62; 20],
+            7061,
+            0,
+            AnnounceEvent::Started,
+            50,
+        ))
+        .await
+        .expect("announce");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    task.abort();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let reloaded = Tracker::new(TrackerConfig {
+        state_file: Some(path),
+        peer_timeout: Duration::from_millis(100),
+        ..TrackerConfig::default()
+    })
+    .unwrap();
+    assert_eq!(reloaded.handle().peer_counts(&info_hash), (0, 0));
+}

@@ -77,6 +77,8 @@ cargo run --bin vtorrent-tracker -- \
 | `--trust-proxy` | — | Use the first `X-Forwarded-For` address for limits and peer addresses |
 | `--tls-cert <PEM>` | — | Serve HTTPS with this certificate chain (requires `--tls-key`) |
 | `--tls-key <PEM>` | — | Private key for `--tls-cert` |
+| `--state-file <PATH>` | `VTORRENT_TRACKER_STATE_FILE` | Load swarms at startup and snapshot them periodically |
+| `--persist-interval <N>` | `VTORRENT_TRACKER_PERSIST_INTERVAL` | Snapshot interval in seconds (default 60) |
 
 Clients present the token either as a query parameter or as a header:
 
@@ -91,6 +93,12 @@ Prefer the environment variable or token file over `--token`: command-line
 arguments are visible in the process list. Tokens are compared in constant
 time, and each label is independent. A token in the query string can also end
 up in proxy access logs; the header avoids that.
+
+A tracker restart normally drops every peer. `--state-file` loads a JSON
+snapshot at startup and rewrites it atomically every `--persist-interval`
+seconds. Peers older than `--peer-timeout` are dropped on load, and the file
+is written mode `0600` on Unix. The snapshot contains peer endpoints and
+swarm counts, not tokens or request history.
 
 Built-in TLS is optional. With `--tls-cert`/`--tls-key` the tracker terminates
 TLS itself, so a non-loopback deployment does not need a reverse proxy just for
@@ -193,7 +201,8 @@ which `tauri.conf.json` bundles as a resource. The app resolves them from
 
 - Built-in TLS covers transport; certificate issuance and renewal remain
   operator work, and the PEM files are read once at startup.
-- The tracker is in-memory; peers are lost when it stops.
+- Without `--state-file` the tracker is in-memory; peers are lost when it
+  stops. Snapshots are periodic, so a hard kill can lose the last interval.
 - `--trust-proxy` must only be used behind a proxy that overwrites
   `X-Forwarded-For`.
 - Token files are plain text; keep them mode `0600` and rotate by restarting

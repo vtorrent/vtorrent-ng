@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Globe2, RefreshCw } from 'lucide-react'
+import { Check, Copy, Globe2, RefreshCw } from 'lucide-react'
 import { formatInvokeError } from '../api'
 import { addTorrent, useTorrentSessions } from '../hooks/useNode'
 import { formatVTR, useWallet } from '../hooks/useWallet'
@@ -27,6 +27,7 @@ export default function TorrentCatalogPanel() {
   const [error, setError] = useState('')
   const [adding, setAdding] = useState('')
   const [added, setAdded] = useState('')
+  const [copied, setCopied] = useState('')
   const [selected, setSelected] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [otpCode, setOtpCode] = useState('')
@@ -72,6 +73,24 @@ export default function TorrentCatalogPanel() {
   const stream = (entry: TorrentCatalogEntry) => {
     const tracker = entry.tracker ? `&tr=${encodeURIComponent(entry.tracker)}` : ''
     return `magnet:?xt=urn:btih:${entry.infoHash}&dn=${encodeURIComponent(entry.name)}${tracker}`
+  }
+
+  const trackerHost = (entry: TorrentCatalogEntry) => {
+    if (!entry.tracker) return 'no tracker'
+    try {
+      return new URL(entry.tracker).host
+    } catch {
+      return entry.tracker
+    }
+  }
+
+  const copyMagnet = async (entry: TorrentCatalogEntry) => {
+    try {
+      await navigator.clipboard.writeText(stream(entry))
+      setCopied(entry.infoHash)
+    } catch (reason) {
+      setError(formatInvokeError(reason, 'Could not copy the magnet link'))
+    }
   }
 
   const handleAdd = async (entry: TorrentCatalogEntry) => {
@@ -179,9 +198,18 @@ export default function TorrentCatalogPanel() {
                 <p className="text-sm text-white truncate">{entry.name || 'unnamed torrent'}</p>
                 <p className="text-[11px] text-gray-400 font-mono">
                   {shortHash(entry.infoHash)} · {formatBytes(entry.totalSize)} · block{' '}
-                  {entry.blockHeight}
+                  {entry.blockHeight} · tracker {trackerHost(entry)}
                 </p>
               </div>
+              <button
+                type="button"
+                className="btn-secondary text-xs flex items-center gap-1"
+                onClick={() => void copyMagnet(entry)}
+                data-testid="torrent-catalog-copy"
+              >
+                {copied === entry.infoHash ? <Check size={11} /> : <Copy size={11} />}
+                {copied === entry.infoHash ? 'Copied' : 'Copy magnet'}
+              </button>
               <button
                 type="button"
                 className="btn-secondary text-xs"

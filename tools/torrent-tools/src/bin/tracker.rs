@@ -81,6 +81,18 @@ struct Args {
     /// Trust the first X-Forwarded-For address for rate limiting.
     #[arg(long)]
     trust_proxy: bool,
+
+    /// JSON snapshot file. Reloaded at startup and written periodically.
+    #[arg(long, env = "VTORRENT_TRACKER_STATE_FILE")]
+    state_file: Option<std::path::PathBuf>,
+
+    /// Snapshot interval in seconds. Defaults to 60 when --state-file is set.
+    #[arg(
+        long,
+        env = "VTORRENT_TRACKER_PERSIST_INTERVAL",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    persist_interval: Option<u64>,
 }
 
 fn read_tokens(shared: Option<String>, file: Option<PathBuf>) -> Result<Vec<(String, String)>> {
@@ -137,6 +149,8 @@ async fn main() -> Result<()> {
         rate_limit: args.rate_limit.map(RateLimitConfig::per_minute),
         token_rate_limit: args.token_rate_limit.map(RateLimitConfig::per_minute),
         trust_proxy: args.trust_proxy,
+        state_file: args.state_file.clone(),
+        persist_interval: args.persist_interval.map(std::time::Duration::from_secs),
     })?;
 
     let scheme = if args.tls_cert.is_some() {
@@ -183,6 +197,10 @@ async fn main() -> Result<()> {
     }
     if let Some(limit) = args.token_rate_limit {
         println!("  token rate limit: {limit} requests/minute per label");
+    }
+    if let Some(path) = args.state_file {
+        let interval = args.persist_interval.unwrap_or(60);
+        println!("  state: {} (every {interval}s)", path.display());
     }
 
     tracker.serve(listener).await?;

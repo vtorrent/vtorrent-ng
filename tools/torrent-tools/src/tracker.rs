@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -109,6 +110,11 @@ pub struct TrackerConfig {
     pub token_rate_limit: Option<RateLimitConfig>,
     /// Trust the first `X-Forwarded-For` address for rate limits and peer addresses.
     pub trust_proxy: bool,
+    /// Optional JSON snapshot file. When set, swarms are loaded at startup and
+    /// written periodically so a tracker restart does not drop the swarm.
+    pub state_file: Option<PathBuf>,
+    /// Snapshot cadence. `None` uses 60 seconds.
+    pub persist_interval: Option<Duration>,
 }
 
 impl Default for TrackerConfig {
@@ -124,6 +130,8 @@ impl Default for TrackerConfig {
             rate_limit: None,
             token_rate_limit: None,
             trust_proxy: false,
+            state_file: None,
+            persist_interval: None,
         }
     }
 }
@@ -286,6 +294,8 @@ pub struct Tracker {
     state: Arc<AppState>,
     sweep_interval: Duration,
     peer_timeout: Duration,
+    state_file: Option<PathBuf>,
+    persist_interval: Duration,
 }
 
 impl Tracker {
@@ -319,6 +329,11 @@ impl Tracker {
         if config.sweep_interval.is_some_and(|value| value.is_zero()) {
             return Err(TrackerError::InvalidConfig(
                 "sweep_interval must be greater than zero".into(),
+            ));
+        }
+        if config.persist_interval.is_some_and(|value| value.is_zero()) {
+            return Err(TrackerError::InvalidConfig(
+                "persist_interval must be greater than zero".into(),
             ));
         }
         let mut labels = HashSet::new();
@@ -371,9 +386,24 @@ impl Tracker {
         let sweep_interval = config.sweep_interval.unwrap_or_else(|| {
             (config.peer_timeout / 2).clamp(Duration::from_millis(50), Duration::from_secs(60))
         });
+        let persist_interval = config
+            .persist_interval
+            .unwrap_or_else(|| Duration::from_secs(60));
+        let swarms = config
+            .state_file
+            .as_ref()
+            .and_then(|path| {
+                load_snapshot(
+                    path,
+                    config.peer_timeout,
+                    config.max_swarms,
+                    config.max_peers_per_swarm,
+                )
+            })
+            .unwrap_or_default();
         let state = Arc::new(AppState {
             inner: Arc::new(Mutex::new(Inner {
-                swarms: HashMap::new(),
+                swarms,
                 peer_timeout: config.peer_timeout,
                 max_peers_per_swarm: config.max_peers_per_swarm,
                 max_swarms: config.max_swarms,
@@ -398,6 +428,8 @@ impl Tracker {
             state,
             sweep_interval,
             peer_timeout: config.peer_timeout,
+            state_file: config.state_file,
+            persist_interval,
         })
     }
 
@@ -423,12 +455,18 @@ impl Tracker {
             self.sweep_interval,
             self.peer_timeout,
         );
+        let persist = persist_task(
+            Arc::clone(&self.state),
+            self.state_file.clone(),
+            self.persist_interval,
+        );
         tokio::select! {
             result = axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
             ) => result.map_err(TrackerError::from),
             _ = sweep => Ok(()),
+            _ = persist => Ok(()),
         }
     }
 
@@ -466,12 +504,193 @@ impl Tracker {
             cert_path.to_path_buf(),
             key_path.to_path_buf(),
         );
+        let persist = persist_task(
+            Arc::clone(&self.state),
+            self.state_file.clone(),
+            self.persist_interval,
+        );
         tokio::select! {
             result = axum_server::from_tcp_rustls(listener, config).serve(app) => {
                 result.map_err(|error| TrackerError::Io(std::io::Error::other(error.to_string())))
             }
             _ = sweep => Ok(()),
             _ = reload => Ok(()),
+            _ = persist => Ok(()),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TrackerSnapshot {
+    version: u8,
+    #[serde(default)]
+    saved_at: u64,
+    swarms: Vec<SwarmSnapshot>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SwarmSnapshot {
+    info_hash: String,
+    downloaded: u64,
+    peers: Vec<PeerSnapshot>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PeerSnapshot {
+    peer_id: String,
+    ip: String,
+    port: u16,
+    left: u64,
+    completed: bool,
+    last_seen_secs_ago: u64,
+}
+
+fn load_snapshot(
+    path: &Path,
+    peer_timeout: Duration,
+    max_swarms: usize,
+    max_peers: usize,
+) -> Option<HashMap<[u8; 20], Swarm>> {
+    let data = std::fs::read(path).ok()?;
+    if data.len() > 64 * 1024 * 1024 {
+        tracing::warn!(path = %path.display(), "Tracker snapshot exceeds 64 MiB; ignoring it");
+        return None;
+    }
+    let snapshot: TrackerSnapshot = serde_json::from_slice(&data).ok()?;
+    if snapshot.version != 1 {
+        return None;
+    }
+    let now = Instant::now();
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let elapsed_since_save = if snapshot.saved_at == 0 {
+        0
+    } else {
+        now_epoch.saturating_sub(snapshot.saved_at)
+    };
+    let mut swarms = HashMap::new();
+    for swarm in snapshot.swarms.into_iter().take(max_swarms) {
+        let Ok(info_hash) = hex::decode(&swarm.info_hash) else {
+            continue;
+        };
+        let Ok(info_hash) = <[u8; 20]>::try_from(info_hash.as_slice()) else {
+            continue;
+        };
+        let mut peers = HashMap::new();
+        for peer in swarm.peers.into_iter().take(max_peers) {
+            let Ok(peer_id) = hex::decode(&peer.peer_id) else {
+                continue;
+            };
+            let Ok(peer_id) = <[u8; 20]>::try_from(peer_id.as_slice()) else {
+                continue;
+            };
+            let Ok(ip) = peer.ip.parse::<IpAddr>() else {
+                continue;
+            };
+            let age = elapsed_since_save.saturating_add(peer.last_seen_secs_ago);
+            if Duration::from_secs(age) >= peer_timeout {
+                continue;
+            }
+            let last_seen = now.checked_sub(Duration::from_secs(age)).unwrap_or(now);
+            peers.insert(
+                peer_id,
+                PeerEntry {
+                    ip,
+                    port: peer.port,
+                    left: peer.left,
+                    last_seen,
+                    completed: peer.completed,
+                },
+            );
+        }
+        if !peers.is_empty() {
+            swarms.insert(
+                info_hash,
+                Swarm {
+                    peers,
+                    downloaded: swarm.downloaded,
+                },
+            );
+        }
+    }
+    tracing::info!(
+        path = %path.display(),
+        swarms = swarms.len(),
+        "Loaded tracker snapshot"
+    );
+    Some(swarms)
+}
+
+async fn write_snapshot(state: &AppState, path: &Path) -> std::io::Result<()> {
+    let snapshot = {
+        let inner = state
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        TrackerSnapshot {
+            version: 1,
+            saved_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            swarms: inner
+                .swarms
+                .iter()
+                .map(|(info_hash, swarm)| SwarmSnapshot {
+                    info_hash: hex::encode(info_hash),
+                    downloaded: swarm.downloaded,
+                    peers: swarm
+                        .peers
+                        .iter()
+                        .map(|(peer_id, peer)| PeerSnapshot {
+                            peer_id: hex::encode(peer_id),
+                            ip: peer.ip.to_string(),
+                            port: peer.port,
+                            left: peer.left,
+                            completed: peer.completed,
+                            last_seen_secs_ago: now
+                                .saturating_duration_since(peer.last_seen)
+                                .as_secs(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    };
+    let bytes = serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?;
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let mut file = options.open(&tmp).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await?;
+    }
+    use tokio::io::AsyncWriteExt;
+    file.write_all(&bytes).await?;
+    file.sync_all().await?;
+    tokio::fs::rename(&tmp, path).await?;
+    Ok(())
+}
+
+async fn persist_task(state: Arc<AppState>, path: Option<PathBuf>, interval: Duration) {
+    let Some(path) = path else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    let mut ticker = tokio::time::interval(interval.max(Duration::from_millis(50)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticker.tick().await;
+        if let Err(error) = write_snapshot(&state, &path).await {
+            tracing::warn!(path = %path.display(), "Could not persist tracker snapshot: {error}");
         }
     }
 }

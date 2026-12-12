@@ -55,6 +55,9 @@ vi.mock('../hooks/useWallet', () => ({
 describe('TorrentCatalogPanel', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    Object.assign(navigator, {
+      clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
+    })
     backend.list.mockResolvedValue([
       {
         infoHash: 'bb'.repeat(20),
@@ -88,6 +91,18 @@ describe('TorrentCatalogPanel', () => {
         '',
       ),
     )
+  })
+
+  it('copies a magnet with the tracker and shows the tracker host', async () => {
+    render(<TorrentCatalogPanel />)
+    expect(await screen.findByText(/tracker tracker.example/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByTestId('torrent-catalog-copy'))
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        `magnet:?xt=urn:btih:${'bb'.repeat(20)}&dn=catalog.bin&tr=http%3A%2F%2Ftracker.example%2Fannounce`,
+      ),
+    )
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
   })
 
   it('announces the selected live session with the passphrase', async () => {
