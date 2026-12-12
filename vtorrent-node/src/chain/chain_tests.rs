@@ -118,7 +118,7 @@ fn sigop_limit_counts_p2sh_outputs_created_in_the_same_block() {
     };
     block.header.merkle_root = block.compute_merkle_root();
 
-    let error = apply_block_journaled(&mut chain, &block, 1).unwrap_err();
+    let error = apply_block_journaled(&mut chain, &block, 1, false).unwrap_err();
     assert!(error.to_string().contains("sigop"), "{error}");
     assert!(
         chain.get_utxo(&coinbase_txid, 0).is_none(),
@@ -703,6 +703,7 @@ fn test_pos_block_with_signed_coinstake_accepted() {
         script.clone(),
         100 * crate::consensus::COIN,
     );
+    let funding_for_replay = funding_block.clone();
     chain.add_block(funding_block).unwrap();
     assert_eq!(chain.best_height(), 1);
 
@@ -742,12 +743,26 @@ fn test_pos_block_with_signed_coinstake_accepted() {
     );
 
     // The chain must accept the block: kernel check + script verification.
+    let stake_for_replay = stake_block.clone();
     let result = chain.add_block(stake_block).unwrap();
     assert!(matches!(
         result,
         BlockAcceptance::MainChain { height: 2, .. }
     ));
     assert_eq!(chain.best_height(), 2);
+
+    // A hash-authenticated replay of the same blocks must rebuild the state
+    // and pass the final UTXO commitment check.
+    let mut replay = Chain::new().unwrap();
+    replay.begin_trusted_replay();
+    replay.add_block(funding_for_replay).unwrap();
+    replay.add_block(stake_for_replay).unwrap();
+    assert!(
+        replay.finish_trusted_replay(),
+        "the PoS tip header must commit to the replayed UTXO set"
+    );
+    assert_eq!(replay.get_utxo_set(), chain.get_utxo_set());
+    assert_eq!(replay.best_hash(), chain.best_hash());
 }
 
 #[test]

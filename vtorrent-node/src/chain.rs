@@ -229,6 +229,11 @@ pub struct Chain {
     /// Increments whenever the active main chain changes. Consumers that build
     /// a multi-lock snapshot can detect a concurrent block or reorg.
     tip_generation: u64,
+    /// Fast restart replay: the caller has verified each stored block against
+    /// the store's height index, so script checks and per-block UTXO-root
+    /// recomputation can be skipped. The final UTXO commitment is checked once
+    /// before this mode is cleared.
+    trusted_replay: bool,
 }
 
 /// Equal-work fork choice: prefer the lexicographically lower block hash.
@@ -280,6 +285,7 @@ impl Chain {
             governance_test_deployment: None,
             checkpoint: None,
             tip_generation: 0,
+            trusted_replay: false,
         };
 
         chain.blocks.insert(genesis_hash, genesis.clone());
@@ -289,7 +295,7 @@ impl Chain {
         chain.block_heights.insert(genesis_hash, 0);
 
         // Process genesis block outputs into UTXO set
-        let journal = chain.apply_block_journaled(&genesis, 0)?;
+        let journal = chain.apply_block_journaled(&genesis, 0, false)?;
         chain.index_block_transactions(genesis_hash, &genesis);
         chain.journals.push_back(journal);
 
@@ -839,6 +845,25 @@ impl Chain {
         self.body_source = Some(source);
     }
 
+    /// Enter fast restart replay. The caller must verify each block's hash
+    /// against the persistent height index; [`Self::finish_trusted_replay`]
+    /// then verifies the final UTXO commitment.
+    pub fn begin_trusted_replay(&mut self) {
+        self.trusted_replay = true;
+    }
+
+    /// Finish fast restart replay and clear the mode. Returns false when the
+    /// rebuilt UTXO set does not match the tip header's committed root, which
+    /// requires the caller to fall back to a full validated replay.
+    pub fn finish_trusted_replay(&mut self) -> bool {
+        let expected = self
+            .best_hash()
+            .and_then(|tip| self.headers.get(&tip).map(|header| header.utxo_root));
+        let computed = self.recompute_utxo_root();
+        self.trusted_replay = false;
+        expected.is_some_and(|root| root == computed)
+    }
+
     /// Drop block bodies outside the retention window.
     ///
     /// Main-chain bodies below the window are removed one height at a time
@@ -1271,33 +1296,46 @@ impl Chain {
             let prev_header = self
                 .get_header_at_height(height - 1)
                 .ok_or_else(|| NodeError::Chain("Previous block not found".into()))?;
-            validate_block_inner(
-                &block,
-                height - 1,
-                prev_header.timestamp,
-                prev_header.bits,
-                prev_header.stake_modifier,
-                prev_hash,
-                self.allow_pow_test_blocks,
-            )
-            .map_err(|e| {
-                tracing::warn!(
-                    height = %(height - 1),
-                    hash = %hex::encode(block_hash),
-                    reason = %e,
-                    "Block validation failed on main chain"
-                );
-                e
-            })?;
-            if !self.checkpoint_accepts(height, &block_hash) {
-                return Err(NodeError::BlockPolicyRejected(format!(
-                    "block at checkpoint height {} does not match the pinned hash",
-                    height
-                )));
+            if self.trusted_replay {
+                if block.height() != height {
+                    return Err(NodeError::InvalidBlock(format!(
+                        "stored block height {} does not follow parent height {}",
+                        block.height(),
+                        height
+                    )));
+                }
+            } else {
+                validate_block_inner(
+                    &block,
+                    height - 1,
+                    prev_header.timestamp,
+                    prev_header.bits,
+                    prev_header.stake_modifier,
+                    prev_hash,
+                    self.allow_pow_test_blocks,
+                )
+                .map_err(|e| {
+                    tracing::warn!(
+                        height = %(height - 1),
+                        hash = %hex::encode(block_hash),
+                        reason = %e,
+                        "Block validation failed on main chain"
+                    );
+                    e
+                })?;
+                if !self.checkpoint_accepts(height, &block_hash) {
+                    return Err(NodeError::BlockPolicyRejected(format!(
+                        "block at checkpoint height {} does not match the pinned hash",
+                        height
+                    )));
+                }
             }
 
-            let journal = self.apply_block_journaled(&block, height)?;
-            if block.header.is_pos() && block.header.utxo_root != journal.utxo_root {
+            let journal = self.apply_block_journaled(&block, height, self.trusted_replay)?;
+            if !self.trusted_replay
+                && block.header.is_pos()
+                && block.header.utxo_root != journal.utxo_root
+            {
                 crate::chain::chain_reorg::rollback_journal(self, &journal);
                 return Err(NodeError::InvalidBlock(format!(
                     "UTXO root {} does not match computed post-state root {}",
@@ -1360,6 +1398,11 @@ impl Chain {
                 claimed_addresses,
             })
         } else if self.block_heights.contains_key(&prev_hash) {
+            if self.trusted_replay {
+                return Err(NodeError::Chain(
+                    "trusted replay encountered a non-main-chain block".into(),
+                ));
+            }
             // ── Fork: block's parent is known but not the main tip ────────
             // Classify from the index (`block_heights` covers genesis too, which
             // has no `parent_map` entry) and read the parent's header fields —
@@ -1500,8 +1543,9 @@ impl Chain {
         &mut self,
         block: &Block,
         height: u32,
+        trusted: bool,
     ) -> Result<chain_reorg::BlockJournal> {
-        chain_reorg::apply_block_journaled(self, block, height)
+        chain_reorg::apply_block_journaled(self, block, height, trusted)
     }
 }
 

@@ -352,6 +352,7 @@ fn apply_transaction(
     journal: &mut BlockJournal,
     governance_active: bool,
     block_sigops: &mut usize,
+    trusted: bool,
 ) -> Result<()> {
     if governance_active {
         chain.governance.process_transaction(
@@ -373,6 +374,7 @@ fn apply_transaction(
         journal,
         governance_active,
         block_sigops,
+        trusted,
     )
 }
 
@@ -380,6 +382,7 @@ pub(crate) fn apply_block_journaled(
     chain: &mut Chain,
     block: &Block,
     height: u32,
+    trusted: bool,
 ) -> Result<BlockJournal> {
     let governance_active = chain.governance_active(height);
     let governance_before = governance_active.then(|| chain.governance.clone());
@@ -416,6 +419,7 @@ pub(crate) fn apply_block_journaled(
                 &mut journal,
                 governance_active,
                 &mut block_sigops,
+                trusted,
             )?;
         }
 
@@ -440,7 +444,12 @@ pub(crate) fn apply_block_journaled(
 
         // Reuse the chain's commitment buffers (byte-identical to
         // `compute_utxo_root_ordered`; see docs/utxo-commitment-scratch-design.md).
-        journal.utxo_root = chain.recompute_utxo_root();
+        // Trusted replay checks the final commitment once instead of every block.
+        journal.utxo_root = if trusted {
+            block.header.utxo_root
+        } else {
+            chain.recompute_utxo_root()
+        };
         Ok(())
     })();
 
@@ -524,6 +533,7 @@ pub(crate) fn select_block_transactions(
             &mut journal,
             governance_active,
             &mut block_sigops,
+            false,
         )?;
         if chain.total_supply.saturating_add(journal.supply_delta) > MAX_SUPPLY {
             return Err(NodeError::InvalidBlock(
@@ -558,6 +568,7 @@ pub(crate) fn select_block_transactions(
                 &mut journal,
                 governance_active,
                 &mut block_sigops,
+                false,
             );
             if result.is_err()
                 || chain.total_supply.saturating_add(journal.supply_delta) > MAX_SUPPLY
@@ -600,6 +611,7 @@ fn apply_transaction_journaled(
     journal: &mut BlockJournal,
     governance_active: bool,
     block_sigops: &mut usize,
+    trusted: bool,
 ) -> Result<()> {
     let txid = tx.txid();
 
@@ -648,7 +660,7 @@ fn apply_transaction_journaled(
                 let stake_height = utxo.height;
                 let stake_timestamp = utxo.timestamp;
 
-                if !tx.is_legacy_claim() {
+                if !tx.is_legacy_claim() && !trusted {
                     add_p2sh_sigops(block_sigops, &utxo.script_pubkey, &input.script_sig)?;
                     let tx_hash = tx.sighash(input_index, &utxo.script_pubkey);
                     let env = ScriptEnv {
@@ -740,10 +752,12 @@ fn apply_transaction_journaled(
             if chain.claimed_addresses.contains(addr) {
                 return Err(NodeError::ClaimAlreadyProcessed(addr.clone()));
             }
-            let snapshot_balance = get_legacy_balance(addr);
-            validate_legacy_claim(tx, snapshot_balance).map_err(|e| {
-                NodeError::InvalidTransaction(format!("Invalid legacy claim: {}", e))
-            })?;
+            if !trusted {
+                let snapshot_balance = get_legacy_balance(addr);
+                validate_legacy_claim(tx, snapshot_balance).map_err(|e| {
+                    NodeError::InvalidTransaction(format!("Invalid legacy claim: {}", e))
+                })?;
+            }
             chain.claimed_addresses.insert(addr.clone());
             journal.claimed_addresses.push(addr.clone());
         }
@@ -1061,7 +1075,7 @@ fn reorganize_to_inner(
             })?
             .clone();
 
-        let journal = apply_block_journaled(chain, &block, height)?;
+        let journal = apply_block_journaled(chain, &block, height, false)?;
         if block.header.is_pos() && block.header.utxo_root != journal.utxo_root {
             return Err(NodeError::InvalidBlock(format!(
                 "UTXO root {} does not match computed post-state root {}",

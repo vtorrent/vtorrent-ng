@@ -344,6 +344,14 @@ impl BlockStore {
     }
 
     /// Return all block hashes on the main chain from genesis to tip.
+    fn stored_hash_at_height(&self, height: u32) -> Result<Option<String>> {
+        let read_txn = self.db.begin_read()?;
+        let height_idx = read_txn.open_table(HEIGHT_INDEX)?;
+        Ok(height_idx
+            .get(height)?
+            .map(|value| value.value().to_string()))
+    }
+
     pub fn main_chain_hashes(&self) -> Result<Vec<[u8; 32]>> {
         let height = self.best_height()?;
         // Cap the allocation: a corrupted best_height must not drive a huge
@@ -544,30 +552,58 @@ impl BlockStore {
             chain.set_governance_test_activation(activation);
         }
 
-        // Replay blocks from height 1 (genesis is already in Chain::new()).
-        // On failure the store is truncated to the last good height and
-        // rebuilt — a diverged/corrupted tail must never brick the node.
-        let mut replay_height = height;
-        // Bounded self-heal: each round truncates at least one block, so this
-        // terminates. Multi-site corruption converges over successive rounds.
-        for _round in 0..=height {
-            match self.replay_range(&mut chain, 1, replay_height) {
-                Ok(()) => break,
-                Err(first_err) => {
-                    // Find the exact failing height by scanning from genesis.
-                    let bad = self.first_failing_height(&mut chain, replay_height);
-                    let keep = bad.saturating_sub(1);
-                    tracing::error!(
-                        "Replay failed at height {} ({}); truncating store to height {} and rebuilding",
-                        bad,
-                        first_err,
-                        keep
-                    );
-                    self.truncate_above(keep)?;
-                    self.clear_derived_state()?;
-                    chain = make_chain()?;
-                    self.replay_and_repersist(&mut chain, 1, keep)?;
-                    replay_height = keep;
+        // Fast path: replay hash-authenticated stored blocks without repeating
+        // script verification or per-block UTXO commitments. The final
+        // commitment must match the tip header, otherwise fall back to the
+        // fully validated replay below.
+        chain.begin_trusted_replay();
+        let trusted = match self.replay_range_trusted(&mut chain, 1, height) {
+            Ok(()) if chain.finish_trusted_replay() => {
+                tracing::info!("Trusted chain replay succeeded at height {}", height);
+                Ok(())
+            }
+            Ok(()) => Err(StoreError::Corrupted(
+                "trusted replay UTXO commitment mismatch".into(),
+            )),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = trusted {
+            tracing::warn!(
+                "Trusted chain replay failed ({}); rebuilding with full validation",
+                error
+            );
+            chain = make_chain()?;
+            chain.set_block_body_cache(cache);
+            #[cfg(feature = "test-util")]
+            if let Some(activation) = governance_activation {
+                chain.set_governance_test_activation(activation);
+            }
+
+            // Replay blocks from height 1 (genesis is already in Chain::new()).
+            // On failure the store is truncated to the last good height and
+            // rebuilt — a diverged/corrupted tail must never brick the node.
+            let mut replay_height = height;
+            // Bounded self-heal: each round truncates at least one block, so this
+            // terminates. Multi-site corruption converges over successive rounds.
+            for _round in 0..=height {
+                match self.replay_range(&mut chain, 1, replay_height) {
+                    Ok(()) => break,
+                    Err(first_err) => {
+                        // Find the exact failing height by scanning from genesis.
+                        let bad = self.first_failing_height(&mut chain, replay_height);
+                        let keep = bad.saturating_sub(1);
+                        tracing::error!(
+                            "Replay failed at height {} ({}); truncating store to height {} and rebuilding",
+                            bad,
+                            first_err,
+                            keep
+                        );
+                        self.truncate_above(keep)?;
+                        self.clear_derived_state()?;
+                        chain = make_chain()?;
+                        self.replay_and_repersist(&mut chain, 1, keep)?;
+                        replay_height = keep;
+                    }
                 }
             }
         }
@@ -794,6 +830,36 @@ impl BlockStore {
                     h
                 )));
             }
+        }
+        Ok(())
+    }
+
+    /// Replay blocks that the store already accepted, trusting each block's
+    /// hash against the persisted height index. Script checks and per-block
+    /// UTXO-root recomputation are skipped; the caller verifies the final UTXO
+    /// commitment and falls back to `replay_range` on any mismatch.
+    fn replay_range_trusted(
+        &self,
+        chain: &mut vtorrent_node::chain::Chain,
+        from: u32,
+        to: u32,
+    ) -> Result<()> {
+        for h in from..=to {
+            let expected = self.stored_hash_at_height(h)?.ok_or_else(|| {
+                StoreError::Corrupted(format!("missing height index entry at {}", h))
+            })?;
+            let block = self.get_block_at_height(h)?.ok_or_else(|| {
+                StoreError::Corrupted(format!("missing block at height {} during trusted load", h))
+            })?;
+            if hex::encode(block.hash()) != expected {
+                return Err(StoreError::Corrupted(format!(
+                    "stored block hash mismatch at height {}",
+                    h
+                )));
+            }
+            chain.add_block(block).map_err(|e| {
+                StoreError::Corrupted(format!("trusted replay failed at height {}: {}", h, e))
+            })?;
         }
         Ok(())
     }
