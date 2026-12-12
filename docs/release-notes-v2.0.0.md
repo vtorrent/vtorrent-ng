@@ -201,9 +201,11 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   standard download root, and node3 downloaded it in ~36s, matched SHA-256
   `05623a…`, and created no `name/name` path. Node2 announced it on-chain in
   transaction `17319586…`; block 336 was indexed with the tracker URL by all
-  three nodes, and a second announce hit the cooldown. The prior
-  `release-f47a068` fleet passed the directory-style workload (`b69545d2…`)
-  and the catalog announcement (`54c850b1…`). The `release-6db444ae` and
+  three nodes, and a second announce hit the cooldown. The public faucet
+  recovered after seed1 replayed to the tip; the `f4780b5b` desktop E2E
+  claimed 100 VTR in `14dc44e1…` at block `40165`, confirmed on-chain. The
+  prior `release-f47a068` fleet passed the directory-style workload
+  (`b69545d2…`) and the catalog announcement (`54c850b1…`). The `release-6db444ae` and
   `release-f47a068` windows were retired when the shipping daemon changed;
   the `release-ce0b4f3` and `release-edca530` windows were retired for their
   own source changes. See `docs/soak-log.md` 2026-12-11.

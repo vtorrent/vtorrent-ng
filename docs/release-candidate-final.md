@@ -1,8 +1,8 @@
 # Final release candidate — v2.0.0
 
 Status: **candidate `f4780b5b` is built; the full release gate, image and
-package verification, desktop E2E 2/2, the single-file two-node workload, and
-the first counted observation passed. The `6db444ae` and `f47a068` windows
+package verification, desktop E2E 2/2 with a paid claim, the single-file
+two-node workload, and the first counted observation passed. The `6db444ae` and `f47a068` windows
 were retired when the shipping daemon changed.**
 
 ## Source and toolchain
@@ -141,15 +141,15 @@ workload:
 ## Desktop journey
 
 The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on
-`f4780b5b` (2/2). The public faucet still returned `502` while seed1 replays,
-so this run records the accepted availability non-claim. The paid-claim
-evidence remains from the prior candidate package:
+`f4780b5b` (2/2) with a real paid claim from the public faucet:
 
 ```
-Claimed 100 VTR · txid 788babd9… · block 39417
+Claimed 100 VTR · txid 14dc44e19fc3ac688dd5b71eaf7b8635ae3fa0392387eb6f299286c293261a1c · block 40165
 ```
 
-The claim is confirmed on-chain. The restart journey also opened Torrent
+The claim is confirmed by the public producer: the transaction is a coinbase
+output at block `40165` (`block_hash 34764498…`). The earlier runs during the
+producer replay are superseded. The restart journey also opened Torrent
 Tools and asserted the adopt and catalog panels. The card now shows structured faucet rejections instead of
 `[object Object]`. The E2E requires the embedded node to advance past **height
 100**, so the old "stuck at height 1" report is covered. The desktop settlement worker starts with the node; the app-exit path
@@ -208,9 +208,8 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   (`c084fad0…`) served HTTPS with `--tls-cert`/`--tls-key` +
   `--token-file`: authorized scrape `200`, wrong token `403`
   (`target/release-f4780b5b/tracker-smoke.txt`).
-- Desktop WebDriver E2E on `f4780b5b`: **2/2**; the public faucet returned
-  `502` (accepted availability non-claim), and the paid claim remains
-  `788babd9…` at block 39,417 from the prior package.
+- Desktop WebDriver E2E on `f4780b5b`: **2/2** with a paid claim,
+  `14dc44e1…` at block `40165`, confirmed on-chain by the public producer.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths

@@ -103,7 +103,11 @@ bash scripts/smoke/public-testnet-compose.sh
   `vtorrent/node:release-f47a068` (daemon `8c0f1f59…`). The desktop app joins
   and syncs. The producer's stale local store was replaced from seed2's
   40,148-block chain and the seeds are replaying the new image; the
-  progress-aware watchdog leaves a progressing replay alone.
+  progress-aware watchdog leaves a progressing replay alone. The replay
+  completed on 2026-12-12; seed1 reached the follower tip, the producer
+  preflight passed, the watchdog was re-enabled, and the faucet returned
+  `200`. A `f4780b5b` desktop E2E then claimed 100 VTR in
+  `14dc44e19…` at block `40165`, confirmed by the producer.
 - Seeds: `seed3.vtorrent.org:23526` (faucet/producer), `:23527` and `:23528`
   (followers). P2P is TCP+UDP; RPC stays internal.
 - Faucet: `https://seed3.vtorrent.org/api/v1/testnet/faucet` (Caddy TLS,

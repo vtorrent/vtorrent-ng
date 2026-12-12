@@ -5252,9 +5252,11 @@ layout bug; see the `f4780b5b` section below.
   block 336 was indexed by all three nodes with
   `tracker=http://192.168.64.1:6969/announce`. A second announce returned the
   five-minute cooldown (`wait 224 more seconds`).
-- Desktop WebDriver E2E on `f4780b5b`: 2/2. The public faucet returned `502`
-  while seed1 replays; the paid claim remains `788babd9…` at block 39,417 from
-  the prior package.
+- Desktop WebDriver E2E on `f4780b5b`: 2/2 with a paid public-faucet claim,
+  `14dc44e19fc3ac688dd5b71eaf7b8635ae3fa0392387eb6f299286c293261a1c` at block
+  `40165`; the producer confirmed the coinbase output.
+- Public producer recovery: seed1 replayed to `40,152`, the preflight passed,
+  the watchdog was re-enabled, and the faucet returned `200`.
 - The `release-6db444ae` window was retired after the same live workload
   exposed the single-file layout bug; its evidence is kept at
   `target/release-6db444ae` with `RETIRED.md` and does not count.
