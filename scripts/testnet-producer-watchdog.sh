@@ -17,7 +17,7 @@ MAX_STALL_SECS="${MAX_STALL_SECS:-180}"
 # A restart replays the chain store before the RPC listener comes up. Without
 # this grace the watchdog would restart the producer again during that replay
 # and the seed would never finish booting.
-STARTUP_GRACE_SECS="${STARTUP_GRACE_SECS:-1200}"
+STARTUP_GRACE_SECS="${STARTUP_GRACE_SECS:-1800}"
 # A long replay can outlast the startup grace. Recent block accepts prove the
 # daemon is making progress, so the watchdog must not restart it just because
 # the RPC listener is not up yet.

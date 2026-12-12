@@ -115,7 +115,7 @@ bash scripts/smoke/public-testnet-compose.sh
 - Desktop `testnet.json`: epoch `2026-12-09T00:00:00Z`, reset
   `2027-01-08T00:00:00Z`.
 - Watchdog: `/etc/cron.d/vtr-testnet-watchdog` runs the producer watchdog every
-  minute. The startup grace is 20 minutes (`STARTUP_GRACE_SECS=1200`), and a
+  minute. The startup grace is 30 minutes (`STARTUP_GRACE_SECS=1800`), and a
   long replay is additionally protected by a recent-block-progress check
   (`REPLAY_PROGRESS_SECS=300`): if the RPC is not up yet but the container has
   accepted a block in the last five minutes, the watchdog leaves it alone.
