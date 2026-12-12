@@ -5277,3 +5277,46 @@ No shipping-daemon change may land after this start. This window was later
 retired when `9a1a24ba` added single-file partial migration, verified
 unowned-partial adoption, the headless adopt RPC, and a 10,000-block catalog
 window; see the `9a1a24ba` section below.
+
+## 2026-12-12 — release candidate `9a1a24ba`
+
+- Image `vtorrent/node:release-9a1a24ba`
+  (`sha256:eed7eb86ba5ec9ebf7620ade276816a118a207b7bb5bdd8ae1e97287987e4780`),
+  daemon `b6469aeefc7a26db5a664666a000ef2856422d32b73fe073806c84861792f813`,
+  `btc-state-stage` `fe091a6f…`. Archived at
+  `target/release-9a1a24ba-image.tar`
+  (`5f71769dd3f142b983c0cc9969ea93abcd9fc720e19d27f13932bd61b5e2d671`).
+- Desktop package `cadd14f87ffb4ec85813df5e2e3e22ab5e9201a010e99b60c25d228b068bef58`
+  (19.79 MiB) includes executable creator, adopt, and tracker binaries.
+- Full release gate on `9a1a24ba` exited `0`: workspace tests, fmt/clippy,
+  audit, UI 114, Tauri 145, torrent tools 33 (including TLS, token validation,
+  and the 2-seeder swarm), the tools lockfile audit, and package verification.
+- **Counted window:** `2026-12-12T02:44:55Z` → `2026-12-19T02:44:55Z`,
+  fleet `release-9a1a24ba` (RPC base `25950`, torrent listener enabled),
+  evidence `target/release-9a1a24ba`, Prometheus `127.0.0.1:23973`.
+- First observation `02:50:28Z`: tip agreement at height 7, Prometheus `3/3`,
+  per-series `1/1` samples, all nodes BTC-synced at 979,744, zero restarts,
+  RSS ~143–159 MiB.
+- **Single-file/unowned workload:** node3 seeded a complete 4 MiB file
+  (`2d714cf7…`, SHA-256 `be9676ca…`). Node2 started from an unowned partial
+  copy; the new add path logged `Adopted verified unowned partial torrent data
+  … verified=2`, downloaded the rest, and matched the SHA-256. Node1 joined by
+  magnet only, fetched the info dict via BEP-9, and matched the SHA-256 with no
+  nested path. The headless adopt RPC returned `adopted_pieces: 4` for a
+  separate 1 MiB torrent (`680fcd1d…`, SHA-256 `58df01bb…`).
+- **Catalog note:** node2 announced `2d714cf7…` in transaction `5f8ead75…`;
+  the announcement did not mine because node2's only UTXO is its staking coin.
+  The catalog codec/indexing/cooldown and the `f4780b5b` live tracker-indexing
+  run cover that path; a second announce hit the cooldown.
+- Desktop WebDriver E2E on `9a1a24ba`: 2/2 with paid claim
+  `de2d2cb9e0f85e6e90713b3f6835bac27d556b23ca323e0804d3e3b05c780dcf` at
+  block `42098`; the producer confirmed the coinbase output.
+- Early finalizer dry run: **DRY RUN PASS** (`signoff-dry-run.md`).
+- The `release-f4780b5b` window was retired when this batch changed the
+  shipping daemon; its evidence is kept at `target/release-f4780b5b` with
+  `RETIRED.md` and does not count.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
+  `https://ntfy.sh/VTRSoakStatus`.
+
+No shipping-daemon change may land after this start.

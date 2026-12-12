@@ -1,10 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; the 168-hour soak is running on
-`f4780b5b`. Not yet published.** These notes describe the daemon image
-`vtorrent/node:release-f4780b5b` (`sha256:f59f08ef…`), daemon `b71a6edd…`,
-`btc-state-stage` `523668ac…`, and desktop/tooling commit `f4780b5b`
-(`vTorrent_2.0.0_amd64.deb` `7d29676c…`), rust 1.92.0. Update the SHA, image
+`9a1a24ba`. Not yet published.** These notes describe the daemon image
+`vtorrent/node:release-9a1a24ba` (`sha256:eed7eb86…`), daemon `b6469aee…`,
+`btc-state-stage` `fe091a6f…`, and desktop/tooling commit `9a1a24ba`
+(`vTorrent_2.0.0_amd64.deb` `cadd14f8…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -192,24 +192,20 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-f4780b5b`**, started
-  `2026-12-11T17:57:55Z` and ending `2026-12-18T17:57:55Z`. The first
-  observation at `18:03:22Z` showed tip agreement at height 7, BTC 979,710,
+- Soak: **168-hour window running on `release-9a1a24ba`**, started
+  `2026-12-12T02:44:55Z` and ending `2026-12-19T02:44:55Z`. The first
+  observation at `02:50:28Z` showed tip agreement at height 7, BTC 979,744,
   all three nodes BTC-synced, per-series samples `1/1`, zero restarts, and
-  zero failure findings. The same fleet carries the single-file two-node
-  workload (`eb673b8f…`): node2 adopted and seeded the 4 MiB file at the
-  standard download root, and node3 downloaded it in ~36s, matched SHA-256
-  `05623a…`, and created no `name/name` path. Node1 joined as a magnet-only
-  leecher and fetched the info dict from node2 via BEP-9. Node2 announced it on-chain in
-  transaction `17319586…`; block 336 was indexed with the tracker URL by all
-  three nodes, and a second announce hit the cooldown. The public faucet
-  recovered after seed1 replayed to the tip; the `f4780b5b` desktop E2E
-  claimed 100 VTR in `14dc44e1…` at block `40165`, confirmed on-chain. The
-  prior `release-f47a068` fleet passed the directory-style workload
-  (`b69545d2…`) and the catalog announcement (`54c850b1…`). The `release-6db444ae` and
-  `release-f47a068` windows were retired when the shipping daemon changed;
-  the `release-ce0b4f3` and `release-edca530` windows were retired for their
-  own source changes. See `docs/soak-log.md` 2026-12-11.
+  zero failure findings. The fleet seeded a complete 4 MiB single-file
+  torrent on node3; node2 started from an unowned partial copy, the new path
+  verified two pieces, downloaded the rest, and matched SHA-256 `be9676ca…`;
+  node1 joined by magnet only and fetched the info dict via BEP-9; the
+  headless adopt RPC verified a separate 1 MiB torrent with
+  `adopted_pieces: 4`. The desktop E2E claimed 100 VTR in `de2d2cb9…` at
+  block `42098`, confirmed on-chain. The `release-f4780b5b` and
+  `release-6db444ae` windows were retired when the shipping daemon changed;
+  `f47a068`, `ce0b4f3`, and `edca530` were retired for their own source
+  changes. See `docs/soak-log.md` 2026-12-12.
 
 ### Final candidate changes
 
