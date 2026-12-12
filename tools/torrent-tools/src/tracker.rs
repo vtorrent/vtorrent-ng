@@ -104,6 +104,9 @@ pub struct TrackerConfig {
     pub auth_tokens: Vec<(String, String)>,
     /// Per-IP request limit for announce and scrape. `None` disables limiting.
     pub rate_limit: Option<RateLimitConfig>,
+    /// Per-token request limit for announce and scrape. Requires labelled
+    /// tokens; unauthenticated requests are not counted here. `None` disables.
+    pub token_rate_limit: Option<RateLimitConfig>,
     /// Trust the first `X-Forwarded-For` address for rate limits and peer addresses.
     pub trust_proxy: bool,
 }
@@ -119,6 +122,7 @@ impl Default for TrackerConfig {
             sweep_interval: None,
             auth_tokens: Vec::new(),
             rate_limit: None,
+            token_rate_limit: None,
             trust_proxy: false,
         }
     }
@@ -155,8 +159,8 @@ struct Inner {
     max_swarms: usize,
 }
 
-struct RateLimiter {
-    buckets: HashMap<IpAddr, RateBucket>,
+struct RateLimiter<K> {
+    buckets: HashMap<K, RateBucket>,
     last_prune: Instant,
 }
 
@@ -165,7 +169,7 @@ struct RateBucket {
     count: u32,
 }
 
-impl RateLimiter {
+impl<K: std::cmp::Eq + std::hash::Hash + Clone> RateLimiter<K> {
     fn new(now: Instant) -> Self {
         Self {
             buckets: HashMap::new(),
@@ -173,20 +177,15 @@ impl RateLimiter {
         }
     }
 
-    fn check(
-        &mut self,
-        ip: IpAddr,
-        config: &RateLimitConfig,
-        now: Instant,
-    ) -> Result<(), Duration> {
+    fn check(&mut self, key: K, config: &RateLimitConfig, now: Instant) -> Result<(), Duration> {
         self.prune_if_due(config.window, now);
-        if !self.buckets.contains_key(&ip) && self.buckets.len() >= config.max_entries {
+        if !self.buckets.contains_key(&key) && self.buckets.len() >= config.max_entries {
             self.prune(now, config.window);
             if self.buckets.len() >= config.max_entries {
                 return Err(config.window);
             }
         }
-        let bucket = self.buckets.entry(ip).or_insert(RateBucket {
+        let bucket = self.buckets.entry(key).or_insert(RateBucket {
             window_started: now,
             count: 0,
         });
@@ -230,8 +229,10 @@ struct AppState {
     min_interval: u64,
     auth_tokens: Vec<AuthToken>,
     rate_limit: Option<RateLimitConfig>,
+    token_rate_limit: Option<RateLimitConfig>,
     trust_proxy: bool,
-    rate_limiter: Mutex<RateLimiter>,
+    rate_limiter: Mutex<RateLimiter<IpAddr>>,
+    token_rate_limiter: Mutex<RateLimiter<String>>,
 }
 
 /// Cloneable handle for inspecting a running tracker (tests, monitoring).
@@ -344,21 +345,26 @@ impl Tracker {
                 ));
             }
         }
-        if let Some(limit) = &config.rate_limit {
-            if limit.requests_per_minute == 0 {
-                return Err(TrackerError::InvalidConfig(
-                    "rate_limit requests_per_minute must be greater than zero".into(),
-                ));
-            }
-            if limit.window.is_zero() {
-                return Err(TrackerError::InvalidConfig(
-                    "rate_limit window must be greater than zero".into(),
-                ));
-            }
-            if limit.max_entries == 0 {
-                return Err(TrackerError::InvalidConfig(
-                    "rate_limit max_entries must be greater than zero".into(),
-                ));
+        for (name, limit) in [
+            ("rate_limit", config.rate_limit.as_ref()),
+            ("token_rate_limit", config.token_rate_limit.as_ref()),
+        ] {
+            if let Some(limit) = limit {
+                if limit.requests_per_minute == 0 {
+                    return Err(TrackerError::InvalidConfig(format!(
+                        "{name} requests_per_minute must be greater than zero"
+                    )));
+                }
+                if limit.window.is_zero() {
+                    return Err(TrackerError::InvalidConfig(format!(
+                        "{name} window must be greater than zero"
+                    )));
+                }
+                if limit.max_entries == 0 {
+                    return Err(TrackerError::InvalidConfig(format!(
+                        "{name} max_entries must be greater than zero"
+                    )));
+                }
             }
         }
 
@@ -383,8 +389,10 @@ impl Tracker {
                 })
                 .collect(),
             rate_limit: config.rate_limit,
+            token_rate_limit: config.token_rate_limit,
             trust_proxy: config.trust_proxy,
             rate_limiter: Mutex::new(RateLimiter::new(Instant::now())),
+            token_rate_limiter: Mutex::new(RateLimiter::new(Instant::now())),
         });
         Ok(Self {
             state,
@@ -453,13 +461,50 @@ impl Tracker {
             self.sweep_interval,
             self.peer_timeout,
         );
+        let reload = reload_tls_on_hangup(
+            config.clone(),
+            cert_path.to_path_buf(),
+            key_path.to_path_buf(),
+        );
         tokio::select! {
             result = axum_server::from_tcp_rustls(listener, config).serve(app) => {
                 result.map_err(|error| TrackerError::Io(std::io::Error::other(error.to_string())))
             }
             _ = sweep => Ok(()),
+            _ = reload => Ok(()),
         }
     }
+}
+
+#[cfg(unix)]
+async fn reload_tls_on_hangup(
+    config: axum_server::tls_rustls::RustlsConfig,
+    cert_path: std::path::PathBuf,
+    key_path: std::path::PathBuf,
+) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut hangup = match signal(SignalKind::hangup()) {
+        Ok(signal) => signal,
+        Err(error) => {
+            tracing::warn!("Could not install the TLS reload SIGHUP handler: {error}");
+            return;
+        }
+    };
+    while hangup.recv().await.is_some() {
+        match config.reload_from_pem_file(&cert_path, &key_path).await {
+            Ok(()) => tracing::info!("Reloaded the tracker TLS certificate and key"),
+            Err(error) => tracing::warn!("Could not reload the tracker TLS certificate: {error}"),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn reload_tls_on_hangup(
+    _: axum_server::tls_rustls::RustlsConfig,
+    _: std::path::PathBuf,
+    _: std::path::PathBuf,
+) {
+    std::future::pending::<()>().await;
 }
 
 async fn sweep_loop(state: Arc<AppState>, sweep_interval: Duration, peer_timeout: Duration) {
@@ -478,6 +523,13 @@ async fn sweep_loop(state: Arc<AppState>, sweep_interval: Duration, peer_timeout
         if let Some(config) = state.rate_limit.as_ref() {
             state
                 .rate_limiter
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .prune_if_due(config.window, now);
+        }
+        if let Some(config) = state.token_rate_limit.as_ref() {
+            state
+                .token_rate_limiter
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .prune_if_due(config.window, now);
@@ -611,6 +663,7 @@ fn preflight(
     check_rate_limit(state, client)?;
     let params = ParsedQuery::parse(raw)?;
     if let Some(label) = check_token(state, headers, &params)? {
+        check_token_rate_limit(state, label)?;
         tracing::debug!(client = label, "Authenticated tracker request");
     }
     Ok(params)
@@ -648,6 +701,18 @@ fn check_rate_limit(state: &AppState, ip: IpAddr) -> Result<(), TrackerError> {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .check(ip, config, Instant::now())
+        .map_err(TrackerError::RateLimited)
+}
+
+fn check_token_rate_limit(state: &AppState, label: &str) -> Result<(), TrackerError> {
+    let Some(config) = state.token_rate_limit.as_ref() else {
+        return Ok(());
+    };
+    state
+        .token_rate_limiter
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .check(label.to_string(), config, Instant::now())
         .map_err(TrackerError::RateLimited)
 }
 

@@ -314,3 +314,46 @@ fn compact_peers(body: &[u8]) -> Vec<u8> {
         other => panic!("missing peers: {other:?}"),
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn token_rate_limit_is_per_label() {
+    set_allow_private_tracker_targets(true);
+    let (address, task) = start_tracker(TrackerConfig {
+        auth_tokens: vec![
+            ("client-a".into(), "token-a".into()),
+            ("client-b".into(), "token-b".into()),
+        ],
+        token_rate_limit: Some(RateLimitConfig {
+            requests_per_minute: 2,
+            window: Duration::from_secs(60),
+            max_entries: 32,
+        }),
+        ..TrackerConfig::default()
+    })
+    .await;
+    let client = reqwest::Client::new();
+    for _ in 0..2 {
+        let response = client
+            .get(format!("http://{address}/scrape?token=token-a"))
+            .send()
+            .await
+            .expect("authenticated scrape");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let response = client
+        .get(format!("http://{address}/scrape?token=token-a"))
+        .send()
+        .await
+        .expect("rate-limited scrape");
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers().get(RETRY_AFTER).is_some());
+
+    let response = client
+        .get(format!("http://{address}/scrape?token=token-b"))
+        .send()
+        .await
+        .expect("second label is unaffected");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    task.abort();
+}

@@ -70,6 +70,14 @@ struct Args {
     )]
     rate_limit: Option<u32>,
 
+    /// Per-token announce/scrape limit per minute. Requires labelled tokens.
+    #[arg(
+        long,
+        env = "VTORRENT_TRACKER_TOKEN_RATE_LIMIT",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    token_rate_limit: Option<u32>,
+
     /// Trust the first X-Forwarded-For address for rate limiting.
     #[arg(long)]
     trust_proxy: bool,
@@ -127,6 +135,7 @@ async fn main() -> Result<()> {
         sweep_interval: None,
         auth_tokens,
         rate_limit: args.rate_limit.map(RateLimitConfig::per_minute),
+        token_rate_limit: args.token_rate_limit.map(RateLimitConfig::per_minute),
         trust_proxy: args.trust_proxy,
     })?;
 
@@ -171,6 +180,9 @@ async fn main() -> Result<()> {
             "socket peer"
         };
         println!("  rate limit: {limit} requests/minute per IP ({source})");
+    }
+    if let Some(limit) = args.token_rate_limit {
+        println!("  token rate limit: {limit} requests/minute per label");
     }
 
     tracker.serve(listener).await?;

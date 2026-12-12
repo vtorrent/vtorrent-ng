@@ -73,6 +73,7 @@ cargo run --bin vtorrent-tracker -- \
 | `--token <TOKEN>` | `VTORRENT_TRACKER_TOKEN` | Add a shared token (labelled `shared`) |
 | `--token-file <PATH>` | `VTORRENT_TRACKER_TOKEN_FILE` | Add labelled tokens from a file (`label:token` per line; bare tokens get `token-N`) |
 | `--rate-limit <N>` | `VTORRENT_TRACKER_RATE_LIMIT` | Allow `N` announce/scrape requests per minute per IP |
+| `--token-rate-limit <N>` | `VTORRENT_TRACKER_TOKEN_RATE_LIMIT` | Allow `N` announce/scrape requests per minute per token label |
 | `--trust-proxy` | — | Use the first `X-Forwarded-For` address for limits and peer addresses |
 | `--tls-cert <PEM>` | — | Serve HTTPS with this certificate chain (requires `--tls-key`) |
 | `--tls-key <PEM>` | — | Private key for `--tls-cert` |
@@ -94,12 +95,15 @@ up in proxy access logs; the header avoids that.
 Built-in TLS is optional. With `--tls-cert`/`--tls-key` the tracker terminates
 TLS itself, so a non-loopback deployment does not need a reverse proxy just for
 encryption. The certificate still needs to be issued and renewed by the
-operator (for example with Let's Encrypt and a deploy hook); the tracker reads
-the files once at startup. Tokens are sent in the clear without TLS, so use
+operator (for example with Let's Encrypt and a deploy hook); send `SIGHUP` to
+reload the PEM files without dropping the swarm. Tokens are sent in the clear without TLS, so use
 TLS whenever the tracker is reachable beyond localhost.
 
 Rate limiting is **disabled by default** so the desktop's local tracker keeps
-its existing behavior. Enable it for any reachable deployment. Requests over
+its existing behavior. Enable it for any reachable deployment. The per-token
+limit is independent of the per-IP limit: one busy client token cannot consume
+another client's budget, while the IP limit still bounds unauthenticated
+traffic. Requests over
 the limit return HTTP 429 with `Retry-After` and a bencoded failure body.
 Announce and scrape share one per-IP bucket; buckets cover a fixed 60-second
 window. All requests count, including ones rejected for a bad token, which
