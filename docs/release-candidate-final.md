@@ -1,14 +1,15 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `49ffbc7b` is built; the full release gate, image and
-package verification, the desktop E2E with a paid claim, the early finalizer
-dry run, the catalog regression, and the first counted observation passed.**
+Status: **candidate `c9e62745` is being gated. It makes the catalog archive and
+fresh-scan window configurable (50,000 default, 1,000,000 maximum). The
+`49ffbc7b` window was retired for the daemon change; the replacement window
+starts after the new image is verified.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping daemon source | `49ffbc7b` (`49ffbc7b`) |
+| Shipping daemon source | `c9e62745` (`c9e62745`) |
 | Desktop/tooling source | `1858a952` (tracker snapshots, catalog copy/host UI, axum-server 0.8 on the 49ffbc7b daemon) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
@@ -39,7 +40,8 @@ test margin), `f4780b5b` (single-file torrents use the standard
 adoption, headless `torrent/adopt`, a 50,000-block configurable catalog window, and
 trusted fast restart replay with final UTXO-commitment verification), and
 `30137a9c` (catalog/governance spends preserve the structural staking coin),
-and `49ffbc7b` (clippy allowance for the witnessed reserve helper). The
+`49ffbc7b` (clippy allowance for the witnessed reserve helper), and
+`c9e62745` (configurable 50,000-block catalog archive). The
 shipping source carries `6d1c68b`, which writes the engine resume bitfield when
 existing data is adopted.
 
@@ -68,14 +70,12 @@ existing data is adopted.
 
 ## 168-hour soak
 
-**Running on `release-49ffbc7b`.** Window start `2026-12-12T04:31:09Z`,
-window end `2026-12-19T04:31:09Z` (epoch `1797049869`). Fleet
-`release-49ffbc7b` (RPC base `25950`, torrent listener enabled), evidence at
-`target/release-49ffbc7b` (persistent), Prometheus at
-`http://127.0.0.1:23973`. The first observation at `04:36:36Z` showed tip
-agreement at height 8, Prometheus targets `3/3`, per-series `1/1` samples with
-no gaps or down samples, all three nodes BTC-synced at 979,752, zero restarts,
-and RSS ~120–159 MiB. The early finalizer dry run passed.
+**The `release-49ffbc7b` window is retired; the `c9e62745` window starts after
+the new image is verified.** The retired window started at
+`2026-12-12T04:31:09Z`, recorded clean observations (height 8 and 106, `21/21`
+samples), passed the live adoption/catalog workload, and had a paid claim, but
+the catalog archive change altered the shipping daemon. Its evidence is kept
+at `target/release-49ffbc7b` with `RETIRED.md` and does not count.
 
 The `release-9a1a24ba` window was retired after its live workload exposed the
 catalog/governance staking-coin spend conflict; `49ffbc7b` fixes the selection.
