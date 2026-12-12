@@ -1,17 +1,16 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `9a1a24ba` is built; the full release gate, image and
-package verification, the desktop E2E with a new paid claim, the finalizer dry
-run, the single-file/unowned/magnet/headless-adopt workload, and the first
-counted observation passed. The `f4780b5b`, `6db444ae`, and `f47a068` windows
-were retired when the shipping daemon changed.**
+Status: **candidate `49ffbc7b` is being gated. It adds the catalog/governance
+staking-coin reserve fix on top of the 9a1a24ba feature set. The `9a1a24ba`
+window was retired after review exposed the spend conflict; the replacement
+window starts after the new image is verified.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping daemon source | `9a1a24ba` (`9a1a24ba`) |
-| Desktop/tooling source | `9a1a24ba` (single-file migration, unowned-partial adoption, headless adopt RPC, 10,000-block catalog, plus BEP-9 serving, tracker TLS, supervision) |
+| Shipping daemon source | `49ffbc7b` (`49ffbc7b`) |
+| Desktop/tooling source | `49ffbc7b` (single-file migration, unowned-partial adoption, headless adopt RPC, 10,000-block catalog, plus BEP-9 serving, tracker TLS, supervision) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -37,9 +36,11 @@ tracker output, add-after-adopt and guided partial migration, labelled tracker
 tokens, built-in tracker TLS, loopback tracker supervision, and a wider swarm
 test margin), `f4780b5b` (single-file torrents use the standard
 `<download-dir>/<name>` layout; complete single-file adoption is supported),
-and `9a1a24ba` (single-file partial migration, verified unowned-partial
+`9a1a24ba` (single-file partial migration, verified unowned-partial
 adoption, headless `torrent/adopt`, a 10,000-block catalog window, and
-trusted fast restart replay with final UTXO-commitment verification). The
+trusted fast restart replay with final UTXO-commitment verification), and
+`30137a9c` (catalog/governance spends preserve the structural staking coin),
+and `49ffbc7b` (clippy allowance for the witnessed reserve helper). The
 shipping source carries `6d1c68b`, which writes the engine resume bitfield when
 existing data is adopted.
 
@@ -69,14 +70,12 @@ existing data is adopted.
 
 ## 168-hour soak
 
-**Running on `release-9a1a24ba`.** Window start `2026-12-12T02:44:55Z`,
-window end `2026-12-19T02:44:55Z` (epoch `1797043495`). Fleet
-`release-9a1a24ba` (RPC base `25950`, torrent listener enabled), evidence at
-`target/release-9a1a24ba` (persistent), Prometheus at
-`http://127.0.0.1:23973`. The first observation at `02:50:28Z` showed tip
-agreement at height 7, Prometheus targets `3/3`, per-series `1/1` samples with
-no gaps or down samples, all three nodes BTC-synced at 979,744, zero restarts,
-and RSS ~143–159 MiB.
+**The `release-9a1a24ba` window is retired; the `49ffbc7b` window starts after
+the new image is verified.** The retired window started at
+`2026-12-12T02:44:55Z` and recorded clean observations, the live adoption
+workload, and a paid claim, but review then found the catalog/governance
+staking-coin spend conflict. Its evidence is kept at
+`target/release-9a1a24ba` with `RETIRED.md` and does not count.
 
 The `release-f4780b5b` window was retired when the resoak batch added
 single-file partial migration, verified unowned-partial adoption, the headless

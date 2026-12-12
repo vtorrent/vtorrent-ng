@@ -255,7 +255,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   session. The standalone tracker supports labelled tokens (`--token` or a
   `label:token` file), per-IP rate limiting, `--trust-proxy` behind a reverse
   proxy, optional built-in TLS (`--tls-cert`/`--tls-key`), per-token rate
-  limits, and `SIGHUP` certificate reload.
+  limits, and `SIGHUP` certificate reload. Catalog and governance spends use
+  the same structural stake reserve as incentive payments, so a single-coin
+  staker cannot build a transaction that conflicts with its coinstake.
 - The public testnet faucet pays `Q…` P2PQH addresses, and the desktop card has
   **Get test PQ VTR**. The RPC hot wallet now spends both its `V…` and `Q…`
   UTXOs, reports the Q balance, and returns Q change to a Q recipient.

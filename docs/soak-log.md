@@ -5320,4 +5320,6 @@ window; see the `9a1a24ba` section below.
   `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
   `https://ntfy.sh/VTRSoakStatus`.
 
-No shipping-daemon change may land after this start.
+No shipping-daemon change may land after this start. This window was later
+retired when review found that catalog and governance spends could select the
+last staking coin; `49ffbc7b` fixes the selection.
