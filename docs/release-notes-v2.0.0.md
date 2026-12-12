@@ -199,7 +199,8 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   zero failure findings. The same fleet carries the single-file two-node
   workload (`eb673b8f…`): node2 adopted and seeded the 4 MiB file at the
   standard download root, and node3 downloaded it in ~36s, matched SHA-256
-  `05623a…`, and created no `name/name` path. Node2 announced it on-chain in
+  `05623a…`, and created no `name/name` path. Node1 joined as a magnet-only
+  leecher and fetched the info dict from node2 via BEP-9. Node2 announced it on-chain in
   transaction `17319586…`; block 336 was indexed with the tracker URL by all
   three nodes, and a second announce hit the cooldown. The public faucet
   recovered after seed1 replayed to the tip; the `f4780b5b` desktop E2E

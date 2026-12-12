@@ -127,6 +127,11 @@ workload:
   ~36 seconds, reached `Seeding` at 100%, and its file is at
   `downloads/soak-single.bin` with the same SHA-256; there is no
   `soak-single.bin/soak-single.bin` path.
+- Node1 joined the same swarm as a **magnet-only** leecher
+  (`magnet:?xt=urn:btih:eb673b8f…` with the local tracker). It had no
+  `.torrent`; the engine fetched the info dict from node2 via BEP-9, persisted
+  `torrents/eb673b8f….torrent`, downloaded the 4 MiB, matched the SHA-256, and
+  reached `Seeding` with no `name/name` path.
 - Node2 announced the same torrent on-chain in transaction
   `17319586bc2dd025bcc316c4630118c1e709efb5a9f7b5cc7aa39f89ddc779e7`.
   Block 336 was indexed by all three nodes with

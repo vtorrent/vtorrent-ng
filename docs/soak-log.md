@@ -5247,6 +5247,10 @@ layout bug; see the `f4780b5b` section below.
   reached `Seeding` at 100%. Node3 downloaded it in ~36s, reached `Seeding`,
   matched the SHA-256, and created no `soak-single.bin/soak-single.bin` path.
   This validates the `f4780b5b` disk-layout fix on the shipping image.
+- **Magnet-only metadata path:** node1 added the same torrent with only a
+  magnet (no `.torrent`). It fetched the raw info dict from node2 via BEP-9,
+  persisted `torrents/eb673b8f….torrent`, downloaded the 4 MiB, matched the
+  SHA-256, and reached `Seeding` with no nested path.
 - **On-chain catalog with tracker:** node2 announced the same torrent in
   transaction
   `17319586bc2dd025bcc316c4630118c1e709efb5a9f7b5cc7aa39f89ddc779e7`;
