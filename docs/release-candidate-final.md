@@ -201,8 +201,9 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 - Full release gate on `f4780b5b`:
   `RUN_AUDIT=1 scripts/release-check.sh` exited `0` with all workspace tests,
   fmt/clippy, dependency audit, UI **114** tests, Tauri **145** tests, the
-  torrent tools suite (including TLS and the 2-seeder swarm), and package
-  verification of the then-present `.deb`. The gate log is
+  torrent tools suite (including TLS, the 2-seeder swarm, and the token-config
+  validation added after the gate), and package verification of the
+  then-present `.deb`. The gate log is
   `target/release-f4780b5b/gate.log`.
 - The rebuilt package `7d29676c…` passed the independent package verification
   (`target/release-f4780b5b/package-build.log`), and the content-based image
@@ -237,8 +238,10 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   TCP. The single-file test asserts the file lands at the download root and
   no `name/name` path is created. Pause/resume is covered by the RPC
   token/state test. The standalone
-  creator/tracker/adopt tools have **32 tests**, including tracker
-  token/rate-limit security and a real 2-seeder/1-leecher swarm. Desktop torrent scope is recorded in `docs/torrent-status.md`.
+  creator/tracker/adopt tools have **33 tests**, including tracker
+  token/rate-limit security, duplicate/empty token configuration, and a real
+  2-seeder/1-leecher swarm. The gate log recorded 32 before the token-config
+  test was added; the final gate includes 33. Desktop torrent scope is recorded in `docs/torrent-status.md`.
 - Existing-data adoption: `cargo test -p vtorrent-torrent --lib engine_disk`
   passes 12 adoption tests, including the all-have, owned-partial, and
   single-file assertions. The `release-f4780b5b` fleet added a 4 MiB

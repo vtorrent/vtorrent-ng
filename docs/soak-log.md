@@ -5232,8 +5232,8 @@ layout bug; see the `f4780b5b` section below.
 - Desktop package `7d29676ccae3c58d7d55b045942d9257995b7a4f957b53d6c0d5092626f022f7`
   (19.74 MiB) includes executable creator, adopt, and tracker binaries.
 - Full release gate on `f4780b5b` exited `0`: workspace tests, fmt/clippy,
-  audit, UI 114, Tauri 145, torrent tools 32 (including TLS and the 2-seeder
-  swarm), and package verification.
+  audit, UI 114, Tauri 145, torrent tools 32 at gate time (33 with the
+  token-config test added after), and package verification.
 - **Counted window:** `2026-12-11T17:57:55Z` → `2026-12-18T17:57:55Z`,
   fleet `release-f4780b5b` (RPC base `25950`, torrent listener enabled),
   evidence `target/release-f4780b5b`, Prometheus `127.0.0.1:23973`.
