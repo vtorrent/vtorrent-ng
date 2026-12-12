@@ -607,11 +607,13 @@ async fn snapshot_drops_peers_older_than_the_timeout() {
         .expect("announce");
     tokio::time::sleep(Duration::from_millis(150)).await;
     task.abort();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Snapshot ages are stored in whole seconds; wait past a full second so
+    // the reload deterministically sees an expired peer.
+    tokio::time::sleep(Duration::from_millis(2200)).await;
 
     let reloaded = Tracker::new(TrackerConfig {
         state_file: Some(path),
-        peer_timeout: Duration::from_millis(100),
+        peer_timeout: Duration::from_secs(1),
         ..TrackerConfig::default()
     })
     .unwrap();
