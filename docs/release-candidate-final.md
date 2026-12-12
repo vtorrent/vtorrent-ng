@@ -1,16 +1,16 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `f4780b5b` is built; the full release gate, image and
-package verification, desktop E2E 2/2 with a paid claim, the single-file
-two-node workload, and the first counted observation passed. The `6db444ae` and `f47a068` windows
+Status: **candidate `85cae3fb` is being gated. It adds single-file partial
+migration, verified unowned-partial adoption, a headless adopt RPC, and a
+10,000-block catalog window. The `f4780b5b`, `6db444ae`, and `f47a068` windows
 were retired when the shipping daemon changed.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping daemon source | `f4780b5b` (`f4780b5b`) |
-| Desktop/tooling source | `f4780b5b` (single-file torrent layout plus BEP-9 serving, catalog tracker output, adoption flow, tracker TLS, supervision) |
+| Shipping daemon source | `85cae3fb` (`85cae3fb`) |
+| Desktop/tooling source | `85cae3fb` (single-file migration, unowned-partial adoption, headless adopt RPC, 10,000-block catalog, plus BEP-9 serving, tracker TLS, supervision) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -34,9 +34,10 @@ and cooldown, cross-platform tracker cleanup, app-instance guard, catalog
 unlock retry), `6db444ae` (BEP-9 metadata serving, type-tagged catalog
 tracker output, add-after-adopt and guided partial migration, labelled tracker
 tokens, built-in tracker TLS, loopback tracker supervision, and a wider swarm
-test margin), and `f4780b5b` (single-file torrents use the standard
-`<download-dir>/<name>` layout; complete single-file adoption is supported,
-and single-file partial migration fails closed). The shipping source carries `6d1c68b`, which writes the engine
+test margin), `f4780b5b` (single-file torrents use the standard
+`<download-dir>/<name>` layout; complete single-file adoption is supported),
+and `85cae3fb` (single-file partial migration, verified unowned-partial
+adoption, headless `torrent/adopt`, and a 10,000-block catalog window). The shipping source carries `6d1c68b`, which writes the engine
 resume bitfield when existing data is adopted.
 
 ## Artifact
@@ -65,15 +66,11 @@ resume bitfield when existing data is adopted.
 
 ## 168-hour soak
 
-**Running on `release-f4780b5b`.** Window start `2026-12-11T17:57:55Z`,
-window end `2026-12-18T17:57:55Z` (epoch `1797011875`). Fleet
-`release-f4780b5b` (RPC base `25950`, torrent listener enabled), evidence at
-`target/release-f4780b5b` (persistent), Prometheus at
-`http://127.0.0.1:23973`. The first observation at `18:03:22Z` showed tip
-agreement at height 7, Prometheus targets `3/3`, per-series `1/1` samples with
-no gaps or down samples, all three nodes BTC-synced at 979,710, zero restarts,
-and RSS ~153–164 MiB. The `00:17:01Z` check agreed at height 372, BTC
-979,733, per-series `75/75`, zero restarts, and RSS ~105–131 MiB.
+**The `release-f4780b5b` window is retired; the `aceb3e43` window starts after
+the new image is verified.** The retired window ran from
+`2026-12-11T17:57:55Z` and recorded clean observations at heights 7, 372, and
+others, but the resoak batch changed the shipping daemon. Its evidence is
+kept at `target/release-f4780b5b` with `RETIRED.md` and does not count.
 
 The `release-6db444ae` window started `2026-12-11T16:32:39Z` and recorded
 clean observations at height 8 and 45, but the live two-node workload then
