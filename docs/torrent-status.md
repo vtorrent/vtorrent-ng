@@ -64,7 +64,9 @@ claim more than the shipped code.
   proxy, and optional built-in TLS (`--tls-cert`/`--tls-key`). The token file
   gives each client its own identity so one token can be rotated without
   changing the others; `--token-rate-limit` adds a per-label budget, and
-  `SIGHUP` reloads the TLS PEM files without dropping the swarm.
+  `SIGHUP` reloads the TLS PEM files without dropping the swarm, and
+  `--state-file`/`--persist-interval` snapshot swarms across restarts (stale
+  peers are dropped using the snapshot timestamp).
 - **On-chain catalog**: announcements are standard 1-sat OP_RETURN outputs
   (`VTRT` + version + type + info hash + size + name, max 80 bytes). A second
   type-tagged OP_RETURN in the same transaction carries the live session's
@@ -134,9 +136,9 @@ claim more than the shipped code.
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, creator/tracker/adopt command validation, stale
   tracker cleanup, and persisted settlement limits.
-- UI: **114 Vitest tests**, lint, TypeScript, and build clean, including the
+- UI: **115 Vitest tests**, lint, TypeScript, and build clean, including the
   creator, adoption, tracker, catalog, and settings panels.
-- Torrent tools: **34 tests** in `tools/torrent-tools`, including real HTTP
+- Torrent tools: **36 tests** in `tools/torrent-tools`, including real HTTP
   tracker security tests, TLS and certificate reload, per-label rate limits,
   token validation, and the 2-seeder/1-leecher swarm.
 - **Multi-peer soak workload:** node2 adopted a 4 MiB, 16-piece torrent

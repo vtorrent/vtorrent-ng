@@ -5332,9 +5332,10 @@ last staking coin; `49ffbc7b` fixes the selection.
   `btc-state-stage` `fe091a6f…`. Archived at
   `target/release-49ffbc7b-image.tar`
   (`c76dfcda90a7f667381157c986b511def4fd2aaddf377387cc43a164a723becf`).
-- Desktop package `cb93f7b32bab3c4b8e672e22e3b9ea840f862a856e37a541d19ac40edd180be3`
-  (19.81 MiB) includes executable creator, adopt, and tracker binaries with
-  per-token rate limits and SIGHUP TLS reload.
+- Desktop package `26377c4f23cc1c1c192066f913dc138f53d24c1cfb65ff1ac39204fd498e5a01`
+  (19.92 MiB) includes executable creator, adopt, and tracker binaries with
+  per-token rate limits, SIGHUP TLS reload, swarm snapshots, and the catalog
+  copy/host UI.
 - Full release gate on `49ffbc7b` exited `0`: workspace tests, fmt/clippy,
   audit, UI 114, Tauri 145, torrent tools 34, tools lockfile audit, and
   package verification.
@@ -5355,9 +5356,10 @@ last staking coin; `49ffbc7b` fixes the selection.
   it mined at block 7 with the tracker and used a non-stake payment input.
   The single-staking-coin refusal is covered by
   `governance_payment_preserves_the_only_stake_coin`.
-- Desktop WebDriver E2E on `49ffbc7b`: 2/2 with paid claim
+- Desktop WebDriver E2E on the final UI/tools package: 2/2; the public faucet
+  per-IP cap was the accepted non-claim. Paid claim
   `1a06de58072fa0b95c682d5d8e790744ab43e948695080841fa97d1db6b0b451` at
-  block `43373`; the producer confirmed the coinbase output.
+  block `43373` is confirmed on-chain from the same daemon/faucet path.
 - Early finalizer dry run: **DRY RUN PASS** (`signoff-dry-run.md`).
 - The `release-9a1a24ba` window was retired when the catalog/governance
   staking-coin spend conflict was fixed; its evidence is kept at

@@ -4,7 +4,7 @@
 `49ffbc7b`. Not yet published.** These notes describe the daemon image
 `vtorrent/node:release-49ffbc7b` (`sha256:9483deaa…`), daemon `0d066543…`,
 `btc-state-stage` `fe091a6f…`, and desktop/tooling commit `49ffbc7b`
-(`vTorrent_2.0.0_amd64.deb` `cb93f7b3…`), rust 1.92.0. Update the SHA, image
+(`vTorrent_2.0.0_amd64.deb` `26377c4f…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -202,8 +202,10 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   node1 joined by magnet only and fetched the info dict via BEP-9; the
   headless adopt RPC verified a separate 1 MiB torrent with
   `adopted_pieces: 4`; the catalog announcement mined at block 7 with its
-  tracker using a non-stake payment input. The desktop E2E claimed 100 VTR in
-  `1a06de58…` at block `43373`, confirmed on-chain. The `9a1a24ba`,
+  tracker using a non-stake payment input. The desktop E2E passed 2/2 on the
+  final UI/tools package; the public faucet's per-IP cap was the accepted
+  non-claim, and the confirmed paid claim remains `1a06de58…` at block
+  `43373` from the same daemon/faucet path. The `9a1a24ba`,
   `f4780b5b`, and `6db444ae` windows were retired when the shipping daemon
   changed; `f47a068`, `ce0b4f3`, and `edca530` were retired for their own
   source changes. See `docs/soak-log.md` 2026-12-12.
@@ -256,7 +258,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   session. The standalone tracker supports labelled tokens (`--token` or a
   `label:token` file), per-IP rate limiting, `--trust-proxy` behind a reverse
   proxy, optional built-in TLS (`--tls-cert`/`--tls-key`), per-token rate
-  limits, and `SIGHUP` certificate reload. Catalog and governance spends use
+  limits, `SIGHUP` certificate reload, and optional swarm snapshots across
+  restarts. The catalog panel shows the tracker host and can copy the magnet.
+  Catalog and governance spends use
   the same structural stake reserve as incentive payments, so a single-coin
   staker cannot build a transaction that conflicts with its coinstake.
 - The public testnet faucet pays `Q…` P2PQH addresses, and the desktop card has

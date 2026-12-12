@@ -9,7 +9,7 @@ dry run, the catalog regression, and the first counted observation passed.**
 | Item | Value |
 |---|---|
 | Shipping daemon source | `49ffbc7b` (`49ffbc7b`) |
-| Desktop/tooling source | `49ffbc7b` (single-file migration, unowned-partial adoption, headless adopt RPC, 10,000-block catalog, plus BEP-9 serving, tracker TLS, supervision) |
+| Desktop/tooling source | `8a46f33c` (tracker snapshots and catalog copy/host UI on the 49ffbc7b daemon) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -53,8 +53,8 @@ existing data is adopted.
 - `btc-state-stage`:
   `fe091a6f4bb891fa534ab031de9714abdfb244f9328fa55c9780bb4535fe463b`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (19.81 MiB, SHA-256
-  `cb93f7b32bab3c4b8e672e22e3b9ea840f862a856e37a541d19ac40edd180be3`),
+  (19.92 MiB, SHA-256
+  `26377c4f23cc1c1c192066f913dc138f53d24c1cfb65ff1ac39204fd498e5a01`),
   built from `49ffbc7b` with the live `testnet.json`, tracker hardening, and
   the governance stake-reserve fix. All three tools are executable inside the
   package. The prior `20947de5…`, `aad67c1e…`, `581d720b…`, `776b7665…`,
@@ -144,8 +144,11 @@ workload:
 
 ## Desktop journey
 
-The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on
-`49ffbc7b` (2/2) with a real paid claim from the public faucet:
+The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
+UI/tools package (2/2). This run hit the public faucet's per-IP cap, which the
+spec accepts as a non-claim. The paid-claim evidence remains from the
+`cb93f7b3` package (same daemon and faucet path, before the UI/tools-only
+rebuild):
 
 ```
 Claimed 100 VTR · txid 1a06de58072fa0b95c682d5d8e790744ab43e948695080841fa97d1db6b0b451 · block 43373
@@ -198,27 +201,29 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 - Full release gate on `49ffbc7b`:
   `RUN_AUDIT=1 scripts/release-check.sh` exited `0` with all workspace tests,
   fmt/clippy, dependency audit, UI **114** tests, Tauri **145** tests, the
-  torrent tools suite (including TLS, per-label limits, the 2-seeder swarm,
-  and token validation), the tools lockfile audit, and package verification
-  of the then-present `.deb`. The gate log is
-  `target/release-49ffbc7b/gate.log`.
-- The rebuilt package `cb93f7b3…` passed independent verification
-  (`target/release-49ffbc7b/package-build.log`), and the content-based image
+  torrent tools suite at 34 tests, the tools lockfile audit, and package
+  verification of the then-present `.deb`. The gate log is
+  `target/release-49ffbc7b/gate.log`. The post-gate tracker snapshot and
+  catalog-copy changes are tooling/UI-only; their suites pass at UI 115 and
+  tools 36, and the daemon source is unchanged.
+- The rebuilt UI/tools package `26377c4f…` passed independent verification
+  (`target/release-49ffbc7b/package-build-ui.log`), and the content-based image
   check returned `result=ok` with daemon `0d066543…` and stage `fe091a6f…`
   (`target/release-49ffbc7b/image-verification.txt`).
 - Packaged-payload smoke: all three tools executable, no missing desktop
-  libraries (`target/release-49ffbc7b/package-smoke.txt`). The packaged tracker
-  (`138f70e8…`) served HTTPS with `--tls-cert`/`--tls-key` +
-  `--token-file`, accepted a SIGHUP reload, and kept the swarm serving:
-  authorized scrape `200`, wrong token `403`, post-reload scrape `200`
-  (`target/release-49ffbc7b/tracker-smoke.txt`).
-- Desktop WebDriver E2E on `49ffbc7b`: **2/2** with a paid claim,
-  `1a06de58…` at block `43373`, confirmed on-chain by the public producer.
+  libraries (`target/release-49ffbc7b/package-smoke-ui.txt`). The packaged
+  tracker (`fec3d70a…`) served HTTPS with `--tls-cert`/`--tls-key` +
+  `--token-file`, accepted a SIGHUP reload, wrote a state snapshot, and kept
+  the swarm serving: authorized scrape `200`, wrong token `403`, post-reload
+  scrape `200` (`target/release-49ffbc7b/tracker-smoke-ui.txt`).
+- Desktop WebDriver E2E on the final UI/tools package: **2/2**; the public
+  faucet per-IP cap was the accepted non-claim. The paid claim `1a06de58…` at
+  block `43373` is from the same daemon/faucet path on `cb93f7b3`.
 - `scripts/audit-deps.sh` passed after the lockfile bump: no unignored
   vulnerabilities, 9 allowed warnings.
 - BTC library: 242 tests, 1 ignored; the relay/chatter and discovery paths
   are covered.
-- UI: **114 Vitest tests**, lint, TypeScript, and build clean.
+- UI: **115 Vitest tests**, lint, TypeScript, and build clean (the gate logged 114 before the copy test).
 - Desktop settlement and tools: **145 Tauri tests**, including the
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, persisted settlement limits, creator/tracker/adopt
@@ -231,10 +236,10 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   TCP. The single-file test asserts the file lands at the download root and
   no `name/name` path is created. Pause/resume is covered by the RPC
   token/state test. The standalone
-  creator/tracker/adopt tools have **34 tests**, including tracker
+  creator/tracker/adopt tools have **36 tests**, including tracker
   token/rate-limit security, duplicate/empty token configuration, and a real
-  2-seeder/1-leecher swarm. The gate log recorded 32 before the token-config and per-label rate-limit
-  tests were added; the final gate includes 34. Desktop torrent scope is recorded in `docs/torrent-status.md`.
+  2-seeder/1-leecher swarm. The gate log recorded 32 before the token-config, per-label rate-limit, and
+  snapshot tests were added; the final package tests include 36. Desktop torrent scope is recorded in `docs/torrent-status.md`.
 - Existing-data adoption: `cargo test -p vtorrent-torrent --lib engine_disk`
   passes the all-have, owned-partial, single-file, and unowned-partial
   assertions. The `release-49ffbc7b` fleet seeded a complete 4 MiB single-file
