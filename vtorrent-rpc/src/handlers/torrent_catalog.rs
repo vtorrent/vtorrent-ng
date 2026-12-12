@@ -410,7 +410,6 @@ pub async fn announce_catalog_inner(
         .await
         .clone()
         .ok_or(RpcError::WalletLocked)?;
-    check_announce_cooldown(state, &change_address).map_err(RpcError::BadRequest)?;
     let script =
         announcement_script(&info_hash, &req.name, req.total_size).map_err(RpcError::BadRequest)?;
     let tracker = {
@@ -433,18 +432,17 @@ pub async fn announce_catalog_inner(
         .await
         .clone()
         .ok_or(RpcError::WalletLocked)?;
-    let spendable = {
-        let chain = state.chain.lock().await;
-        chain.get_utxos_for_address(&change_address)
-    };
-    let tx = vtorrent_wallet_service::build_governance_payments(
+    let (spendable, stakeable) = super::spendable_and_stakeable(state, &change_address).await;
+    let tx = vtorrent_wallet_service::build_governance_payments_with_reserve(
         &spendable,
+        &stakeable,
         &scripts,
         &change_address,
         vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
         &[wif.as_str()],
     )
     .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    check_announce_cooldown(state, &change_address).map_err(RpcError::BadRequest)?;
     let txid = tx.txid();
     let fee_satoshis: u64 = tx
         .inputs

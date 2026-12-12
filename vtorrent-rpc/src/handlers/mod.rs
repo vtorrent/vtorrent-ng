@@ -38,6 +38,33 @@ pub use torrent::*;
 pub use wallet::*;
 pub use wallet_meta::*;
 
+/// Spendable wallet UTXOs after filtering mempool spends, plus the structural
+/// stake reserve for the configured staking address.
+pub(crate) async fn spendable_and_stakeable(
+    state: &AppState,
+    address: &str,
+) -> (
+    Vec<vtorrent_node::chain::Utxo>,
+    std::collections::HashSet<([u8; 32], u32)>,
+) {
+    let staking_address = state.staking_address.read().await.clone();
+    let now = now_secs_mock(state).await.min(u64::from(u32::MAX)) as u32;
+    let (utxos, stakeable) = {
+        let chain = state.chain.lock().await;
+        let stakeable =
+            vtorrent_wallet_service::structural_stakeable(&chain, staking_address.as_deref(), now);
+        (chain.get_utxos_for_address(address), stakeable)
+    };
+    let utxos = {
+        let mempool = state.mempool.lock().await;
+        utxos
+            .into_iter()
+            .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
+            .collect()
+    };
+    (utxos, stakeable)
+}
+
 /// Current time in seconds, honoring the regtest mock clock if set.
 pub(crate) async fn now_secs_mock(state: &AppState) -> u64 {
     if let Some(t) = *state.mock_time.read().await {

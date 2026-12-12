@@ -184,6 +184,25 @@ pub fn build_governance_payments(
 /// The witness signs the governance vote digest, not the transaction sighash;
 /// the builder places it at auth index 0. The payer inputs are ordinary
 /// P2PKH/tx-authorised inputs and are signed normally.
+/// Build one or more governance outputs while preserving the node's
+/// structural stake reserve. This is the spend path for catalog announcements
+/// and governance transactions; a single-coin staker must not submit a tx that
+/// conflicts with its coinstake.
+pub fn build_governance_payments_with_reserve(
+    utxos: &[vtorrent_node::chain::Utxo],
+    structural_stakeable: &std::collections::HashSet<([u8; 32], u32)>,
+    scripts: &[(Vec<u8>, u64)],
+    change_address: &str,
+    fee_rate: u64,
+    wifs: &[&str],
+) -> Result<vtorrent_node::block::Transaction, IncentivePaymentError> {
+    build_with_reserve(utxos, structural_stakeable, |candidates| {
+        build_governance_payments(candidates, scripts, change_address, fee_rate, wifs)
+            .map_err(IncentivePaymentError::Build)
+    })
+    .map(|(tx, _)| tx)
+}
+
 pub fn build_governance_payment_with_auth(
     utxos: &[vtorrent_node::chain::Utxo],
     script_pubkey: Vec<u8>,
@@ -203,6 +222,33 @@ pub fn build_governance_payment_with_auth(
         builder = builder.sign_with_wif(wif);
     }
     builder.build(utxos)
+}
+
+/// Build a witnessed governance vote while preserving the structural stake
+/// reserve.
+pub fn build_governance_payment_with_auth_with_reserve(
+    utxos: &[vtorrent_node::chain::Utxo],
+    structural_stakeable: &std::collections::HashSet<([u8; 32], u32)>,
+    script_pubkey: Vec<u8>,
+    change_address: &str,
+    deposit_satoshis: u64,
+    fee_rate: u64,
+    wifs: &[&str],
+    vote_auth: vtorrent_node::block::AuthWitness,
+) -> Result<vtorrent_node::block::Transaction, IncentivePaymentError> {
+    build_with_reserve(utxos, structural_stakeable, |candidates| {
+        build_governance_payment_with_auth(
+            candidates,
+            script_pubkey.clone(),
+            change_address,
+            deposit_satoshis,
+            fee_rate,
+            wifs,
+            vote_auth.clone(),
+        )
+        .map_err(IncentivePaymentError::Build)
+    })
+    .map(|(tx, _)| tx)
 }
 
 /// Inputs for an incentive settlement payment.
@@ -538,6 +584,39 @@ mod tests {
 
     fn utxo(value: u64) -> Utxo {
         utxo_at([9u8; 32], 0, value)
+    }
+
+    #[test]
+    fn governance_payment_preserves_the_only_stake_coin() {
+        let stake = utxo_at([9u8; 32], 0, 20_000_000_000);
+        let change = utxo_at([10u8; 32], 0, 40_000_000);
+        let structural = std::collections::HashSet::from([(stake.txid, stake.vout)]);
+        let script = vtorrent_script::build_op_return(b"catalog").unwrap();
+        let scripts = vec![(script.as_bytes().to_vec(), 1u64)];
+        let err = build_governance_payments_with_reserve(
+            std::slice::from_ref(&stake),
+            &structural,
+            &scripts,
+            "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k",
+            1,
+            &["WKDp3QTHd1wVakAcMe3MgHo4zz791x3x34awrvUpY5ojoqPWdFfS"],
+        )
+        .unwrap_err();
+        assert!(matches!(err, IncentivePaymentError::StakeReserved));
+
+        let tx = build_governance_payments_with_reserve(
+            &[stake.clone(), change],
+            &structural,
+            &scripts,
+            "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k",
+            1,
+            &["WKDp3QTHd1wVakAcMe3MgHo4zz791x3x34awrvUpY5ojoqPWdFfS"],
+        )
+        .unwrap();
+        assert!(!tx
+            .inputs
+            .iter()
+            .any(|input| (input.prev_txid, input.prev_vout) == (stake.txid, stake.vout)));
     }
 
     #[test]

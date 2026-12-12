@@ -240,15 +240,13 @@ pub async fn submit_proposal(
         .push_data(&proposal.encode())
         .map_err(|error| RpcError::BadRequest(error.to_string()))?;
 
-    let spendable = {
-        let chain = state.chain.lock().await;
-        chain.get_utxos_for_address(&change_address)
-    };
-    let tx = vtorrent_wallet_service::build_governance_payment(
+    let (spendable, stakeable) =
+        super::spendable_and_stakeable(state.as_ref(), &change_address).await;
+    let tx = vtorrent_wallet_service::build_governance_payments_with_reserve(
         &spendable,
-        script.as_bytes().to_vec(),
+        &stakeable,
+        &[(script.as_bytes().to_vec(), MIN_PROPOSAL_DEPOSIT)],
         &change_address,
-        MIN_PROPOSAL_DEPOSIT,
         vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
         &[wif.as_str()],
     )
@@ -361,15 +359,13 @@ pub async fn submit_vote(
         .await
         .clone()
         .ok_or(RpcError::WalletLocked)?;
-    let spendable = {
-        let chain = state.chain.lock().await;
-        chain.get_utxos_for_address(&change_address)
-    };
-    let tx = vtorrent_wallet_service::build_governance_payment(
+    let (spendable, stakeable) =
+        super::spendable_and_stakeable(state.as_ref(), &change_address).await;
+    let tx = vtorrent_wallet_service::build_governance_payments_with_reserve(
         &spendable,
-        script.clone(),
+        &stakeable,
+        &[(script.clone(), 1)],
         &change_address,
-        1,
         vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
         &[wif.as_str()],
     )

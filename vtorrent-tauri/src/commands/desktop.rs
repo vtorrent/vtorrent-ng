@@ -238,7 +238,9 @@ pub async fn submit_governance_vote(
         .script()
         .map_err(|error| TauriError::NodeError(error.to_string()))?;
 
-    let (payer_utxos, fee_rate) = {
+    let staking_address = handle.rpc_state.staking_address.read().await.clone();
+    let now = vtorrent_core::time::now_secs().min(u64::from(u32::MAX)) as u32;
+    let (payer_utxos, fee_rate, stakeable) = {
         let chain = handle.rpc_state.chain.lock().await;
         let mempool = handle.rpc_state.mempool.lock().await;
         let mut utxos = Vec::new();
@@ -250,7 +252,9 @@ pub async fn submit_governance_vote(
                     .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)),
             );
         }
-        (utxos, mempool.recommended_fee_rate().max(1))
+        let stakeable =
+            vtorrent_wallet_service::structural_stakeable(&chain, staking_address.as_deref(), now);
+        (utxos, mempool.recommended_fee_rate().max(1), stakeable)
     };
     if payer_utxos.is_empty() {
         return Err(TauriError::InvalidInput(
@@ -258,8 +262,9 @@ pub async fn submit_governance_vote(
         ));
     }
     let wif_refs: Vec<&str> = v_wifs.iter().map(|wif| wif.as_str()).collect();
-    let tx = vtorrent_wallet_service::build_governance_payment_with_auth(
+    let tx = vtorrent_wallet_service::build_governance_payment_with_auth_with_reserve(
         &payer_utxos,
+        &stakeable,
         vote_script,
         &change_address,
         1,
@@ -492,7 +497,9 @@ pub async fn submit_pqcs_governance_vote(
         .script()
         .map_err(|error| TauriError::NodeError(error.to_string()))?;
 
-    let (payer_utxos, fee_rate) = {
+    let staking_address = handle.rpc_state.staking_address.read().await.clone();
+    let now = vtorrent_core::time::now_secs().min(u64::from(u32::MAX)) as u32;
+    let (payer_utxos, fee_rate, stakeable) = {
         let chain = handle.rpc_state.chain.lock().await;
         let mempool = handle.rpc_state.mempool.lock().await;
         let mut utxos = Vec::new();
@@ -504,7 +511,9 @@ pub async fn submit_pqcs_governance_vote(
                     .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)),
             );
         }
-        (utxos, mempool.recommended_fee_rate().max(1))
+        let stakeable =
+            vtorrent_wallet_service::structural_stakeable(&chain, staking_address.as_deref(), now);
+        (utxos, mempool.recommended_fee_rate().max(1), stakeable)
     };
     if payer_utxos.is_empty() {
         return Err(TauriError::InvalidInput(
@@ -512,8 +521,9 @@ pub async fn submit_pqcs_governance_vote(
         ));
     }
     let wif_refs: Vec<&str> = v_wifs.iter().map(|wif| wif.as_str()).collect();
-    let tx = vtorrent_wallet_service::build_governance_payment_with_auth(
+    let tx = vtorrent_wallet_service::build_governance_payment_with_auth_with_reserve(
         &payer_utxos,
+        &stakeable,
         vote_script,
         &change_address,
         1,
