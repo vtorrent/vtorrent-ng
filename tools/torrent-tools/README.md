@@ -207,7 +207,6 @@ which `tauri.conf.json` bundles as a resource. The app resolves them from
   `X-Forwarded-For`.
 - Token files are plain text; keep them mode `0600` and rotate by restarting
   the tracker.
-- `rustls-pemfile` 2.2 is unmaintained (RUSTSEC-2025-0134). It is pulled in by
-  `axum-server` 0.7's `tls-rustls-no-provider` feature and has no fixed
-  upgrade in that line; a future axum/axum-server upgrade or a custom rustls
-  acceptor removes it. The release gate audits this lockfile.
+- The tracker uses `axum-server` 0.8's `tls-rustls-no-provider` feature, which
+  reads PEM files through `rustls-pki-types`; the earlier `rustls-pemfile`
+  dependency is gone. The release gate audits this lockfile.

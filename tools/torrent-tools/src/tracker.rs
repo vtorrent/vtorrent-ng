@@ -509,10 +509,9 @@ impl Tracker {
             self.state_file.clone(),
             self.persist_interval,
         );
+        let server = axum_server::from_tcp_rustls(listener, config).map_err(TrackerError::Io)?;
         tokio::select! {
-            result = axum_server::from_tcp_rustls(listener, config).serve(app) => {
-                result.map_err(|error| TrackerError::Io(std::io::Error::other(error.to_string())))
-            }
+            result = server.serve(app) => result.map_err(TrackerError::Io),
             _ = sweep => Ok(()),
             _ = reload => Ok(()),
             _ = persist => Ok(()),
