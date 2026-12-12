@@ -163,6 +163,30 @@ pub async fn migrate_partial_torrent(
         ));
     }
     let source = std::fs::canonicalize(source)?;
+    if metainfo.single_file {
+        // The CLI and desktop pass the new download directory. The file is
+        // installed at <download-dir>/<name>, unlike a multi-file root.
+        let target_dir = match std::fs::symlink_metadata(target) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(std::io::Error::other(
+                    "destination must be a non-symlink directory",
+                ))
+            }
+            Ok(_) => std::fs::canonicalize(target)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(target)?;
+                std::fs::canonicalize(target)?
+            }
+            Err(error) => return Err(error),
+        };
+        let target_file = target_dir.join(&metainfo.name);
+        if target_file.starts_with(&source) {
+            return Err(std::io::Error::other(
+                "source and destination must be separate directories",
+            ));
+        }
+        return migrate_single_file_partial(metainfo, &source, &target_dir, &target_file).await;
+    }
     let parent = std::fs::canonicalize(target.parent().ok_or_else(invalid)?)?;
     let name = target.file_name().ok_or_else(invalid)?;
     let target = parent.join(name);
@@ -170,9 +194,6 @@ pub async fn migrate_partial_torrent(
         return Err(std::io::Error::other(
             "source and destination must be separate directories",
         ));
-    }
-    if metainfo.single_file {
-        return migrate_single_file_partial(metainfo, &source, &parent, &target).await;
     }
     let stage = parent.join(format!(".vtorrent-migration-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&stage)?;
@@ -1310,7 +1331,7 @@ mod adoption_tests {
         let torrent = single_file_two_piece();
         std::fs::write(source.join("single.bin"), b"goodbad!").unwrap();
 
-        let result = migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
+        let result = migrate_partial_torrent(&torrent, &source, &target_dir)
             .await
             .unwrap();
         assert_eq!(result.copied_pieces, 1);
@@ -1346,7 +1367,7 @@ mod adoption_tests {
         let torrent = single_file_two_piece();
         std::fs::write(old.join("single.bin"), b"goodbad!").unwrap();
 
-        let result = migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
+        let result = migrate_partial_torrent(&torrent, &source, &target_dir)
             .await
             .unwrap();
         assert_eq!(result.copied_pieces, 1);
@@ -1368,11 +1389,9 @@ mod adoption_tests {
         std::fs::write(source.join("single.bin"), b"goodlast").unwrap();
         std::fs::write(target_dir.join("single.bin"), b"keep").unwrap();
 
-        assert!(
-            migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
-                .await
-                .is_err()
-        );
+        assert!(migrate_partial_torrent(&torrent, &source, &target_dir)
+            .await
+            .is_err());
         assert_eq!(
             std::fs::read(target_dir.join("single.bin")).unwrap(),
             b"keep"
@@ -1398,11 +1417,9 @@ mod adoption_tests {
         let resume = resume_file_path(&target_dir, &torrent.info_hash);
         std::fs::write(&resume, b"keep").unwrap();
 
-        assert!(
-            migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
-                .await
-                .is_err()
-        );
+        assert!(migrate_partial_torrent(&torrent, &source, &target_dir)
+            .await
+            .is_err());
         assert!(!target_dir.join("single.bin").exists());
         assert_eq!(std::fs::read(&resume).unwrap(), b"keep");
     }
@@ -1418,7 +1435,7 @@ mod adoption_tests {
         let torrent = single_file_two_piece();
         std::fs::write(source.join("single.bin"), b"goodlast").unwrap();
 
-        let result = migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
+        let result = migrate_partial_torrent(&torrent, &source, &target_dir)
             .await
             .unwrap();
         assert_eq!(result.copied_pieces, 2);
