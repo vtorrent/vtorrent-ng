@@ -5375,3 +5375,46 @@ last staking coin; `49ffbc7b` fixes the selection.
 No shipping-daemon change may land after this start. This window was later
 retired when `c9e62745` made the catalog archive configurable; see the
 `c9e62745` section below.
+
+## 2026-12-12 — release candidate `c9e62745`
+
+- Image `vtorrent/node:release-c9e62745`
+  (`sha256:281bb0ac6c44b216a3aef100fe24a45d60ef3ece10118f2091131730fa8742d8`),
+  daemon `29877c993bb053537b9a5ce24f06cdabb0c656947ca7e41a8a9645c5fc5eb21c`,
+  `btc-state-stage` `fe091a6f…`. Archived at
+  `target/release-c9e62745-image.tar`
+  (`0820d7c0edb90b23e5b197c74523db345daea43a04e97b386d19508a79920396`).
+- Desktop package `6fea6e785952defd25a2950b1eb3436ff96cd48e5c190ea6dc811fa06701cd4b`
+  (19.91 MiB) includes executable creator/adopt/tracker tools, tracker
+  snapshots, TLS reload, and the catalog copy/host UI.
+- Full release gate on `c9e62745` exited `0`: workspace tests, fmt/clippy,
+  audit, UI 115, Tauri 145, tools 36, tools lockfile audit, package
+  verification.
+- **Counted window:** `2026-12-12T07:25:11Z` → `2026-12-19T07:25:11Z`,
+  fleet `release-c9e62745` (RPC base `25950`, torrent listener enabled),
+  evidence `target/release-c9e62745`, Prometheus `127.0.0.1:23973`.
+- First observation `07:31:03Z`: tip agreement at height 8, Prometheus `3/3`,
+  per-series `1/1` samples, all nodes BTC-synced at 979,780, zero restarts,
+  RSS ~132–158 MiB.
+- **Catalog archive and reserve:** the catalog defaults to 50,000
+  blocks/entries (up to 1,000,000). Node2's announcement with only the
+  staking coin returned the clear `StakeReserved` error; after a 0.5 VTR
+  non-stake coin was funded, tx `3e6e61ab…` mined at block 7 with its tracker.
+- **Torrent workload:** node3 seeded the 4 MiB `archive-seed.bin`
+  (`85e064fd…`, SHA-256 `9826c029…`); node2 adopted two verified pieces from
+  an unowned partial copy, downloaded the rest, and matched the SHA-256;
+  node1 joined by magnet only and fetched the info dict via BEP-9; the
+  headless adopt RPC returned `adopted_pieces: 4` for `archive-adopt.bin`
+  (`84e22159…`, SHA-256 `676e7487…`).
+- Desktop WebDriver E2E on `c9e62745`: 2/2 with paid claim
+  `b28170d48b8b223b004f2b4cba18cbfb08fd10dff97d9022474d964d96a51023` at
+  block `45468`; the producer confirmed the coinbase output.
+- Early finalizer dry run: **DRY RUN PASS** (`signoff-dry-run.md`).
+- The `release-49ffbc7b` window was retired when the catalog archive change
+  landed; its evidence is kept at `target/release-49ffbc7b` with
+  `RETIRED.md` and does not count.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
+  `https://ntfy.sh/VTRSoakStatus`.
+
+No shipping-daemon change may land after this start.

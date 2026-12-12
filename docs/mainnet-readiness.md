@@ -308,20 +308,19 @@ developing; the release waits for the window, nobody else does.
       public testnet is live at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **running on `49ffbc7b`**.
-      Window `2026-12-12T04:31:09Z` → `2026-12-19T04:31:09Z`; fleet
-      `release-49ffbc7b` (torrent listener enabled), evidence
-      `target/release-49ffbc7b` (persistent). The first observation agreed at
-      height 8 with all three nodes BTC-synced at 979,752, per-series
-      Prometheus coverage `1/1`, and zero restarts. The `release-9a1a24ba`
-      window was retired when the catalog/governance staking-coin spend
-      conflict was fixed; the `release-f4780b5b` window when the resoak batch
-      added single-file migration, unowned adoption, headless adopt, catalog
-      retention, and trusted replay; the `release-6db444ae` window for the
-      single-file layout bug. Candidate image
-      `vtorrent/node:release-49ffbc7b`
-      (`sha256:9483deaa65129ff04908db54a160c59e7a743e6bfa310b052af7a4c9139f2b76`),
-      daemon `0d066543…`, code `49ffbc7b`. No shipping-daemon change may land
+- [~] **Final daemon 168 h soak** — **running on `c9e62745`**.
+      Window `2026-12-12T07:25:11Z` → `2026-12-19T07:25:11Z`; fleet
+      `release-c9e62745` (torrent listener enabled), evidence
+      `target/release-c9e62745` (persistent). The first observation agreed at
+      height 8 with all three nodes BTC-synced at 979,780, per-series
+      Prometheus coverage `1/1`, and zero restarts. The `release-49ffbc7b`
+      window was retired when the catalog archive became configurable; the
+      `release-9a1a24ba` window for the governance stake-reserve fix; the
+      `release-f4780b5b` window for the resoak feature batch; the
+      `release-6db444ae` window for the single-file layout bug. Candidate
+      image `vtorrent/node:release-c9e62745`
+      (`sha256:281bb0ac6c44b216a3aef100fe24a45d60ef3ece10118f2091131730fa8742d8`),
+      daemon `29877c99…`, code `c9e62745`. No shipping-daemon change may land
       during the window. See `docs/soak-log.md` 2026-12-12.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
@@ -499,9 +498,9 @@ developing; the release waits for the window, nobody else does.
       publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
       `docs/btc-legacy-migration.md`. Mainnet promotion requires the explicit
       `--confirm-mainnet-review` assertion after the review record exists.
-      Candidate image `vtorrent/node:release-49ffbc7b`
-      (`sha256:9483deaa65129ff04908db54a160c59e7a743e6bfa310b052af7a4c9139f2b76`),
-      daemon `0d066543…`, `btc-state-stage` `fe091a6f…`.
+      Candidate image `vtorrent/node:release-c9e62745`
+      (`sha256:281bb0ac6c44b216a3aef100fe24a45d60ef3ece10118f2091131730fa8742d8`),
+      daemon `29877c99…`, `btc-state-stage` `fe091a6f…`.
 - [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a
       scan with no successful batch for 30 minutes instead of elapsed time, so a
       long initial scan that keeps progressing stays quiet. `promtool` covers
