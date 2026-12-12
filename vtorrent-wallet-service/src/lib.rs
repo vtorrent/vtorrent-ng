@@ -226,6 +226,7 @@ pub fn build_governance_payment_with_auth(
 
 /// Build a witnessed governance vote while preserving the structural stake
 /// reserve.
+#[allow(clippy::too_many_arguments)]
 pub fn build_governance_payment_with_auth_with_reserve(
     utxos: &[vtorrent_node::chain::Utxo],
     structural_stakeable: &std::collections::HashSet<([u8; 32], u32)>,
