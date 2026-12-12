@@ -1163,6 +1163,38 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_or_empty_token_configuration_is_rejected() {
+        let duplicate_label = TrackerConfig {
+            auth_tokens: vec![
+                ("client-a".into(), "token-a".into()),
+                ("client-a".into(), "token-b".into()),
+            ],
+            ..TrackerConfig::default()
+        };
+        assert!(Tracker::new(duplicate_label).is_err());
+
+        let duplicate_token = TrackerConfig {
+            auth_tokens: vec![
+                ("client-a".into(), "same-token".into()),
+                ("client-b".into(), "same-token".into()),
+            ],
+            ..TrackerConfig::default()
+        };
+        assert!(Tracker::new(duplicate_token).is_err());
+
+        for (label, token) in [("", "token"), ("client", "")] {
+            let config = TrackerConfig {
+                auth_tokens: vec![(label.into(), token.into())],
+                ..TrackerConfig::default()
+            };
+            assert!(
+                Tracker::new(config).is_err(),
+                "empty label/token must be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn token_comparison_requires_an_exact_match() {
         assert!(constant_time_eq(b"secret", b"secret"));
         assert!(!constant_time_eq(b"secret", b"secre"));
