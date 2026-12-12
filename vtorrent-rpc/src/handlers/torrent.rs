@@ -442,7 +442,25 @@ pub async fn spawn_torrent_engine(
                         )
                         .await
                         {
-                            Ok(0) => {}
+                            Ok(0) => {
+                                match vtorrent_torrent::engine_disk::adopt_unowned_partial_torrent(
+                                    metainfo,
+                                    &download_dir,
+                                )
+                                .await
+                                {
+                                    Ok(0) => {}
+                                    Ok(verified) => tracing::info!(
+                                        info_hash = %hex::encode(metainfo.info_hash),
+                                        verified,
+                                        "Adopted verified unowned partial torrent data"
+                                    ),
+                                    Err(error) => tracing::debug!(
+                                        info_hash = %hex::encode(metainfo.info_hash),
+                                        "Unowned partial torrent data was not adopted: {error}"
+                                    ),
+                                }
+                            }
                             Ok(verified) => tracing::info!(
                                 info_hash = %hex::encode(metainfo.info_hash),
                                 verified,
@@ -702,7 +720,6 @@ pub async fn add_torrent(
 ) -> RpcResult<Json<AddTorrentResponse>> {
     use base64::Engine as _;
     use vtorrent_torrent::metainfo::{MagnetLink, Metainfo};
-    use vtorrent_torrent::session::TorrentSession;
 
     let (metainfo, persisted_source) = if req.source_type == "magnet" {
         let magnet =
@@ -725,6 +742,29 @@ pub async fn add_torrent(
             download_dir.display()
         )));
     }
+    let response = add_torrent_metainfo(
+        &state,
+        metainfo,
+        req.source_type,
+        persisted_source,
+        download_dir,
+        req.wallet_address.as_str(),
+    )
+    .await?;
+    Ok(Json(response))
+}
+
+/// Add an already-parsed metainfo to the session list and spawn its engine.
+/// Shared by the normal add handler and the headless adoption endpoint.
+async fn add_torrent_metainfo(
+    state: &Arc<AppState>,
+    metainfo: vtorrent_torrent::metainfo::Metainfo,
+    source_type: String,
+    persisted_source: String,
+    download_dir: std::path::PathBuf,
+    requested_address: &str,
+) -> Result<AddTorrentResponse, RpcError> {
+    use vtorrent_torrent::session::TorrentSession;
 
     let info_hash = hex::encode(metainfo.info_hash);
     let name = metainfo.name.clone();
@@ -737,7 +777,6 @@ pub async fn add_torrent(
                 .into(),
         ));
     }
-    let requested_address = req.wallet_address.trim();
     let hot_address = state.wallet_change_address.read().await.clone();
     let wallet_address = resolve_torrent_wallet_address(requested_address, hot_address.as_deref())
         .map_err(RpcError::BadRequest)?;
@@ -749,7 +788,7 @@ pub async fn add_torrent(
             "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
         ));
     }
-    let session = TorrentSession::new(metainfo.clone(), wallet_address);
+    let session = TorrentSession::new(metainfo, wallet_address);
     let session_id = {
         let mut sessions = state.torrent_sessions.write().await;
         // The seeder registry is keyed by info-hash; two sessions for the same
@@ -757,7 +796,7 @@ pub async fn add_torrent(
         let duplicate = sessions
             .list_sessions()
             .iter()
-            .any(|existing| existing.metainfo.info_hash == metainfo.info_hash);
+            .any(|existing| existing.metainfo.info_hash == session.metainfo.info_hash);
         if duplicate {
             return Err(RpcError::BadRequest("Torrent is already added".into()));
         }
@@ -772,12 +811,12 @@ pub async fn add_torrent(
     state.torrent_sources.write().await.insert(
         session_id.clone(),
         TorrentSource {
-            source_type: req.source_type.clone(),
+            source_type,
             source: persisted_source,
             download_dir: Some(download_dir.clone()),
         },
     );
-    if let Err(error) = save_torrent_state(&state).await {
+    if let Err(error) = save_torrent_state(state).await {
         tracing::warn!("Could not persist torrent state: {error}");
     }
 
@@ -788,13 +827,144 @@ pub async fn add_torrent(
         .write()
         .await
         .insert(session_id.clone(), cancel.clone());
-    spawn_torrent_engine((*state).clone(), session_id.clone(), download_dir, cancel).await;
+    spawn_torrent_engine((**state).clone(), session_id.clone(), download_dir, cancel).await;
 
-    Ok(Json(AddTorrentResponse {
+    Ok(AddTorrentResponse {
         session_id,
         info_hash,
         name,
+    })
+}
+
+pub async fn adopt_torrent(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AdoptTorrentRequest>,
+) -> RpcResult<Json<AdoptTorrentResponse>> {
+    use vtorrent_torrent::engine_disk::{
+        adopt_existing_torrent, adopt_partial_torrent, adopt_unowned_partial_torrent,
+    };
+    use vtorrent_torrent::metainfo::Metainfo;
+
+    let (torrent_path, download_dir) =
+        validate_adopt_paths(&state, &req.torrent_path, req.download_dir.as_deref()).await?;
+    let bytes = tokio::fs::read(&torrent_path)
+        .await
+        .map_err(|error| RpcError::BadRequest(format!("Cannot read torrent file: {error}")))?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err(RpcError::BadRequest("torrent exceeds 4 MiB".into()));
+    }
+    let metainfo =
+        Metainfo::from_bytes(&bytes).map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    let adopted_pieces = match adopt_existing_torrent(&metainfo, &download_dir).await {
+        Ok(()) => metainfo.piece_count,
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            match adopt_partial_torrent(&metainfo, &download_dir).await {
+                Ok(0) => adopt_unowned_partial_torrent(&metainfo, &download_dir)
+                    .await
+                    .map_err(|error| RpcError::BadRequest(error.to_string()))?,
+                Ok(verified) => verified,
+                Err(error) => {
+                    return Err(RpcError::BadRequest(format!(
+                        "Could not adopt existing torrent data: {error}"
+                    )))
+                }
+            }
+        }
+        Err(error) => {
+            return Err(RpcError::BadRequest(format!(
+                "Could not adopt existing torrent data: {error}"
+            )))
+        }
+    };
+    if adopted_pieces == 0 {
+        return Err(RpcError::BadRequest(
+            "existing torrent data is incomplete or unsafe; no verified pieces were adopted".into(),
+        ));
+    }
+    let persisted_source =
+        write_torrent_sidecar(&state, &metainfo.info_hash, &bytes).unwrap_or_default();
+    let response = add_torrent_metainfo(
+        &state,
+        metainfo,
+        "file".into(),
+        persisted_source,
+        download_dir,
+        req.wallet_address.as_deref().unwrap_or(""),
+    )
+    .await?;
+    Ok(Json(AdoptTorrentResponse {
+        session_id: response.session_id,
+        info_hash: response.info_hash,
+        name: response.name,
+        adopted_pieces,
     }))
+}
+
+async fn validate_adopt_paths(
+    state: &AppState,
+    torrent_path: &str,
+    download_dir: Option<&str>,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), RpcError> {
+    let torrent_path = torrent_path.trim();
+    if torrent_path.is_empty() {
+        return Err(RpcError::BadRequest("torrent_path is required".into()));
+    }
+    let torrent = std::path::PathBuf::from(torrent_path);
+    if !torrent.is_absolute() {
+        return Err(RpcError::BadRequest(
+            "torrent_path must be an absolute path".into(),
+        ));
+    }
+    let metadata = std::fs::symlink_metadata(&torrent)
+        .map_err(|error| RpcError::BadRequest(format!("Cannot read torrent_path: {error}")))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(RpcError::BadRequest(
+            "torrent_path must be a regular non-symlink file".into(),
+        ));
+    }
+    if torrent.extension().and_then(|value| value.to_str()) != Some("torrent") {
+        return Err(RpcError::BadRequest(
+            "torrent_path must end in .torrent".into(),
+        ));
+    }
+    if metadata.len() > 4 * 1024 * 1024 {
+        return Err(RpcError::BadRequest("torrent exceeds 4 MiB".into()));
+    }
+    let torrent = torrent
+        .canonicalize()
+        .map_err(|error| RpcError::BadRequest(format!("Cannot resolve torrent_path: {error}")))?;
+
+    let download = match download_dir
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => state.download_dir.read().await.clone(),
+    };
+    if !download.is_absolute() {
+        return Err(RpcError::BadRequest(
+            "download_dir must be an absolute path".into(),
+        ));
+    }
+    match std::fs::symlink_metadata(&download) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(RpcError::BadRequest(
+                "download_dir must be a non-symlink directory".into(),
+            ))
+        }
+        _ => {}
+    }
+    std::fs::create_dir_all(&download)
+        .map_err(|error| RpcError::BadRequest(format!("Cannot create download_dir: {error}")))?;
+    let download = download
+        .canonicalize()
+        .map_err(|error| RpcError::BadRequest(format!("Cannot resolve download_dir: {error}")))?;
+    if download == torrent {
+        return Err(RpcError::BadRequest(
+            "download_dir must differ from torrent_path".into(),
+        ));
+    }
+    Ok((torrent, download))
 }
 
 pub async fn pause_torrent(
@@ -1215,5 +1385,93 @@ mod tests {
             .read()
             .await
             .contains(&restored_id));
+    }
+
+    fn single_file_torrent_bytes(data: &[u8]) -> Vec<u8> {
+        use sha1::{Digest, Sha1};
+        let digest = Sha1::digest(data);
+        let mut info = Vec::new();
+        info.extend_from_slice(b"d6:lengthi");
+        info.extend_from_slice(data.len().to_string().as_bytes());
+        info.push(b'e');
+        info.extend_from_slice(b"4:name8:test.bin");
+        info.extend_from_slice(b"12:piece lengthi");
+        info.extend_from_slice(data.len().to_string().as_bytes());
+        info.push(b'e');
+        info.extend_from_slice(b"6:pieces20:");
+        info.extend_from_slice(&digest);
+        info.push(b'e');
+        let mut out = b"d4:info".to_vec();
+        out.extend_from_slice(&info);
+        out.push(b'e');
+        out
+    }
+
+    #[tokio::test]
+    async fn adopt_validates_paths_and_requires_an_absolute_torrent() {
+        let state = AppState::new();
+        assert!(validate_adopt_paths(&state, "test.torrent", None)
+            .await
+            .is_err());
+        assert!(validate_adopt_paths(&state, "/missing/test.torrent", None)
+            .await
+            .is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.bin");
+        std::fs::write(&path, b"x").unwrap();
+        assert!(validate_adopt_paths(&state, path.to_str().unwrap(), None)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn adopt_endpoint_verifies_and_adds_a_single_file_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let download = dir.path().join("downloads");
+        std::fs::create_dir_all(&download).unwrap();
+        let data = b"good";
+        std::fs::write(download.join("test.bin"), data).unwrap();
+        let bytes = single_file_torrent_bytes(data);
+        let metainfo = Metainfo::from_bytes(&bytes).unwrap();
+        let torrent_path = dir.path().join("test.torrent");
+        std::fs::write(&torrent_path, &bytes).unwrap();
+
+        let mut state = AppState::new();
+        state.torrent_state_path = Some(dir.path().join("torrents.json"));
+        let state = Arc::new(state);
+        let address = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+        *state.wallet_change_address.write().await = Some(address.into());
+        *state.wallet_wif.write().await = Some(zeroize::Zeroizing::new(
+            "WKDp3QTHd1wVakAcMe3MgHo4zz791x3x34awrvUpY5ojoqPWdFfS".into(),
+        ));
+        *state.wallet_unlock_expiry.write().await = Some(0);
+
+        let response = adopt_torrent(
+            State(Arc::clone(&state)),
+            Json(AdoptTorrentRequest {
+                torrent_path: torrent_path.to_string_lossy().into_owned(),
+                download_dir: Some(download.to_string_lossy().into_owned()),
+                wallet_address: Some(address.into()),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(response.adopted_pieces, 1);
+        assert_eq!(response.info_hash, hex::encode(metainfo.info_hash));
+        assert!(state
+            .torrent_sessions
+            .read()
+            .await
+            .get_session(&response.session_id)
+            .is_ok());
+        assert!(download
+            .join(format!(".vtorrent-torrent-{}", response.info_hash))
+            .is_file());
+        assert!(dir
+            .path()
+            .join("torrents")
+            .join(format!("{}.torrent", response.info_hash))
+            .is_file());
     }
 }

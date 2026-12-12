@@ -156,6 +156,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/wallet/verify-message", post(verify_message))
         .route("/api/v1/wallet/cold-stake", post(create_cold_stake))
         .route("/api/v1/torrent/add", post(add_torrent))
+        .route("/api/v1/torrent/adopt", post(adopt_torrent))
         .route("/api/v1/torrent/:id", delete(remove_torrent))
         .route("/api/v1/torrent/:id/force", delete(force_remove_torrent))
         .route("/api/v1/torrent/:id/pause", post(pause_torrent))

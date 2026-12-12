@@ -331,15 +331,14 @@ BEP-9 metadata serving from the seeder, the on-chain catalog with
 type-tagged tracker records, bounded history and cooldowns, labelled tracker
 tokens, built-in tracker TLS, per-IP rate limiting, crash supervision of the
 desktop tracker, cross-platform tracker cleanup, the app-instance guard,
-add-after-adopt, guided migration of unowned legacy partial data, the native
-file pickers, the fast/full gate split, and the multi-peer soak workload are in
-this candidate. The remaining torrent work is automatic (unattended) migration
-of unowned legacy partial data, single-file partial migration, a headless
-adopt RPC, and longer catalog retention/archival; it does not change consensus
-or wallet safety. The other
-deferred items are operational or performance improvements (restart
-checkpoints, true faucet separation, sub-1 mbit body pipelining, barrier
-failure as a health error).
+add-after-adopt, guided and single-file partial migration, verified unowned
+partial adoption on add, the headless `POST /api/v1/torrent/adopt` endpoint,
+the 10,000-block catalog window, the native file pickers, the fast/full gate
+split, and the multi-peer soak workload are in this candidate. The remaining
+torrent work is a compact/archived catalog index beyond 10,000 blocks; it does
+not change consensus or wallet safety. The other deferred items are
+operational or performance improvements (restart checkpoints, true faucet
+separation, sub-1 mbit body pipelining, barrier failure as a health error).
 
 ## 2.0.1 follow-ups
 
@@ -347,10 +346,5 @@ failure as a health error).
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
-- Automatic (unattended) migration of unowned legacy partial data; the guided
-  desktop action and explicit `--partial` CLI are in this release.
-- Single-file partial migration (complete single-file adoption is in this
-  release; the partial path fails closed).
-- A headless adopt RPC (the desktop panel is covered).
-- Longer catalog retention and a compact/archived index (see
-  `docs/torrent-status.md`).
+- A compact/archived catalog index beyond the 10,000-block/entry window.
+- Per-token tracker rate limits (labels are already isolated for auth).

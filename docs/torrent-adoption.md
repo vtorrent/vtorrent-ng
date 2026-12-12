@@ -36,10 +36,19 @@ Linux `renameat2` is required; other platforms fail closed. Metainfo is limited
 to 4 MiB, pieces to 16 MiB, and the migration to one million pieces. Allow
 enough disk space for the copy. Do not manually create or copy ownership markers.
 
-Partial migration currently supports directory-style (multi-file) torrents
-only. A single-file partial download is refused with an `Unsupported` error
-rather than writing a non-standard path; use complete adoption when every
-piece is already present, or let the client download the missing pieces.
+Partial migration supports both directory-style and single-file torrents. For
+a single-file torrent, the source may be the standard `<source>/<name>` file
+or the old vTorrent `<source>/<name>/<name>` layout; verified pieces are
+copied into a fresh `<new-download-directory>/<name>` file, the resume
+bitfield and per-info-hash marker are written next to it, and the target is
+installed with `RENAME_NOREPLACE`. If no piece verifies, an empty managed
+file is installed and the engine downloads it normally.
+
+The daemon/desktop add path also adopts unowned partial data automatically
+when it is safe: every existing piece must hash to the torrent and a
+multi-file root must contain no foreign files. The ownership marker and resume
+bitfield are written only after that verification. Extra files leave the data
+unclaimed; use the guided `--partial` migration for that case.
 
 The existing path checks do not eliminate a concurrent intermediate-directory
 replacement race. Run adoption only in a download tree that other local users

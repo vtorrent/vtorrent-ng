@@ -374,6 +374,39 @@ valid VTR P2PKH address; it is the address the engine signs and addresses
 bandwidth receipts with. A duplicate live info-hash is rejected, and a seeding
 session with a malformed address is rejected.
 
+### POST /api/v1/torrent/adopt
+
+Verify existing local data against a `.torrent` and add the resulting session
+in one headless call. This is the daemon equivalent of the desktop adopt panel.
+
+**Request:**
+```json
+{
+  "torrent_path": "/absolute/path/payload.torrent",
+  "download_dir": "/absolute/downloads",
+  "wallet_address": "V..."
+}
+```
+
+`torrent_path` must be an absolute, regular, non-symlink `.torrent` of at most
+4 MiB. `download_dir` is optional and defaults to the node's configured
+directory; `wallet_address` is optional and defaults to the unlocked hot
+wallet. The handler verifies every complete piece, adopts owned partial data,
+or adopts unowned partial data when every existing piece matches and a
+multi-file root contains no foreign files. It writes the ownership marker,
+resume bitfield, and `.torrent` sidecar before adding the session. It rejects
+relative/symlinked paths and data with no verified pieces.
+
+**Response:**
+```json
+{
+  "session_id": "…",
+  "info_hash": "…",
+  "name": "payload.bin",
+  "adopted_pieces": 16
+}
+```
+
 ### DELETE /api/v1/torrent/:id
 
 Remove a torrent session and stop serving it to inbound peers. Refused while
@@ -430,7 +463,7 @@ the normal network fee from the hot wallet and is permanent/public.
 up the live session with this info hash; when it has a tracker, a second
 type-tagged OP_RETURN carries the tracker URL (up to 74 bytes). The entry
 appears after the transaction is mined and the block is indexed. A fresh
-`data-dir` scans the most recent 2,000 blocks; announcements have a five-minute
+`data-dir` scans the most recent 10,000 blocks; announcements have a five-minute
 per-wallet cooldown.
 
 ---

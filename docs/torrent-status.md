@@ -36,7 +36,11 @@ claim more than the shipped code.
   For unowned legacy partial data, the panel's optional source directory runs
   the explicit `--partial` migration: verified pieces are copied into a fresh
   managed directory, the target is never overwritten, and the remainder
-  downloads normally.
+  downloads normally. The add path also adopts unowned partial data
+  automatically when every existing piece verifies and a multi-file root has
+  no foreign files. A headless daemon can do the same through
+  `POST /api/v1/torrent/adopt` with a local `.torrent` path and download
+  directory.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -68,8 +72,8 @@ claim more than the shipped code.
   the daemon/desktop index new blocks into `torrent-catalog.json`, roll back
   entries on reorg, and the desktop Torrent Tools page lists entries, adds them
   as magnet links (with the tracker when present), and announces a live
-  session. A fresh index scans a bounded recent history (2,000 blocks), not the
-  whole chain; announcements have a five-minute per-wallet cooldown.
+  session. A fresh index scans a bounded recent history (10,000 blocks), not
+  the whole chain; announcements have a five-minute per-wallet cooldown.
   Announcements cost a normal fee and are permanent/public; the announcing
   wallet and torrent name are visible on-chain.
 
@@ -80,14 +84,15 @@ claim more than the shipped code.
   pre-release announcements in the older untyped layout are not migrated.
 - The catalog is announcement-only: there is no moderation, reputation, or
   on-chain registry of files beyond the OP_RETURN record. A fresh data
-  directory scans only the most recent 2,000 blocks.
+  directory scans only the most recent 10,000 blocks.
 - The seeder can serve BEP-9 metadata only when the raw info dict was
   registered from the `.torrent` sidecar; a session that lost its sidecar
   serves pieces but not metadata.
 - Single-file torrents use the standard `<download-dir>/<name>` layout with a
-  per-info-hash `.vtorrent-torrent-<hash>` marker. Guided `--partial`
-  migration is directory-style only in this release; a single-file partial
-  download is refused rather than written to a non-standard path.
+  per-info-hash `.vtorrent-torrent-<hash>` marker. Single-file partial
+  migration is supported for both the standard and old `name/name` source
+  layouts. Automatic unowned adoption refuses a multi-file root containing
+  any foreign file; use the guided `--partial` migration there.
 - Native file dialogs cover the creator source/output and adoption paths; the
   add-torrent flow still uses the existing text/magnet inputs.
 - Automatic adoption adds and seeds the session; if the wallet is locked the
@@ -128,10 +133,11 @@ claim more than the shipped code.
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, creator/tracker/adopt command validation, stale
   tracker cleanup, and persisted settlement limits.
-- UI: **112 Vitest tests**, lint, TypeScript, and build clean, including the
+- UI: **114 Vitest tests**, lint, TypeScript, and build clean, including the
   creator, adoption, tracker, catalog, and settings panels.
-- Torrent tools: **28 tests** in `tools/torrent-tools`, including real HTTP
-  tracker security tests and the 2-seeder/1-leecher swarm.
+- Torrent tools: **33 tests** in `tools/torrent-tools`, including real HTTP
+  tracker security tests, TLS, token validation, and the 2-seeder/1-leecher
+  swarm.
 - **Multi-peer soak workload:** node2 adopted a 4 MiB, 16-piece torrent
   (`b69545d2…`) and seeded at 100% without re-downloading. Node3 downloaded it
   through the local tracker and matched SHA-256 `e0178eda…`. Both stay
@@ -142,6 +148,5 @@ claim more than the shipped code.
 - Catalog tracker URL/extra metadata, a bounded historical scan, and an
   explicit fee/spam policy.
 - Cross-platform stale tracker reaping without the two-instance race.
-- Add-after-adopt is covered for the desktop panel; the daemon has no adopt
-  RPC, so a headless add still uses the CLI and then adds the torrent.
-- Longer catalog retention and a compact/archived index.
+- A compact/archived catalog index beyond the 10,000-block/entry window.
+- Per-token tracker rate limits (labels are already isolated for auth).

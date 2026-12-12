@@ -227,17 +227,21 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   metadata is persisted as a `.torrent` sidecar, the seeder serves that raw
   info dict to other peers, and the catalog publishes the live tracker in a
   second OP_RETURN so a catalog magnet can resolve in a vTorrent-only swarm.
-  The catalog scans a bounded recent history, enforces a five-minute
-  per-wallet cooldown, and the desktop unlock prompt retries the announcement
-  after an unlock timeout. The adopt panel adds the torrent and starts seeding
-  after verification, and can copy verified pieces from unowned legacy partial
-  data into a fresh managed directory. Single-file BEP-3 torrents use the
-  standard `<download-dir>/<name>` layout with a per-info-hash ownership
-  sidecar; complete single-file adoption works, and single-file partial
-  migration fails closed instead of writing a non-standard path. Tracker orphan cleanup now covers
-  Linux, macOS, and Windows, with an app-instance guard against the
-  two-instance race; an unexpectedly exited loopback tracker is restarted up
-  to three times in ten minutes.
+  The catalog scans the most recent 10,000 blocks (previously 2,000), enforces
+  a five-minute per-wallet cooldown, and the desktop unlock prompt retries the
+  announcement after an unlock timeout. The adopt panel adds the torrent and
+  starts seeding after verification, and can copy verified pieces from unowned
+  legacy partial data into a fresh managed directory. Single-file BEP-3
+  torrents use the standard `<download-dir>/<name>` layout with a
+  per-info-hash ownership sidecar; complete single-file adoption works,
+  single-file partial migration handles both the standard and old `name/name`
+  source layouts, and the add path adopts unowned partial data automatically
+  when every piece verifies and a multi-file root has no foreign files. A
+  headless daemon can call `POST /api/v1/torrent/adopt` to verify and add
+  existing data in one step. Tracker orphan cleanup now covers Linux, macOS,
+  and Windows, with an app-instance guard against the two-instance race; an
+  unexpectedly exited loopback tracker is restarted up to three times in ten
+  minutes.
   The desktop can opt into inbound seeding, force-remove a debt-bearing
   session with passphrase/TOTP, and settles incentives with the daemon's
   durable journal/ledger/payment worker, including recovery on restart and a

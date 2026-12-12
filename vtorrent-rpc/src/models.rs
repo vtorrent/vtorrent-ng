@@ -338,6 +338,26 @@ pub struct AddTorrentResponse {
     pub name: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AdoptTorrentRequest {
+    /// Absolute path to a local `.torrent` file.
+    pub torrent_path: String,
+    /// Absolute download directory. Defaults to the node's configured one.
+    #[serde(default)]
+    pub download_dir: Option<String>,
+    /// Wallet address for incentive receipts. Defaults to the unlocked hot wallet.
+    #[serde(default)]
+    pub wallet_address: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AdoptTorrentResponse {
+    pub session_id: String,
+    pub info_hash: String,
+    pub name: String,
+    pub adopted_pieces: u32,
+}
+
 // ─── DEX / Atomic Swaps ───────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize)]

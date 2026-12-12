@@ -20,8 +20,8 @@ const HEADER: usize = 4 + 1 + 1 + 20 + 8 + 1;
 const MAX_NAME_BYTES: usize = MAX_PAYLOAD - HEADER;
 const TYPE_TORRENT: u8 = 1;
 const TYPE_TRACKER: u8 = 2;
-const MAX_ENTRIES: usize = 2_000;
-const MAX_CATCHUP_BLOCKS: u32 = 2_000;
+const MAX_ENTRIES: usize = 10_000;
+const MAX_CATCHUP_BLOCKS: u32 = 10_000;
 const ANNOUNCE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Encode a catalog announcement, truncating the name at a UTF-8 boundary.
@@ -577,5 +577,26 @@ mod tests {
             .as_bytes()
             .to_vec();
         assert!(decode_announcement(op_return_payload(&script).unwrap()).is_none());
+    }
+
+    #[test]
+    fn catalog_retention_cap_is_bounded() {
+        let mut catalog = TorrentCatalog::default();
+        for index in 0..MAX_ENTRIES + 5 {
+            merge_entry(
+                &mut catalog,
+                CatalogEntry {
+                    info_hash: format!("{index:040x}"),
+                    name: "payload.bin".into(),
+                    total_size: 1,
+                    tracker: None,
+                    txid: format!("{index:064x}"),
+                    block_height: index as u32,
+                    block_hash: format!("{:064x}", index),
+                    announced_at: index as u32,
+                },
+            );
+        }
+        assert_eq!(catalog.entries.len(), MAX_ENTRIES);
     }
 }

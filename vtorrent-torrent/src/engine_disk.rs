@@ -157,12 +157,6 @@ pub async fn migrate_partial_torrent(
     {
         return Err(invalid());
     }
-    if metainfo.single_file {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "partial migration for single-file torrents is not supported; use complete adoption or re-download",
-        ));
-    }
     if std::fs::symlink_metadata(source)?.file_type().is_symlink() {
         return Err(std::io::Error::other(
             "source directory must not be a symlink",
@@ -176,6 +170,9 @@ pub async fn migrate_partial_torrent(
         return Err(std::io::Error::other(
             "source and destination must be separate directories",
         ));
+    }
+    if metainfo.single_file {
+        return migrate_single_file_partial(metainfo, &source, &parent, &target).await;
     }
     let stage = parent.join(format!(".vtorrent-migration-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&stage)?;
@@ -236,6 +233,122 @@ pub async fn migrate_partial_torrent(
     .await;
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&stage);
+    }
+    result
+}
+
+/// Copy verified pieces of a single-file legacy download into a fresh file in
+/// the new download directory. The target is the file itself, so the staged
+/// file is renamed with `RENAME_NOREPLACE` rather than moving a directory.
+#[cfg(target_os = "linux")]
+async fn migrate_single_file_partial(
+    metainfo: &Metainfo,
+    source: &std::path::Path,
+    parent: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<PartialMigration> {
+    use sha1::{Digest, Sha1};
+    use std::os::unix::ffi::OsStrExt;
+    let invalid =
+        || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid torrent metainfo");
+    if target.file_name() != Some(std::ffi::OsStr::new(&metainfo.name)) {
+        return Err(invalid());
+    }
+    // Standard legacy layout: <source>/<name>. The old vTorrent layout was
+    // <source>/<name>/<name>; accept both without following symlinks.
+    let standard = source.join(&metainfo.name);
+    let old_layout = standard.join(&metainfo.name);
+    let source_base = match std::fs::symlink_metadata(&standard) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => source.to_path_buf(),
+        _ => match std::fs::symlink_metadata(&old_layout) {
+            Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => standard,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "single-file source data was not found",
+                ))
+            }
+        },
+    };
+    let stage = parent.join(format!(".vtorrent-migration-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&stage)?;
+    let resume = resume_file_path(parent, &metainfo.info_hash);
+    let marker = marker_path(parent, metainfo);
+    let marker_existed = tokio::fs::try_exists(&marker).await.unwrap_or(false);
+    let resume_existed = tokio::fs::try_exists(&resume).await.unwrap_or(false);
+    let result = async {
+        let mut tracker = crate::scheduler::PieceTracker::new(metainfo.piece_count);
+        let mut copied = 0u32;
+        for index in 0..metainfo.piece_count {
+            if let Some(data) = read_piece_from_disk(metainfo, &source_base, index).await {
+                if data.len() == piece_length(metainfo, index) as usize
+                    && <[u8; 20]>::from(Sha1::digest(&data)) == metainfo.pieces[index as usize]
+                {
+                    if !write_piece_to_disk(metainfo, &stage, index, &data).await {
+                        return Err(std::io::Error::other("failed to write verified piece"));
+                    }
+                    tracker.mark_have(index);
+                    copied += 1;
+                }
+            }
+        }
+        let staged_file = stage.join(&metainfo.name);
+        if !tokio::fs::try_exists(&staged_file).await.unwrap_or(false) {
+            // No usable pieces: install an empty file and an all-missing
+            // resume so the engine can download into the managed target.
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staged_file)
+                .await?;
+        }
+        for index in 0..metainfo.piece_count {
+            if tracker.has_piece(index) && !piece_on_disk_matches(metainfo, &stage, index).await {
+                return Err(std::io::Error::other("copied piece failed verification"));
+            }
+        }
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&resume)
+            .await?;
+        file.write_all(&tracker.serialize_have_bitfield()).await?;
+        file.sync_all().await?;
+        if !ensure_torrent_marker(parent, &marker, metainfo, false).await {
+            return Err(invalid());
+        }
+        let source_name =
+            std::ffi::CString::new(staged_file.as_os_str().as_bytes()).map_err(|_| invalid())?;
+        let target_name =
+            std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|_| invalid())?;
+        // RENAME_NOREPLACE prevents an existing target file from being replaced.
+        let status = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                source_name.as_ptr(),
+                libc::AT_FDCWD,
+                target_name.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if status != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(PartialMigration {
+            copied_pieces: copied,
+            missing_pieces: metainfo.piece_count - copied,
+        })
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&stage).await;
+    if result.is_err() {
+        if !resume_existed {
+            let _ = tokio::fs::remove_file(&resume).await;
+        }
+        if !marker_existed {
+            let _ = tokio::fs::remove_file(&marker).await;
+        }
     }
     result
 }
@@ -612,6 +725,159 @@ pub async fn adopt_partial_torrent(
     file.write_all(&tracker.serialize_have_bitfield()).await?;
     file.sync_all().await?;
     Ok(verified)
+}
+
+/// Adopt verified pieces from a legacy partial download that has no ownership
+/// marker, but only when the directory contains no foreign files. Multi-file
+/// roots are checked recursively; a single-file torrent only claims its target
+/// file. The caller must already have tried complete and owned-partial
+/// adoption. Returns 0 when the data is absent, unsafe, or foreign.
+pub async fn adopt_unowned_partial_torrent(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+) -> std::io::Result<u32> {
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "existing torrent data is incomplete, mismatched, or unsafe",
+        )
+    };
+    if metainfo.piece_length == 0
+        || metainfo.piece_length > 16 * 1024 * 1024
+        || metainfo.total_size == 0
+        || metainfo.piece_count == 0
+        || metainfo.piece_count > 1_000_000
+        || metainfo.pieces.len() != metainfo.piece_count as usize
+        || metainfo
+            .total_size
+            .checked_add(metainfo.piece_length - 1)
+            .map(|n| n / metainfo.piece_length)
+            != Some(u64::from(metainfo.piece_count))
+        || metainfo
+            .files
+            .iter()
+            .try_fold(0u64, |total, file| total.checked_add(file.length))
+            != Some(metainfo.total_size)
+    {
+        return Err(invalid());
+    }
+    let Some(base) = torrent_base(download_dir, metainfo, false).await else {
+        return Ok(0);
+    };
+    let marker = marker_path(&base, metainfo);
+    match read_marker(&marker).await {
+        Ok(value) if value == marker_value(&metainfo.info_hash) => return Ok(0),
+        Ok(value) if value == "vtorrent\n" => {}
+        Ok(_) => return Ok(0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Ok(0),
+    }
+
+    if metainfo.single_file {
+        let target = base.join(&metainfo.name);
+        match tokio::fs::symlink_metadata(&target).await {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+            _ => return Ok(0),
+        }
+    } else {
+        let mut expected_files = std::collections::HashSet::new();
+        let mut expected_dirs = std::collections::HashSet::new();
+        for file in &metainfo.files {
+            let mut prefix = String::new();
+            for (index, component) in file.path.iter().enumerate() {
+                if index + 1 == file.path.len() {
+                    expected_files.insert(format!("{prefix}{component}"));
+                } else {
+                    prefix.push_str(component);
+                    expected_dirs.insert(prefix.clone());
+                    prefix.push('/');
+                }
+            }
+        }
+        if !tree_belongs_to_torrent(&base, "", &expected_files, &expected_dirs) {
+            return Ok(0);
+        }
+    }
+
+    let mut tracker = PieceTracker::new(metainfo.piece_count);
+    let mut verified = 0u32;
+    for piece in 0..metainfo.piece_count {
+        if piece_on_disk_matches(metainfo, download_dir, piece).await {
+            tracker.mark_have(piece);
+            verified += 1;
+        }
+    }
+    if verified == 0 {
+        return Ok(0);
+    }
+
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut marker_file = options.open(&marker).await?;
+    marker_file
+        .write_all(marker_value(&metainfo.info_hash).as_bytes())
+        .await?;
+    marker_file.sync_all().await?;
+
+    let resume_path = resume_file_path(download_dir, &metainfo.info_hash);
+    let mut resume_options = tokio::fs::OpenOptions::new();
+    resume_options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    resume_options.custom_flags(libc::O_NOFOLLOW);
+    let mut resume_file = resume_options.open(&resume_path).await?;
+    resume_file
+        .write_all(&tracker.serialize_have_bitfield())
+        .await?;
+    resume_file.sync_all().await?;
+    Ok(verified)
+}
+
+fn tree_belongs_to_torrent(
+    directory: &std::path::Path,
+    prefix: &str,
+    expected_files: &std::collections::HashSet<String>,
+    expected_dirs: &std::collections::HashSet<String>,
+) -> bool {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(_) => return false,
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => return false,
+        };
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => return false,
+        };
+        if file_type.is_symlink() {
+            return false;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let relative = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if file_type.is_dir() {
+            if !expected_dirs.contains(&relative) {
+                return false;
+            }
+            if !tree_belongs_to_torrent(&entry.path(), &relative, expected_files, expected_dirs) {
+                return false;
+            }
+        } else if file_type.is_file() {
+            if relative != ".vtorrent-torrent" && !expected_files.contains(&relative) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 fn valid_component(component: &str) -> bool {
@@ -998,6 +1264,269 @@ mod adoption_tests {
         assert_eq!(
             std::fs::read(root.path().join("single.bin")).unwrap(),
             b"good"
+        );
+    }
+
+    fn single_file_two_piece() -> Metainfo {
+        Metainfo {
+            info_hash: [0x61; 20],
+            name: "single.bin".into(),
+            total_size: 8,
+            piece_length: 4,
+            piece_count: 2,
+            pieces: vec![Sha1::digest(b"good").into(), Sha1::digest(b"last").into()],
+            announce: None,
+            announce_list: vec![],
+            files: vec![TorrentFile {
+                path: vec!["single.bin".into()],
+                length: 8,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: true,
+            is_private: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn single_file_partial_migration_copies_verified_pieces() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("legacy");
+        let target_dir = root.path().join("new");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let torrent = single_file_two_piece();
+        std::fs::write(source.join("single.bin"), b"goodbad!").unwrap();
+
+        let result = migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
+            .await
+            .unwrap();
+        assert_eq!(result.copied_pieces, 1);
+        assert_eq!(result.missing_pieces, 1);
+        let target = target_dir.join("single.bin");
+        assert_eq!(&std::fs::read(&target).unwrap()[..4], b"good");
+        let resume = std::fs::read(resume_file_path(&target_dir, &torrent.info_hash)).unwrap();
+        let mut tracker = PieceTracker::new(torrent.piece_count);
+        tracker.load_have_bitfield(&resume);
+        assert!(tracker.has_piece(0));
+        assert!(!tracker.has_piece(1));
+        assert!(target_dir
+            .join(format!(
+                ".vtorrent-torrent-{}",
+                hex::encode(torrent.info_hash)
+            ))
+            .is_file());
+        assert_eq!(
+            std::fs::read(source.join("single.bin")).unwrap(),
+            b"goodbad!"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn single_file_migration_accepts_the_old_name_name_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("legacy");
+        let target_dir = root.path().join("new");
+        let old = source.join("single.bin");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let torrent = single_file_two_piece();
+        std::fs::write(old.join("single.bin"), b"goodbad!").unwrap();
+
+        let result = migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
+            .await
+            .unwrap();
+        assert_eq!(result.copied_pieces, 1);
+        assert_eq!(
+            &std::fs::read(target_dir.join("single.bin")).unwrap()[..4],
+            b"good"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn single_file_migration_never_overwrites_the_target() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("legacy");
+        let target_dir = root.path().join("new");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let torrent = single_file_two_piece();
+        std::fs::write(source.join("single.bin"), b"goodlast").unwrap();
+        std::fs::write(target_dir.join("single.bin"), b"keep").unwrap();
+
+        assert!(
+            migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(target_dir.join("single.bin")).unwrap(),
+            b"keep"
+        );
+        assert!(!target_dir
+            .join(format!(
+                ".vtorrent-torrent-{}",
+                hex::encode(torrent.info_hash)
+            ))
+            .exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn single_file_complete_migration_copies_every_piece() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("legacy");
+        let target_dir = root.path().join("new");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let torrent = single_file_two_piece();
+        std::fs::write(source.join("single.bin"), b"goodlast").unwrap();
+
+        let result = migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
+            .await
+            .unwrap();
+        assert_eq!(result.copied_pieces, 2);
+        assert_eq!(result.missing_pieces, 0);
+        assert_eq!(
+            std::fs::read(target_dir.join("single.bin")).unwrap(),
+            b"goodlast"
+        );
+    }
+
+    fn three_piece_fixture() -> Metainfo {
+        Metainfo {
+            info_hash: [0x71; 20],
+            name: "payload".into(),
+            total_size: 12,
+            piece_length: 4,
+            piece_count: 3,
+            pieces: vec![
+                Sha1::digest(b"good").into(),
+                Sha1::digest(b"bad!").into(),
+                Sha1::digest(b"last").into(),
+            ],
+            announce: None,
+            announce_list: vec![],
+            files: vec![TorrentFile {
+                path: vec!["data".into()],
+                length: 12,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: false,
+            is_private: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn unowned_partial_data_is_adopted_only_when_the_tree_is_clean() {
+        let root = tempfile::tempdir().unwrap();
+        let torrent = three_piece_fixture();
+        let payload = root.path().join("payload");
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(payload.join("data"), b"goodBAD!last").unwrap();
+
+        let verified = adopt_unowned_partial_torrent(&torrent, root.path())
+            .await
+            .unwrap();
+        assert_eq!(verified, 2);
+        let resume = std::fs::read(resume_file_path(root.path(), &torrent.info_hash)).unwrap();
+        let mut tracker = PieceTracker::new(torrent.piece_count);
+        tracker.load_have_bitfield(&resume);
+        assert!(tracker.has_piece(0));
+        assert!(!tracker.has_piece(1));
+        assert!(tracker.has_piece(2));
+        assert_eq!(
+            std::fs::read(payload.join(".vtorrent-torrent")).unwrap(),
+            marker_value(&torrent.info_hash).as_bytes()
+        );
+
+        // A foreign file in the same root makes the directory unsafe.
+        let other = tempfile::tempdir().unwrap();
+        let other_payload = other.path().join("payload");
+        std::fs::create_dir_all(&other_payload).unwrap();
+        std::fs::write(other_payload.join("data"), b"goodBAD!last").unwrap();
+        std::fs::write(other_payload.join("foreign.txt"), b"other").unwrap();
+        assert_eq!(
+            adopt_unowned_partial_torrent(&torrent, other.path())
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(!other_payload.join(".vtorrent-torrent").exists());
+
+        // A foreign nested directory is also rejected.
+        let third = tempfile::tempdir().unwrap();
+        let third_payload = third.path().join("payload");
+        std::fs::create_dir_all(third_payload.join("sub")).unwrap();
+        std::fs::write(third_payload.join("data"), b"goodBAD!last").unwrap();
+        std::fs::write(third_payload.join("sub/foreign"), b"other").unwrap();
+        assert_eq!(
+            adopt_unowned_partial_torrent(&torrent, third.path())
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn unowned_single_file_partial_data_is_adopted() {
+        let root = tempfile::tempdir().unwrap();
+        let torrent = single_file_two_piece();
+        std::fs::write(root.path().join("single.bin"), b"goodbad!").unwrap();
+        let verified = adopt_unowned_partial_torrent(&torrent, root.path())
+            .await
+            .unwrap();
+        assert_eq!(verified, 1);
+        let resume = std::fs::read(resume_file_path(root.path(), &torrent.info_hash)).unwrap();
+        let mut tracker = PieceTracker::new(torrent.piece_count);
+        tracker.load_have_bitfield(&resume);
+        assert!(tracker.has_piece(0));
+        assert!(!tracker.has_piece(1));
+        assert!(root
+            .path()
+            .join(format!(
+                ".vtorrent-torrent-{}",
+                hex::encode(torrent.info_hash)
+            ))
+            .is_file());
+    }
+
+    #[tokio::test]
+    async fn unowned_adoption_rejects_a_foreign_or_different_marker() {
+        let root = tempfile::tempdir().unwrap();
+        let torrent = three_piece_fixture();
+        let payload = root.path().join("payload");
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(payload.join("data"), b"goodBAD!last").unwrap();
+        std::fs::write(payload.join(".vtorrent-torrent"), marker_value(&[0x72; 20])).unwrap();
+        assert_eq!(
+            adopt_unowned_partial_torrent(&torrent, root.path())
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            std::fs::read(payload.join(".vtorrent-torrent")).unwrap(),
+            marker_value(&[0x72; 20]).as_bytes()
+        );
+
+        // A generic legacy marker is upgraded only after piece verification.
+        std::fs::write(payload.join(".vtorrent-torrent"), b"vtorrent\n").unwrap();
+        assert_eq!(
+            adopt_unowned_partial_torrent(&torrent, root.path())
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            std::fs::read(payload.join(".vtorrent-torrent")).unwrap(),
+            marker_value(&torrent.info_hash).as_bytes()
         );
     }
 }
