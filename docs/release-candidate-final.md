@@ -36,7 +36,7 @@ tokens, built-in tracker TLS, loopback tracker supervision, and a wider swarm
 test margin), `f4780b5b` (single-file torrents use the standard
 `<download-dir>/<name>` layout; complete single-file adoption is supported),
 `9a1a24ba` (single-file partial migration, verified unowned-partial
-adoption, headless `torrent/adopt`, a 10,000-block catalog window, and
+adoption, headless `torrent/adopt`, a 50,000-block configurable catalog window, and
 trusted fast restart replay with final UTXO-commitment verification), and
 `30137a9c` (catalog/governance spends preserve the structural staking coin),
 and `49ffbc7b` (clippy allowance for the witnessed reserve helper). The
@@ -82,7 +82,7 @@ catalog/governance staking-coin spend conflict; `49ffbc7b` fixes the selection.
 Its evidence is kept at `target/release-9a1a24ba` with `RETIRED.md`. The
 `release-f4780b5b` window was retired when the resoak batch added single-file
 partial migration, verified unowned-partial adoption, the headless adopt RPC, a
-10,000-block catalog window, and trusted fast restart replay; the
+50,000-block configurable catalog window, and trusted fast restart replay; the
 `release-6db444ae` window was retired for the single-file layout bug; the
 `release-f47a068` window when BEP-9 serving, the catalog tracker output, the
 shared payment builder, and the catalog index changed the daemon. The
@@ -338,18 +338,17 @@ desktop incentive settlement, the creator/adopt/tracker tools, the settlement
 budget/cap, session and settings persistence, automatic existing-data
 adoption, prompt seeder announcement, owned-partial resume, magnet metadata
 persistence, the standard single-file torrent layout with complete adoption,
-BEP-9 metadata serving from the seeder, the on-chain catalog with
-type-tagged tracker records, bounded history and cooldowns, labelled tracker
+BEP-9 metadata serving from the seeder, the on-chain catalog with type-tagged tracker records, a configurable 50,000-block default archive and cooldowns, labelled tracker
 tokens, built-in tracker TLS, per-IP rate limiting, crash supervision of the
 desktop tracker, cross-platform tracker cleanup, the app-instance guard,
 add-after-adopt, guided and single-file partial migration, verified unowned
 partial adoption on add, the headless `POST /api/v1/torrent/adopt` endpoint,
-the 10,000-block catalog window, trusted fast restart replay (hash-authenticated
+the 50,000-block configurable catalog window, trusted fast restart replay (hash-authenticated
 stored blocks with a final UTXO-commitment check and full-replay fallback), the
 native file pickers, the fast/full gate split, and the multi-peer soak workload
-are in this candidate. The remaining
-torrent work is a compact/archived catalog index beyond 10,000 blocks; it does
-not change consensus or wallet safety. The other deferred items are
+are in this candidate. The remaining torrent work is a compact historical
+index beyond the configurable 1,000,000-block/entry ceiling; it does not
+change consensus or wallet safety. The other deferred items are
 operational or performance improvements (a persistent chain-state checkpoint
 for cold starts beyond the trusted replay, true faucet separation, sub-1 mbit
 body pipelining, barrier failure as a health error).
@@ -361,5 +360,5 @@ body pipelining, barrier failure as a health error).
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
-- A compact/archived catalog index beyond the 10,000-block/entry window.
+- A compact historical index beyond the configurable 1,000,000-block/entry ceiling.
 - Per-token tracker rate limits (labels are already isolated for auth).

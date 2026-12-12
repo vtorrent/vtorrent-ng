@@ -463,7 +463,7 @@ the normal network fee from the hot wallet and is permanent/public.
 up the live session with this info hash; when it has a tracker, a second
 type-tagged OP_RETURN carries the tracker URL (up to 74 bytes). The entry
 appears after the transaction is mined and the block is indexed. A fresh
-`data-dir` scans the most recent 10,000 blocks; announcements have a five-minute
+`data-dir` scans the most recent 50,000 blocks; announcements have a five-minute
 per-wallet cooldown.
 
 ---

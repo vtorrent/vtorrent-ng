@@ -75,8 +75,9 @@ claim more than the shipped code.
   the daemon/desktop index new blocks into `torrent-catalog.json`, roll back
   entries on reorg, and the desktop Torrent Tools page lists entries, adds them
   as magnet links (with the tracker when present), and announces a live
-  session. A fresh index scans a bounded recent history (10,000 blocks), not
-  the whole chain; announcements have a five-minute per-wallet cooldown.
+  session. A fresh index scans a bounded recent history (50,000 blocks by
+  default, configurable to 1,000,000), not the whole chain; announcements have
+  a five-minute per-wallet cooldown.
   Announcements cost a normal fee and are permanent/public; the announcing
   wallet and torrent name are visible on-chain.
 
@@ -87,7 +88,7 @@ claim more than the shipped code.
   pre-release announcements in the older untyped layout are not migrated.
 - The catalog is announcement-only: there is no moderation, reputation, or
   on-chain registry of files beyond the OP_RETURN record. A fresh data
-  directory scans only the most recent 10,000 blocks.
+  directory scans only the configured history (50,000 blocks by default).
 - The seeder can serve BEP-9 metadata only when the raw info dict was
   registered from the `.torrent` sidecar; a session that lost its sidecar
   serves pieces but not metadata.
@@ -151,5 +152,6 @@ claim more than the shipped code.
 - Catalog tracker URL/extra metadata, a bounded historical scan, and an
   explicit fee/spam policy.
 - Cross-platform stale tracker reaping without the two-instance race.
-- A compact/archived catalog index beyond the 10,000-block/entry window.
+- A compact historical index beyond the configurable 1,000,000-block/entry
+  ceiling; the persisted catalog file is the archive up to that bound.
 - Per-token tracker rate limits (labels are already isolated for auth).

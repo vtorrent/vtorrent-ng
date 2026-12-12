@@ -230,7 +230,8 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   height index, replays without repeating script/signature checks or per-block
   UTXO-root recomputation, and verifies the final UTXO commitment once; any
   mismatch falls back to the fully validated replay. The catalog scans the
-  most recent 10,000 blocks (previously 2,000), enforces a five-minute
+  most recent 50,000 blocks by default (previously 2,000; configurable to
+  1,000,000), enforces a five-minute
   per-wallet cooldown, and the desktop unlock prompt retries the
   announcement after an unlock timeout. The adopt panel adds the torrent and
   starts seeding after verification, and can copy verified pieces from unowned

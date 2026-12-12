@@ -197,6 +197,26 @@ pub struct Cli {
     #[arg(long, default_value_t = 32)]
     pub torrent_max_connections: usize,
 
+    /// Fresh-scan window for the on-chain torrent catalog, in blocks.
+    ///
+    /// A new data directory scans this recent history once; the index is then
+    /// persisted and catches up from its last height. Larger values retain
+    /// older announcements at the cost of a longer first scan.
+    #[arg(
+        long,
+        default_value_t = 50_000,
+        value_parser = clap::value_parser!(u32).range(1..=1_000_000)
+    )]
+    pub torrent_catalog_history: u32,
+
+    /// Maximum on-chain catalog entries retained in the persisted archive.
+    #[arg(
+        long,
+        default_value_t = 50_000,
+        value_parser = clap::value_parser!(u32).range(1..=1_000_000)
+    )]
+    pub torrent_catalog_entries: u32,
+
     /// Optional API key required for sensitive RPC endpoints.
     ///
     /// Read from the environment rather than argv so it is not exposed in the
@@ -589,5 +609,22 @@ mod tests {
         assert!(profile.testnet);
         assert!(!profile.public_testnet);
         assert!(!profile.regtest);
+    }
+
+    #[test]
+    fn catalog_retention_defaults_and_overrides() {
+        let cli = Cli::parse_from(["vtorrent-daemon"]);
+        assert_eq!(cli.torrent_catalog_history, 50_000);
+        assert_eq!(cli.torrent_catalog_entries, 50_000);
+
+        let cli = Cli::parse_from([
+            "vtorrent-daemon",
+            "--torrent-catalog-history",
+            "250000",
+            "--torrent-catalog-entries",
+            "100000",
+        ]);
+        assert_eq!(cli.torrent_catalog_history, 250_000);
+        assert_eq!(cli.torrent_catalog_entries, 100_000);
     }
 }

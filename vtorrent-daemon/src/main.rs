@@ -578,6 +578,8 @@ async fn main() -> anyhow::Result<()> {
     *rpc_state.download_dir.write().await = data_dir.join("downloads");
     rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));
     rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
+    rpc_state.catalog_catchup_blocks = cli.torrent_catalog_history;
+    rpc_state.catalog_max_entries = cli.torrent_catalog_entries as usize;
 
     // The torrent tracker/peer policy rejects private and loopback targets by
     // default, which is correct on mainnet but makes a LAN or container fleet

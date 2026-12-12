@@ -20,8 +20,12 @@ const HEADER: usize = 4 + 1 + 1 + 20 + 8 + 1;
 const MAX_NAME_BYTES: usize = MAX_PAYLOAD - HEADER;
 const TYPE_TORRENT: u8 = 1;
 const TYPE_TRACKER: u8 = 2;
-const MAX_ENTRIES: usize = 10_000;
-const MAX_CATCHUP_BLOCKS: u32 = 10_000;
+/// Default fresh-scan window for a new catalog index (~35 days at 60s blocks).
+pub const DEFAULT_CATCHUP_BLOCKS: u32 = 50_000;
+/// Default persisted catalog archive size.
+pub const DEFAULT_MAX_ENTRIES: usize = 50_000;
+pub const MAX_CATCHUP_BLOCKS: u32 = 1_000_000;
+pub const MAX_ENTRIES: usize = 1_000_000;
 const ANNOUNCE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Encode a catalog announcement, truncating the name at a UTF-8 boundary.
@@ -198,7 +202,7 @@ fn entries_for_block(
     entries
 }
 
-fn merge_entry(catalog: &mut TorrentCatalog, entry: CatalogEntry) {
+fn merge_entry(catalog: &mut TorrentCatalog, entry: CatalogEntry, max_entries: usize) {
     if catalog
         .entries
         .iter()
@@ -218,7 +222,7 @@ fn merge_entry(catalog: &mut TorrentCatalog, entry: CatalogEntry) {
         return;
     }
     catalog.entries.insert(0, entry);
-    catalog.entries.truncate(MAX_ENTRIES);
+    catalog.entries.truncate(max_entries);
 }
 
 async fn save_catalog(state: &AppState) -> std::io::Result<()> {
@@ -242,8 +246,7 @@ async fn save_catalog(state: &AppState) -> std::io::Result<()> {
 }
 
 /// Load the persisted index and catch up to the current tip. A fresh index
-/// scans a bounded recent history (`MAX_CATCHUP_BLOCKS`) rather than the whole
-/// chain.
+/// scans the configured recent history rather than the whole chain.
 pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
     let Some(path) = state.torrent_catalog_path.as_ref() else {
         return Ok(());
@@ -260,7 +263,7 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
                 chain.best_height()
             };
             TorrentCatalog {
-                last_height: tip.saturating_sub(MAX_CATCHUP_BLOCKS),
+                last_height: tip.saturating_sub(state.catalog_catchup_blocks),
                 ..TorrentCatalog::default()
             }
         }
@@ -283,10 +286,10 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
         catalog.last_height = tip;
         catalog.last_hash = tip_hash.clone();
     }
-    let start = catalog
-        .last_height
-        .saturating_add(1)
-        .max(tip.saturating_sub(MAX_CATCHUP_BLOCKS).saturating_add(1));
+    let start = catalog.last_height.saturating_add(1).max(
+        tip.saturating_sub(state.catalog_catchup_blocks)
+            .saturating_add(1),
+    );
     if start <= tip {
         for height in start..=tip {
             let block = {
@@ -300,7 +303,7 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
             for entry in
                 entries_for_block(height, &hash, block.header.timestamp, &block.transactions)
             {
-                merge_entry(&mut catalog, entry);
+                merge_entry(&mut catalog, entry, state.catalog_max_entries);
             }
             catalog.last_height = height;
             catalog.last_hash = hex::encode(hash);
@@ -327,7 +330,7 @@ pub async fn index_catalog_block(
     {
         let mut catalog = state.torrent_catalog.write().await;
         for entry in entries {
-            merge_entry(&mut catalog, entry);
+            merge_entry(&mut catalog, entry, state.catalog_max_entries);
         }
         catalog.last_height = height;
         catalog.last_hash = hex::encode(block_hash);
@@ -580,7 +583,8 @@ mod tests {
     #[test]
     fn catalog_retention_cap_is_bounded() {
         let mut catalog = TorrentCatalog::default();
-        for index in 0..MAX_ENTRIES + 5 {
+        let cap = 10;
+        for index in 0..cap + 5 {
             merge_entry(
                 &mut catalog,
                 CatalogEntry {
@@ -593,8 +597,32 @@ mod tests {
                     block_hash: format!("{:064x}", index),
                     announced_at: index as u32,
                 },
+                cap,
             );
         }
-        assert_eq!(catalog.entries.len(), MAX_ENTRIES);
+        assert_eq!(catalog.entries.len(), cap);
+    }
+
+    #[test]
+    fn catalog_retains_entries_beyond_the_old_ten_thousand_window() {
+        let mut catalog = TorrentCatalog::default();
+        let cap = 20_000;
+        for index in 0..10_005 {
+            merge_entry(
+                &mut catalog,
+                CatalogEntry {
+                    info_hash: format!("{index:040x}"),
+                    name: "payload.bin".into(),
+                    total_size: 1,
+                    tracker: None,
+                    txid: format!("{index:064x}"),
+                    block_height: index as u32,
+                    block_hash: format!("{:064x}", index),
+                    announced_at: index as u32,
+                },
+                cap,
+            );
+        }
+        assert_eq!(catalog.entries.len(), 10_005);
     }
 }

@@ -180,6 +180,10 @@ pub struct AppState {
     pub torrent_catalog: Arc<RwLock<TorrentCatalog>>,
     /// Path used to persist the catalog index.
     pub torrent_catalog_path: Option<PathBuf>,
+    /// Fresh-scan window for the on-chain catalog, in blocks.
+    pub catalog_catchup_blocks: u32,
+    /// Maximum catalog entries retained in the persisted archive.
+    pub catalog_max_entries: usize,
     /// Per-address cooldown for paid catalog announcements.
     pub catalog_announce_cooldowns:
         Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
@@ -354,6 +358,8 @@ impl AppState {
             torrent_state_path: None,
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             torrent_catalog_path: None,
+            catalog_catchup_blocks: 50_000,
+            catalog_max_entries: 50_000,
             catalog_announce_cooldowns: Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
@@ -445,6 +451,8 @@ impl AppState {
             torrent_state_path: None,
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             torrent_catalog_path: None,
+            catalog_catchup_blocks: 50_000,
+            catalog_max_entries: 50_000,
             catalog_announce_cooldowns: Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
