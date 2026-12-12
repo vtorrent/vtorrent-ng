@@ -307,17 +307,6 @@ async fn migrate_single_file_partial(
                 return Err(std::io::Error::other("copied piece failed verification"));
             }
         }
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&resume)
-            .await?;
-        file.write_all(&tracker.serialize_have_bitfield()).await?;
-        file.sync_all().await?;
-        if !ensure_torrent_marker(parent, &marker, metainfo, false).await {
-            return Err(invalid());
-        }
         let source_name =
             std::ffi::CString::new(staged_file.as_os_str().as_bytes()).map_err(|_| invalid())?;
         let target_name =
@@ -334,6 +323,27 @@ async fn migrate_single_file_partial(
         };
         if status != 0 {
             return Err(std::io::Error::last_os_error());
+        }
+        // The target is installed; create metadata only now. create_new avoids
+        // clobbering a resume/marker left by an unrelated earlier attempt.
+        let resume_result = async {
+            let mut options = tokio::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.custom_flags(libc::O_NOFOLLOW);
+            let mut file = options.open(&resume).await?;
+            file.write_all(&tracker.serialize_have_bitfield()).await?;
+            file.sync_all().await
+        }
+        .await;
+        if let Err(error) = resume_result {
+            let _ = tokio::fs::remove_file(target).await;
+            return Err(error);
+        }
+        if !ensure_torrent_marker(parent, &marker, metainfo, false).await {
+            let _ = tokio::fs::remove_file(&resume).await;
+            let _ = tokio::fs::remove_file(target).await;
+            return Err(invalid());
         }
         Ok(PartialMigration {
             copied_pieces: copied,
@@ -1373,6 +1383,28 @@ mod adoption_tests {
                 hex::encode(torrent.info_hash)
             ))
             .exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn single_file_migration_does_not_clobber_an_existing_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("legacy");
+        let target_dir = root.path().join("new");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let torrent = single_file_two_piece();
+        std::fs::write(source.join("single.bin"), b"goodlast").unwrap();
+        let resume = resume_file_path(&target_dir, &torrent.info_hash);
+        std::fs::write(&resume, b"keep").unwrap();
+
+        assert!(
+            migrate_partial_torrent(&torrent, &source, &target_dir.join("single.bin"))
+                .await
+                .is_err()
+        );
+        assert!(!target_dir.join("single.bin").exists());
+        assert_eq!(std::fs::read(&resume).unwrap(), b"keep");
     }
 
     #[cfg(target_os = "linux")]
