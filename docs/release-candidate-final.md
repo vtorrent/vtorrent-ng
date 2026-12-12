@@ -1,16 +1,16 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `ca479c3a` is being gated. It adds single-file partial
-migration, verified unowned-partial adoption, a headless adopt RPC, and a
-10,000-block catalog window. The `f4780b5b`, `6db444ae`, and `f47a068` windows
+Status: **candidate `9a1a24ba` is being gated. It adds single-file partial migration,
+verified unowned-partial adoption, a headless adopt RPC, a 10,000-block catalog
+window, and trusted fast restart replay. The `f4780b5b`, `6db444ae`, and `f47a068` windows
 were retired when the shipping daemon changed.**
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping daemon source | `ca479c3a` (`ca479c3a`) |
-| Desktop/tooling source | `ca479c3a` (single-file migration, unowned-partial adoption, headless adopt RPC, 10,000-block catalog, plus BEP-9 serving, tracker TLS, supervision) |
+| Shipping daemon source | `9a1a24ba` (`9a1a24ba`) |
+| Desktop/tooling source | `9a1a24ba` (single-file migration, unowned-partial adoption, headless adopt RPC, 10,000-block catalog, plus BEP-9 serving, tracker TLS, supervision) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -36,9 +36,11 @@ tracker output, add-after-adopt and guided partial migration, labelled tracker
 tokens, built-in tracker TLS, loopback tracker supervision, and a wider swarm
 test margin), `f4780b5b` (single-file torrents use the standard
 `<download-dir>/<name>` layout; complete single-file adoption is supported),
-and `ca479c3a` (single-file partial migration, verified unowned-partial
-adoption, headless `torrent/adopt`, and a 10,000-block catalog window). The shipping source carries `6d1c68b`, which writes the engine
-resume bitfield when existing data is adopted.
+and `9a1a24ba` (single-file partial migration, verified unowned-partial
+adoption, headless `torrent/adopt`, a 10,000-block catalog window, and
+trusted fast restart replay with final UTXO-commitment verification). The
+shipping source carries `6d1c68b`, which writes the engine resume bitfield when
+existing data is adopted.
 
 ## Artifact
 
@@ -330,16 +332,20 @@ tokens, built-in tracker TLS, per-IP rate limiting, crash supervision of the
 desktop tracker, cross-platform tracker cleanup, the app-instance guard,
 add-after-adopt, guided and single-file partial migration, verified unowned
 partial adoption on add, the headless `POST /api/v1/torrent/adopt` endpoint,
-the 10,000-block catalog window, the native file pickers, the fast/full gate
-split, and the multi-peer soak workload are in this candidate. The remaining
+the 10,000-block catalog window, trusted fast restart replay (hash-authenticated
+stored blocks with a final UTXO-commitment check and full-replay fallback), the
+native file pickers, the fast/full gate split, and the multi-peer soak workload
+are in this candidate. The remaining
 torrent work is a compact/archived catalog index beyond 10,000 blocks; it does
 not change consensus or wallet safety. The other deferred items are
-operational or performance improvements (restart checkpoints, true faucet
-separation, sub-1 mbit body pipelining, barrier failure as a health error).
+operational or performance improvements (a persistent chain-state checkpoint
+for cold starts beyond the trusted replay, true faucet separation, sub-1 mbit
+body pipelining, barrier failure as a health error).
 
 ## 2.0.1 follow-ups
 
-- Fast restart checkpoints (the macOS replay remains slow).
+- A persistent chain-state checkpoint for cold starts that still require full
+  state reconstruction; the hash-authenticated replay is in this release.
 - True faucet separation (pre-funded wallet or producer submit RPC).
 - Sub-1 mbit body pipelining.
 - Barrier failure as a health error.
