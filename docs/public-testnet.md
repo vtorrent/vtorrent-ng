@@ -185,7 +185,20 @@ with `PRODUCER_RPC`/`FOLLOWER_RPC` for a host-local check), compares the block
 heights, and exits non-zero when the producer is more than `MAX_GAP` blocks
 behind (default 100) or the tips disagree at the same height. On a stale
 result, stop seed1 and restore its chain store from the follower; do not let
-the faucet serve the fork. For a manual standby, stop seed1 first, then recreate a synced
+the faucet serve the fork.
+
+Schedule the check every ten minutes with the alert wrapper. It pages only on
+a stale/fork result; an unavailable RPC during a planned replay is logged
+without an alert:
+
+```cron
+*/10 * * * * root /opt/vtorrent-public-testnet/preflight-alert.sh
+```
+
+The wrapper and the preflight itself are staged as
+`/opt/vtorrent-public-testnet/preflight-alert.sh` and `preflight.sh`. The
+wrapper appends to `/var/log/vtr-testnet-preflight.log` and posts to the
+`VTRSoakStatus` ntfy topic on failure. For a manual standby, stop seed1 first, then recreate a synced
 follower with `FAUCET=1 TRUST_PROXY=1 PRODUCER_ADDRESS=...` and point Caddy at
 it. Never run two producers; they will fork the chain.
 
