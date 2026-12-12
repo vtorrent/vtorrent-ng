@@ -8,7 +8,9 @@ export const config = {
   hostname: '127.0.0.1',
   port: 4444,
   path: '/',
-  specs: ['./e2e/desktop.spec.js', './e2e/desktop-restart.spec.js'],
+  specs: process.env.VTORRENT_E2E_SPEC
+    ? [process.env.VTORRENT_E2E_SPEC]
+    : ['./e2e/desktop.spec.js', './e2e/desktop-restart.spec.js'],
   maxInstances: 1,
   capabilities: [
     {

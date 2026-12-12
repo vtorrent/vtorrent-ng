@@ -1164,9 +1164,38 @@ fn faucet_error(status: reqwest::StatusCode, body: &serde_json::Value) -> TauriE
     ))
 }
 
+#[cfg(feature = "e2e-faucet-fixture")]
+fn e2e_faucet_fixture(status: bool) -> Option<serde_json::Value> {
+    if std::env::var("VTORRENT_E2E_FAUCET_FIXTURE").ok().as_deref() != Some("1") {
+        return None;
+    }
+    Some(if status {
+        serde_json::json!({
+            "enabled": true,
+            "drip_satoshis": 10_000_000_000u64,
+            "address_cooldown_secs": 0,
+            "ip_cooldown_secs": 0,
+            "global_limit": 10,
+            "global_remaining": 10
+        })
+    } else {
+        serde_json::json!({
+            "address": "VFixture",
+            "amount_satoshis": 10_000_000_000u64,
+            "txid": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "block_height": 1,
+            "cooldown_secs": 0
+        })
+    })
+}
+
 /// Fetch the public faucet status without claiming.
 #[tauri::command]
 pub async fn testnet_faucet_status(faucet_url: String) -> Result<serde_json::Value> {
+    #[cfg(feature = "e2e-faucet-fixture")]
+    if let Some(value) = e2e_faucet_fixture(true) {
+        return Ok(value);
+    }
     let url = parse_faucet_url(&faucet_url)?;
     let response = faucet_client()?
         .get(url)
@@ -1187,6 +1216,10 @@ pub async fn request_testnet_faucet(
     faucet_url: String,
     address: String,
 ) -> Result<serde_json::Value> {
+    #[cfg(feature = "e2e-faucet-fixture")]
+    if let Some(value) = e2e_faucet_fixture(false) {
+        return Ok(value);
+    }
     let url = parse_faucet_url(&faucet_url)?;
     let response = faucet_client()?
         .post(url)

@@ -67,6 +67,9 @@ tracing-appender = { workspace = true }
 # Test-only helpers for the automated desktop journeys. Never enabled in a
 # release build; the commands refuse paths outside the app data directory.
 test-util = []
+# Deterministic faucet responses for the local WebDriver fixture. Never
+# enabled in a release build.
+e2e-faucet-fixture = []
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

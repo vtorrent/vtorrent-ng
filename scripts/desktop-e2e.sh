@@ -11,13 +11,18 @@ DISPLAY_NUM="${DISPLAY_NUM:-105}"
 PORT="${TAURI_DRIVER_PORT:-4444}"
 HOME_DIR="$ROOT/target/desktop-e2e-home"
 LOG_DIR="$ROOT/target/desktop-e2e"
+FAUCET_FIXTURE="${FAUCET_FIXTURE:-0}"
 mkdir -p "$LOG_DIR"
 
 if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
     (cd "$ROOT/vtorrent-ui" && pnpm build >/dev/null)
     # Use the Tauri CLI so the production frontendDist is embedded (a plain
     # cargo build resolves devUrl and tries to reach localhost:3000).
-    (cd "$ROOT/vtorrent-tauri" && "$ROOT/vtorrent-ui/node_modules/.bin/tauri" build --no-bundle >/dev/null)
+    if [[ "$FAUCET_FIXTURE" == "1" ]]; then
+        (cd "$ROOT/vtorrent-tauri" && "$ROOT/vtorrent-ui/node_modules/.bin/tauri" build --no-bundle --features e2e-faucet-fixture >/dev/null)
+    else
+        (cd "$ROOT/vtorrent-tauri" && "$ROOT/vtorrent-ui/node_modules/.bin/tauri" build --no-bundle >/dev/null)
+    fi
 fi
 
 if ss -ltn 2>/dev/null | grep -q ':22526 '; then
@@ -53,6 +58,10 @@ sleep 2
 DISPLAY=":$DISPLAY_NUM" openbox --sm-disable >"$LOG_DIR/openbox.log" 2>&1 &
 sleep 1
 
+fixture_env=()
+if [[ "$FAUCET_FIXTURE" == "1" ]]; then
+    fixture_env+=(VTORRENT_E2E_FAUCET_FIXTURE=1)
+fi
 env -u WAYLAND_DISPLAY -u GNOME_SETUP_DISPLAY \
     DISPLAY=":$DISPLAY_NUM" GDK_BACKEND=x11 XDG_SESSION_TYPE=x11 \
     HOME="$HOME_DIR" \
@@ -60,6 +69,7 @@ env -u WAYLAND_DISPLAY -u GNOME_SETUP_DISPLAY \
     XDG_DATA_HOME="$HOME_DIR/.local/share" \
     XDG_CACHE_HOME="$HOME_DIR/.cache" \
     WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+    "${fixture_env[@]}" \
     tauri-driver --port "$PORT" >"$LOG_DIR/tauri-driver.log" 2>&1 &
 DRIVER_PID=$!
 
@@ -71,7 +81,11 @@ for _ in $(seq 1 30); do
 done
 
 set +e
-(cd "$ROOT/vtorrent-ui" && pnpm test:desktop)
+if [[ "$FAUCET_FIXTURE" == "1" ]]; then
+    (cd "$ROOT/vtorrent-ui" && VTORRENT_E2E_SPEC=./e2e/desktop-faucet-fixture.spec.js pnpm test:desktop)
+else
+    (cd "$ROOT/vtorrent-ui" && pnpm test:desktop)
+fi
 status=$?
 set -e
 

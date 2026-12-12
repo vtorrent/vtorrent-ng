@@ -43,6 +43,23 @@ as a non-claim and fails on any other error; the card renders the backend
 message. The paid success path is evidenced by the on-chain claim
 `788babd9…` at block 39,417.
 
+## Deterministic faucet fixture
+
+The public faucet can hit a per-IP cap or be replaying. For a deterministic
+faucet-path check that does not depend on the public network:
+
+```bash
+FAUCET_FIXTURE=1 scripts/desktop-e2e.sh
+```
+
+This builds the app with the test-only `e2e-faucet-fixture` feature, sets
+`VTORRENT_E2E_FAUCET_FIXTURE=1`, and runs only
+`e2e/desktop-faucet-fixture.spec.js`. The fixture returns a fixed status and
+claim; the spec asserts `Claimed 100 VTR · txid fff… · block 1` without the
+public faucet or height-100 wait. The feature is never enabled in a release
+build, so the production package is unchanged. The normal E2E remains the
+authority for the real paid claim.
+
 The restart journey first tries a real pointer click on **Open Wallet**. If the
 webview is still being mapped under Xvfb the click can be dropped, so the spec
 falls back to a DOM click and dumps the page source/screenshot on failure. Ten
