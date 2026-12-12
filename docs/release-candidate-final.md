@@ -9,7 +9,7 @@ dry run, the catalog regression, and the first counted observation passed.**
 | Item | Value |
 |---|---|
 | Shipping daemon source | `49ffbc7b` (`49ffbc7b`) |
-| Desktop/tooling source | `8a46f33c` (tracker snapshots and catalog copy/host UI on the 49ffbc7b daemon) |
+| Desktop/tooling source | `1858a952` (tracker snapshots, catalog copy/host UI, axum-server 0.8 on the 49ffbc7b daemon) |
 | Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -53,8 +53,8 @@ existing data is adopted.
 - `btc-state-stage`:
   `fe091a6f4bb891fa534ab031de9714abdfb244f9328fa55c9780bb4535fe463b`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (19.92 MiB, SHA-256
-  `26377c4f23cc1c1c192066f913dc138f53d24c1cfb65ff1ac39204fd498e5a01`),
+  (19.91 MiB, SHA-256
+  `6fe5f7da7cce35e86070a65d5eaaf530a7a2565528ae80dc31d2d8bcba91d211`),
   built from `49ffbc7b` with the live `testnet.json`, tracker hardening, and
   the governance stake-reserve fix. All three tools are executable inside the
   package. The prior `20947de5…`, `aad67c1e…`, `581d720b…`, `776b7665…`,
@@ -206,16 +206,18 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   `target/release-49ffbc7b/gate.log`. The post-gate tracker snapshot and
   catalog-copy changes are tooling/UI-only; their suites pass at UI 115 and
   tools 36, and the daemon source is unchanged.
-- The rebuilt UI/tools package `26377c4f…` passed independent verification
-  (`target/release-49ffbc7b/package-build-ui.log`), and the content-based image
+- The rebuilt UI/tools package `6fe5f7da…` passed independent verification
+  (`target/release-49ffbc7b/package-build-tls.log`), and the content-based image
   check returned `result=ok` with daemon `0d066543…` and stage `fe091a6f…`
   (`target/release-49ffbc7b/image-verification.txt`).
 - Packaged-payload smoke: all three tools executable, no missing desktop
-  libraries (`target/release-49ffbc7b/package-smoke-ui.txt`). The packaged
-  tracker (`fec3d70a…`) served HTTPS with `--tls-cert`/`--tls-key` +
+  libraries (`target/release-49ffbc7b/package-smoke-tls.txt`). The packaged
+  tracker (`3155072c…`) served HTTPS with `--tls-cert`/`--tls-key` +
   `--token-file`, accepted a SIGHUP reload, wrote a state snapshot, and kept
   the swarm serving: authorized scrape `200`, wrong token `403`, post-reload
-  scrape `200` (`target/release-49ffbc7b/tracker-smoke-ui.txt`).
+  scrape `200` (`target/release-49ffbc7b/tracker-smoke-tls.txt`).
+  `axum-server 0.8` removes the unmaintained `rustls-pemfile`; the tools audit
+  now reports only the known `bincode` warning.
 - Desktop WebDriver E2E on the final UI/tools package: **2/2**; the public
   faucet per-IP cap was the accepted non-claim. The paid claim `1a06de58…` at
   block `43373` is from the same daemon/faucet path on `cb93f7b3`.

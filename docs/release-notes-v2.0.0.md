@@ -4,7 +4,7 @@
 `49ffbc7b`. Not yet published.** These notes describe the daemon image
 `vtorrent/node:release-49ffbc7b` (`sha256:9483deaa…`), daemon `0d066543…`,
 `btc-state-stage` `fe091a6f…`, and desktop/tooling commit `49ffbc7b`
-(`vTorrent_2.0.0_amd64.deb` `26377c4f…`), rust 1.92.0. Update the SHA, image
+(`vTorrent_2.0.0_amd64.deb` `6fe5f7da…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is

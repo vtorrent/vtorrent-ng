@@ -5332,10 +5332,10 @@ last staking coin; `49ffbc7b` fixes the selection.
   `btc-state-stage` `fe091a6f…`. Archived at
   `target/release-49ffbc7b-image.tar`
   (`c76dfcda90a7f667381157c986b511def4fd2aaddf377387cc43a164a723becf`).
-- Desktop package `26377c4f23cc1c1c192066f913dc138f53d24c1cfb65ff1ac39204fd498e5a01`
-  (19.92 MiB) includes executable creator, adopt, and tracker binaries with
-  per-token rate limits, SIGHUP TLS reload, swarm snapshots, and the catalog
-  copy/host UI.
+- Desktop package `6fe5f7da7cce35e86070a65d5eaaf530a7a2565528ae80dc31d2d8bcba91d211`
+  (19.91 MiB) includes executable creator, adopt, and tracker binaries with
+  per-token rate limits, SIGHUP TLS reload, swarm snapshots, catalog
+  copy/host UI, and the axum-server 0.8 upgrade (no rustls-pemfile).
 - Full release gate on `49ffbc7b` exited `0`: workspace tests, fmt/clippy,
   audit, UI 114, Tauri 145, torrent tools 34, tools lockfile audit, and
   package verification.
