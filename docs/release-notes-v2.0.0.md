@@ -198,8 +198,8 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   30-second scrape present for all three nodes, BTC 979,912 with
   `synced=true`, zero restarts, and zero failure findings. The fleet ran a
   16-piece adoption, a complete 4 MiB single-file download that matched
-  SHA-256 `9826c029…`, a catalog announcement indexed at height 7 by all
-  three nodes, a paused retry, and a 35.2 s completion-to-`Seeding`
+  SHA-256 `9826c029…`, a catalog announcement (`36d3cc27…`) indexed at height
+  106 by all three nodes, a paused retry, and a 35.2 s completion-to-`Seeding`
   transition with no self-peer. The desktop E2E claimed `8f63ff38…` at block
   `59358`. `release-c9e62745` and `release-f516e240` were retired when the
   daemon changed; `49ffbc7b`, `9a1a24ba`, `f4780b5b`, and `6db444ae` were

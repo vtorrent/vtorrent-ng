@@ -149,6 +149,12 @@ increments `RestartCount` and fails the finalizer.
 
 ## Known issues / cautions
 
+- **Incentive payment retry loop**: a debt that cannot be paid (for example,
+  a wallet whose only coin is the staking coin) is retried every 5 s with no
+  backoff, logging each failure. On this fleet it ran ~1,234 times in 1.7 h
+  until a non-stake coin was funded; it then settled. Add a cooldown and a
+  rate-limited warning in 2.0.1. `docs/torrent-status.md` documents the
+  funding workaround.
 - **Public faucet per-IP cap**: a later desktop E2E run may hit the cap; the
   spec accepts rate limits or availability as a non-claim.
 - **Catalog single-coin staker**: an announcement from a wallet whose only
