@@ -461,6 +461,7 @@ impl PeerManager {
                 addr: peer_addr,
                 state: PeerState::Connecting,
                 outbound: true,
+                dial_target: Some(addr.to_owned()),
                 best_height: 0,
                 user_agent: String::new(),
                 services: 0,
@@ -623,7 +624,13 @@ impl PeerManager {
         if self.peers.len() + self.pending_dials.len() >= MAX_PEERS {
             return false;
         }
-        if self.pending_dials.contains_key(key) {
+        if self.pending_dials.contains_key(key)
+            || (addr.is_none()
+                && self
+                    .peers
+                    .values()
+                    .any(|peer| peer.dial_target.as_deref() == Some(key)))
+        {
             return false;
         }
         !addr.map(|a| self.peers.contains_key(&a)).unwrap_or(false)
@@ -694,6 +701,7 @@ impl PeerManager {
                     addr: peer_addr,
                     state: PeerState::Connecting,
                     outbound: false,
+                    dial_target: None,
                     best_height: 0,
                     user_agent: String::new(),
                     services: 0,
@@ -847,6 +855,7 @@ impl PeerManager {
                 addr,
                 state: PeerState::Connected,
                 outbound: true,
+                dial_target: None,
                 best_height: 0,
                 user_agent,
                 services: 0,
@@ -1149,6 +1158,20 @@ mod tests {
 
     fn test_addr(port: u16) -> SocketAddr {
         format!("127.0.0.1:{}", port).parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn connected_hostname_is_not_redialed_until_removed() {
+        let mut pm = manager();
+        let listener = tokio::net::TcpListener::bind(test_addr(0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let seed = format!("localhost:{}", addr.port());
+        pm.register_connected(&seed, stream, TransportMode::Clearnet)
+            .unwrap();
+        assert!(!pm.try_dial_host(seed.clone()).await);
+        pm.peers.remove(&addr);
+        assert!(pm.try_dial_host(seed).await);
     }
 
     #[tokio::test]

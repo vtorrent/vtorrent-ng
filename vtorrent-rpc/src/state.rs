@@ -138,6 +138,9 @@ pub struct CatalogEntry {
 pub struct TorrentCatalog {
     #[serde(default)]
     pub entries: Vec<CatalogEntry>,
+    /// Displaced rows keyed by the height that replaced or evicted them.
+    #[serde(default)]
+    pub undo: std::collections::VecDeque<(u32, CatalogEntry)>,
     #[serde(default)]
     pub last_height: u32,
     #[serde(default)]

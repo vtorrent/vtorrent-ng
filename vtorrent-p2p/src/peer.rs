@@ -61,6 +61,7 @@ pub struct Peer {
     /// True when this node opened the connection. Only outbound peers count
     /// toward the outbound target, so inbound flood cannot suppress discovery.
     pub outbound: bool,
+    pub(crate) dial_target: Option<String>,
     pub best_height: u32,
     pub user_agent: String,
     pub services: u64,

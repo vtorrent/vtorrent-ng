@@ -211,18 +211,28 @@ fn merge_entry(catalog: &mut TorrentCatalog, entry: CatalogEntry, max_entries: u
         return;
     }
     // Keep one row per torrent, preferring the most recent announcement.
-    if let Some(existing) = catalog
+    let height = entry.block_height;
+    let displaced = if let Some(index) = catalog
         .entries
-        .iter_mut()
-        .find(|existing| existing.info_hash == entry.info_hash)
+        .iter()
+        .position(|existing| existing.info_hash == entry.info_hash)
     {
-        if entry.block_height >= existing.block_height {
-            *existing = entry;
+        if height < catalog.entries[index].block_height {
+            return;
         }
-        return;
+        Some(catalog.entries.remove(index))
+    } else if catalog.entries.len() >= max_entries {
+        catalog.entries.pop()
+    } else {
+        None
+    };
+    if let Some(previous) = displaced {
+        catalog.undo.push_back((height, previous));
+        if catalog.undo.len() > max_entries {
+            catalog.undo.pop_front();
+        }
     }
     catalog.entries.insert(0, entry);
-    catalog.entries.truncate(max_entries);
 }
 
 async fn save_catalog(state: &AppState) -> std::io::Result<()> {
@@ -254,37 +264,29 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
     let mut catalog = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice::<TorrentCatalog>(&bytes)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // A fresh index scans a bounded recent history instead of starting
-            // at the tip. This finds recent announcements without a full-chain
-            // startup scan.
-            let tip = {
-                let chain = state.chain.lock().await;
-                chain.best_height()
-            };
-            TorrentCatalog {
-                last_height: tip.saturating_sub(state.catalog_catchup_blocks),
-                ..TorrentCatalog::default()
-            }
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => TorrentCatalog::default(),
         Err(error) => return Err(error),
     };
 
-    let (tip, tip_hash) = {
+    let (tip, tip_hash, cursor_valid) = {
         let chain = state.chain.lock().await;
         let tip = chain.best_height();
         let hash = chain
             .block_hash_at_height(tip)
             .map(hex::encode)
             .unwrap_or_default();
-        (tip, hash)
+        let valid = catalog.last_height <= tip
+            && chain
+                .block_hash_at_height(catalog.last_height)
+                .is_some_and(|h| hex::encode(h) == catalog.last_hash);
+        (tip, hash, valid)
     };
-    // A reorg or a rollback while offline can leave entries above the current
-    // tip. Discard them before calculating the catch-up range.
-    catalog.entries.retain(|entry| entry.block_height <= tip);
-    if catalog.last_height > tip {
-        catalog.last_height = tip;
-        catalog.last_hash = tip_hash.clone();
+    if !cursor_valid {
+        catalog = TorrentCatalog::default();
+    }
+    catalog.entries.truncate(state.catalog_max_entries);
+    while catalog.undo.len() > state.catalog_max_entries {
+        catalog.undo.pop_front();
     }
     let start = catalog.last_height.saturating_add(1).max(
         tip.saturating_sub(state.catalog_catchup_blocks)
@@ -296,23 +298,19 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
                 let chain = state.chain.lock().await;
                 chain.get_block_at_height_owned(height)
             };
-            let Some(block) = block else {
-                continue;
-            };
+            let block = block.ok_or_else(|| {
+                std::io::Error::other(format!("catalog block {height} unavailable"))
+            })?;
             let hash = block.header.hash();
             for entry in
                 entries_for_block(height, &hash, block.header.timestamp, &block.transactions)
             {
                 merge_entry(&mut catalog, entry, state.catalog_max_entries);
             }
-            catalog.last_height = height;
-            catalog.last_hash = hex::encode(hash);
         }
     }
-    if catalog.last_height < tip {
-        catalog.last_height = tip;
-        catalog.last_hash = tip_hash;
-    }
+    catalog.last_height = tip;
+    catalog.last_hash = tip_hash;
     *state.torrent_catalog.write().await = catalog;
     save_catalog(state).await
 }
@@ -347,11 +345,29 @@ pub async fn index_catalog_block(
 
 /// Remove entries from rolled-back blocks after a reorg, then index the fork.
 pub async fn rollback_catalog(state: &AppState, height: u32) {
+    let parent = height.saturating_sub(1);
+    let parent_hash = state
+        .chain
+        .lock()
+        .await
+        .block_hash_at_height(parent)
+        .map(hex::encode)
+        .unwrap_or_default();
     {
         let mut catalog = state.torrent_catalog.write().await;
         catalog.entries.retain(|entry| entry.block_height < height);
-        catalog.last_height = height.saturating_sub(1);
-        catalog.last_hash.clear();
+        while catalog.undo.back().is_some_and(|(at, _)| *at >= height) {
+            let (_, previous) = catalog.undo.pop_back().unwrap();
+            if previous.block_height < height {
+                catalog.entries.push(previous);
+            }
+        }
+        catalog
+            .entries
+            .sort_by_key(|e| std::cmp::Reverse(e.block_height));
+        catalog.entries.truncate(state.catalog_max_entries);
+        catalog.last_height = parent;
+        catalog.last_hash = parent_hash;
     }
     if let Err(error) = save_catalog(state).await {
         tracing::warn!("Could not persist the rolled-back torrent catalog: {error}");
@@ -487,6 +503,64 @@ mod tests {
             claim_signature: None,
             auth: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn catalog_reorg_restores_replaced_announcement() {
+        let state = AppState::new();
+        for (height, name) in [(7, "original"), (10, "replacement"), (11, "latest")] {
+            index_catalog_block(
+                &state,
+                height,
+                &[height as u8; 32],
+                1,
+                &[test_tx([42; 20], name, 123)],
+            )
+            .await;
+        }
+        rollback_catalog(&state, 10).await;
+        index_catalog_block(&state, 10, &[55; 32], 2, &[]).await;
+        let catalog = state.torrent_catalog.read().await;
+        assert_eq!(
+            catalog.entries.first().map(|e| e.name.as_str()),
+            Some("original")
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_undo_survives_disk_roundtrip_and_restores_eviction() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.catalog_max_entries = 1;
+        let path = dir.path().join("catalog.json");
+        state.torrent_catalog_path = Some(path.clone());
+        for h in [1, 2] {
+            index_catalog_block(
+                &state,
+                h,
+                &[h as u8; 32],
+                1,
+                &[test_tx([h as u8; 20], "test", 123)],
+            )
+            .await;
+        }
+        *state.torrent_catalog.write().await =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        rollback_catalog(&state, 2).await;
+        assert_eq!(
+            state.torrent_catalog.read().await.entries[0].block_height,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_startup_rejects_stale_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.torrent_catalog_path = Some(dir.path().join("catalog.json"));
+        index_catalog_block(&state, 0, &[77; 32], 1, &[test_tx([42; 20], "orphan", 123)]).await;
+        load_catalog(&state).await.unwrap();
+        assert!(state.torrent_catalog.read().await.entries.is_empty());
     }
 
     #[tokio::test]
