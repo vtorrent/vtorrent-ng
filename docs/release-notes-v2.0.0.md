@@ -1,10 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; the 168-hour soak is running on
-`c9e62745`. Not yet published.** These notes describe the daemon image
-`vtorrent/node:release-c9e62745` (`sha256:281bb0ac…`), daemon `29877c99…`,
-`btc-state-stage` `fe091a6f…`, and desktop/tooling commit `c9e62745`
-(`vTorrent_2.0.0_amd64.deb` `6fea6e78…`), rust 1.92.0. Update the SHA, image
+`f516e240`. Not yet published.** These notes describe the daemon image
+`vtorrent/node:release-f516e240` (`sha256:1ad63766…`), daemon `8951274f…`,
+`btc-state-stage` `1b881212…`, and desktop/tooling commit `f516e240`
+(`vTorrent_2.0.0_amd64.deb` `b07c9538…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -192,22 +192,17 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-c9e62745`**, started
-  `2026-12-12T07:25:11Z` and ending `2026-12-19T07:25:11Z`. The first
-  observation at `07:31:03Z` showed tip agreement at height 8, BTC 979,780,
-  all three nodes BTC-synced, per-series samples `1/1`, zero restarts, and
-  zero failure findings. The fleet seeded a complete 4 MiB single-file
-  torrent on node3; node2 started from an unowned partial copy, verified two
-  pieces, downloaded the rest, and matched SHA-256 `9826c029…`; node1 joined
-  by magnet only and fetched the info dict via BEP-9; the headless adopt RPC
-  verified a separate 1 MiB torrent with `adopted_pieces: 4`. The catalog now
-  defaults to a 50,000-block/entry archive (up to 1,000,000); a single-coin
-  catalog attempt failed clearly, and after a non-stake coin was funded the
-  announcement mined at block 7 with its tracker. The desktop E2E claimed
-  `b28170d4…` at block `45468`, confirmed on-chain. The `49ffbc7b`,
-  `9a1a24ba`, `f4780b5b`, and `6db444ae` windows were retired when the
-  shipping daemon changed; `f47a068`, `ce0b4f3`, and `edca530` were retired
-  for their own source changes. See `docs/soak-log.md` 2026-12-12.
+- Soak: **168-hour window running on `release-f516e240`**, started
+  `2026-12-13T00:35:14Z` and ending `2026-12-20T00:35:14Z`. The first
+  evidence block at `01:23:14Z` showed tip agreement at height 49, every raw
+  30-second scrape present for all three nodes, BTC 979,898 with
+  `synced=true`, zero restarts, and zero failure findings. The fleet ran a
+  16-piece adoption, a complete 4 MiB single-file download that matched
+  SHA-256 `9826c029…`, and a catalog announcement indexed at height 7 by all
+  three nodes. The desktop E2E claimed `a0b36821…` at block `58109`.
+  `release-c9e62745` was retired when the catalog reorg-recovery fix changed
+  the daemon; `49ffbc7b`, `9a1a24ba`, `f4780b5b`, and `6db444ae` were
+  retired for their own source changes. See `docs/soak-log.md` 2026-12-13.
 
 ### Final candidate changes
 
@@ -253,9 +248,9 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bundled creator, adopt, and tracker binaries with validated paths, URLs,
   native file pickers, and lifecycle. Settlement budget/cap persist across app
   restarts and apply on the next node start. On-chain announcements use a
-  1-sat OP_RETURN; the node indexes new blocks, rolls back entries on reorg,
-  and the catalog panel can add a torrent as a magnet or announce a live
-  session. The standalone tracker supports labelled tokens (`--token` or a
+  1-sat OP_RETURN; the node indexes new blocks, rolls back entries on reorg
+  and restores a replaced announcement from bounded undo history, and the
+  catalog panel can add a torrent as a magnet or announce a live session. The standalone tracker supports labelled tokens (`--token` or a
   `label:token` file), per-IP rate limiting, `--trust-proxy` behind a reverse
   proxy, optional built-in TLS (`--tls-cert`/`--tls-key`), per-token rate
   limits, `SIGHUP` certificate reload, and optional swarm snapshots across

@@ -1,16 +1,16 @@
 # Final release candidate — v2.0.0
 
-Status: **candidate `c9e62745` is built; the full gate, image/package
-verification, the paid desktop E2E, the catalog archive/stake-reserve live
-workload, the dry run, and the first counted observation passed.**
+Status: **Replacement `f516e240` is built. Verification in progress.**
+The catalog now restores displaced announcements on rollback and checks its
+saved block hash before catch-up. A connected hostname seed suppresses
+duplicate outbound dials until its peer is removed.
 
 ## Source and toolchain
 
 | Item | Value |
 |---|---|
-| Shipping daemon source | `c9e62745` (`c9e62745`) |
-| Desktop/tooling source | `1858a952` (tracker snapshots, catalog copy/host UI, axum-server 0.8 on the 49ffbc7b daemon) |
-| Tests/docs tree | current `main` tip (test/docs-only after the desktop source) |
+| Shipping daemon and desktop source | `f516e240` |
+| Monitoring | `e092d594` (raw scrapes, BTC health, per-node identity checks) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
 | Docker bases | pinned by digest in `docker/Dockerfile` |
@@ -46,35 +46,38 @@ existing data is adopted.
 
 ## Artifact
 
-- Image: `vtorrent/node:release-c9e62745`
+- Image: `vtorrent/node:release-f516e240`
 - Image digest:
-  `sha256:281bb0ac6c44b216a3aef100fe24a45d60ef3ece10118f2091131730fa8742d8`
+  `sha256:1ad63766a83d88ba5980943d35e30bf1a51731e6566c1c737de48d2860092643`
 - Daemon:
-  `29877c993bb053537b9a5ce24f06cdabb0c656947ca7e41a8a9645c5fc5eb21c`
+  `8951274f7423c9296f9c24bbebf23129accef22e9d7aa0fe0e68c8e4fce82eb9`
 - `btc-state-stage`:
-  `fe091a6f4bb891fa534ab031de9714abdfb244f9328fa55c9780bb4535fe463b`
+  `1b881212433a99c32666fa521434fc4b98308d81e26944445ba6991c6e8d1478`
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
-  (19.91 MiB, SHA-256
-  `6fea6e785952defd25a2950b1eb3436ff96cd48e5c190ea6dc811fa06701cd4b`),
+  (19.94 MiB, SHA-256
+  `b07c95386df1de7e7454c2b9247b06495c9161320af7f1ff46a8ec17d1f734e9`),
   built from the final tree with the live `testnet.json`, tracker hardening,
   and the configurable catalog archive. All three tools are executable.
   Prior packages, including `5966e6a7…`, `6fe5f7da…`, and `26377c4f…`, are
   retired.
-- Archived image: `target/release-c9e62745-image.tar` (123 MiB, SHA-256
-  `0820d7c0edb90b23e5b197c74523db345daea43a04e97b386d19508a79920396`).
+- Archived image: `target/release-f516e240-image.tar` (SHA-256
+  `12c24e00558fb4905e84032ba435f31b282676ab99aef75632ecb77d66ec8ba6`).
 
 ## 168-hour soak
 
-**Running on `release-c9e62745`.** Window start `2026-12-12T07:25:11Z`,
-window end `2026-12-19T07:25:11Z` (epoch `1797060311`). Fleet
-`release-c9e62745` (RPC base `25950`, torrent listener enabled), evidence at
-`target/release-c9e62745` (persistent), Prometheus at
-`http://127.0.0.1:23973`. The first observation at `07:31:03Z` showed tip
-agreement at height 8, Prometheus targets `3/3`, per-series `1/1` samples,
-all three nodes BTC-synced at 979,780, zero restarts, and RSS ~132–158 MiB.
-The early finalizer dry run passed.
+**Running on `release-f516e240`.** Window start `2026-12-13T00:35:14Z`,
+window end `2026-12-20T00:35:14Z` (epoch `1797122114`). Fleet
+`release-f516e240` (RPC base `26050`, torrent listener enabled, seed torrent
+enabled), evidence at `target/release-f516e240` (persistent), Prometheus at
+`http://127.0.0.1:23974`. The first evidence block at `01:23:14Z` showed tip
+agreement at height 49, Prometheus targets `3/3`, every raw 30-second scrape
+present for all three instances, BTC 979,898 with `synced=true`, zero
+restarts, and RSS 118–134 MiB. The early finalizer dry run passed at
+`01:24:19Z`.
 
-The `release-49ffbc7b` window was retired when `c9e62745` made the catalog
+The `release-c9e62745` window was retired on 2026-12-13 when the catalog
+reorg-recovery fix changed the shipping daemon; its evidence is kept with
+`RETIRED.md`. The `release-49ffbc7b` window was retired when `c9e62745` made the catalog
 archive configurable; its evidence is kept at `target/release-49ffbc7b` with
 `RETIRED.md`. The `release-9a1a24ba` window was retired for the governance
 staking-coin spend fix; the `release-f4780b5b` window when the resoak batch
@@ -86,27 +89,55 @@ and `ccb0104` windows were retired for their own source changes.
 
 No shipping-daemon change may land after this start.
 
-Sign off at or after `2026-12-19T07:25:11Z` with the exact environment:
+Sign off at or after `2026-12-20T00:35:14Z` with the exact environment:
 
 ```bash
-SOAK_NAME=release-c9e62745 \
-SOAK_RPC_BASE=25950 \
-SOAK_API_KEY_FILE=$PWD/target/release-c9e62745-secrets/api-key \
-SOAK_EVIDENCE=$PWD/target/release-c9e62745 \
-SOAK_WINDOW_START=1797060311 \
-SOAK_IMAGE=vtorrent/node:release-c9e62745 \
-EXPECTED_DAEMON_SHA256=29877c993bb053537b9a5ce24f06cdabb0c656947ca7e41a8a9645c5fc5eb21c \
-EXPECTED_BTC_STAGE_SHA256=fe091a6f4bb891fa534ab031de9714abdfb244f9328fa55c9780bb4535fe463b \
+SOAK_NAME=release-f516e240 \
+SOAK_RPC_BASE=26050 \
+SOAK_API_KEY_FILE=$PWD/target/release-f516e240-secrets/api-key \
+SOAK_EVIDENCE=$PWD/target/release-f516e240 \
+SOAK_WINDOW_START=1797122114 \
+SOAK_IMAGE=vtorrent/node:release-f516e240 \
+EXPECTED_DAEMON_SHA256=8951274f7423c9296f9c24bbebf23129accef22e9d7aa0fe0e68c8e4fce82eb9 \
+EXPECTED_BTC_STAGE_SHA256=1b881212433a99c32666fa521434fc4b98308d81e26944445ba6991c6e8d1478 \
 SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 scripts/soak-finalize.sh
 ```
 
-The finalizer writes `target/release-c9e62745/signoff.md`. Only after it
+The finalizer writes `target/release-f516e240/signoff.md`. Only after it
 passes should the fleet be torn down with
-`docker rm -f release-c9e62745-1 release-c9e62745-2 release-c9e62745-3 &&
-docker network rm release-c9e62745`.
+`docker rm -f release-f516e240-1 release-f516e240-2 release-f516e240-3 &&
+docker network rm release-f516e240`.
 
-## Multi-peer torrent workload
+Cron now points at this window: `:17` observer, `:47` watchdog
+(`SOAK_MAX_AGE_HOURS=3`), `09:07` local digest. The observer checks raw
+30-second Prometheus scrapes after a 300-second grace, BTC scan lag and
+history status, per-node image identity and start time, and a chain tip that
+must move within three hours. Re-running the observer does not create a false
+stall.
+
+## Recovery candidate verification
+
+The new `release-f516e240` fleet runs separately on RPC ports 26051 through
+26053 with Prometheus on `127.0.0.1:23974`. Its image passed verification
+against both hashes. The unsigned manifest covers the image archive and Debian
+package. All four packaged executables passed the shared-library check.
+
+On this fleet, node 3 adopted all 16 pieces of a 4 MiB torrent. The first
+partial transfer on node 2 started before node 3 was serving and ended in
+`Error` with two pieces. After removing and re-adding the test sessions with
+the seeder ready, node 2 matched SHA-256 `9826c029…`. All three nodes indexed
+transaction `f8a0146f…` with the test tracker at height 7. See
+`target/release-f516e240/workload-seeder-ready.log`. The test tracker was
+temporary. The early-start failure remains a separate follow-up.
+
+The observer reads actual 30-second scrapes after a 300-second grace period.
+Allow at least one full scrape period after grace before observing. It records
+BTC scan and authentication counters, checks for sustained scan lag and a
+blocked wallet history, and allows a fresh wallet 30 minutes to establish its
+scan cursor. The finalizer checks all three image IDs and start times.
+
+## Previous candidate's multi-peer torrent workload
 
 The `release-c9e62745` fleet runs the real engine with the configurable
 catalog archive:
@@ -134,9 +165,9 @@ catalog archive:
 - The prior `49ffbc7b` fleet exposed the catalog/governance spend conflict;
   this fleet validates both the clear refusal and the successful retry.
 
-## Desktop journey
+## Previous candidate's desktop journey
 
-The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the final
+The WebDriver E2E (`scripts/desktop-e2e.sh`) passed both journeys on the earlier
 `c9e62745` package (2/2) with a real paid claim:
 
 ```
@@ -185,7 +216,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
   submit RPC or a pre-funded faucet wallet. The public route is behind the
   dedicated Caddy container and the watchdog.
 
-## Verification evidence
+## Previous verification evidence
 
 - Full release gate on `c9e62745`:
   `RUN_AUDIT=1 scripts/release-check.sh` exited `0` with all workspace tests,
@@ -280,6 +311,25 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 plus platform and entrypoint; Docker image IDs are informational.**
 `scripts/verify-release-image.sh` enforces the content contract.
 
+## Verification evidence for `f516e240`
+
+- Full gate with `RUN_DESKTOP_E2E=1 SKIP_BUILD=1 IMAGE=...` exited `0` on the
+  clean tree: workspace tests, fmt/clippy, dependency audit, UI 115 tests,
+  145 Tauri tests, torrent tools 36 tests and lockfile audit.
+- Desktop WebDriver E2E **2/2** with a paid claim
+  `a0b36821…` at block `58109`.
+- Image content `result=ok` with daemon `8951274f…` and stage `1b881212…`;
+  all three fleet nodes run that image ID and started at `00:35:11Z` to
+  `00:35:12Z`.
+- Package `b07c9538…` (19.94 MiB) verified; all four packaged executables pass
+  the shared-library check.
+- Focused regressions: catalog reorg restore, eviction undo across a disk
+  round-trip, stale-cursor rejection, duplicate seed dial suppression, plus the
+  soak-script suite. Three defects were reproduced before their fixes.
+- Live workload on the new fleet: 16-piece adoption, a full 4 MiB download
+  matching `9826c029…`, and a catalog announcement indexed at height 7 on all
+  three nodes.
+
 ## Remaining gates
 
 - Complete the 168-hour soak; sign off with `scripts/soak-finalize.sh`.
@@ -300,17 +350,17 @@ plus platform and entrypoint; Docker image IDs are informational.**
    executable inside it, and prints the SHA-256 and size. `SKIP_FRONTEND=1`
    and `SKIP_TOOLS=1` reuse already-checked inputs.
 3. Re-run the local gate with `RUN_DESKTOP_E2E=1
-   IMAGE=vtorrent/node:release-c9e62745 scripts/release-check.sh`. It refuses a
+   IMAGE=vtorrent/node:release-f516e240 scripts/release-check.sh`. It refuses a
    dirty tree (modified or untracked) unless `ALLOW_DIRTY=1`, checks
    `vtorrent-ui/dist` when it exists, runs `scripts/audit-deps.sh` by default
    (`RUN_AUDIT=0` only when the advisory database is unreachable), verifies the
    `.deb` tools when a package is present, and includes the torrent tools
    tests.
-4. Tag the release commit (the shipping daemon source is `c9e62745`; the tag
+4. Tag the release commit (the shipping daemon source is `f516e240`; the tag
    may be a later docs/ops commit that does not change the daemon), attach the
    `.deb` and any macOS/Windows assets produced for that tag, and publish
    `SHA256SUMS` plus its minisign signature. The unsigned manifest and both
-   Linux assets are staged at `target/release-c9e62745-assets/`; sign
+   Linux assets are staged at `target/release-f516e240-assets/`; sign
    `SHA256SUMS` with the release key and verify it with
    `scripts/verify-release.sh` before publishing.
 5. Verify the published assets with `scripts/verify-release.sh`, and record

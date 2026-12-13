@@ -5418,3 +5418,46 @@ retired when `c9e62745` made the catalog archive configurable; see the
   `https://ntfy.sh/VTRSoakStatus`.
 
 No shipping-daemon change may land after this start.
+
+## 2026-12-13 — release candidate `f516e240`
+
+- Image `vtorrent/node:release-f516e240`
+  (`sha256:1ad63766a83d88ba5980943d35e30bf1a51731e6566c1c737de48d2860092643`),
+  daemon `8951274f7423c9296f9c24bbebf23129accef22e9d7aa0fe0e68c8e4fce82eb9`,
+  `btc-state-stage` `1b881212…`. Archived at
+  `target/release-f516e240-image.tar`
+  (`12c24e00558fb4905e84032ba435f31b282676ab99aef75632ecb77d66ec8ba6`).
+- Desktop package `b07c95386df1de7e7454c2b9247b06495c9161320af7f1ff46a8ec17d1f734e9`
+  (19.94 MiB).
+- Full release gate on the clean tree exited `0`: workspace tests, fmt/clippy,
+  audit, UI 115, Tauri 145, tools 36, tools lockfile audit, package
+  verification. Desktop WebDriver E2E 2/2 with paid claim
+  `a0b36821743791f7ab6df45155e8c1546c3736dc48c3a3e84e7565aeceb8d25b` at
+  block `58109`.
+- **Counted window:** `2026-12-13T00:35:14Z` → `2026-12-20T00:35:14Z`,
+  fleet `release-f516e240` (RPC base `26050`, torrent listener and seed torrent
+  enabled), evidence `target/release-f516e240`, Prometheus
+  `127.0.0.1:23974`.
+- First evidence `01:23:14Z`: tip agreement at height 49, every raw 30-second
+  scrape present for all three instances, BTC 979,898 synced, zero restarts,
+  RSS 118–134 MiB. Early finalizer dry run **DRY RUN PASS** at `01:24:19Z`.
+- **Fixes:** catalog reorg now restores a displaced announcement through a
+  bounded undo history; startup rejects a stale cursor hash and rescans;
+  connected hostname seeds suppress duplicate dials. Three regressions were
+  reproduced before the fixes (lost announcement, stale cursor kept, hostname
+  redialed).
+- **Live workload:** node3 adopted all 16 pieces; node2 completed the 4 MiB
+  transfer and matched SHA-256 `9826c029…`; all three nodes indexed
+  announcement `f8a0146f…` at height 7.
+- **Soak tooling:** raw scrape coverage, BTC scan/history/auth health,
+  per-node image and start checks in the finalizer, a full-interval guard, and
+  a time-based stall check that repeated observations cannot trip.
+- **Retired:** `release-c9e62745`, because this daemon change landed; evidence
+  kept with `RETIRED.md`. The old containers were left running.
+- **Follow-up:** a partial torrent added before its seeder finished announcing
+  can end in `Error` with a few pieces and no automatic retry.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
+  `https://ntfy.sh/VTRSoakStatus`.
+
+No shipping-daemon change may land after this start.

@@ -125,27 +125,24 @@ for i in 1 2 3; do
         fail=1
     fi
 
-    # Tip agreement alone does not prove the chain is advancing: a stalled
-    # staking set leaves every node on the same frozen tip. The regtest fleet
-    # targets a block per minute, so three unchanged hourly readings mean the
-    # chain has stopped producing.
+    # Tip agreement alone does not prove the chain is advancing. Track when the
+    # height was first seen: the chain must move within three hours, no matter
+    # how often the observer is re-run.
     if [[ "$height" =~ ^[0-9]+$ ]]; then
         state="$evidence/chain-height-${i}"
         chain_prev=-1
-        chain_stall=0
+        chain_since=$now_epoch
         if [[ -f "$state" ]]; then
-            read -r chain_prev chain_stall < "$state" || true
+            read -r chain_prev chain_since < "$state" || true
             [[ "$chain_prev" =~ ^[0-9]+$ ]] || chain_prev=-1
-            [[ "$chain_stall" =~ ^[0-9]+$ ]] || chain_stall=0
+            [[ "$chain_since" =~ ^[0-9]+$ ]] || chain_since=$now_epoch
         fi
-        if [[ "$chain_prev" == "$height" ]]; then
-            chain_stall=$((chain_stall + 1))
-        else
-            chain_stall=0
+        if [[ "$chain_prev" != "$height" ]]; then
+            chain_since=$now_epoch
         fi
-        printf '%s %s\n' "$height" "$chain_stall" > "$state"
-        if (( chain_stall >= 3 )); then
-            notes+=("$container chain height has not advanced for ${chain_stall} observations (still ${height})")
+        printf '%s %s\n' "$height" "$chain_since" > "$state"
+        if (( now_epoch - chain_since >= 3 * 3600 )); then
+            notes+=("$container chain height has not advanced for $(((now_epoch - chain_since) / 3600))h (still ${height})")
             fail=1
         fi
     fi
@@ -157,20 +154,18 @@ for i in 1 2 3; do
     if [[ "$btc_height" =~ ^[0-9]+$ ]]; then
         state="$evidence/btc-height-${i}"
         prev_height=-1
-        stall_count=0
+        first_seen=$now_epoch
         if [[ -f "$state" ]]; then
-            read -r prev_height stall_count < "$state" || true
+            read -r prev_height first_seen < "$state" || true
             [[ "$prev_height" =~ ^[0-9]+$ ]] || prev_height=-1
-            [[ "$stall_count" =~ ^[0-9]+$ ]] || stall_count=0
+            [[ "$first_seen" =~ ^[0-9]+$ ]] || first_seen=$now_epoch
         fi
-        if [[ "$prev_height" == "$btc_height" ]]; then
-            stall_count=$((stall_count + 1))
-        else
-            stall_count=0
+        if [[ "$prev_height" != "$btc_height" ]]; then
+            first_seen=$now_epoch
         fi
-        printf '%s %s\n' "$btc_height" "$stall_count" > "$state"
-        if (( stall_count >= 3 )); then
-            notes+=("$container BTC height has not advanced for ${stall_count} observations (still ${btc_height})")
+        printf '%s %s\n' "$btc_height" "$first_seen" > "$state"
+        if (( now_epoch - first_seen >= 3 * 3600 )); then
+            notes+=("$container BTC height has not advanced for $(((now_epoch - first_seen) / 3600))h (still ${btc_height})")
             fail=1
         fi
     fi

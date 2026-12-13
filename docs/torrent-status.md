@@ -93,6 +93,10 @@ claim more than the shipped code.
 - The catalog is announcement-only: there is no moderation, reputation, or
   on-chain registry of files beyond the OP_RETURN record. A fresh data
   directory scans only the configured history (50,000 blocks by default).
+- A download added before its seeder has announced can exhaust the engine's
+  retry budget and end in `Error` with a few pieces. Resume or re-add the
+  torrent once the seeder is serving; automatic retry after `Error` is not
+  wired.
 - The seeder can serve BEP-9 metadata only when the raw info dict was
   registered from the `.torrent` sidecar; a session that lost its sidecar
   serves pieces but not metadata.
