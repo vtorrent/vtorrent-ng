@@ -354,7 +354,6 @@ async fn malformed_announce_and_scrape_queries_are_rejected() {
             percent_encode(&[0x52; 21])
         ),
         // Port bounds.
-        valid.replace("port=6881", "port=0"),
         valid.replace("port=6881", "port=65536"),
         valid.replace("port=6881", "port=abc"),
         // Numeric bounds.
@@ -618,4 +617,61 @@ async fn snapshot_drops_peers_older_than_the_timeout() {
     })
     .unwrap();
     assert_eq!(reloaded.handle().peer_counts(&info_hash), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_listening_peer_is_tracked_but_not_served() {
+    set_allow_private_tracker_targets(true);
+    let (_handle, address, task) = start_tracker(TrackerConfig::default()).await;
+    let client = HttpTracker::new().unwrap();
+    let info_hash = [0x31; 20];
+
+    let quiet = client
+        .announce(&announce_request(
+            address,
+            info_hash,
+            [0x04; 20],
+            0,
+            1_000,
+            AnnounceEvent::Started,
+            50,
+        ))
+        .await
+        .expect("port 0 announce");
+    assert_eq!(quiet.incomplete, 1);
+    assert!(quiet.peers.is_empty());
+
+    let visible = client
+        .announce(&announce_request(
+            address,
+            info_hash,
+            [0x05; 20],
+            7_101,
+            1_000,
+            AnnounceEvent::Started,
+            50,
+        ))
+        .await
+        .expect("listening announce");
+    assert_eq!(visible.incomplete, 2);
+    assert!(
+        peer_ports(&visible).is_empty(),
+        "the port-0 peer is not served"
+    );
+
+    let third = client
+        .announce(&announce_request(
+            address,
+            info_hash,
+            [0x06; 20],
+            7_102,
+            1_000,
+            AnnounceEvent::Started,
+            50,
+        ))
+        .await
+        .expect("second listening announce");
+    assert_eq!(peer_ports(&third), vec![7_101]);
+
+    task.abort();
 }

@@ -976,11 +976,9 @@ fn handle_announce(
 ) -> Result<Value, TrackerError> {
     let info_hash = parse_info_hash(params.required("info_hash")?)?;
     let peer_id = parse_peer_id(params.required("peer_id")?)?;
-    let port = parse_u64("port", params.required("port")?, u16::MAX as u64)?;
-    if port == 0 {
-        return Err(bad_request("port must be between 1 and 65535"));
-    }
-    let port = port as u16;
+    // BEP-3: port 0 means the client is not listening. Keep the swarm entry
+    // (it still counts) but never hand the endpoint to other peers.
+    let port = parse_u64("port", params.required("port")?, u16::MAX as u64)? as u16;
     let _uploaded = parse_u64("uploaded", params.required("uploaded")?, i64::MAX as u64)?;
     let _downloaded = parse_u64(
         "downloaded",
@@ -1178,7 +1176,9 @@ fn compact_peers(
     let mut candidates: Vec<&PeerEntry> = swarm
         .peers
         .iter()
-        .filter(|(peer_id, peer)| *peer_id != exclude && requester != Some((peer.ip, peer.port)))
+        .filter(|(peer_id, peer)| {
+            *peer_id != exclude && peer.port != 0 && requester != Some((peer.ip, peer.port))
+        })
         .map(|(_, peer)| peer)
         .collect();
     candidates.sort_by_key(|peer| (peer.ip, peer.port));
@@ -1516,5 +1516,32 @@ mod tests {
             client_ip(remote, &headers, true),
             "203.0.113.9".parse::<IpAddr>().unwrap()
         );
+    }
+
+    #[test]
+    fn compact_peers_omits_non_listening_entries() {
+        let mut swarm = Swarm::default();
+        swarm.peers.insert(
+            [0x33; 20],
+            PeerEntry {
+                ip: "127.0.0.1".parse().unwrap(),
+                port: 0,
+                left: 1_000,
+                last_seen: Instant::now(),
+                completed: false,
+            },
+        );
+        swarm.peers.insert(
+            [0x44; 20],
+            PeerEntry {
+                ip: "127.0.0.1".parse().unwrap(),
+                port: 7001,
+                left: 0,
+                last_seen: Instant::now(),
+                completed: true,
+            },
+        );
+        let (compact, _) = compact_peers(&swarm, &[0x22; 20], None, 50);
+        assert_eq!(compact, vec![127, 0, 0, 1, 0x1B, 0x59]);
     }
 }

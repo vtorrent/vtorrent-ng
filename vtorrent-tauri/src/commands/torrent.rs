@@ -190,6 +190,10 @@ pub(crate) async fn enable_desktop_seeder(
             .await;
     }
     *rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
+    // Matches the seeder's listener so the node recognises its own endpoint.
+    rpc_state
+        .torrent_announce_port
+        .store(listen.port(), std::sync::atomic::Ordering::Relaxed);
     let cancel = tokio_util::sync::CancellationToken::new();
     *state
         .torrent_seeder_cancel
@@ -237,6 +241,9 @@ pub(crate) async fn disable_desktop_seeder(
         cancel.cancel();
     }
     *rpc_state.torrent_seeder.write().await = None;
+    rpc_state
+        .torrent_announce_port
+        .store(0, std::sync::atomic::Ordering::Relaxed);
     *rpc_state.torrent_seeding_requested.write().await = false;
     if let Err(error) = vtorrent_rpc::handlers::torrent::save_torrent_state(rpc_state).await {
         tracing::warn!("Could not persist desktop seeding intent: {error}");

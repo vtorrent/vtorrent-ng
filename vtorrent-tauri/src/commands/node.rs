@@ -520,9 +520,7 @@ pub async fn start_node(
 
     let mut rpc_state = RpcAppState::new_with_shared(node.chain_arc(), node.mempool_arc());
     rpc_state.network = network_name.to_string();
-    // Matches the desktop seeder's listener so the node recognises its own
-    // announced endpoint.
-    rpc_state.torrent_announce_port = 22630;
+
     rpc_state.regtest = regtest;
     rpc_state.staking_state_path = Some(data_dir.join("staking.json"));
     rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));

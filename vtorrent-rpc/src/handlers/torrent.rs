@@ -398,7 +398,9 @@ pub async fn spawn_torrent_engine(
     let limits = Arc::clone(&state.torrent_limits);
     let seed_ratio_target = Arc::clone(&state.seed_ratio_target);
     let local_wif = state.wallet_wif.read().await.clone();
-    let announce_port = state.torrent_announce_port;
+    let announce_port = state
+        .torrent_announce_port
+        .load(std::sync::atomic::Ordering::Relaxed);
     let metadata_path = {
         let info_hash = {
             let guard = state.torrent_sessions.read().await;
