@@ -84,6 +84,10 @@ class CandidateTests(unittest.TestCase):
             del metrics['scan_lag_blocks']
             self.assertTrue(health.health('', ['node'], 400))
             self.assertFalse(health.health('', ['node'], 3600))
+            del metrics['auth_failures_total']
+            with contextlib.redirect_stdout(io.StringIO()) as missing:
+                self.assertFalse(health.health('', ['node'], 400))
+            self.assertIn('metrics missing (auth_failures_total)', missing.getvalue())
 
     def test_replaced_nodes_cannot_pass_signoff(self):
         with tempfile.TemporaryDirectory() as directory:
