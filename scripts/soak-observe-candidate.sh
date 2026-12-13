@@ -37,16 +37,6 @@ range_start=$((window_start + startup_grace))
 # The window must not start before the fleet did. A hand-entered start that is
 # earlier than the containers makes the window look older than the image has
 # actually run, which would allow a sign-off that has not been earned.
-container_started=$(docker inspect "${name}-1" --format '{{.State.StartedAt}}' 2>/dev/null || true)
-if [[ -n "$container_started" ]]; then
-    started_epoch=$(date -u -d "$container_started" +%s 2>/dev/null || echo 0)
-    if (( started_epoch > 0 && window_start < started_epoch - 60 )); then
-        echo "error: window start $(date -u -d "@${window_start}" +%FT%TZ) precedes the fleet start $(date -u -d "@${started_epoch}" +%FT%TZ)" >&2
-        echo "       use the created_at from deployment.txt; the window cannot be older than the image" >&2
-        exit 3
-    fi
-fi
-
 now_epoch=$(date +%s)
 now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 since_iso=$(date -u -d "@${window_start}" +%Y-%m-%dT%H:%M:%SZ)
@@ -77,6 +67,12 @@ declare -a restarts_arr=()
 for i in 1 2 3; do
     port=$((rpc_base + i))
     container="${name}-${i}"
+    started=$(docker inspect "$container" --format '{{.State.StartedAt}}' 2>/dev/null || true)
+    started_epoch=$(date -u -d "${started:-invalid}" +%s 2>/dev/null || echo 0)
+    if (( started_epoch <= 0 || started_epoch > window_start )); then
+        notes+=("$container missing start time or started after window start: ${started:-unknown}")
+        fail=1
+    fi
     info="$(curl -fsS --max-time 10 -H "X-Api-Key: $api_key" \
         "http://127.0.0.1:${port}/api/v1/info")" || { fail=1; info='{}'; }
     height="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("block_height","?"))' <<<"$info")"
@@ -100,7 +96,10 @@ for i in 1 2 3; do
     restarts="$(docker inspect -f '{{.RestartCount}}' "$container" 2>/dev/null || echo '?')"
     rss_arr+=("$rss")
     restarts_arr+=("$restarts")
-    [[ "$restarts" == "0" ]] || fail=1
+    if [[ "$restarts" != "0" ]]; then
+        notes+=("$container restarts=$restarts")
+        fail=1
+    fi
 
     if [[ "$height" == "?" || -z "$height" ]]; then
         notes+=("$container did not report a block height")
@@ -266,20 +265,11 @@ for i in extra:
         esac
     done < <(tail -n +2 <<<"$up_report")
 
-    # A daily point-in-time sample cannot see a node that was down between
-    # runs. Query the whole window at 5-minute resolution and check every
-    # expected instance separately: an aggregate count lets one node's gap hide
-    # behind the other two nodes' samples.
+    # A range vector returns actual scrapes, without Prometheus lookback filling gaps.
     range_json="$(curl -fsS --max-time 20 --get \
-        --data-urlencode 'query=up{job="vtorrent-daemon"}' \
-        --data-urlencode "start=${range_start}" \
-        --data-urlencode "end=${now_epoch}" \
-        --data-urlencode 'step=300' \
-        "${prom}/api/v1/query_range" 2>/dev/null)" || range_json='{"data":{"result":[]}}'
-    # The first sample is whatever Prometheus actually captured, not a guessed
-    # constant: image pulls and scrape alignment have pushed the first sample
-    # ten minutes into a window. Coverage is therefore measured from the first
-    # real sample, and a window with no samples at all is reported separately.
+        --data-urlencode "query=up{job=\"vtorrent-daemon\"}[$((now_epoch - range_start))s]" \
+        --data-urlencode "time=${now_epoch}" \
+        "${prom}/api/v1/query" 2>/dev/null)" || range_json='{"data":{"result":[]}}'
     range_report="$(python3 -c '
 import json, sys
 start, end, step = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
@@ -289,10 +279,8 @@ by_instance = {}
 for series in result:
     by_instance[series.get("metric", {}).get("instance", "?")] = series
 
-firsts = [float(t) for series in result if series.get("metric", {}).get("instance") in expected
-         for t, _ in series.get("values", [])]
-coverage_start = max(start, int(min(firsts))) if firsts else start
-expected_samples = (end - coverage_start) // step + 1 if firsts else 0
+coverage_start = start
+expected_samples = (end - start) // step
 print(f"S|{len(result)}|{coverage_start}|{expected_samples}")
 for instance in expected:
     series = by_instance.pop(instance, None)
@@ -300,7 +288,7 @@ for instance in expected:
         print(f"{instance}|0|{expected_samples}|{expected_samples}|0|absent")
         continue
     values = [v for _, v in series.get("values", [])]
-    down = sum(1 for v in values if v == "0")
+    down = sum(1 for v in values if v != "1")
     got = len(values)
     print(f"{instance}|{got}|{expected_samples}|{max(0, expected_samples - got)}|{down}|present")
 for instance in by_instance:
@@ -308,7 +296,7 @@ for instance in by_instance:
     down = sum(1 for v in values if v == "0")
     got = len(values)
     print(f"{instance}|{got}|{expected_samples}|{max(0, expected_samples - got)}|{down}|unexpected")
-' "$range_start" "$now_epoch" 300 "$expected_instances" <<<"$range_json" 2>/dev/null \
+' "$range_start" "$now_epoch" 30 "$expected_instances" <<<"$range_json" 2>/dev/null \
         || printf 'S|0|%s|0\n' "$range_start")"
     range_summary="$(sed -n '1p' <<<"$range_report")"
     IFS='|' read -r range_tag series coverage_start expected_samples <<<"$range_summary"
@@ -326,7 +314,7 @@ for instance in by_instance:
         coverage_from="never"
         observed_grace=$(( startup_grace ))
     fi
-    echo "- Prometheus range (\`${since_iso}\` to \`${now_iso}\`, 5 min step): series \`${series}\`, coverage from \`${coverage_from}\` (+${observed_grace}s after deploy), expected \`${expected_samples}\` sample(s) per series."
+    echo "- Prometheus range (\`${since_iso}\` to \`${now_iso}\`, raw 30s scrapes): series \`${series}\`, coverage from \`${coverage_from}\` (+${observed_grace}s after deploy), minimum \`${expected_samples}\` sample(s) per series."
     if [[ "$series" != "$expected_count" ]]; then
         echo "- **Prometheus range has ${series} series; expected ${expected_count}**"
         fail=1
@@ -359,6 +347,10 @@ for instance in by_instance:
             fail=1
         fi
     done < <(tail -n +2 <<<"$range_report")
+    if ! python3 "$(dirname "$0")/soak-btc-health.py" "$prom" "$expected_instances" "$elapsed_secs"; then
+        echo '- **BTC health check failed**'
+        fail=1
+    fi
     echo "- Container restarts must all be \`0\`; any nonzero exits this check."
 } >> "$out"
 

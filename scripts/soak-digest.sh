@@ -8,8 +8,7 @@
 #   SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 #   scripts/soak-digest.sh
 #
-# Read-only. The message carries only the candidate name, heights, BTC height,
-# observation counters, and window times; no paths, ports, keys, or wallet data.
+# Read-only. Only aggregate diagnostics are sent, never raw logs or wallet data.
 set -euo pipefail
 
 name="${SOAK_NAME:?set SOAK_NAME}"
@@ -85,6 +84,23 @@ btc_list="${btcs[0]},${btcs[1]},${btcs[2]}"
 restart_list="${restarts[0]},${restarts[1]},${restarts[2]}"
 
 attention=0
+btc_health="$(python3 "$(dirname "$0")/soak-btc-health.py" "${PROM_URL:-http://127.0.0.1:23973}" \
+    "${SOAK_PROM_INSTANCES:-candidate1:22525 candidate2:22525 candidate3:22525}" "$elapsed")" || attention=1
+btc_health="$(sed -E 's/^- BTC [^ ]+: //' <<<"$btc_health" | paste -sd ';')"
+since=$((now - 86400))
+(( since >= window_start )) || since=$window_start
+diagnostics=()
+for i in 1 2 3; do
+    if counts=$(docker logs --since "$since" "${name}-${i}" 2>&1 | awk '
+        /vtorrent_p2p/ && /WARN/ {warn++}
+        /Reorg: fork point at height/ {reorg++}
+        END {printf "%d/%d",warn,reorg}'); then
+        diagnostics+=("$counts")
+    else
+        diagnostics+=("?/?")
+        attention=1
+    fi
+done
 [[ "$failures" != "0" ]] && attention=1
 (( obs == 0 )) && attention=1
 (( last_age > 7200 )) && attention=1
@@ -106,6 +122,7 @@ else
 fi
 
 body="candidate=${name} status=${status} elapsed=$((elapsed / 3600))h/$((required / 3600))h remaining=$((remaining / 3600))h heights=${height_list} btc=${btc_list} synced=${synced_ok}/3 observations=${obs} failures=${failures} last_obs=${last_text} max_gap=${max_gap}m restarts=${restart_list} window_end=$(date -u -d "@${end}" +%Y-%m-%dT%H:%M:%SZ)"
+body+=" btc_health=[${btc_health:-unavailable}] p2p_warnings/reorgs_24h=${diagnostics[*]}"
 echo "$body"
 curl -fsS -m 10 \
     -H "Title: vTorrent soak daily: ${name} (${status})" \

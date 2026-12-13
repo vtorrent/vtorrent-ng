@@ -23,7 +23,7 @@ rpc_base="${SOAK_RPC_BASE:?set SOAK_RPC_BASE}"
 key_file="${SOAK_API_KEY_FILE:?set SOAK_API_KEY_FILE}"
 evidence="${SOAK_EVIDENCE:?set SOAK_EVIDENCE}"
 window_start="${SOAK_WINDOW_START:?set SOAK_WINDOW_START}"
-image="${SOAK_IMAGE:-}"
+image="${SOAK_IMAGE:?set SOAK_IMAGE}"
 required="${SOAK_REQUIRED_SECS:-604800}"
 min_observations="${SOAK_MIN_OBSERVATIONS:-150}"
 max_observation_age="${SOAK_MAX_OBSERVATION_AGE:-7200}"
@@ -114,18 +114,25 @@ for i in 1 2 3; do
 done
 
 image_block=""
-if [[ -n "$image" ]]; then
-    if ! image_block="$("$repo_root/scripts/verify-release-image.sh" "$image" 2>&1)"; then
-        notes+=("image content verification failed for $image")
-        fail=1
-    fi
-    running_image="$(docker inspect -f '{{.Image}}' "${name}-1" 2>/dev/null || echo missing)"
-    expected_image="$(docker image inspect "$image" --format '{{.Id}}' 2>/dev/null || echo missing)"
-    if [[ "$running_image" != "$expected_image" ]]; then
-        notes+=("fleet node1 runs image ${running_image}, expected ${expected_image}")
-        fail=1
-    fi
+if ! image_block="$("$repo_root/scripts/verify-release-image.sh" "$image" 2>&1)"; then
+    notes+=("image content verification failed for $image")
+    fail=1
 fi
+expected_image="$(docker image inspect "$image" --format '{{.Id}}' 2>/dev/null || echo missing)"
+for i in 1 2 3; do
+    running_image="$(docker inspect -f '{{.Image}}' "${name}-${i}" 2>/dev/null || echo missing)"
+    started="$(docker inspect -f '{{.State.StartedAt}}' "${name}-${i}" 2>/dev/null || echo missing)"
+    started_epoch=$(date -u -d "${started:-invalid}" +%s 2>/dev/null || echo 0)
+    image_block+=$'\n'"node${i} image=$running_image started=$started"
+    if (( started_epoch <= 0 || started_epoch > window_start )); then
+        notes+=("fleet node${i} start time missing or after window start: ${started}")
+        fail=1
+    fi
+    if [[ "$running_image" != "$expected_image" || "$expected_image" == missing ]]; then
+        notes+=("fleet node${i} runs image ${running_image}, expected ${expected_image}")
+        fail=1
+    fi
+done
 
 # Run the final observation last so its appended block reflects the end state.
 if ! "$repo_root/scripts/soak-observe-candidate.sh" "$window_start"; then
