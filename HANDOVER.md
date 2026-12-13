@@ -1,7 +1,7 @@
 # vTorrent 2.0.0 — session handover
 
-Last updated: 2026-12-13 01:30 UTC
-Working tree at handover: `f7b39f79` plus the docs edits in this commit
+Last updated: 2026-12-13 01:26 UTC
+Working tree at handover: `0565953a`
 Current counted candidate: `f516e240`
 Image: `vtorrent/node:release-f516e240`
 
@@ -21,7 +21,8 @@ evidence block and the early finalizer dry run passed.
 | Item | Value |
 |---|---|
 | Daemon source | `f516e240` |
-| Monitoring | `e092d594`, `e2143b5d`, `f7b39f79` (see `git log`) |
+| Monitoring | `e092d594`, `2143b5dd`, `fd0a106b`, `e5a0a1dc`, `f7b39f79` |
+| Docs | `0565953a` |
 | Image | `vtorrent/node:release-f516e240` |
 | Image ID | `sha256:1ad63766a83d88ba5980943d35e30bf1a51731e6566c1c737de48d2860092643` |
 | Daemon SHA-256 | `8951274f7423c9296f9c24bbebf23129accef22e9d7aa0fe0e68c8e4fce82eb9` |
