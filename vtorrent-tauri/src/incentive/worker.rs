@@ -720,7 +720,8 @@ pub async fn start(
                             );
                         }
                     }
-                    if account.unpaid_satoshis > 0
+                    if now >= account.next_attempt
+                        && account.unpaid_satoshis > 0
                         && !account.payment_in_flight
                         && account.pending_payment.is_none()
                         && !account.peer_address.is_empty()

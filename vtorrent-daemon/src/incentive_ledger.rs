@@ -27,6 +27,12 @@ pub struct IncentiveDebt {
     pub pending_satoshis: u64,
     #[serde(default)]
     pub payment_in_flight: bool,
+    /// Unix timestamp before which a failed payment is not retried.
+    #[serde(default)]
+    pub next_attempt: u64,
+    /// Consecutive failed attempts, used to grow the retry delay.
+    #[serde(default)]
+    pub failures: u32,
 }
 
 impl IncentiveDebt {
@@ -37,6 +43,21 @@ impl IncentiveDebt {
         self.pending_txid = None;
         self.pending_satoshis = 0;
         self.payment_in_flight = false;
+        self.failures = 0;
+        self.next_attempt = 0;
+    }
+
+    /// Record a failed attempt and defer the next one.
+    pub fn payment_failed(&mut self, now: u64) {
+        self.payment_in_flight = false;
+        self.failures = self.failures.saturating_add(1);
+        self.next_attempt = now.saturating_add(vtorrent_torrent::incentive::payment_retry_backoff(
+            self.failures,
+        ));
+    }
+
+    pub fn retry_ready(&self, now: u64) -> bool {
+        now >= self.next_attempt
     }
 
     #[cfg(test)]
@@ -131,6 +152,8 @@ impl IncentiveLedger {
             pending_txid,
             pending_satoshis,
             payment_in_flight: account.payment_in_flight,
+            next_attempt: 0,
+            failures: 0,
         });
     }
 
@@ -265,6 +288,8 @@ mod tests {
             pending_txid: Some([9u8; 32]),
             pending_satoshis: 400,
             payment_in_flight: true,
+            next_attempt: 0,
+            failures: 0,
         };
         debt.confirm_payment(400);
         assert_eq!(debt.unpaid_satoshis, 600);
@@ -329,6 +354,8 @@ mod tests {
             pending_txid: None,
             pending_satoshis: 0,
             payment_in_flight: false,
+            next_attempt: 0,
+            failures: 0,
         };
         ledger.debts.push(old);
         let mut account = receipt_account();
@@ -359,6 +386,8 @@ mod tests {
             pending_txid: Some([9u8; 32]),
             pending_satoshis: 400,
             payment_in_flight: false,
+            next_attempt: 0,
+            failures: 0,
         });
         let journal = JournalAccount {
             info_hash: [1u8; 20],
@@ -372,5 +401,29 @@ mod tests {
         assert_eq!(ledger.debts[0].pending_txid, Some([9u8; 32]));
         assert_eq!(ledger.debts[0].pending_satoshis, 400);
         assert_eq!(ledger.debts[0].unpaid_satoshis, 700);
+    }
+
+    #[test]
+    fn failed_ledger_payments_back_off_until_confirmed() {
+        let mut debt = IncentiveDebt {
+            id: 1,
+            key: "key".into(),
+            peer_address: "VPeer".into(),
+            unpaid_satoshis: 1_000,
+            pending_txid: None,
+            pending_satoshis: 0,
+            payment_in_flight: false,
+            next_attempt: 0,
+            failures: 0,
+        };
+        debt.payment_failed(100);
+        assert_eq!((debt.failures, debt.next_attempt), (1, 105));
+        assert!(!debt.retry_ready(104));
+        assert!(debt.retry_ready(105));
+        debt.payment_failed(105);
+        assert_eq!((debt.failures, debt.next_attempt), (2, 135));
+        debt.confirm_payment(0);
+        assert_eq!((debt.failures, debt.next_attempt), (0, 0));
+        assert!(debt.retry_ready(135));
     }
 }

@@ -1658,6 +1658,7 @@ async fn main() -> anyhow::Result<()> {
                         }
                     } else {
                         emitted_total = emitted_total.saturating_sub(result.amount_satoshis);
+                        debt.payment_failed(now);
                     }
                     debt.payment_in_flight = false;
                     ledger_changed = true;
@@ -1765,6 +1766,7 @@ async fn main() -> anyhow::Result<()> {
                     if debt.pending_txid.is_some()
                         || debt.payment_in_flight
                         || debt.unpaid_satoshis == 0
+                        || !debt.retry_ready(now)
                     {
                         continue;
                     }
@@ -1861,7 +1863,7 @@ async fn main() -> anyhow::Result<()> {
                             _ => {
                                 emitted_total =
                                     emitted_total.saturating_sub(result.amount_satoshis);
-                                account.payment_failed();
+                                account.payment_failed_at(now);
                             }
                         }
                         completed_session_intents.push(result.account_key.clone());
@@ -1970,6 +1972,7 @@ async fn main() -> anyhow::Result<()> {
                             && !account.payment_in_flight
                             && account.pending_payment.is_none()
                             && !account.peer_address.is_empty()
+                            && now >= account.next_attempt
                         {
                             let amount = vtorrent_torrent::payment::capped_payment_amount(
                                 account.unpaid_satoshis,

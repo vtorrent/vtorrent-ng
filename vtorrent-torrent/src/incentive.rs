@@ -117,6 +117,12 @@ pub struct PeerBandwidthAccount {
     /// A payment for `unpaid_satoshis` is currently in flight.
     #[serde(default)]
     pub payment_in_flight: bool,
+    /// Unix timestamp before which a failed payment is not retried.
+    #[serde(default)]
+    pub next_attempt: u64,
+    /// Consecutive failed payment attempts, used to grow the retry delay.
+    #[serde(default)]
+    pub failures: u32,
     /// A payment transaction that was broadcast but is not yet confirmed.
     ///
     /// The obligation stays in `unpaid_satoshis` until the transaction is
@@ -129,6 +135,23 @@ pub struct PeerBandwidthAccount {
     /// a newer durable record.
     #[serde(default)]
     pub state_version: u64,
+}
+
+/// Delay before retrying a failed incentive payment.
+///
+/// The first retry is quick so a transient build or mempool error recovers;
+/// repeated failures back off to ten minutes so an unpayable debt (for
+/// example a wallet whose only coin is the staking coin) is not rebuilt and
+/// signed on every five-second settlement tick.
+pub fn payment_retry_backoff(failures: u32) -> u64 {
+    match failures {
+        0 => 0,
+        1 => 5,
+        2 => 30,
+        3 => 120,
+        4 => 300,
+        _ => 600,
+    }
 }
 
 /// A broadcast incentive payment awaiting on-chain confirmation.
@@ -159,6 +182,8 @@ impl PeerBandwidthAccount {
             peer_epoch: None,
             unpaid_satoshis: 0,
             payment_in_flight: false,
+            next_attempt: 0,
+            failures: 0,
             pending_payment: None,
             state_version: 0,
         }
@@ -239,6 +264,9 @@ impl PeerBandwidthAccount {
 
     /// Check if a settlement is due based on bytes transferred or time elapsed.
     pub fn needs_settlement(&self, current_timestamp: u64) -> bool {
+        if current_timestamp < self.next_attempt {
+            return false;
+        }
         let time_elapsed = current_timestamp.saturating_sub(self.last_settlement);
         let bytes_total = self.bytes_uploaded.saturating_add(self.bytes_downloaded);
         time_elapsed >= PAYMENT_INTERVAL_SECS || bytes_total >= MIN_PAYMENT_BYTES
@@ -298,6 +326,8 @@ impl PeerBandwidthAccount {
         self.total_paid_satoshis = self.total_paid_satoshis.saturating_add(paid);
         self.payment_in_flight = false;
         self.pending_payment = None;
+        self.failures = 0;
+        self.next_attempt = 0;
         self.state_version = self.state_version.saturating_add(1);
         self.unpaid_satoshis
     }
@@ -309,6 +339,8 @@ impl PeerBandwidthAccount {
     /// only by [`Self::payment_confirmed`].
     pub fn record_payment_broadcast(&mut self, txid: [u8; 32], satoshis: u64) {
         self.payment_in_flight = false;
+        self.failures = 0;
+        self.next_attempt = 0;
         self.pending_payment = Some(PendingPayment {
             txid,
             satoshis: satoshis.min(self.unpaid_satoshis),
@@ -334,9 +366,18 @@ impl PeerBandwidthAccount {
         self.state_version = self.state_version.saturating_add(1);
     }
 
-    /// Clear the in-flight marker after a failed payment so it is retried.
+    /// Clear the in-flight marker after a failed payment and defer the next
+    /// attempt. Without the delay an unpayable debt is rebuilt and signed on
+    /// every settlement tick.
     pub fn payment_failed(&mut self) {
+        self.payment_failed_at(now_secs());
+    }
+
+    /// Time-aware form of [`Self::payment_failed`].
+    pub fn payment_failed_at(&mut self, now: u64) {
         self.payment_in_flight = false;
+        self.failures = self.failures.saturating_add(1);
+        self.next_attempt = now.saturating_add(payment_retry_backoff(self.failures));
         self.state_version = self.state_version.saturating_add(1);
     }
 
@@ -1112,5 +1153,28 @@ mod tests {
         account.payment_in_flight = true;
         assert_eq!(account.write_off_dust(MIN_PAYMENT_SATS), 0);
         assert_eq!(account.unpaid_satoshis, 1);
+    }
+
+    #[test]
+    fn failed_payment_backoff_grows_and_success_resets_it() {
+        assert_eq!(payment_retry_backoff(0), 0);
+        assert_eq!(payment_retry_backoff(1), 5);
+        assert_eq!(payment_retry_backoff(2), 30);
+        assert_eq!(payment_retry_backoff(3), 120);
+        assert_eq!(payment_retry_backoff(4), 300);
+        assert_eq!(payment_retry_backoff(9), 600);
+
+        let mut account = PeerBandwidthAccount::new("VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        account.unpaid_satoshis = MIN_PAYMENT_SATS;
+        account.payment_failed_at(1_000);
+        assert_eq!((account.failures, account.next_attempt), (1, 1_005));
+        assert!(!account.needs_settlement(1_000));
+        assert!(account.needs_settlement(1_005));
+
+        account.payment_failed_at(1_005);
+        assert_eq!((account.failures, account.next_attempt), (2, 1_035));
+        account.record_payment_broadcast([7u8; 32], MIN_PAYMENT_SATS);
+        assert_eq!((account.failures, account.next_attempt), (0, 0));
+        assert!(account.needs_settlement(1_035));
     }
 }
