@@ -1,7 +1,7 @@
 # vTorrent 2.0.0 — session handover
 
 Last updated: 2026-12-13 01:26 UTC
-Working tree at handover: `0565953a`
+Working tree at handover: clean (`git log -1` is the docs tip)
 Current counted candidate: `f516e240`
 Image: `vtorrent/node:release-f516e240`
 
