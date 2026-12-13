@@ -568,10 +568,14 @@ pub async fn run_engine(
     }
 
     // Snapshot the metainfo and tracker list.
-    let (metainfo, trackers) = {
+    let (metainfo, trackers, left) = {
         let guard = sessions.read().await;
         match guard.get_session(&session_id) {
-            Ok(s) => (s.metainfo.clone(), s.metainfo.all_trackers()),
+            Ok(s) => (
+                s.metainfo.clone(),
+                s.metainfo.all_trackers(),
+                s.metainfo.total_size.saturating_sub(s.bytes_downloaded),
+            ),
             Err(_) => return,
         }
     };
@@ -598,7 +602,7 @@ pub async fn run_engine(
     let trackers: Vec<String> = trackers.into_iter().take(MAX_TRACKER_ATTEMPTS).collect();
     let mut peers = match tokio::time::timeout_at(
         announce_deadline,
-        announce_trackers(announce_port, &trackers, &metainfo, peer_id),
+        announce_trackers(announce_port, &trackers, &metainfo, peer_id, left),
     )
     .await
     {
@@ -619,7 +623,7 @@ pub async fn run_engine(
     // If no peers were found via trackers, fall back to DHT (BEP-5), unless
     // the node runs with --no-dht or --isolated.
     if peers.is_empty() && crate::dht::dht_enabled() {
-        let dht = crate::dht::DhtClient::with_default_bootstrap();
+        let dht = crate::dht::DhtClient::with_default_bootstrap_async().await;
         if let Ok(Ok(dht_peers)) =
             tokio::time::timeout_at(announce_deadline, dht.get_peers(&metainfo.info_hash)).await
         {
@@ -1994,6 +1998,7 @@ async fn announce_trackers(
     trackers: &[String],
     metainfo: &Metainfo,
     peer_id: [u8; 20],
+    left: u64,
 ) -> Option<Vec<crate::tracker::TrackerPeer>> {
     let tracker = match HttpTracker::new() {
         Ok(t) => t,
@@ -2042,7 +2047,7 @@ async fn announce_trackers(
                 info_hash: &metainfo.info_hash,
                 peer_id: &peer_id,
                 downloaded: 0,
-                left: metainfo.total_size,
+                left,
                 uploaded: 0,
                 event: AnnounceEvent::Started,
                 port,
@@ -2059,7 +2064,7 @@ async fn announce_trackers(
                 port,
                 uploaded: 0,
                 downloaded: 0,
-                left: metainfo.total_size,
+                left,
                 event: AnnounceEvent::Started,
                 num_want: 50,
             };

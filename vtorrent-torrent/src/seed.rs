@@ -565,7 +565,7 @@ fn spawn_tracker_announces(
                     // when every tracker is down or the magnet has no tracker.
                     // A node with --no-dht or --isolated must stay off it.
                     if crate::dht::dht_enabled() {
-                        let dht = crate::dht::DhtClient::with_default_bootstrap();
+                        let dht = crate::dht::DhtClient::with_default_bootstrap_async().await;
                         if let Err(error) =
                             dht.announce_peer(&torrent.metainfo.info_hash, port).await
                         {

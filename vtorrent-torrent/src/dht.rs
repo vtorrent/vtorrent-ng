@@ -273,10 +273,25 @@ impl DhtClient {
     }
 
     /// Create a client seeded with the public bootstrap routers.
+    ///
+    /// Resolution is blocking; async callers must use
+    /// [`Self::with_default_bootstrap_async`] so a slow resolver cannot stall
+    /// the executor.
     pub fn with_default_bootstrap() -> Self {
         let mut addrs = Vec::new();
         for seed in DHT_BOOTSTRAP_NODES {
             if let Ok(iter) = std::net::ToSocketAddrs::to_socket_addrs(seed) {
+                addrs.extend(iter);
+            }
+        }
+        Self::new(addrs)
+    }
+
+    /// Async form of [`Self::with_default_bootstrap`].
+    pub async fn with_default_bootstrap_async() -> Self {
+        let mut addrs = Vec::new();
+        for seed in DHT_BOOTSTRAP_NODES {
+            if let Ok(iter) = tokio::net::lookup_host(seed).await {
                 addrs.extend(iter);
             }
         }
