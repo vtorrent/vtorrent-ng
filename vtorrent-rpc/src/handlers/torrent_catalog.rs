@@ -292,15 +292,19 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
         tip.saturating_sub(state.catalog_catchup_blocks)
             .saturating_add(1),
     );
+    let mut skipped = 0u32;
     if start <= tip {
         for height in start..=tip {
             let block = {
                 let chain = state.chain.lock().await;
                 chain.get_block_at_height_owned(height)
             };
-            let block = block.ok_or_else(|| {
-                std::io::Error::other(format!("catalog block {height} unavailable"))
-            })?;
+            let Some(block) = block else {
+                // A pruned body without a store copy cannot be indexed. Keep the
+                // rest of the range instead of discarding the whole catalog.
+                skipped = skipped.saturating_add(1);
+                continue;
+            };
             let hash = block.header.hash();
             for entry in
                 entries_for_block(height, &hash, block.header.timestamp, &block.transactions)
@@ -311,6 +315,12 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
     }
     catalog.last_height = tip;
     catalog.last_hash = tip_hash;
+    if skipped > 0 {
+        tracing::warn!(
+            "Torrent catalog catch-up skipped {skipped} block(s) with unavailable bodies; \
+             announcements in them are not indexed"
+        );
+    }
     *state.torrent_catalog.write().await = catalog;
     save_catalog(state).await
 }
