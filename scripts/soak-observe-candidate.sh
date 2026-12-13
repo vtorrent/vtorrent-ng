@@ -38,6 +38,10 @@ range_start=$((window_start + startup_grace))
 # earlier than the containers makes the window look older than the image has
 # actually run, which would allow a sign-off that has not been earned.
 now_epoch=$(date +%s)
+if (( now_epoch < range_start + 30 )); then
+    echo 'Observation needs one complete 30s scrape interval after startup grace.' >&2
+    exit 3
+fi
 now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 since_iso=$(date -u -d "@${window_start}" +%Y-%m-%dT%H:%M:%SZ)
 elapsed=$(( (now_epoch - window_start) / 3600 ))
@@ -337,7 +341,7 @@ for instance in by_instance:
             fail=1
             continue
         fi
-        echo "- Series \`${instance}\`: samples \`${got}/${expected}\`, missing \`${missing}\`, down \`${down}\`."
+        echo "- Series \`${instance}\`: raw samples \`${got}\`, missing \`${missing}\`, down \`${down}\`."
         if (( down > 0 )); then
             echo "- **Prometheus down sample for ${instance}**"
             fail=1
