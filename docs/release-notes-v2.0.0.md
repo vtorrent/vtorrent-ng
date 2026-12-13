@@ -1,10 +1,10 @@
 # vTorrent 2.0.0 Release Notes
 
 **Status: final release candidate; the 168-hour soak is running on
-`f516e240`. Not yet published.** These notes describe the daemon image
-`vtorrent/node:release-f516e240` (`sha256:1ad63766…`), daemon `8951274f…`,
-`btc-state-stage` `1b881212…`, and desktop/tooling commit `f516e240`
-(`vTorrent_2.0.0_amd64.deb` `b07c9538…`), rust 1.92.0. Update the SHA, image
+`bf0c6800`. Not yet published.** These notes describe the daemon image
+`vtorrent/node:release-bf0c6800` (`sha256:c72f6586…`), daemon `b608aef5…`,
+`btc-state-stage` `1b881212…`, and desktop/tooling commit `bf0c6800`
+(`vTorrent_2.0.0_amd64.deb` `cbe67630…`), rust 1.92.0. Update the SHA, image
 digest, and checksums at tag time.
 
 ## What vTorrent 2.0.0 is
@@ -192,16 +192,17 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-f516e240`**, started
-  `2026-12-13T00:35:14Z` and ending `2026-12-20T00:35:14Z`. The first
-  evidence block at `01:23:14Z` showed tip agreement at height 49, every raw
-  30-second scrape present for all three nodes, BTC 979,898 with
+- Soak: **168-hour window running on `release-bf0c6800`**, started
+  `2026-12-13T02:19:42Z` and ending `2026-12-20T02:19:42Z`. The first
+  evidence block at `02:49:17Z` showed tip agreement at height 31, every raw
+  30-second scrape present for all three nodes, BTC 979,912 with
   `synced=true`, zero restarts, and zero failure findings. The fleet ran a
   16-piece adoption, a complete 4 MiB single-file download that matched
-  SHA-256 `9826c029…`, and a catalog announcement indexed at height 7 by all
-  three nodes. The desktop E2E claimed `a0b36821…` at block `58109`.
-  `release-c9e62745` was retired when the catalog reorg-recovery fix changed
-  the daemon; `49ffbc7b`, `9a1a24ba`, `f4780b5b`, and `6db444ae` were
+  SHA-256 `9826c029…`, a catalog announcement indexed at height 7 by all
+  three nodes, a paused retry, and a 35.2 s completion-to-`Seeding`
+  transition with no self-peer. The desktop E2E claimed `8f63ff38…` at block
+  `59358`. `release-c9e62745` and `release-f516e240` were retired when the
+  daemon changed; `49ffbc7b`, `9a1a24ba`, `f4780b5b`, and `6db444ae` were
   retired for their own source changes. See `docs/soak-log.md` 2026-12-13.
 
 ### Final candidate changes

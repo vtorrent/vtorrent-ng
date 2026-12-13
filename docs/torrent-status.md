@@ -93,10 +93,16 @@ claim more than the shipped code.
 - The catalog is announcement-only: there is no moderation, reputation, or
   on-chain registry of files beyond the OP_RETURN record. A fresh data
   directory scans only the configured history (50,000 blocks by default).
-- A download added before its seeder has announced can exhaust the engine's
-  retry budget and end in `Error` with a few pieces. Resume or re-add the
-  torrent once the seeder is serving; automatic retry after `Error` is not
-  wired.
+- A download whose seeder is not yet serving retries with jittered backoff and
+  resets its budget on progress; after ten stalled attempts the session stops
+  with the byte count in its error. A session in a retry backoff is `Queued`
+  and can be paused.
+- The leecher announces the node's torrent listen port, and the tracker omits
+  the requester's own endpoint. A node that also runs the inbound seeder does
+  not dial itself.
+- After the last piece, the engine gives final receipts a short grace and then
+  closes its download connections, so the session reaches `Seeding` about a
+  minute after completion.
 - The seeder can serve BEP-9 metadata only when the raw info dict was
   registered from the `.torrent` sidecar; a session that lost its sidecar
   serves pieces but not metadata.

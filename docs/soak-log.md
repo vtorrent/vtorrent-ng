@@ -5421,6 +5421,9 @@ No shipping-daemon change may land after this start.
 
 ## 2026-12-13 — release candidate `f516e240`
 
+Retired the same day when the torrent follow-up fixes changed the daemon; see
+`release-bf0c6800` below. Its evidence is kept with `RETIRED.md`.
+
 - Image `vtorrent/node:release-f516e240`
   (`sha256:1ad63766a83d88ba5980943d35e30bf1a51731e6566c1c737de48d2860092643`),
   daemon `8951274f7423c9296f9c24bbebf23129accef22e9d7aa0fe0e68c8e4fce82eb9`,
@@ -5459,5 +5462,53 @@ No shipping-daemon change may land after this start.
 - Observation cron `17 * * * *`; watchdog `47 * * * *` with
   `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
   `https://ntfy.sh/VTRSoakStatus`.
+
+No shipping-daemon change may land after this start.
+
+## 2026-12-13 — release candidate `bf0c6800`
+
+- Image `vtorrent/node:release-bf0c6800`
+  (`sha256:c72f658659e38939e03a396850a0a79533527a6ea6a07acf811a32f264e89210`),
+  daemon `b608aef536addf700fda2460c9412da2b1d751e4647f08c3291c3b41c9a5601d`,
+  `btc-state-stage` `1b881212…`. Archived at
+  `target/release-bf0c6800-image.tar`
+  (`706dcd537725ce1bddbd2afc3d56ed18c4322ff16486fde612e10e7b54b977c4`).
+- Desktop package `cbe67630a629c515b413efc71fe20bd8f43c7b90054ff7858ab53a8be11e6c68`
+  (19.94 MiB).
+- Full release gate exited `0`: workspace tests, fmt/clippy, audit, UI 115,
+  Tauri 145, tools 36, tools lockfile audit, package verification, and the
+  release image content check. Desktop WebDriver E2E 2/2 with paid claim
+  `8f63ff38864e4e57fef7788465e641a2f523082e3ff1aacf73f7372076ac7ba1` at
+  block `59358`. 80 test binaries reported `ok`, none failed.
+- **Counted window:** `2026-12-13T02:19:42Z` → `2026-12-20T02:19:42Z`,
+  fleet `release-bf0c6800` (RPC base `26180`, torrent listener and seed torrent
+  enabled), evidence `target/release-bf0c6800`, Prometheus
+  `127.0.0.1:23977`.
+- First evidence `02:49:17Z`: tip agreement at height 31, every raw 30-second
+  scrape present for all three instances, BTC 979,912 synced, zero restarts,
+  RSS 125–137 MiB. Early finalizer dry run **DRY RUN PASS**.
+- **Catalog:** reorg rollback restores a displaced announcement from bounded
+  undo history; startup rejects a stale cursor hash and rescans. Reproduced
+  before the fix.
+- **Torrent retries:** a partial session that stops waiting for peers now
+  retries with jittered backoff (10 attempts, budget reset on progress) instead
+  of failing immediately. The terminal error names the byte count. A session in
+  backoff is `Queued`, so pause works.
+- **DHT policy:** the engine and seeder honour `--no-dht`/`--isolated`; an
+  isolated fleet no longer waits on or contacts public DHT routers.
+- **Completion:** peer tasks stop 45 s after the last piece, so the session
+  reaches `Seeding` in 35.2 s instead of waiting out receive deadlines.
+- **Self-exclusion:** the leecher announces the node's torrent listen port and
+  the tracker omits the requester's endpoint; the session listed 1 peer, not
+  itself.
+- **Live checks:** pause during backoff succeeded; a late seeder completed the
+  4 MiB transfer matching `9826c029…`; the catalog announcement indexed at
+  height 7 on all three nodes.
+- Observation cron `17 * * * *`; watchdog `47 * * * *` with
+  `SOAK_MAX_AGE_HOURS=3`; daily digest `7 9 * * *` local. Alerts go to
+  `https://ntfy.sh/VTRSoakStatus`.
+- Superseded before counting: `release-fb6eef58` (retry fix); the intermediate
+  completion/DHT build is kept as `release-e5c65ea6` (35.1 s and 2 peers at the
+  time). Both keep evidence and `RETIRED.md`.
 
 No shipping-daemon change may land after this start.

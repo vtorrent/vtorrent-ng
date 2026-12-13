@@ -1,74 +1,77 @@
 # vTorrent 2.0.0 — session handover
 
-Last updated: 2026-12-13 01:26 UTC
+Last updated: 2026-12-13 03:00 UTC
 Working tree at handover: clean (`git log -1` is the docs tip)
-Current counted candidate: `f516e240`
-Image: `vtorrent/node:release-f516e240`
+Current counted candidate: `bf0c6800`
+Image: `vtorrent/node:release-bf0c6800`
 
 Read this first, then `docs/release-candidate-final.md`. Do **not** change the
 shipping daemon while the counted window is running.
 
 ## TL;DR
 
-The catalog reorg defect is fixed and the replacement candidate is built,
-gated, and running a fresh 168-hour soak on `release-f516e240`. The window ends
-**2026-12-20T00:35:14Z**. The previous `release-c9e62745` window was retired
-because its daemon changed. Cron now points at the new fleet; the first
-evidence block and the early finalizer dry run passed.
+The catalog reorg, torrent retry, DHT policy, completion-tail and self-peer
+issues are fixed in one candidate. `bf0c6800` passed the full gate and the
+desktop E2E, and runs a fresh 168-hour soak that ends **2026-12-20T02:19:42Z**.
+Cron points at the new fleet; the first evidence block and the finalizer dry
+run passed. All older fleets were removed; their evidence is kept.
 
 ## Release identity
 
 | Item | Value |
 |---|---|
-| Daemon source | `f516e240` |
-| Monitoring | `e092d594`, `2143b5dd`, `fd0a106b`, `e5a0a1dc`, `f7b39f79` |
-| Docs | `0565953a` |
-| Image | `vtorrent/node:release-f516e240` |
-| Image ID | `sha256:1ad63766a83d88ba5980943d35e30bf1a51731e6566c1c737de48d2860092643` |
-| Daemon SHA-256 | `8951274f7423c9296f9c24bbebf23129accef22e9d7aa0fe0e68c8e4fce82eb9` |
+| Daemon and desktop source | `bf0c6800` |
+| Catalog/recovery source | `f516e240` |
+| Monitoring | `e092d594`, `2143b5dd`, `fd0a106b`, `e5a0a1dc`, `f7b39f79`, `13edb4c2` |
+| Torrent follow-ups | `fb6eef58`, `65da548a`, `bf0c6800` |
+| Image | `vtorrent/node:release-bf0c6800` |
+| Image ID | `sha256:c72f658659e38939e03a396850a0a79533527a6ea6a07acf811a32f264e89210` |
+| Daemon SHA-256 | `b608aef536addf700fda2460c9412da2b1d751e4647f08c3291c3b41c9a5601d` |
 | `btc-state-stage` SHA-256 | `1b881212433a99c32666fa521434fc4b98308d81e26944445ba6991c6e8d1478` |
 | Desktop package | `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb` |
-| Package SHA-256 | `b07c95386df1de7e7454c2b9247b06495c9161320af7f1ff46a8ec17d1f734e9` (19.94 MiB) |
-| Image archive | `target/release-f516e240-image.tar` |
-| Archive SHA-256 | `12c24e00558fb4905e84032ba435f31b282676ab99aef75632ecb77d66ec8ba6` |
-| Unsigned assets | `target/release-f516e240-assets/` with `SHA256SUMS` |
+| Package SHA-256 | `cbe67630a629c515b413efc71fe20bd8f43c7b90054ff7858ab53a8be11e6c68` (19.94 MiB) |
+| Image archive | `target/release-bf0c6800-image.tar` |
+| Archive SHA-256 | `706dcd537725ce1bddbd2afc3d56ed18c4322ff16486fde612e10e7b54b977c4` |
+| Unsigned assets | `target/release-bf0c6800-assets/` with `SHA256SUMS` |
 
 Both archives are staged and `scripts/verify-release.sh` passes (unsigned).
 `release/Cargo.lock` is tracked and is what Docker/CI use.
 
-## What changed in `f516e240`
+## What changed
 
-- Catalog keeps a bounded undo history of replaced and evicted rows and replays
-  it on rollback, so a reorg that replaces the newer of two announcements
-  restores the older one instead of dropping the torrent.
-- Startup compares the saved cursor hash with the canonical chain and rescans
-  the configured history window when they disagree; an unavailable block is a
-  hard load error rather than a silent skip.
-- A connected hostname seed suppresses duplicate outbound dials until its peer
-  is removed, which removes the one-minute reconnect churn seen on node 1 of
-  the previous fleet.
-- Soak tooling: raw 30-second scrape coverage, BTC scan/history/auth health,
-  per-node image identity and start checks in the finalizer, a full-interval
-  guard before recording evidence, and a time-based stall check that cannot be
-  tripped by re-running the observer.
-- Docs: catalog undo/recovery behavior in `docs/torrent-status.md`.
+`f516e240`:
+
+- Catalog rollback restores a displaced announcement from bounded undo history;
+  startup rejects a stale cursor hash and rescans the configured window.
+- A connected hostname seed suppresses duplicate outbound dials.
+
+`bf0c6800`:
+
+- Partial torrent sessions retry with jittered backoff (10 attempts, budget
+  reset on progress) instead of failing at the first stop. The terminal error
+  names the byte count.
+- A session in backoff is `Queued`, so pause works.
+- The torrent engine and seeder honour `--no-dht`/`--isolated`.
+- Peer tasks stop 45 s after the last piece, bounding the completion tail.
+- The leecher announces the node's torrent listen port; the tracker omits the
+  requester's endpoint, so a node that also seeds does not dial itself.
 
 ## Soak
 
 | Item | Value |
 |---|---|
-| Fleet | `release-f516e240` |
-| Window start | `2026-12-13T00:35:14Z` |
-| Window end | `2026-12-20T00:35:14Z` |
-| Window epoch | `1797122114` |
-| RPC base | `26050` (nodes `26051`–`26053`) |
-| Prometheus | `http://127.0.0.1:23974` |
-| Evidence | `target/release-f516e240/` |
-| API key file | `target/release-f516e240-secrets/api-key` |
-| First evidence | `01:23:14Z`, height 49, BTC 979,898, `3/3`, raw samples complete, 0 restarts |
-| Early finalizer | **DRY RUN PASS** at `01:24:19Z` |
+| Fleet | `release-bf0c6800` |
+| Window start | `2026-12-13T02:19:42Z` |
+| Window end | `2026-12-20T02:19:42Z` |
+| Window epoch | `1797128382` |
+| RPC base | `26180` (nodes `26181`–`26183`) |
+| Prometheus | `http://127.0.0.1:23977` |
+| Evidence | `target/release-bf0c6800/` |
+| API key file | `target/release-bf0c6800-secrets/api-key` |
+| First evidence | `02:49:17Z`, height 31, BTC 979,912, `3/3`, raw samples complete, 0 restarts |
+| Early finalizer | **DRY RUN PASS** |
 
-Cron now points at this window:
+Cron points at this window:
 
 - `17 * * * *` observer
 - `47 * * * *` watchdog (`SOAK_MAX_AGE_HOURS=3`)
@@ -76,45 +79,48 @@ Cron now points at this window:
 
 ### Finalizer
 
-Run **at or after** `2026-12-20T00:35:14Z`:
+Run **at or after** `2026-12-20T02:19:42Z`:
 
 ```bash
-SOAK_NAME=release-f516e240 \
-SOAK_RPC_BASE=26050 \
-SOAK_API_KEY_FILE=$PWD/target/release-f516e240-secrets/api-key \
-SOAK_EVIDENCE=$PWD/target/release-f516e240 \
-SOAK_WINDOW_START=1797122114 \
-SOAK_IMAGE=vtorrent/node:release-f516e240 \
-EXPECTED_DAEMON_SHA256=8951274f7423c9296f9c24bbebf23129accef22e9d7aa0fe0e68c8e4fce82eb9 \
+SOAK_NAME=release-bf0c6800 \
+SOAK_RPC_BASE=26180 \
+SOAK_API_KEY_FILE=$PWD/target/release-bf0c6800-secrets/api-key \
+SOAK_EVIDENCE=$PWD/target/release-bf0c6800 \
+SOAK_WINDOW_START=1797128382 \
+SOAK_IMAGE=vtorrent/node:release-bf0c6800 \
+EXPECTED_DAEMON_SHA256=b608aef536addf700fda2460c9412da2b1d751e4647f08c3291c3b41c9a5601d \
 EXPECTED_BTC_STAGE_SHA256=1b881212433a99c32666fa521434fc4b98308d81e26944445ba6991c6e8d1478 \
 SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 scripts/soak-finalize.sh
 ```
 
-Require `PASS` and `target/release-f516e240/signoff.md`. Only then:
+Require `PASS` and `target/release-bf0c6800/signoff.md`. Only then:
 
 ```bash
-docker rm -f release-f516e240-1 release-f516e240-2 release-f516e240-3
-docker network rm release-f516e240
-docker rm -f release-f516e240-prom
+docker rm -f release-bf0c6800-1 release-bf0c6800-2 release-bf0c6800-3
+docker network rm release-bf0c6800
+docker rm -f release-bf0c6800-prom
 ```
 
 Do **not** restart the counted nodes or tear them down early; a manual restart
 increments `RestartCount` and fails the finalizer.
 
-## Verification evidence (`f516e240`)
+## Verification evidence (`bf0c6800`)
 
-- Full gate exited `0` (`target/release-f516e240/gate.log`): workspace tests,
-  fmt/clippy, audit, UI 115, Tauri 145, tools 36, tools lockfile audit.
+- Full gate exited `0` (`target/release-bf0c6800/gate.log`): workspace tests,
+  fmt/clippy, audit, UI 115, Tauri 145, tools 36, tools lockfile audit; 80 test
+  binaries reported `ok`, none failed.
 - Image content `result=ok`; all three nodes run the verified image ID.
-- Package `b07c9538…` verified; four executables pass the shared-library check.
-- Desktop WebDriver E2E **2/2**, paid claim `a0b36821…` at block `58109`.
-- Focused regressions: catalog reorg restore, undo across a disk round-trip,
-  stale-cursor rejection, hostname redial suppression, soak-script failure
-  paths and time-based stall detection.
-- Live workload: 16-piece adoption, full 4 MiB download matching
-  `9826c029…`, catalog announcement `f8a0146f…` indexed at height 7 by all
-  three nodes.
+- Package `cbe67630…` verified; all four executables pass the shared-library
+  check.
+- Desktop WebDriver E2E **2/2**, paid claim `8f63ff38…` at block `59358`.
+- Focused regressions: catalog reorg restore and undo across a disk
+  round-trip, stale-cursor rejection, duplicate seed dial suppression,
+  partial-session retry and budget/jitter, tracker self-exclusion, soak-script
+  failure paths, and the 36-test torrent-tools suite.
+- Live checks: pause during backoff succeeded; a late seeder completed a 4 MiB
+  transfer matching `9826c029…`; completion to `Seeding` took **35.2 s**; the
+  session listed **1** peer, not itself.
 
 ## Current docs
 
@@ -142,13 +148,6 @@ increments `RestartCount` and fails the finalizer.
 
 ## Known issues / cautions
 
-- **Torrent engine starts before its seeder is serving**: a partial transfer
-  added within the first minute can end in `Error` with a few pieces and no
-  automatic retry. The live workload passed after removing and re-adding with
-  the seeder ready. This is a follow-up, not part of `f516e240`.
-- **Old fleet still running**: `release-c9e62745` is retired (evidence has
-  `RETIRED.md`) but its containers were deliberately left up. Remove them once
-  the new window is established and no further comparison is needed.
 - **Public faucet per-IP cap**: a later desktop E2E run may hit the cap; the
   spec accepts rate limits or availability as a non-claim.
 - **Catalog single-coin staker**: an announcement from a wallet whose only
@@ -161,24 +160,27 @@ increments `RestartCount` and fails the finalizer.
 - **No daemon changes after a counted window starts.** A daemon change
   requires a new candidate and reset. Tools/UI/test-only changes do not change
   the daemon image, but a package rebuild requires re-verification.
-- **Secrets**: never log or commit `target/release-f516e240-secrets/api-key`,
+- **Secrets**: never log or commit `target/release-bf0c6800-secrets/api-key`,
   wallet files, or signing keys. The evidence dirs contain no keys.
-- **Retired windows**: `release-c9e62745`, `release-49ffbc7b`,
-  `release-9a1a24ba`, `release-f4780b5b`, `release-6db444ae`, `release-f47a068`,
-  and older dirs have `RETIRED.md` and do not count.
+- **Retired windows**: `release-f516e240`, `release-c9e62745`,
+  `release-49ffbc7b`, `release-9a1a24ba`, `release-f4780b5b`,
+  `release-6db444ae`, `release-f47a068`, and older dirs do not count.
+  `release-fb6eef58` was superseded before counting; the intermediate
+  port-fix build is kept as `release-e5c65ea6`. All old fleets were removed;
+  only `release-bf0c6800` runs.
 
 ## Fresh-session first steps
 
 ```bash
 cd /home/pnoch/Development/vtorrent-ng
 git status --short
-SOAK_PREFIX=release-f516e240 scripts/soak-status.sh
-tail -40 target/release-f516e240/observations.md
-tail -20 target/release-f516e240/observe.log
-tail -20 target/release-f516e240/watchdog.log
+SOAK_PREFIX=release-bf0c6800 scripts/soak-status.sh
+tail -40 target/release-bf0c6800/observations.md
+tail -20 target/release-bf0c6800/observe.log
+tail -20 target/release-bf0c6800/watchdog.log
 ```
 
-If before `2026-12-20T00:35:14Z`: only monitor; no daemon changes.
+If before `2026-12-20T02:19:42Z`: only monitor; no daemon changes.
 If after: run the finalizer above and require PASS.
 If the soak failed: inspect the failure, do not sign, and start a new
 candidate/window (all earlier windows are retired).
