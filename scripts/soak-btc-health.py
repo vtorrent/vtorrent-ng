@@ -13,9 +13,14 @@ def query(prom, expression):
         return json.load(response)['data']['result']
 
 
+def series(prom, expression):
+    return {row['metric']['instance']: float(row['value'][1])
+            for row in query(prom, expression)}
+
+
 def health(prom, instances, elapsed):
     fields = ('last_scanned_height', 'wallet_history_blocked', 'scan_errors_total',
-              'auth_failures_total', 'scan_lag_blocks')
+              'auth_failures_total', 'scan_in_progress', 'scan_lag_blocks')
     expression = '{job="vtorrent-daemon",__name__=~"vtorrent_btc_(' + '|'.join(fields) + ')"}'
     metrics = {}
     for row in query(prom, expression):
@@ -26,25 +31,34 @@ def health(prom, instances, elapsed):
             raise ValueError(f'invalid BTC series {key}')
         metrics[key] = int(value)
 
-    floor = {r['metric']['instance']: float(r['value'][1]) for r in query(
-        prom, 'min_over_time(vtorrent_btc_scan_lag_blocks{job="vtorrent-daemon"}[15m])')}
+    floor = series(prom, 'min_over_time(vtorrent_btc_scan_lag_blocks{job="vtorrent-daemon"}[15m])')
+    # A reorg rescan legitimately shows non-zero lag while the cursor advances.
+    # Treat movement in the cursor as progress, not a stall.
+    progress = series(
+        prom, 'delta(vtorrent_btc_last_scanned_height{job="vtorrent-daemon"}[15m])')
 
     ok = True
     for instance in instances:
         # The daemon omits lag until the first scan establishes a cursor.
-        required = [field for field in fields if not (field == 'scan_lag_blocks'
-                                                      and not metrics.get((instance, 'last_scanned_height')))]
+        required = [field for field in fields if not (
+            field == 'scan_lag_blocks'
+            and not metrics.get((instance, 'last_scanned_height')))]
         missing = [field for field in required if (instance, field) not in metrics]
         if missing:
             print(f'- BTC {instance}: metrics missing ({", ".join(missing)})')
             ok = False
             continue
-        cursor, blocked, errors, auth = (metrics[instance, field] for field in fields[:-1])
+        cursor, blocked, errors, auth, scanning = (
+            metrics[instance, field] for field in fields[:-1])
         lag = metrics[instance, 'scan_lag_blocks'] if cursor else 'initializing'
-        print(f'- BTC {instance}: lag={lag} blocked={blocked} scan_errors={errors} auth_failures={auth}')
-        if elapsed > 900 and (blocked or (cursor and floor.get(instance, 0) > 0)):
+        advancing = progress.get(instance, 0.0) > 0
+        print(f'- BTC {instance}: lag={lag} scanning={scanning} blocked={blocked} '
+              f'scan_errors={errors} auth_failures={auth}')
+        if elapsed > 900 and blocked:
             ok = False
-        if not cursor and elapsed > 1800:
+        if elapsed > 900 and cursor and floor.get(instance, 0.0) > 0 and not advancing:
+            ok = False
+        if not cursor and elapsed > 1800 and not advancing:
             ok = False
     return ok
 

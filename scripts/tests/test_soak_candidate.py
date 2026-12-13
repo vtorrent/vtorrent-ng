@@ -61,22 +61,32 @@ class CandidateTests(unittest.TestCase):
         health = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(health)
         metrics = dict(scan_lag_blocks=2, last_scanned_height=100, wallet_history_blocked=0,
-                       scan_errors_total=1, auth_failures_total=1)
+                       scan_errors_total=1, auth_failures_total=1, scan_in_progress=0)
         minimum_lag = 0
+        cursor_progress = 0
 
         def query(_, expression):
             if expression.startswith('min_over_time'):
                 return [{'metric': {'instance': 'node'}, 'value': [0, str(minimum_lag)]}]
+            if expression.startswith('delta('):
+                return [{'metric': {'instance': 'node'}, 'value': [0, str(cursor_progress)]}]
             return [{'metric': {'instance': 'node', '__name__': 'vtorrent_btc_' + key},
                      'value': [0, str(value)]} for key, value in metrics.items()]
 
         health.query = query
         with contextlib.redirect_stdout(io.StringIO()) as report:
             self.assertTrue(health.health('', ['node'], 3600))
+            self.assertIn('scanning=0 blocked=0', report.getvalue())
             self.assertIn('scan_errors=1 auth_failures=1', report.getvalue())
             minimum_lag = 1
             self.assertFalse(health.health('', ['node'], 3600))
+            cursor_progress = 50
+            metrics['scan_in_progress'] = 1
+            self.assertTrue(health.health('', ['node'], 3600), 'a rescan that advances is not a stall')
+            cursor_progress = 0
+            self.assertFalse(health.health('', ['node'], 3600))
             minimum_lag = 0
+            metrics['scan_in_progress'] = 0
             metrics['wallet_history_blocked'] = 1
             self.assertFalse(health.health('', ['node'], 3600))
             metrics['wallet_history_blocked'] = 0
