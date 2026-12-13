@@ -383,6 +383,10 @@ export default function TorrentPage() {
                     </div>
                   </div>
 
+                  {torrent.state === 'Error' && torrent.error && (
+                    <p className="text-xs text-red-400 mb-3">{torrent.error}</p>
+                  )}
+
                   {/* Progress bar */}
                   <div className="mb-3">
                     <div className="flex justify-between text-xs text-gray-400 mb-1">

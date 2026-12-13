@@ -34,6 +34,7 @@ pub async fn list_torrent_sessions(
                 download_speed: s.download_speed,
                 upload_speed: s.upload_speed,
                 peer_count: s.peers.len(),
+                error: s.error.clone(),
                 vtr_earned_satoshis: summary.total_earned_satoshis,
                 vtr_paid_satoshis: summary.total_paid_satoshis,
                 vtr_pending_earned_satoshis: summary.pending_earned_satoshis,
@@ -482,12 +483,11 @@ pub async fn spawn_torrent_engine(
 
         // A torrent added immediately after node start can race the engine's
         // tracker/listener setup, and a tracker can briefly return no peers.
-        // Retry a zero-progress session with backoff before surfacing a
-        // terminal error; otherwise it could sit silently `Stopped`.
-        const MAX_ATTEMPTS: u32 = 6;
+        // Retry any incomplete session with backoff, resetting the budget when
+        // it makes progress, so a late seeder is still discovered.
         let mut attempt = 0;
+        let mut last_bytes = 0u64;
         loop {
-            attempt += 1;
             vtorrent_torrent::engine::run_engine(
                 sid.clone(),
                 engine_sessions.clone(),
@@ -524,51 +524,52 @@ pub async fn spawn_torrent_engine(
                     }
                 }
             }
-            let state_now = {
+            let (state_now, total) = {
                 let guard = engine_sessions.read().await;
-                guard
-                    .get_session(&sid)
-                    .ok()
-                    .map(|session| (session.state, session.bytes_downloaded))
+                match guard.get_session(&sid) {
+                    Ok(session) => (
+                        Some((session.state, session.bytes_downloaded)),
+                        session.metainfo.total_size,
+                    ),
+                    Err(_) => (None, 0),
+                }
             };
-            let retry = attempt < MAX_ATTEMPTS
-                && !cancel.is_cancelled()
-                && matches!(
-                    state_now,
-                    Some((SessionState::Queued | SessionState::Stopped, 0))
-                );
-            if !retry {
-                if !cancel.is_cancelled()
-                    && matches!(
-                        state_now,
-                        Some((SessionState::Queued | SessionState::Stopped, _))
-                    )
-                {
+            let bytes = state_now.map(|(_, bytes)| bytes).unwrap_or(0);
+            let progressed = bytes > last_bytes;
+            if progressed {
+                last_bytes = bytes;
+                attempt = 0;
+            }
+            match engine_step(cancel.is_cancelled(), state_now, total, progressed, attempt) {
+                EngineStep::Done => break,
+                EngineStep::Retry(delay) => {
+                    attempt += 1;
+                    tracing::warn!(
+                        session = %sid,
+                        attempt,
+                        bytes,
+                        total,
+                        delay_secs = delay,
+                        "Torrent engine returned without completing; retrying with backoff"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                }
+                EngineStep::Fail => {
+                    let progress = if total > 0 {
+                        format!("at {bytes} of {total} bytes")
+                    } else {
+                        "before metadata was available".to_string()
+                    };
                     let mut guard = engine_sessions.write().await;
                     if let Ok(session) = guard.get_session_mut(&sid) {
                         session.state = SessionState::Error;
-                        session.error = Some(
-                            "torrent engine stopped before starting; resume or re-add the torrent"
-                                .into(),
-                        );
+                        session.error = Some(format!(
+                            "torrent stopped {progress} after {attempt} retries; re-add it when a peer is available"
+                        ));
                     }
+                    break;
                 }
-                break;
             }
-            let delay = match attempt {
-                1 => 2,
-                2 => 5,
-                3 => 10,
-                4 => 20,
-                _ => 30,
-            };
-            tracing::warn!(
-                session = %sid,
-                attempt,
-                delay_secs = delay,
-                "Torrent engine returned before making progress; retrying"
-            );
-            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
         }
         let final_state = {
             let guard = engine_sessions.read().await;
@@ -645,6 +646,54 @@ pub async fn spawn_torrent_engine(
             }
         }
     });
+}
+
+/// What the engine supervisor should do after one engine run.
+#[derive(Debug, PartialEq)]
+enum EngineStep {
+    Done,
+    Retry(u64),
+    Fail,
+}
+
+/// Engine retries before a stalled session becomes a terminal error. The delay
+/// grows to a minute, so a seeder that starts late is still discovered.
+const MAX_ENGINE_ATTEMPTS: u32 = 10;
+
+fn engine_retry_delay(attempt: u32) -> u64 {
+    match attempt {
+        0 | 1 => 2,
+        2 => 5,
+        3 => 10,
+        4 => 20,
+        5 => 30,
+        _ => 60,
+    }
+}
+
+fn engine_step(
+    cancelled: bool,
+    session: Option<(SessionState, u64)>,
+    total: u64,
+    progressed: bool,
+    attempt: u32,
+) -> EngineStep {
+    let Some((state, bytes)) = session else {
+        return EngineStep::Done;
+    };
+    if cancelled {
+        return EngineStep::Done;
+    }
+    if state == SessionState::Seeding || (total > 0 && bytes >= total) {
+        return EngineStep::Done;
+    }
+    if !matches!(state, SessionState::Queued | SessionState::Stopped) {
+        return EngineStep::Done;
+    }
+    if progressed || attempt < MAX_ENGINE_ATTEMPTS {
+        return EngineStep::Retry(engine_retry_delay(if progressed { 1 } else { attempt }));
+    }
+    EngineStep::Fail
 }
 
 /// Pause a live torrent session. Cancelling the engine preserves the resume
@@ -1473,5 +1522,64 @@ mod tests {
             .join("torrents")
             .join(format!("{}.torrent", response.info_hash))
             .is_file());
+    }
+
+    #[test]
+    fn partial_progress_is_retried() {
+        assert_eq!(
+            engine_step(
+                false,
+                Some((SessionState::Stopped, 524_288)),
+                4_194_304,
+                false,
+                1
+            ),
+            EngineStep::Retry(2)
+        );
+    }
+
+    #[test]
+    fn progress_resets_the_retry_budget() {
+        assert_eq!(
+            engine_step(
+                false,
+                Some((SessionState::Stopped, 1_024)),
+                4_096,
+                true,
+                MAX_ENGINE_ATTEMPTS
+            ),
+            EngineStep::Retry(2)
+        );
+    }
+
+    #[test]
+    fn a_complete_or_cancelled_session_stops() {
+        assert_eq!(
+            engine_step(false, Some((SessionState::Seeding, 4_096)), 4_096, false, 1),
+            EngineStep::Done
+        );
+        assert_eq!(
+            engine_step(true, Some((SessionState::Stopped, 1_024)), 4_096, false, 1),
+            EngineStep::Done
+        );
+        assert_eq!(
+            engine_step(false, Some((SessionState::Paused, 1_024)), 4_096, false, 1),
+            EngineStep::Done
+        );
+        assert_eq!(engine_step(false, None, 4_096, false, 1), EngineStep::Done);
+    }
+
+    #[test]
+    fn a_stalled_session_fails_after_the_budget() {
+        assert_eq!(
+            engine_step(
+                false,
+                Some((SessionState::Stopped, 0)),
+                4_096,
+                false,
+                MAX_ENGINE_ATTEMPTS
+            ),
+            EngineStep::Fail
+        );
     }
 }

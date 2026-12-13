@@ -6,27 +6,30 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import TorrentPage from './TorrentPage'
 import { addTorrent, pauseTorrent, removeTorrent, forceRemoveTorrent } from '../hooks/useNode'
 
+const torrent = vi.hoisted(() => ({
+  id: 'torrent-1',
+  name: 'Test torrent',
+  infoHash: 'abc123',
+  state: 'Downloading',
+  progress: 0.25,
+  sizeBytes: 1024,
+  downloadedBytes: 256,
+  uploadedBytes: 0,
+  downloadSpeed: 0,
+  uploadSpeed: 0,
+  peerCount: 1,
+  error: null as string | null,
+  vtrEarnedSatoshis: 0,
+  vtrPaidSatoshis: 0,
+  vtrPendingEarnedSatoshis: 0,
+  vtrPendingOwedSatoshis: 0,
+  vtrSettledEarnedSatoshis: 0,
+  vtrSettledPaidSatoshis: 0,
+}))
+
 vi.mock('../hooks/useNode', () => ({
   useTorrentSessions: () => ({
-    data: [{
-      id: 'torrent-1',
-      name: 'Test torrent',
-      infoHash: 'abc123',
-      state: 'Downloading',
-      progress: 0.25,
-      sizeBytes: 1024,
-      downloadedBytes: 256,
-      uploadedBytes: 0,
-      downloadSpeed: 0,
-      uploadSpeed: 0,
-      peerCount: 1,
-      vtrEarnedSatoshis: 0,
-      vtrPaidSatoshis: 0,
-      vtrPendingEarnedSatoshis: 0,
-      vtrPendingOwedSatoshis: 0,
-      vtrSettledEarnedSatoshis: 0,
-      vtrSettledPaidSatoshis: 0,
-    }],
+    data: [torrent],
     loading: false,
     error: null,
     refresh: vi.fn(),
@@ -77,6 +80,15 @@ describe('torrent controls', () => {
     expect(pause).not.toBeDisabled()
     fireEvent.click(pause)
     await waitFor(() => expect(pauseTorrent).toHaveBeenCalledWith('torrent-1'))
+  })
+
+  it('shows why a torrent stopped', () => {
+    torrent.state = 'Error'
+    torrent.error = 'torrent stopped at 512 of 4096 bytes after 10 retries; re-add it when a peer is available'
+    renderPage()
+    expect(screen.getByText(/stopped at 512 of 4096 bytes/)).toBeInTheDocument()
+    torrent.state = 'Downloading'
+    torrent.error = null
   })
 
   it('offers force removal when normal removal fails', async () => {

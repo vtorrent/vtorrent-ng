@@ -83,6 +83,7 @@ export interface TorrentSession {
   downloadSpeed: number
   uploadSpeed: number
   peerCount: number
+  error?: string | null
   vtrEarnedSatoshis: number
   vtrPaidSatoshis: number
   vtrPendingEarnedSatoshis: number

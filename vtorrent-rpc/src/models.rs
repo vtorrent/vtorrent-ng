@@ -293,6 +293,8 @@ pub struct TorrentSessionResponse {
     pub download_speed: u64,
     pub upload_speed: u64,
     pub peer_count: usize,
+    /// Why the session entered `Error`, when the engine gave up.
+    pub error: Option<String>,
     pub vtr_earned_satoshis: u64,
     pub vtr_paid_satoshis: u64,
     pub vtr_pending_earned_satoshis: u64,
