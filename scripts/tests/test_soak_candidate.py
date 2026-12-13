@@ -1,4 +1,7 @@
 import json
+import importlib.util
+import contextlib
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +14,30 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 
 
 class CandidateTests(unittest.TestCase):
+    def test_btc_transient_errors_are_not_stalls(self):
+        spec = importlib.util.spec_from_file_location('health', SCRIPTS / 'soak-btc-health.py')
+        health = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(health)
+        metrics = dict(scan_lag_blocks=2, wallet_history_blocked=0, scan_errors_total=1,
+                       auth_failures_total=1)
+        minimum_lag = 0
+
+        def query(_, expression):
+            if expression.startswith('min_over_time'):
+                return [{'metric': {'instance': 'node'}, 'value': [0, str(minimum_lag)]}]
+            return [{'metric': {'instance': 'node', '__name__': 'vtorrent_btc_' + key},
+                     'value': [0, str(value)]} for key, value in metrics.items()]
+
+        health.query = query
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            self.assertTrue(health.health('', ['node'], 3600))
+            self.assertIn('scan_errors=1 auth_failures=1', report.getvalue())
+            minimum_lag = 1
+            self.assertFalse(health.health('', ['node'], 3600))
+            minimum_lag = 0
+            metrics['wallet_history_blocked'] = 1
+            self.assertFalse(health.health('', ['node'], 3600))
+
     def test_replaced_nodes_cannot_pass_signoff(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
