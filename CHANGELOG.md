@@ -5,6 +5,35 @@ All notable changes to vTorrent will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] — unreleased
+
+Release candidate `bf0c6800` is in its 168-hour soak (2026-12-13 →
+2026-12-20). Full notes: `docs/release-notes-v2.0.0.md`; soak record:
+`docs/soak-log.md`. Desktop installers are unsigned.
+
+### Added
+- **Torrents** — pause/resume, DHT announce, desktop seeder, creator/adopt/
+  tracker tools, on-chain catalog with a configurable 50,000-block archive,
+  BEP-9 metadata, existing-data and partial adoption, tracker TLS, labelled
+  tokens, per-IP rate limits, snapshots, and a bounded magnet fallback.
+- **Privacy** — Tor SOCKS5 and I2P transport; `--isolated` skips all internet
+  bootstrap, now including the torrent engine's DHT.
+- **Bitcoin** — compact-filter SPV sync and a two-node HTLC swap on regtest.
+- **Recovery** — legacy `wallet.dat` migration and genesis UTXO snapshot.
+- **Desktop** — Linux `.deb` packaging, WebDriver E2E, torrent settlement
+  journal/ledger, and a per-session stop error shown in the UI.
+
+### Fixed
+- Catalog rollback restores a displaced announcement from bounded undo
+  history; startup rejects a stale cursor hash.
+- A partial torrent whose seeder is late retries with jittered backoff, can be
+  paused during the retry, and reports its byte count on failure.
+- Peer tasks stop 45 s after completion, so `Seeding` no longer waits out
+  receive deadlines; the leecher announces the real listen port and the
+  tracker omits the requester's own endpoint.
+- Soak evidence checks raw scrapes, BTC scan/history/auth health, every node's
+  image and start time, and a time-based stall.
+
 ## [2.0.0-beta.3] — 2026-10-06
 
 Mainnet-readiness candidate. The three-node regtest fleet completed a **full

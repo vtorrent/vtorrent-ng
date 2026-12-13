@@ -1,8 +1,8 @@
 # vTorrent 2.0.0 — session handover
 
-Last updated: 2026-12-13 02:52 UTC
+Last updated: 2026-12-13 02:56 UTC
 Working tree at handover: clean (`git log -1` is the docs tip)
-Branch: `release/catalog-recovery-20261213` (merge to `main` before tagging)
+Branch: `main` (the release branch was merged; tag from `main` after the soak)
 Current counted candidate: `bf0c6800`
 Image: `vtorrent/node:release-bf0c6800`
 
