@@ -556,6 +556,7 @@ pub async fn run_engine(
     session_id: String,
     sessions: Arc<RwLock<SessionManager>>,
     download_dir: PathBuf,
+    announce_port: u16,
     limits: Arc<crate::limits::TorrentRateLimiter>,
     seed_ratio_target: Arc<RwLock<f64>>,
     cancel: CancellationToken,
@@ -597,7 +598,7 @@ pub async fn run_engine(
     let trackers: Vec<String> = trackers.into_iter().take(MAX_TRACKER_ATTEMPTS).collect();
     let mut peers = match tokio::time::timeout_at(
         announce_deadline,
-        announce_trackers(&trackers, &metainfo, peer_id),
+        announce_trackers(announce_port, &trackers, &metainfo, peer_id),
     )
     .await
     {
@@ -753,6 +754,7 @@ pub async fn run_engine(
     let shared_session_id = Arc::new(session_id);
     let shared_limits = Arc::clone(&limits);
     let shared_seed_ratio = Arc::clone(&seed_ratio_target);
+    let finish = CancellationToken::new();
     let mut peer_tasks = Vec::new();
     for (index, peer) in peers.into_iter().enumerate() {
         if peer_tasks.len() >= MAX_PEERS {
@@ -776,6 +778,7 @@ pub async fn run_engine(
         let metainfo = Arc::clone(&shared_metainfo);
         let download_dir = Arc::clone(&shared_download_dir);
         let cancel = shared_cancel.clone();
+        let finish = finish.clone();
         let sessions = Arc::clone(&sessions);
         let session_id = Arc::clone(&shared_session_id);
         let limits = Arc::clone(&shared_limits);
@@ -795,6 +798,7 @@ pub async fn run_engine(
                     limits,
                     seed_ratio_target,
                     cancel,
+                    finish,
                     receipt_key,
                 },
             )
@@ -802,9 +806,36 @@ pub async fn run_engine(
         }));
     }
 
-    // Wait for all peer tasks to finish (or cancellation).
-    for task in peer_tasks {
-        let _ = task.await;
+    // Wait for the peer tasks, but once the download is complete give the
+    // final receipt at most a short grace period. Peer tasks otherwise wait out
+    // their receive deadlines, delaying the `Seeding` transition and the
+    // inbound seeder registration.
+    const RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(45);
+    let mut joined = Box::pin(async move {
+        for task in peer_tasks {
+            let _ = task.await;
+        }
+    });
+    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(250));
+    let mut complete_at: Option<std::time::Instant> = None;
+    loop {
+        tokio::select! {
+            _ = &mut joined => break,
+            _ = ticker.tick() => {
+                if complete_at.is_none()
+                    && scheduler
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .tracker
+                        .is_complete()
+                {
+                    complete_at = Some(std::time::Instant::now());
+                }
+                if complete_at.is_some_and(|at| at.elapsed() >= RECEIPT_GRACE) {
+                    finish.cancel();
+                }
+            }
+        }
     }
 
     // A pause/remove cancels the engine. The final update below must not
@@ -866,6 +897,9 @@ struct PeerTaskContext {
     limits: Arc<crate::limits::TorrentRateLimiter>,
     seed_ratio_target: Arc<RwLock<f64>>,
     cancel: CancellationToken,
+    /// Set after the torrent is complete and the receipt grace has passed.
+    /// Peer tasks exit promptly instead of waiting out a receive deadline.
+    finish: CancellationToken,
     receipt_key: Option<Arc<vtorrent_core::keys::PrivateKey>>,
 }
 
@@ -913,6 +947,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
         limits,
         seed_ratio_target,
         cancel,
+        finish,
         receipt_key,
     } = ctx;
 
@@ -1123,7 +1158,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
     let mut accepted_bytes: u64 = 0;
 
     loop {
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || finish.is_cancelled() {
             break;
         }
         // Recompute from the scheduler. A lease that expired, was satisfied by
@@ -1166,6 +1201,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
                         _ = cancel.cancelled() => break,
+                        _ = finish.cancelled() => break,
                     }
                 }
             }
@@ -1269,9 +1305,12 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 if remaining.is_zero() {
                     break;
                 }
-                match tokio::time::timeout(remaining, conn.recv()).await {
-                    Ok(result) => result,
-                    Err(_) => break,
+                tokio::select! {
+                    _ = finish.cancelled() => break,
+                    result = tokio::time::timeout(remaining, conn.recv()) => match result {
+                        Ok(result) => result,
+                        Err(_) => break,
+                    },
                 }
             }
             None => {
@@ -1279,9 +1318,14 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 // task completes the torrent. A 10 s slice lets the top-of-loop
                 // completion/cancel check run instead of blocking for the full
                 // 180 s receive deadline.
-                match tokio::time::timeout(std::time::Duration::from_secs(10), conn.recv()).await {
-                    Ok(result) => result,
-                    Err(_) => continue,
+                tokio::select! {
+                    _ = finish.cancelled() => break,
+                    result = tokio::time::timeout(std::time::Duration::from_secs(10), conn.recv()) => {
+                        match result {
+                            Ok(result) => result,
+                            Err(_) => continue,
+                        }
+                    }
                 }
             }
         };
@@ -1946,6 +1990,7 @@ async fn write_metadata_sidecar(path: &std::path::Path, bytes: &[u8]) -> std::io
 /// the common `udp://tracker.example.org:6881` form.
 /// Returns `None` when the HTTP tracker client cannot be created.
 async fn announce_trackers(
+    port: u16,
     trackers: &[String],
     metainfo: &Metainfo,
     peer_id: [u8; 20],
@@ -2000,7 +2045,7 @@ async fn announce_trackers(
                 left: metainfo.total_size,
                 uploaded: 0,
                 event: AnnounceEvent::Started,
-                port: 6881,
+                port,
             };
             if let Ok(p) = udp.announce(&params).await {
                 peers = p;
@@ -2011,7 +2056,7 @@ async fn announce_trackers(
                 tracker_url: url.clone(),
                 info_hash: metainfo.info_hash,
                 peer_id,
-                port: 6881,
+                port,
                 uploaded: 0,
                 downloaded: 0,
                 left: metainfo.total_size,

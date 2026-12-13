@@ -398,6 +398,7 @@ pub async fn spawn_torrent_engine(
     let limits = Arc::clone(&state.torrent_limits);
     let seed_ratio_target = Arc::clone(&state.seed_ratio_target);
     let local_wif = state.wallet_wif.read().await.clone();
+    let announce_port = state.torrent_announce_port;
     let metadata_path = {
         let info_hash = {
             let guard = state.torrent_sessions.read().await;
@@ -492,6 +493,7 @@ pub async fn spawn_torrent_engine(
                 sid.clone(),
                 engine_sessions.clone(),
                 download_dir.clone(),
+                announce_port,
                 Arc::clone(&limits),
                 Arc::clone(&seed_ratio_target),
                 cancel.clone(),
@@ -542,8 +544,19 @@ pub async fn spawn_torrent_engine(
             }
             match engine_step(cancel.is_cancelled(), state_now, total, progressed, attempt) {
                 EngineStep::Done => break,
-                EngineStep::Retry(delay) => {
+                EngineStep::Retry(base) => {
                     attempt += 1;
+                    // `Queued` rather than `Stopped`: the pause control refuses
+                    // a Stopped session, and a retrying torrent is still live.
+                    {
+                        let mut guard = engine_sessions.write().await;
+                        if let Ok(session) = guard.get_session_mut(&sid) {
+                            if session.state == SessionState::Stopped {
+                                session.state = SessionState::Queued;
+                            }
+                        }
+                    }
+                    let delay = engine_retry_delay_with_jitter(base, &sid, attempt);
                     tracing::warn!(
                         session = %sid,
                         attempt,
@@ -669,6 +682,20 @@ fn engine_retry_delay(attempt: u32) -> u64 {
         5 => 30,
         _ => 60,
     }
+}
+
+/// Spread retries by up to ±20% so several stalled torrents do not announce in
+/// lockstep. Deterministic for a (session, attempt) pair.
+fn engine_retry_delay_with_jitter(base: u64, session_id: &str, attempt: u32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    session_id.hash(&mut hasher);
+    attempt.hash(&mut hasher);
+    let span = base / 5;
+    if span == 0 {
+        return base;
+    }
+    base - span + hasher.finish() % (2 * span + 1)
 }
 
 fn engine_step(
@@ -1567,6 +1594,22 @@ mod tests {
             EngineStep::Done
         );
         assert_eq!(engine_step(false, None, 4_096, false, 1), EngineStep::Done);
+    }
+
+    #[test]
+    fn retry_delays_are_jittered_within_bounds() {
+        let mut seen = std::collections::HashSet::new();
+        for attempt in 1..=10 {
+            let base = engine_retry_delay(attempt);
+            let delay = engine_retry_delay_with_jitter(base, "session-a", attempt);
+            let span = base / 5;
+            assert!(
+                (base - span..=base + span).contains(&delay),
+                "{delay} vs {base}"
+            );
+            seen.insert(delay);
+        }
+        assert!(seen.len() > 1, "retries must not all use the same delay");
     }
 
     #[test]

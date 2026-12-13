@@ -1088,7 +1088,10 @@ fn handle_announce(
     }
 
     let (complete, incomplete) = swarm.counts();
-    let (peers, peers6) = compact_peers(swarm, &peer_id, numwant);
+    // Exclude the requester by peer id and by its announced endpoint: a node
+    // that also runs the inbound seeder announces the same IP and port under a
+    // different peer id, and handing it back would make it dial itself.
+    let (peers, peers6) = compact_peers(swarm, &peer_id, Some((peer_ip, port)), numwant);
     Ok(announce_value(state, complete, incomplete, peers, peers6))
 }
 
@@ -1166,11 +1169,16 @@ fn announce_value(
     Value::Dict(dict)
 }
 
-fn compact_peers(swarm: &Swarm, exclude: &[u8; 20], limit: usize) -> (Vec<u8>, Vec<u8>) {
+fn compact_peers(
+    swarm: &Swarm,
+    exclude: &[u8; 20],
+    requester: Option<(IpAddr, u16)>,
+    limit: usize,
+) -> (Vec<u8>, Vec<u8>) {
     let mut candidates: Vec<&PeerEntry> = swarm
         .peers
         .iter()
-        .filter(|(peer_id, _)| *peer_id != exclude)
+        .filter(|(peer_id, peer)| *peer_id != exclude && requester != Some((peer.ip, peer.port)))
         .map(|(_, peer)| peer)
         .collect();
     candidates.sort_by_key(|peer| (peer.ip, peer.port));
@@ -1409,9 +1417,16 @@ mod tests {
                 completed: true,
             },
         );
-        let (compact, peers6) = compact_peers(&swarm, &[0x22; 20], 50);
+        let (compact, peers6) = compact_peers(&swarm, &[0x22; 20], None, 50);
         assert!(peers6.is_empty());
         assert_eq!(compact, vec![127, 0, 0, 1, 0x1A, 0xE1]);
+
+        let requester = Some(("127.0.0.1".parse().unwrap(), 6881));
+        let (compact, _) = compact_peers(&swarm, &[0x22; 20], requester, 50);
+        assert!(
+            compact.is_empty(),
+            "the requester's own endpoint is excluded"
+        );
     }
 
     #[test]

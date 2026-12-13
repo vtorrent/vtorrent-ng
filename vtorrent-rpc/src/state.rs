@@ -196,6 +196,9 @@ pub struct AppState {
     pub torrent_resume_on_unlock: Arc<RwLock<std::collections::HashSet<String>>>,
     /// Desktop setting: accept inbound torrent connections after a restart.
     pub torrent_seeding_requested: Arc<RwLock<bool>>,
+    /// Port advertised to torrent trackers. Matches the inbound seeder's
+    /// listen port so a node's own seeder entry is recognisable.
+    pub torrent_announce_port: u16,
     /// Optional ledger-aware guard for torrent removal. The daemon installs a
     /// check against its durable incentive ledger; the desktop has no ledger
     /// and falls back to the session's own outstanding-incentive check.
@@ -369,6 +372,7 @@ impl AppState {
             torrent_sources: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_resume_on_unlock: Arc::new(RwLock::new(std::collections::HashSet::new())),
             torrent_seeding_requested: Arc::new(RwLock::new(false)),
+            torrent_announce_port: 6881,
             torrent_removal_guard: Arc::new(std::sync::Mutex::new(None)),
             spv_chain: Arc::new(RwLock::new(SpvChain::new())),
             stake_proofs: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -462,6 +466,7 @@ impl AppState {
             torrent_sources: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_resume_on_unlock: Arc::new(RwLock::new(std::collections::HashSet::new())),
             torrent_seeding_requested: Arc::new(RwLock::new(false)),
+            torrent_announce_port: 6881,
             torrent_removal_guard: Arc::new(std::sync::Mutex::new(None)),
             spv_chain: Arc::new(RwLock::new(SpvChain::new())),
             stake_proofs: Arc::new(RwLock::new(std::collections::HashMap::new())),
