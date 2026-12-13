@@ -178,6 +178,8 @@ scrape_configs:
         labels:
           environment: $NAME
 EOF
+# The unprivileged Prometheus container mounts this non-secret file directly.
+chmod 0644 "$EVIDENCE/prometheus.yml"
 
 if [ "$START_STAKING" = 1 ]; then
     for i in 2 3; do

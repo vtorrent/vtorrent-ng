@@ -78,6 +78,10 @@ claim more than the shipped code.
   session. A fresh index scans a bounded recent history (50,000 blocks by
   default, configurable to 1,000,000), not the whole chain; announcements have
   a five-minute per-wallet cooldown.
+  The index keeps a bounded undo history of replaced and evicted rows, up to
+  the configured entry limit. On restart a cursor whose block hash no longer
+  matches the chain triggers a fresh scan within the configured history window.
+  Older rows outside those bounds may require a wider rescan.
   Announcements cost a normal fee and are permanent/public; the announcing
   wallet and torrent name are visible on-chain.
 
