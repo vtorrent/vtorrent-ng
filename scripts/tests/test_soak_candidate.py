@@ -18,7 +18,7 @@ class CandidateTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('health', SCRIPTS / 'soak-btc-health.py')
         health = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(health)
-        metrics = dict(scan_lag_blocks=2, wallet_history_blocked=0, scan_errors_total=1,
+        metrics = dict(scan_lag_blocks=2, last_scanned_height=100, wallet_history_blocked=0, scan_errors_total=1,
                        auth_failures_total=1)
         minimum_lag = 0
 
@@ -36,6 +36,11 @@ class CandidateTests(unittest.TestCase):
             self.assertFalse(health.health('', ['node'], 3600))
             minimum_lag = 0
             metrics['wallet_history_blocked'] = 1
+            self.assertFalse(health.health('', ['node'], 3600))
+            metrics['wallet_history_blocked'] = 0
+            metrics['last_scanned_height'] = 0
+            del metrics['scan_lag_blocks']
+            self.assertTrue(health.health('', ['node'], 400))
             self.assertFalse(health.health('', ['node'], 3600))
 
     def test_replaced_nodes_cannot_pass_signoff(self):

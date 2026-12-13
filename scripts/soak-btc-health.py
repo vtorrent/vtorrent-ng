@@ -14,7 +14,8 @@ def query(prom, expression):
 
 
 def health(prom, instances, elapsed):
-    fields = ('scan_lag_blocks', 'wallet_history_blocked', 'scan_errors_total', 'auth_failures_total')
+    fields = ('last_scanned_height', 'wallet_history_blocked', 'scan_errors_total',
+              'auth_failures_total', 'scan_lag_blocks')
     expression = '{job="vtorrent-daemon",__name__=~"vtorrent_btc_(' + '|'.join(fields) + ')"}'
     metrics = {}
     for row in query(prom, expression):
@@ -29,9 +30,13 @@ def health(prom, instances, elapsed):
         prom, 'min_over_time(vtorrent_btc_scan_lag_blocks{job="vtorrent-daemon"}[15m])')}
     ok = True
     for instance in instances:
-        lag, blocked, errors, auth = (metrics[instance, field] for field in fields)
+        cursor, blocked, errors, auth = (metrics[instance, field] for field in fields[:-1])
+        # The daemon omits lag until the first scan establishes a cursor.
+        lag = metrics[instance, 'scan_lag_blocks'] if cursor else 'initializing'
         print(f'- BTC {instance}: lag={lag} blocked={blocked} scan_errors={errors} auth_failures={auth}')
-        if elapsed > 900 and (blocked or floor[instance] > 0):
+        if elapsed > 900 and (blocked or (cursor and floor[instance] > 0)):
+            ok = False
+        if not cursor and elapsed > 1800:
             ok = False
     return ok
 
