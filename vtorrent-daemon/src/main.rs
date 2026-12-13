@@ -270,6 +270,8 @@ async fn main() -> anyhow::Result<()> {
     if profile.public_testnet {
         tracing::warn!("PUBLIC TESTNET — worthless coins (VTRP)");
     }
+    // The torrent engine's DHT fallback must honour the same network profile.
+    vtorrent_torrent::dht::set_dht_enabled(!profile.isolated && profile.use_dht);
     let persistence_barrier = vtorrent_node::node::PersistenceBarrier::new();
     let config = NodeConfig {
         listen_addr: cli.listen.clone(),

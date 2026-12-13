@@ -4,7 +4,20 @@ use crate::error::{Result, TorrentError};
 use crate::tracker::tracker_target_allowed;
 use crate::tracker::TrackerPeer;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+/// Whether the torrent engine may contact the public DHT. The node's
+/// `--no-dht` and `--isolated` profiles disable it process-wide.
+static DHT_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_dht_enabled(enabled: bool) {
+    DHT_ENABLED.store(enabled, Ordering::SeqCst);
+}
+
+pub fn dht_enabled() -> bool {
+    DHT_ENABLED.load(Ordering::SeqCst)
+}
 
 /// A 20-byte DHT node id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

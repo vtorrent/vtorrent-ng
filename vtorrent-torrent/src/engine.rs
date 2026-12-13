@@ -615,8 +615,9 @@ pub async fn run_engine(
         }
     };
 
-    // If no peers were found via trackers, fall back to DHT (BEP-5).
-    if peers.is_empty() {
+    // If no peers were found via trackers, fall back to DHT (BEP-5), unless
+    // the node runs with --no-dht or --isolated.
+    if peers.is_empty() && crate::dht::dht_enabled() {
         let dht = crate::dht::DhtClient::with_default_bootstrap();
         if let Ok(Ok(dht_peers)) =
             tokio::time::timeout_at(announce_deadline, dht.get_peers(&metainfo.info_hash)).await

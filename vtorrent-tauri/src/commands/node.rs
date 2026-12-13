@@ -437,6 +437,8 @@ pub async fn start_node(
         apply_testnet_profile(&mut config, seeds.unwrap_or_default());
         prepare_testnet_data_dir(&config.data_dir, chain_epoch.as_deref())?;
     }
+    // Keep the torrent engine's DHT fallback consistent with the node profile.
+    vtorrent_torrent::dht::set_dht_enabled(!config.isolated && config.use_dht);
     let btc_network = if config.regtest {
         bitcoin::Network::Regtest
     } else if config.testnet {
