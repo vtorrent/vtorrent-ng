@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TorrentPage from './TorrentPage'
-import { addTorrent, pauseTorrent, removeTorrent, forceRemoveTorrent } from '../hooks/useNode'
+import { addTorrent, pauseTorrent, recheckTorrent, removeTorrent, forceRemoveTorrent } from '../hooks/useNode'
 
 const torrent = vi.hoisted(() => ({
   id: 'torrent-1',
@@ -37,6 +37,7 @@ vi.mock('../hooks/useNode', () => ({
   addTorrent: vi.fn(),
   pauseTorrent: vi.fn(),
   resumeTorrent: vi.fn(),
+  recheckTorrent: vi.fn(),
   removeTorrent: vi.fn(),
   forceRemoveTorrent: vi.fn(),
   setTorrentSeeding: vi.fn(),
@@ -80,6 +81,14 @@ describe('torrent controls', () => {
     expect(pause).not.toBeDisabled()
     fireEvent.click(pause)
     await waitFor(() => expect(pauseTorrent).toHaveBeenCalledWith('torrent-1'))
+  })
+
+  it('rechecks a paused torrent', async () => {
+    torrent.state = 'Paused'
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Recheck/ }))
+    await waitFor(() => expect(recheckTorrent).toHaveBeenCalledWith('torrent-1'))
+    torrent.state = 'Downloading'
   })
 
   it('shows why a torrent stopped', () => {

@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import TorrentSettingsPanel from '../components/TorrentSettingsPanel'
-import { useTorrentSessions, useTorrentSettings, addTorrent, pauseTorrent, resumeTorrent, removeTorrent, forceRemoveTorrent, type TorrentSession } from '../hooks/useNode'
+import { useTorrentSessions, useTorrentSettings, addTorrent, pauseTorrent, resumeTorrent, recheckTorrent, removeTorrent, forceRemoveTorrent, type TorrentSession } from '../hooks/useNode'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -105,6 +105,16 @@ export default function TorrentPage() {
       refresh()
     } catch (e) {
       setActionError(describeError(e, 'Could not change torrent state'))
+    }
+  }
+
+  const handleRecheck = async (torrent: TorrentSession) => {
+    try {
+      await recheckTorrent(torrent.id)
+      setActionError(null)
+      refresh()
+    } catch (e) {
+      setActionError(describeError(e, 'Could not recheck torrent'))
     }
   }
 
@@ -440,6 +450,17 @@ export default function TorrentPage() {
                         </span>
                       )}
                       <div className="flex items-center gap-1">
+                        {(torrent.state === 'Paused' || torrent.state === 'Stopped' || torrent.state === 'Error') && (
+                          <button
+                            type="button"
+                            onClick={() => handleRecheck(torrent)}
+                            title="Recheck downloaded data"
+                            aria-label={`Recheck ${torrent.name}`}
+                            className="p-1.5 rounded-lg text-gray-400 hover:bg-navy-800 hover:text-gray-200 transition-colors"
+                          >
+                            <RefreshCw size={13} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handlePause(torrent)}

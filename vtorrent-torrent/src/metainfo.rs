@@ -68,6 +68,12 @@ pub struct MagnetLink {
 }
 
 impl Metainfo {
+    /// BEP-27 private torrents must not announce to or discover peers through
+    /// the public DHT.
+    pub fn may_use_dht(&self) -> bool {
+        !self.is_private
+    }
+
     /// Parse a .torrent file from raw bytes.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
         // Parse the bencode with a nesting-depth pre-check: serde_bencode
@@ -708,6 +714,28 @@ mod tests {
         };
         let encoded = meta.info_hash_urlencoded();
         assert!(encoded.starts_with("%00%FF"));
+    }
+
+    #[test]
+    fn private_torrents_do_not_use_dht() {
+        let mut meta = Metainfo {
+            info_hash: [0; 20],
+            name: "private".into(),
+            total_size: 1,
+            piece_length: 1,
+            piece_count: 1,
+            pieces: vec![[0; 20]],
+            announce: None,
+            announce_list: vec![],
+            files: vec![],
+            created_at: None,
+            comment: None,
+            is_private: true,
+            single_file: false,
+        };
+        assert!(!meta.may_use_dht());
+        meta.is_private = false;
+        assert!(meta.may_use_dht());
     }
 
     #[test]

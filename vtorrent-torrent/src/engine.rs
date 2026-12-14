@@ -17,6 +17,14 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Leave this much free after a download so writes and other applications are
+/// not starved.
+const DISK_RESERVE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn has_room_for(remaining: u64, available: u64) -> bool {
+    remaining.saturating_add(DISK_RESERVE_BYTES) <= available
+}
+
 struct PieceWriteClaim {
     scheduler: Arc<StdMutex<SchedulerState>>,
     index: u32,
@@ -621,8 +629,8 @@ pub async fn run_engine(
     };
 
     // If no peers were found via trackers, fall back to DHT (BEP-5), unless
-    // the node runs with --no-dht or --isolated.
-    if peers.is_empty() && crate::dht::dht_enabled() {
+    // the torrent is private or the node runs with --no-dht or --isolated.
+    if peers.is_empty() && metainfo.may_use_dht() && crate::dht::dht_enabled() {
         let dht = crate::dht::DhtClient::with_default_bootstrap_async().await;
         if let Ok(Ok(dht_peers)) =
             tokio::time::timeout_at(announce_deadline, dht.get_peers(&metainfo.info_hash)).await
@@ -745,6 +753,45 @@ pub async fn run_engine(
                 );
                 sched.tracker.clear_requested(i);
                 sched.tracker.mark_not_have(i);
+            }
+        }
+    }
+
+    // Refuse a download that cannot fit with the reserve intact. The remaining
+    // bytes are computed after resume verification, so a partial download only
+    // needs room for the pieces it still lacks.
+    let remaining = {
+        let sched = scheduler.lock().unwrap_or_else(|e| e.into_inner());
+        (0..metainfo.piece_count)
+            .filter(|&index| !sched.tracker.has_piece(index))
+            .map(|index| piece_length(&metainfo, index))
+            .sum::<u64>()
+    };
+    if remaining > 0 {
+        match fs2::available_space(&download_dir) {
+            Ok(available) if !has_room_for(remaining, available) => {
+                const MIB: u64 = 1024 * 1024;
+                let error = format!(
+                    "Not enough disk space in {}: need {} MiB plus {} MiB headroom, {} MiB available",
+                    download_dir.display(),
+                    remaining.div_ceil(MIB),
+                    DISK_RESERVE_BYTES / MIB,
+                    available / MIB,
+                );
+                tracing::warn!(session = %session_id, "{error}");
+                let mut guard = sessions.write().await;
+                if let Ok(session) = guard.get_session_mut(&session_id) {
+                    session.state = SessionState::Error;
+                    session.error = Some(error);
+                }
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    "Could not read free disk space for {}: {error}",
+                    download_dir.display()
+                );
             }
         }
     }
@@ -2081,6 +2128,13 @@ async fn announce_trackers(
 mod tests {
     use super::*;
     use crate::engine_disk::sanitize_path;
+
+    #[test]
+    fn disk_space_check_requires_headroom() {
+        assert!(has_room_for(0, DISK_RESERVE_BYTES));
+        assert!(has_room_for(100, DISK_RESERVE_BYTES + 100));
+        assert!(!has_room_for(100, DISK_RESERVE_BYTES + 99));
+    }
 
     fn sha1_of(data: &[u8]) -> [u8; 20] {
         let mut hasher = Sha1::new();

@@ -563,8 +563,9 @@ fn spawn_tracker_announces(
                     // The tracker path is optional for small swarms. Advertise
                     // the seeder in the public DHT too, so peers can find it
                     // when every tracker is down or the magnet has no tracker.
-                    // A node with --no-dht or --isolated must stay off it.
-                    if crate::dht::dht_enabled() {
+                    // Private torrents stay off the public DHT, and a node with
+                    // --no-dht or --isolated must stay off it too.
+                    if torrent.metainfo.may_use_dht() && crate::dht::dht_enabled() {
                         let dht = crate::dht::DhtClient::with_default_bootstrap_async().await;
                         if let Err(error) =
                             dht.announce_peer(&torrent.metainfo.info_hash, port).await

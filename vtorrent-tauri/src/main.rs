@@ -80,6 +80,7 @@ fn main() {
             commands::add_torrent,
             commands::pause_torrent,
             commands::resume_torrent,
+            commands::recheck_torrent,
             commands::remove_torrent,
             commands::force_remove_torrent,
             commands::list_torrent_catalog,

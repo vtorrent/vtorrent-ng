@@ -792,6 +792,108 @@ pub async fn resume_torrent_session(state: &AppState, id: &str) -> Result<(), St
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+pub struct RecheckTorrentResponse {
+    pub verified_pieces: u32,
+    pub total_pieces: u32,
+    pub verified_bytes: u64,
+}
+
+fn verified_bytes_from_resume(
+    metainfo: &vtorrent_torrent::metainfo::Metainfo,
+    download_dir: &std::path::Path,
+) -> u64 {
+    let path = vtorrent_torrent::engine_disk::resume_file_path(download_dir, &metainfo.info_hash);
+    let Ok(bytes) = std::fs::read(path) else {
+        return 0;
+    };
+    let mut tracker = vtorrent_torrent::scheduler::PieceTracker::new(metainfo.piece_count);
+    tracker.load_have_bitfield(&bytes);
+    (0..metainfo.piece_count)
+        .filter(|&index| tracker.has_piece(index))
+        .map(|index| vtorrent_torrent::engine_disk::piece_length(metainfo, index))
+        .sum()
+}
+
+/// Re-hash a stopped session's data and rebuild its resume bitfield. The scan
+/// must not race an engine write, so the caller pauses the torrent first.
+pub async fn recheck_torrent_session(
+    state: &AppState,
+    id: &str,
+) -> Result<RecheckTorrentResponse, String> {
+    let (metainfo, session_state) = {
+        let sessions = state.torrent_sessions.read().await;
+        let session = sessions
+            .get_session(id)
+            .map_err(|_| format!("Session {id} not found"))?;
+        (session.metainfo.clone(), session.state)
+    };
+    if !matches!(
+        session_state,
+        SessionState::Paused | SessionState::Stopped | SessionState::Error
+    ) {
+        return Err("Pause the torrent before rechecking".into());
+    }
+    if metainfo.pieces.is_empty() || metainfo.piece_count == 0 {
+        return Err("Metadata is not available yet; resume once to fetch it, then pause".into());
+    }
+    if let Some(seeder) = state.torrent_seeder.read().await.clone() {
+        seeder.unregister_session(&metainfo.info_hash, id).await;
+    }
+    if let Some(cancel) = state.torrent_cancels.write().await.remove(id) {
+        cancel.cancel();
+    }
+
+    let source_dir = {
+        let sources = state.torrent_sources.read().await;
+        sources
+            .get(id)
+            .and_then(|source| source.download_dir.clone())
+    };
+    let download_dir = match source_dir {
+        Some(dir) => dir,
+        None => state.download_dir.read().await.clone(),
+    };
+
+    let verified_pieces =
+        vtorrent_torrent::engine_disk::adopt_partial_torrent(&metainfo, &download_dir)
+            .await
+            .map_err(|error| format!("Could not recheck {}: {error}", metainfo.name))?;
+    // adopt_partial_torrent rewrites the resume bitfield only when it verified
+    // at least one piece. Do not read a stale bitfield when nothing matched.
+    let verified_bytes = if verified_pieces == 0 {
+        0
+    } else {
+        verified_bytes_from_resume(&metainfo, &download_dir)
+    };
+
+    {
+        let mut sessions = state.torrent_sessions.write().await;
+        let session = sessions
+            .get_session_mut(id)
+            .map_err(|_| format!("Session {id} not found"))?;
+        if !matches!(
+            session.state,
+            SessionState::Paused | SessionState::Stopped | SessionState::Error
+        ) {
+            return Err("Torrent started during the recheck; pause it and retry".into());
+        }
+        session.state = SessionState::Paused;
+        session.bytes_downloaded = verified_bytes;
+        session.download_speed = 0;
+        session.upload_speed = 0;
+        session.error = None;
+    }
+    if let Err(error) = save_torrent_state(state).await {
+        tracing::warn!("Could not persist rechecked torrent state: {error}");
+    }
+    Ok(RecheckTorrentResponse {
+        verified_pieces,
+        total_pieces: metainfo.piece_count,
+        verified_bytes,
+    })
+}
+
 pub async fn add_torrent(
     State(state): State<Arc<AppState>>,
     Json(req): Json<AddTorrentRequest>,
@@ -1065,6 +1167,17 @@ pub async fn resume_torrent(
     Ok(Json(json!({ "success": true, "state": "Queued" })))
 }
 
+pub async fn recheck_torrent(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> RpcResult<Json<RecheckTorrentResponse>> {
+    Ok(Json(
+        recheck_torrent_session(&state, &id)
+            .await
+            .map_err(RpcError::BadRequest)?,
+    ))
+}
+
 pub async fn remove_torrent(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1240,6 +1353,89 @@ mod tests {
             SessionState::Paused
         );
         assert!(token.is_cancelled(), "the engine token must be cancelled");
+    }
+
+    fn recheck_metainfo() -> Metainfo {
+        let piece: [u8; 20] = hex::decode("fc19318dd13128ce14344d066510a982269c241b")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        Metainfo {
+            info_hash: [0xCD; 20],
+            name: "payload".into(),
+            total_size: 4,
+            piece_length: 4,
+            piece_count: 1,
+            pieces: vec![piece],
+            announce: None,
+            announce_list: Vec::new(),
+            files: vec![TorrentFile {
+                path: vec!["data".into()],
+                length: 4,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: false,
+            is_private: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn recheck_verifies_owned_pieces_and_updates_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let download_dir = dir.path().join("downloads");
+        std::fs::create_dir_all(download_dir.join("payload")).unwrap();
+        std::fs::write(download_dir.join("payload/data"), b"good").unwrap();
+        let metainfo = recheck_metainfo();
+        vtorrent_torrent::engine_disk::adopt_existing_torrent(&metainfo, &download_dir)
+            .await
+            .unwrap();
+
+        let state = AppState::new();
+        let mut session =
+            TorrentSession::new(metainfo, "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        session.state = SessionState::Paused;
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        state.torrent_sources.write().await.insert(
+            id.clone(),
+            TorrentSource {
+                source_type: "file".into(),
+                source: String::new(),
+                download_dir: Some(download_dir),
+            },
+        );
+
+        let result = recheck_torrent_session(&state, &id).await.unwrap();
+        assert_eq!(result.verified_pieces, 1);
+        assert_eq!(result.verified_bytes, 4);
+        let sessions = state.torrent_sessions.read().await;
+        let session = sessions.get_session(&id).unwrap();
+        assert_eq!(session.state, SessionState::Paused);
+        assert_eq!(session.bytes_downloaded, 4);
+    }
+
+    #[tokio::test]
+    async fn recheck_refuses_an_active_session() {
+        let state = AppState::new();
+        let mut session = TorrentSession::new(
+            recheck_metainfo(),
+            "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into(),
+        );
+        session.state = SessionState::Connecting;
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        let error = recheck_torrent_session(&state, &id).await.unwrap_err();
+        assert!(error.contains("Pause"), "{error}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

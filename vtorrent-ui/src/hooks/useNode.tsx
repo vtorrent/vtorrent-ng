@@ -556,6 +556,13 @@ export async function resumeTorrent(id: string): Promise<void> {
   await rpcPost(`/api/v1/torrent/${id}/resume`, {})
 }
 
+export async function recheckTorrent(id: string): Promise<void> {
+  if (isTauri()) {
+    return tauriInvoke('recheck_torrent', { id })
+  }
+  await rpcPost(`/api/v1/torrent/${id}/recheck`, {})
+}
+
 export async function forceRemoveTorrent(
   id: string,
   passphrase: string,

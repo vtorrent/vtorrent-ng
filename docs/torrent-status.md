@@ -41,6 +41,17 @@ claim more than the shipped code.
   no foreign files. A headless daemon can do the same through
   `POST /api/v1/torrent/adopt` with a local `.torrent` path and download
   directory.
+- **Private torrents stay off the public DHT.** BEP-27 torrents are announced to
+  their trackers and discovered from their tracker peers only. The engine and
+  the inbound seeder skip the DHT fallback and `announce_peer` for them.
+- **Disk-space precheck.** After metadata is available and resume pieces are
+  verified, the engine requires the remaining bytes plus 64 MiB of free space.
+  A download that cannot fit is marked `Error` with the required and available
+  sizes before any peer transfer starts.
+- **Force recheck.** `POST /api/v1/torrent/:id/recheck` and the desktop refresh
+  button re-hash a paused, stopped, or errored session, rebuild its resume
+  bitfield, and update the session's downloaded bytes. The session stays paused
+  so the user can resume it.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -133,7 +144,12 @@ claim more than the shipped code.
 ## Validation
 
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
-  scheduler, peer-wire, tracker, DHT, seeder, and incentive tests.
+  scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
+  private-isolation, disk-space, and recheck changes: **173 library tests and 6
+  integration tests**, all passing.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **31 tests**, including
+  the recheck path and the catalog tests.
+- `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`

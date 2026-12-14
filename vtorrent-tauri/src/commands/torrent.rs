@@ -519,6 +519,18 @@ pub async fn resume_torrent(state: tauri::State<'_, AppState>, id: String) -> Re
 }
 
 #[tauri::command]
+pub async fn recheck_torrent(state: tauri::State<'_, AppState>, id: String) -> Result<()> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    vtorrent_rpc::handlers::torrent::recheck_torrent_session(&handle.rpc_state, &id)
+        .await
+        .map_err(TauriError::Torrent)?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn remove_torrent(state: tauri::State<'_, AppState>, id: String) -> Result<()> {
     remove_torrent_inner(state, id, false).await
 }

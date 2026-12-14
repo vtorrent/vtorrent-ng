@@ -14,12 +14,16 @@ interoperability testing, a security review, or a soak on the final image.
 
 ## Evidence
 
-- `cargo test -p vtorrent-torrent` passed on 2026-12-14: 171 library tests, 2
-  live-swarm tests, 1 metadata-serving test, 2 temporary-root tests, and 1
-  two-peer split test. All 177 passed.
+- `cargo test -p vtorrent-torrent` passed on 2026-12-14 after the fixes: 173
+  library tests, 2 live-swarm tests, 1 metadata-serving test, 2 temporary-root
+  tests, and 1 two-peer split test. All 179 passed.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 31 tests,
+  including the new recheck path.
 - The live-swarm test runs a real seeder listener, a local HTTP tracker, and the
   real engine over TCP. It downloads, verifies, and seeds a 50,000-byte torrent.
-- The full release gate for this branch has not run since the audit changes.
+- The last full release gate passed on `d2ed3884`. The private-isolation,
+  disk-space, and recheck changes have targeted tests and Clippy, not a new
+  full gate.
 - The previous 168-hour window was retired at 22 hours. No soak currently covers
   this branch.
 
@@ -28,7 +32,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Area | State | Testnet decision |
 |---|---|---|
 | Core download and resume | Strong | Keep, add file controls |
-| Peer discovery | Partial | Add private isolation and interoperability tests |
+| Peer discovery | Partial | Private isolation is done; add PEX and interoperability tests |
 | Client compatibility | Weak | Add PEX, encryption, and v2 only after interop testing |
 | Earnings | Partial | Add lifetime totals, estimates, and export |
 | Decentralized discovery | Basic | Build the Discover experience |
@@ -46,14 +50,14 @@ interoperability testing, a security review, or a soak on the final image.
 | Sequential download | Missing | `scheduler.rs` is rarest-first only | Add a sequential mode for media and preview use |
 | Download queue | Missing | Every add starts an engine; `SessionManager` only caps active sessions at 64 | Add a queue with active and waiting states |
 | Bandwidth limits | Partial | `TorrentRateLimiter` is global (`AppState.torrent_limits`) | Add per-torrent limits and an automatic mode |
-| Disk-space check | Missing | The engine reports a write failure (`engine.rs`, repeated-write error) but does not check free space before starting | Refuse or warn before a download that cannot fit |
+| Disk-space check | Verified | The engine checks free space after resume verification and refuses a download that cannot fit with 64 MiB headroom | None |
 | Duplicate handling | Verified | `add_torrent_metainfo` rejects the same info hash with "Torrent is already added" | Also offer "open existing session" |
-| Force recheck | Partial | `adopt_existing_torrent` verifies pieces on add | Add a recheck action for an existing session |
+| Force recheck | Verified | `recheck_torrent_session` re-hashes an owned session, rebuilds the resume bitfield, and updates progress; RPC and desktop button | None |
 | Move downloaded files | Missing | The global download directory applies to new adds only | Add a per-session move with verification |
 | Time remaining | Missing | UI shows progress and speeds only | Compute and show ETA from the rolling rate |
 | Peer and tracker diagnostics | Partial | RPC returns `peer_count`; UI shows the count | Show peer addresses, states, and tracker results |
 | Restart recovery | Verified | Resume files, persistence, backoff, and live-swarm tests | Keep, extend to queue state |
-| Private torrent isolation | Missing | `is_private` is parsed but not used; DHT fallback and announce run regardless | Skip DHT and PEX for private torrents, and test it |
+| Private torrent isolation | Verified | `Metainfo::may_use_dht` keeps BEP-27 torrents off the DHT in the engine and seeder | None |
 
 The core download path is sound. The missing file controls are the largest
 client-parity gap. A torrent client without file selection feels incomplete to
@@ -164,13 +168,13 @@ the client before the testnet invite.
 
 ### P0: before public testnet
 
+Private torrent isolation, the disk-space precheck, and force recheck landed on
+2026-12-14. The remaining items are still open.
+
 | Item | Size | Why |
 |---|---|---|
 | VTR access check for download and chat | M | The testnet policy must be real |
 | File selection and per-file priority | L | Basic client parity |
-| Disk-space precheck | S | Prevent failed downloads |
-| Force recheck action | M | Recover damaged or moved data |
-| Private torrent isolation | S | Correctness and privacy |
 | Discover MVP: search, categories, publisher, availability, duplicate warning | L | Flagship differentiator |
 | Independent client interoperability matrix | M | Prove the client works outside its own swarm |
 | Shared BTC test environment | M | Trading must be testable by outsiders |
