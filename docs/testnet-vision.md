@@ -107,7 +107,7 @@ BitTorrent file sharing, disappearing messages, and device synchronization.
 
 | Phase | Deliverable | Priority |
 |---|---|---|
-| 1 | Torrent audit, interoperability, and reliability | P0 |
+| 1 | Torrent audit, interoperability, and reliability (see the [audit](torrent-testnet-audit-2026-12-14.md)) | P0 |
 | 2 | Decentralized catalog, discovery, and search | P0 |
 | 3 | Publishing, reputation, and community features | P0 |
 | 4 | VTR access, seeding rewards, and settlement | P0 |

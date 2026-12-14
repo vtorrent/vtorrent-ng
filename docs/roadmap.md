@@ -4,7 +4,9 @@ Status: living doc. Indexes the design docs in `docs/` by area, consensus
 impact, dependencies, and recommended ship order. Update as designs land.
 
 The [testnet product vision](testnet-vision.md) sets the current feature priorities,
-VTR access policy, and acceptance criteria for the next testnet release.
+VTR access policy, and acceptance criteria for the next testnet release. The
+[torrent testnet audit](torrent-testnet-audit-2026-12-14.md) records current
+capability gaps and their priorities.
 
 ## 1. How to read this
 
