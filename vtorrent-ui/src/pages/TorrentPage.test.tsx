@@ -19,6 +19,12 @@ const torrent = vi.hoisted(() => ({
   uploadSpeed: 0,
   peerCount: 1,
   error: null as string | null,
+  files: [
+    { index: 0, path: 'a.bin', length: 512, priority: 'normal' as const },
+    { index: 1, path: 'b.bin', length: 512, priority: 'normal' as const },
+  ],
+  selectedBytesTotal: 1024,
+  selectedBytesDone: 256,
   vtrEarnedSatoshis: 0,
   vtrPaidSatoshis: 0,
   vtrPendingEarnedSatoshis: 0,
@@ -38,6 +44,7 @@ vi.mock('../hooks/useNode', () => ({
   pauseTorrent: vi.fn(),
   resumeTorrent: vi.fn(),
   recheckTorrent: vi.fn(),
+  setTorrentFilePriorities: vi.fn(),
   removeTorrent: vi.fn(),
   forceRemoveTorrent: vi.fn(),
   setTorrentSeeding: vi.fn(),
@@ -88,6 +95,14 @@ describe('torrent controls', () => {
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: /Recheck/ }))
     await waitFor(() => expect(recheckTorrent).toHaveBeenCalledWith('torrent-1'))
+    torrent.state = 'Downloading'
+  })
+
+  it('shows file priorities for a paused torrent', () => {
+    torrent.state = 'Paused'
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Choose files/ }))
+    expect(screen.getByTestId('torrent-files-panel')).toBeInTheDocument()
     torrent.state = 'Downloading'
   })
 

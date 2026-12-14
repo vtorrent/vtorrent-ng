@@ -52,6 +52,12 @@ claim more than the shipped code.
   button re-hash a paused, stopped, or errored session, rebuild its resume
   bitfield, and update the session's downloaded bytes. The session stays paused
   so the user can resume it.
+- **File selection and priorities.** A paused session can set each file to Skip,
+  Low, Normal, or High through `POST /api/v1/torrent/:id/files` and the desktop
+  file panel. The scheduler requests only pieces that overlap a selected file,
+  prefers High, then Normal, then Low, and uses rarest-first within a priority.
+  Progress counts selected bytes. A piece shared with a skipped file is written
+  in full, so a skipped file may contain partial data.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -104,6 +110,15 @@ claim more than the shipped code.
 - The catalog is announcement-only: there is no moderation, reputation, or
   on-chain registry of files beyond the OP_RETURN record. A fresh data
   directory scans only the configured history (50,000 blocks by default).
+- A file selection requires the session to be paused, stopped, or in Error.
+  Changing priorities while a transfer runs is rejected so the scan cannot race
+  a piece write. Resume applies the new selection.
+- A piece shared by a selected and a skipped file is downloaded and written in
+  full. The skipped file can therefore contain partial data, but it is never
+  counted as complete.
+- There is no download queue or sequential mode yet. Every added torrent starts
+  its own engine, limited by the active-session cap.
+- The download manager does not preallocate files or use sparse-file maps.
 - A download whose seeder is not yet serving retries with jittered backoff and
   resets its budget on progress; after ten stalled attempts the session stops
   with the byte count in its error. A session in a retry backoff is `Queued`
@@ -145,10 +160,11 @@ claim more than the shipped code.
 
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
-  private-isolation, disk-space, and recheck changes: **173 library tests and 6
-  integration tests**, all passing.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **31 tests**, including
-  the recheck path and the catalog tests.
+  private-isolation, disk-space, and recheck changes: **178 library tests and 6
+  integration tests**, all passing. The file-selection and priority tests are in
+  this count.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **33 tests**, including
+  the recheck, file-priority, and catalog paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is

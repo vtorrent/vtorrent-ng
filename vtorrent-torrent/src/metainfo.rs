@@ -43,6 +43,28 @@ pub struct Metainfo {
     pub single_file: bool,
 }
 
+/// A user's per-file download priority. `Skip` excludes the file from the
+/// selection; the other values order wanted pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FilePriority {
+    Skip = 0,
+    Low = 1,
+    #[default]
+    Normal = 2,
+    High = 3,
+}
+
+impl FilePriority {
+    pub fn is_selected(self) -> bool {
+        self != Self::Skip
+    }
+
+    pub fn rank(self) -> u8 {
+        self as u8
+    }
+}
+
 /// A file within a torrent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TorrentFile {

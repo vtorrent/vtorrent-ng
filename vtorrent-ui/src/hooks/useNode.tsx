@@ -71,6 +71,15 @@ export interface ActivityItem {
   error?: string | null
 }
 
+export type TorrentFilePriority = 'skip' | 'low' | 'normal' | 'high'
+
+export interface TorrentFileInfo {
+  index: number
+  path: string
+  length: number
+  priority: TorrentFilePriority
+}
+
 export interface TorrentSession {
   id: string
   name: string
@@ -84,6 +93,9 @@ export interface TorrentSession {
   uploadSpeed: number
   peerCount: number
   error?: string | null
+  files: TorrentFileInfo[]
+  selectedBytesTotal: number
+  selectedBytesDone: number
   vtrEarnedSatoshis: number
   vtrPaidSatoshis: number
   vtrPendingEarnedSatoshis: number
@@ -561,6 +573,16 @@ export async function recheckTorrent(id: string): Promise<void> {
     return tauriInvoke('recheck_torrent', { id })
   }
   await rpcPost(`/api/v1/torrent/${id}/recheck`, {})
+}
+
+export async function setTorrentFilePriorities(
+  id: string,
+  priorities: TorrentFilePriority[],
+): Promise<void> {
+  if (isTauri()) {
+    return tauriInvoke('set_torrent_file_priorities', { id, priorities })
+  }
+  await rpcPost(`/api/v1/torrent/${id}/files`, { priorities })
 }
 
 export async function forceRemoveTorrent(

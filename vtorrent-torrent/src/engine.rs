@@ -5,9 +5,9 @@ use crate::engine_disk::{
     write_piece_to_disk,
 };
 use crate::error::{Result, TorrentError};
-use crate::metainfo::{Metainfo, TorrentFile};
+use crate::metainfo::{FilePriority, Metainfo, TorrentFile};
 use crate::peer_wire::{valid_block_request, PeerMessage, MAX_MESSAGE_LENGTH};
-use crate::scheduler::SchedulerState;
+use crate::scheduler::{PieceSelection, SchedulerState};
 use crate::session::{SessionManager, SessionState};
 use crate::tracker::{tracker_target_allowed_with, AnnounceEvent, AnnounceRequest, HttpTracker};
 use serde_bencode::value::Value;
@@ -575,14 +575,15 @@ pub async fn run_engine(
         return;
     }
 
-    // Snapshot the metainfo and tracker list.
-    let (metainfo, trackers, left) = {
+    // Snapshot the metainfo, tracker list, and file priorities.
+    let (metainfo, trackers, left, priorities) = {
         let guard = sessions.read().await;
         match guard.get_session(&session_id) {
             Ok(s) => (
                 s.metainfo.clone(),
                 s.metainfo.all_trackers(),
                 s.metainfo.total_size.saturating_sub(s.bytes_downloaded),
+                s.file_priorities.clone(),
             ),
             Err(_) => return,
         }
@@ -722,7 +723,32 @@ pub async fn run_engine(
     // Resume files are keyed by info-hash (not display name — two different
     // torrents can share a name) and the bitfield is validated against the
     // actual piece data on disk before any piece is trusted.
+    let mut priorities = priorities;
+    if priorities.len() != metainfo.files.len() {
+        priorities = vec![FilePriority::Normal; metainfo.files.len()];
+    }
+    if !priorities.is_empty() && priorities.iter().all(|priority| !priority.is_selected()) {
+        priorities = vec![FilePriority::Normal; priorities.len()];
+    }
+    let selection = PieceSelection::new(
+        &metainfo.files,
+        metainfo.piece_length,
+        metainfo.piece_count,
+        &priorities,
+    );
+    {
+        let mut guard = sessions.write().await;
+        if let Ok(session) = guard.get_session_mut(&session_id) {
+            session.file_priorities = priorities;
+        }
+    }
     let scheduler = Arc::new(StdMutex::new(SchedulerState::new(metainfo.piece_count)));
+    if let Some(selection) = selection {
+        scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_selection(selection);
+    }
     {
         // Phase 1: load the bitfield and list claimed pieces (lock dropped
         // before any await — StdMutexGuard is not Send).
@@ -756,16 +782,24 @@ pub async fn run_engine(
             }
         }
     }
+    {
+        let (selected_total, selected_done) = {
+            let sched = scheduler.lock().unwrap_or_else(|e| e.into_inner());
+            (sched.selected_bytes_total(), sched.selected_bytes_done())
+        };
+        let mut guard = sessions.write().await;
+        if let Ok(session) = guard.get_session_mut(&session_id) {
+            session.selected_bytes_total = selected_total;
+            session.selected_bytes_done = selected_done;
+        }
+    }
 
     // Refuse a download that cannot fit with the reserve intact. The remaining
     // bytes are computed after resume verification, so a partial download only
     // needs room for the pieces it still lacks.
     let remaining = {
         let sched = scheduler.lock().unwrap_or_else(|e| e.into_inner());
-        (0..metainfo.piece_count)
-            .filter(|&index| !sched.tracker.has_piece(index))
-            .map(|index| piece_length(&metainfo, index))
-            .sum::<u64>()
+        sched.wanted_remaining_bytes(&|index| piece_length(&metainfo, index))
     };
     if remaining > 0 {
         match fs2::available_space(&download_dir) {
@@ -877,8 +911,7 @@ pub async fn run_engine(
                     && scheduler
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .tracker
-                        .is_complete()
+                        .all_wanted_complete()
                 {
                     complete_at = Some(std::time::Instant::now());
                 }
@@ -895,13 +928,18 @@ pub async fn run_engine(
 
     // Persist the resume bitfield and update final state. The shared Arcs
     // are used here because the originals were moved into the spawn loop.
-    let downloaded = {
+    let (downloaded, selected_total, selected_done, complete) = {
         let sched = scheduler.lock().unwrap_or_else(|e| e.into_inner());
         let resume_path = resume_file_path(&shared_download_dir, &shared_metainfo.info_hash);
         let _ = std::fs::write(&resume_path, sched.tracker.serialize_have_bitfield());
-        sched
-            .tracker
-            .have_bytes(&|index| piece_length(&shared_metainfo, index))
+        (
+            sched
+                .tracker
+                .have_bytes(&|index| piece_length(&shared_metainfo, index)),
+            sched.selected_bytes_total(),
+            sched.selected_bytes_done(),
+            sched.all_wanted_complete(),
+        )
     };
 
     // Final state update. "Seeding" marks a complete download (the RPC or
@@ -912,13 +950,14 @@ pub async fn run_engine(
         let mut guard = sessions.write().await;
         if let Ok(s) = guard.get_session_mut(&shared_session_id) {
             s.bytes_downloaded = downloaded;
+            s.selected_bytes_total = selected_total;
+            s.selected_bytes_done = selected_done;
             if !cancelled {
-                s.state =
-                    if shared_metainfo.total_size > 0 && downloaded >= shared_metainfo.total_size {
-                        SessionState::Seeding
-                    } else {
-                        SessionState::Stopped
-                    };
+                s.state = if shared_metainfo.total_size > 0 && complete {
+                    SessionState::Seeding
+                } else {
+                    SessionState::Stopped
+                };
             }
             // On cancellation the control path owns the state: pause set
             // Paused, remove deleted the session, and resume may already have
@@ -1237,8 +1276,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
             && scheduler
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .tracker
-                .is_complete()
+                .all_wanted_complete()
         {
             // A short download can finish before the next periodic tick. Send
             // one final cumulative receipt so the transfer is payable.
@@ -1609,6 +1647,10 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                 // write releases the claim for a later retry.
                                 if written {
                                     claim.finish();
+                                    let selected_piece_bytes = scheduler
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .selected_bytes_for_piece(index);
                                     write_failures = 0;
                                     // Deterministic progress: verified_bytes is sum of
                                     // SHA1-verified piece lengths via have_bytes, not
@@ -1634,6 +1676,13 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                         // Overwrite incremental sum with verified count
                                         // to ensure determinism and avoid double-count.
                                         s.bytes_downloaded = verified_bytes;
+                                        s.selected_bytes_done = s
+                                            .selected_bytes_done
+                                            .saturating_add(selected_piece_bytes);
+                                        if s.selected_bytes_total > 0 {
+                                            s.selected_bytes_done =
+                                                s.selected_bytes_done.min(s.selected_bytes_total);
+                                        }
                                     }
                                     limits
                                         .consume_download(piece_data.len() as u64, &cancel)

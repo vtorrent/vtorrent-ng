@@ -280,6 +280,14 @@ pub struct StakingStartRequest {
 
 // ─── Torrent ──────────────────────────────────────────────────────────────────
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorrentFileResponse {
+    pub index: u32,
+    pub path: String,
+    pub length: u64,
+    pub priority: vtorrent_torrent::metainfo::FilePriority,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TorrentSessionResponse {
     pub id: String,
@@ -295,6 +303,9 @@ pub struct TorrentSessionResponse {
     pub peer_count: usize,
     /// Why the session entered `Error`, when the engine gave up.
     pub error: Option<String>,
+    pub files: Vec<TorrentFileResponse>,
+    pub selected_bytes_total: u64,
+    pub selected_bytes_done: u64,
     pub vtr_earned_satoshis: u64,
     pub vtr_paid_satoshis: u64,
     pub vtr_pending_earned_satoshis: u64,

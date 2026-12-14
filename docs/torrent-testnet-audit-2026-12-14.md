@@ -14,11 +14,11 @@ interoperability testing, a security review, or a soak on the final image.
 
 ## Evidence
 
-- `cargo test -p vtorrent-torrent` passed on 2026-12-14 after the fixes: 173
+- `cargo test -p vtorrent-torrent` passed on 2026-12-14 after the fixes: 178
   library tests, 2 live-swarm tests, 1 metadata-serving test, 2 temporary-root
-  tests, and 1 two-peer split test. All 179 passed.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 31 tests,
-  including the new recheck path.
+  tests, and 1 two-peer split test. All 184 passed.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 33 tests,
+  including the recheck and file-priority paths.
 - The live-swarm test runs a real seeder listener, a local HTTP tracker, and the
   real engine over TCP. It downloads, verifies, and seeds a 50,000-byte torrent.
 - The last full release gate passed on `d2ed3884`. The private-isolation,
@@ -31,7 +31,7 @@ interoperability testing, a security review, or a soak on the final image.
 
 | Area | State | Testnet decision |
 |---|---|---|
-| Core download and resume | Strong | Keep, add file controls |
+| Core download and resume | Strong | File controls landed; add queue |
 | Peer discovery | Partial | Private isolation is done; add PEX and interoperability tests |
 | Client compatibility | Weak | Add PEX, encryption, and v2 only after interop testing |
 | Earnings | Partial | Add lifetime totals, estimates, and export |
@@ -45,8 +45,8 @@ interoperability testing, a security review, or a soak on the final image.
 | Capability | State | Evidence | Gap |
 |---|---|---|---|
 | Add `.torrent` and magnet links | Verified | `vtorrent-rpc/src/handlers/torrent.rs` (`add_torrent`); UI form in `TorrentPage.tsx` | None for basic add |
-| File selection | Missing | `Metainfo.files` exists, and `engine.rs` maps pieces to files, but the scheduler selects whole pieces without a file mask | Users cannot exclude files |
-| Per-file priority | Missing | No priority field in `TorrentFile` or the session model | Add skip, low, normal, and high priorities |
+| File selection | Verified | `POST /api/v1/torrent/:id/files`; scheduler mask; desktop file panel | None |
+| Per-file priority | Verified | `FilePriority` Skip, Low, Normal, High; priority-first scheduling in `scheduler.rs` | None |
 | Sequential download | Missing | `scheduler.rs` is rarest-first only | Add a sequential mode for media and preview use |
 | Download queue | Missing | Every add starts an engine; `SessionManager` only caps active sessions at 64 | Add a queue with active and waiting states |
 | Bandwidth limits | Partial | `TorrentRateLimiter` is global (`AppState.torrent_limits`) | Add per-torrent limits and an automatic mode |
@@ -168,13 +168,13 @@ the client before the testnet invite.
 
 ### P0: before public testnet
 
-Private torrent isolation, the disk-space precheck, and force recheck landed on
-2026-12-14. The remaining items are still open.
+Private torrent isolation, the disk-space precheck, force recheck, and file
+selection with per-file priorities landed on 2026-12-14. The remaining items are
+still open.
 
 | Item | Size | Why |
 |---|---|---|
 | VTR access check for download and chat | M | The testnet policy must be real |
-| File selection and per-file priority | L | Basic client parity |
 | Discover MVP: search, categories, publisher, availability, duplicate warning | L | Flagship differentiator |
 | Independent client interoperability matrix | M | Prove the client works outside its own swarm |
 | Shared BTC test environment | M | Trading must be testable by outsiders |

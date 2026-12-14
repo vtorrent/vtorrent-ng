@@ -531,6 +531,21 @@ pub async fn recheck_torrent(state: tauri::State<'_, AppState>, id: String) -> R
 }
 
 #[tauri::command]
+pub async fn set_torrent_file_priorities(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    priorities: Vec<vtorrent_torrent::metainfo::FilePriority>,
+) -> Result<()> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    vtorrent_rpc::handlers::torrent::set_torrent_file_priorities(&handle.rpc_state, &id, priorities)
+        .await
+        .map_err(TauriError::Torrent)
+}
+
+#[tauri::command]
 pub async fn remove_torrent(state: tauri::State<'_, AppState>, id: String) -> Result<()> {
     remove_torrent_inner(state, id, false).await
 }

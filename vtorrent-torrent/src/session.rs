@@ -2,7 +2,7 @@ use crate::error::{Result, TorrentError};
 use crate::incentive::{
     aggregate_summary, IncentiveSummary, PeerBandwidthAccount, MIN_PAYMENT_BYTES, MIN_PAYMENT_SATS,
 };
-use crate::metainfo::Metainfo;
+use crate::metainfo::{FilePriority, Metainfo};
 use crate::tracker::TrackerPeer;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -87,6 +87,16 @@ pub struct TorrentSession {
     pub wallet_address: String,
     /// Error message if state == Error.
     pub error: Option<String>,
+    /// One priority per `metainfo.files` entry. Empty means every file is
+    /// Normal, which keeps older persisted sessions working.
+    #[serde(default)]
+    pub file_priorities: Vec<FilePriority>,
+    /// Bytes in the selected files.
+    #[serde(default)]
+    pub selected_bytes_total: u64,
+    /// Verified bytes from the selected files.
+    #[serde(default)]
+    pub selected_bytes_done: u64,
     /// Unix timestamp when the session was created.
     pub created_at: u64,
     /// Unix timestamp of last activity.
@@ -100,6 +110,8 @@ impl TorrentSession {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
+        let file_priorities = vec![FilePriority::Normal; metainfo.files.len()];
+        let selected_bytes_total = metainfo.total_size;
 
         TorrentSession {
             id: Uuid::new_v4().to_string(),
@@ -113,22 +125,36 @@ impl TorrentSession {
             incentive_accounts: HashMap::new(),
             wallet_address,
             error: None,
+            file_priorities,
+            selected_bytes_total,
+            selected_bytes_done: 0,
             created_at: now,
             last_active: now,
         }
     }
 
-    /// Calculate download progress as a percentage (0.0 – 100.0).
+    /// Calculate download progress as a percentage (0.0 – 100.0). Selected
+    /// files define the denominator; sessions without a selection fall back to
+    /// the full torrent size.
     pub fn progress(&self) -> f64 {
-        if self.metainfo.total_size == 0 {
+        let (done, total) = if self.selected_bytes_total > 0 {
+            (self.selected_bytes_done, self.selected_bytes_total)
+        } else {
+            (self.bytes_downloaded, self.metainfo.total_size)
+        };
+        if total == 0 {
             return 100.0;
         }
-        (self.bytes_downloaded as f64 / self.metainfo.total_size as f64) * 100.0
+        (done as f64 / total as f64 * 100.0).clamp(0.0, 100.0)
     }
 
-    /// Check if the download is complete.
+    /// Check if the selected download is complete.
     pub fn is_complete(&self) -> bool {
-        self.bytes_downloaded >= self.metainfo.total_size
+        if self.selected_bytes_total > 0 {
+            self.selected_bytes_done >= self.selected_bytes_total
+        } else {
+            self.bytes_downloaded >= self.metainfo.total_size
+        }
     }
 
     /// Get the incentive summary for this session.
@@ -511,10 +537,30 @@ mod tests {
         let mut session =
             TorrentSession::new(make_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
         assert_eq!(session.progress(), 0.0);
-        session.bytes_downloaded = 512 * 1024 * 1024; // 512 MB
+        assert_eq!(session.selected_bytes_total, 1024 * 1024 * 1024);
+        session.selected_bytes_done = 512 * 1024 * 1024; // 512 MB
         assert!((session.progress() - 50.0).abs() < 0.001);
-        session.bytes_downloaded = 1024 * 1024 * 1024; // 1 GB
+        session.selected_bytes_done = 1024 * 1024 * 1024; // 1 GB
         assert!(session.is_complete());
+
+        // Old sessions without a stored selection fall back to raw bytes.
+        let mut legacy =
+            TorrentSession::new(make_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        legacy.selected_bytes_total = 0;
+        legacy.bytes_downloaded = 512 * 1024 * 1024;
+        assert!((legacy.progress() - 50.0).abs() < 0.001);
+        legacy.bytes_downloaded = 1024 * 1024 * 1024;
+        assert!(legacy.is_complete());
+    }
+
+    #[test]
+    fn progress_uses_selected_bytes_after_a_file_is_skipped() {
+        let mut session =
+            TorrentSession::new(make_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        session.selected_bytes_total = 256 * 1024 * 1024;
+        session.selected_bytes_done = 128 * 1024 * 1024;
+        session.bytes_downloaded = 1024 * 1024 * 1024;
+        assert!((session.progress() - 50.0).abs() < 0.001);
     }
 
     #[test]

@@ -3,10 +3,11 @@ import { Link } from 'react-router-dom'
 import { describeError } from '../api'
 import {
   Upload, Download, Play, Pause, Trash2, Plus,
-  Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle, Wrench
+  Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle, Wrench, ListChecks
 } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import TorrentSettingsPanel from '../components/TorrentSettingsPanel'
+import TorrentFilesPanel from '../components/TorrentFilesPanel'
 import { useTorrentSessions, useTorrentSettings, addTorrent, pauseTorrent, resumeTorrent, recheckTorrent, removeTorrent, forceRemoveTorrent, type TorrentSession } from '../hooks/useNode'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -47,6 +48,7 @@ export default function TorrentPage() {
   const [addError, setAddError] = useState<string | null>(null)
   const [removeError, setRemoveError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [filesFor, setFilesFor] = useState<string | null>(null)
   const [forceTarget, setForceTarget] = useState<TorrentSession | null>(null)
   const [forcePassphrase, setForcePassphrase] = useState('')
   const [forceOtp, setForceOtp] = useState('')
@@ -450,6 +452,18 @@ export default function TorrentPage() {
                         </span>
                       )}
                       <div className="flex items-center gap-1">
+                        {(torrent.state === 'Paused' || torrent.state === 'Stopped' || torrent.state === 'Error') &&
+                          torrent.files.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setFilesFor(filesFor === torrent.id ? null : torrent.id)}
+                              title="Choose files"
+                              aria-label={`Choose files for ${torrent.name}`}
+                              className="p-1.5 rounded-lg text-gray-400 hover:bg-navy-800 hover:text-gray-200 transition-colors"
+                            >
+                              <ListChecks size={13} />
+                            </button>
+                          )}
                         {(torrent.state === 'Paused' || torrent.state === 'Stopped' || torrent.state === 'Error') && (
                           <button
                             type="button"
@@ -483,6 +497,13 @@ export default function TorrentPage() {
                         </button>
                       </div>
                     </div>
+                    {filesFor === torrent.id &&
+                      torrent.files.length > 0 &&
+                      (torrent.state === 'Paused' ||
+                        torrent.state === 'Stopped' ||
+                        torrent.state === 'Error') && (
+                        <TorrentFilesPanel torrent={torrent} onSaved={refresh} />
+                      )}
                   </div>
                 </div>
               )

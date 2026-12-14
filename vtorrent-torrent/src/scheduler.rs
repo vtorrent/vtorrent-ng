@@ -1,5 +1,6 @@
 //! Piece scheduler: rarest-first selection, block pipelining, resume.
 
+use crate::metainfo::{FilePriority, TorrentFile};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -210,6 +211,113 @@ struct PieceOwner {
     first_leased: Instant,
 }
 
+/// Per-piece view of a per-file selection. A piece is wanted when at least one
+/// selected file owns bytes in it. `selected_bytes` counts only bytes that
+/// belong to selected files, so progress ignores skipped files even when a
+/// shared piece contains their data.
+#[derive(Debug, Clone)]
+pub struct PieceSelection {
+    wanted: Vec<bool>,
+    priority: Vec<u8>,
+    selected_bytes: Vec<u64>,
+    selected_total: u64,
+}
+
+impl PieceSelection {
+    pub fn new(
+        files: &[TorrentFile],
+        piece_length: u64,
+        piece_count: u32,
+        priorities: &[FilePriority],
+    ) -> Option<Self> {
+        if piece_length == 0
+            || piece_count == 0
+            || files.len() != priorities.len()
+            || !priorities.iter().any(|priority| priority.is_selected())
+        {
+            return None;
+        }
+        let declared_total = piece_length.checked_mul(u64::from(piece_count))?;
+        let count = piece_count as usize;
+        let mut wanted = vec![false; count];
+        let mut priority = vec![0u8; count];
+        let mut selected_bytes = vec![0u64; count];
+        let mut selected_total = 0u64;
+        let mut offset = 0u64;
+        for (file, file_priority) in files.iter().zip(priorities) {
+            let start = offset;
+            let end = start.checked_add(file.length)?;
+            offset = end;
+            if end > declared_total {
+                return None;
+            }
+            if !file_priority.is_selected() || file.length == 0 {
+                continue;
+            }
+            selected_total = selected_total.checked_add(file.length)?;
+            let first = start / piece_length;
+            let last = (end - 1) / piece_length;
+            for piece in first..=last {
+                let index = piece as usize;
+                let piece_start = piece.checked_mul(piece_length)?;
+                let piece_end = piece_start.checked_add(piece_length)?;
+                let overlap_start = piece_start.max(start);
+                let overlap_end = piece_end.min(end);
+                if overlap_end > overlap_start {
+                    selected_bytes[index] =
+                        selected_bytes[index].checked_add(overlap_end - overlap_start)?;
+                    wanted[index] = true;
+                    priority[index] = priority[index].max(file_priority.rank());
+                }
+            }
+        }
+        if selected_total == 0 {
+            return None;
+        }
+        Some(Self {
+            wanted,
+            priority,
+            selected_bytes,
+            selected_total,
+        })
+    }
+
+    pub fn wanted(&self, index: u32) -> bool {
+        self.wanted.get(index as usize).copied().unwrap_or(false)
+    }
+
+    pub fn priority(&self, index: u32) -> u8 {
+        self.priority.get(index as usize).copied().unwrap_or(0)
+    }
+
+    pub fn selected_total(&self) -> u64 {
+        self.selected_total
+    }
+
+    pub fn selected_bytes_for_piece(&self, index: u32) -> u64 {
+        self.selected_bytes
+            .get(index as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn selected_bytes_done(&self, tracker: &PieceTracker) -> u64 {
+        (0..self.wanted.len())
+            .filter(|&index| self.wanted[index] && tracker.has_piece(index as u32))
+            .map(|index| self.selected_bytes[index])
+            .sum()
+    }
+
+    pub fn all_wanted_complete(&self, tracker: &PieceTracker) -> bool {
+        (0..self.wanted.len()).all(|index| !self.wanted[index] || tracker.has_piece(index as u32))
+    }
+
+    pub fn selected_remaining(&self, tracker: &PieceTracker) -> u64 {
+        self.selected_total
+            .saturating_sub(self.selected_bytes_done(tracker))
+    }
+}
+
 /// Shared scheduler state, coordinated across per-peer tasks.
 #[derive(Debug)]
 pub struct SchedulerState {
@@ -220,6 +328,8 @@ pub struct SchedulerState {
     pub max_pipelined_blocks: usize,
     /// Endgame threshold: when this many pieces remain, request from all peers.
     pub endgame_threshold: usize,
+    /// Optional per-file selection. `None` means every piece is wanted.
+    selection: Option<PieceSelection>,
     /// Blocks currently in flight, keyed by piece index. Each lease expires
     /// after `BLOCK_LEASE_TIMEOUT` so a block lost to a choked, disconnected,
     /// or stalled peer is automatically re-requestable.
@@ -263,6 +373,7 @@ impl SchedulerState {
             block_size: 16 * 1024,
             max_pipelined_blocks: 5,
             endgame_threshold: 3,
+            selection: None,
             requested_blocks: HashMap::new(),
             piece_owner: HashMap::new(),
             reclaimed: Vec::new(),
@@ -270,6 +381,81 @@ impl SchedulerState {
             writing_pieces: std::collections::HashSet::new(),
             assembling_bytes: 0,
         }
+    }
+
+    pub fn set_selection(&mut self, selection: PieceSelection) {
+        self.selection = Some(selection);
+    }
+
+    pub fn selection(&self) -> Option<&PieceSelection> {
+        self.selection.as_ref()
+    }
+
+    fn is_wanted(&self, index: u32) -> bool {
+        self.selection
+            .as_ref()
+            .is_none_or(|selection| selection.wanted(index))
+    }
+
+    fn piece_priority(&self, index: u32) -> u8 {
+        self.selection
+            .as_ref()
+            .map_or(0, |selection| selection.priority(index))
+    }
+
+    /// Whether every wanted piece is present. Downloads finish with skipped
+    /// files still absent.
+    pub fn all_wanted_complete(&self) -> bool {
+        match &self.selection {
+            Some(selection) => selection.all_wanted_complete(&self.tracker),
+            None => self.tracker.is_complete(),
+        }
+    }
+
+    pub fn selected_bytes_done(&self) -> u64 {
+        self.selection
+            .as_ref()
+            .map_or(0, |selection| selection.selected_bytes_done(&self.tracker))
+    }
+
+    pub fn selected_bytes_total(&self) -> u64 {
+        self.selection
+            .as_ref()
+            .map_or(0, |selection| selection.selected_total())
+    }
+
+    pub fn selected_bytes_for_piece(&self, index: u32) -> u64 {
+        self.selection
+            .as_ref()
+            .map_or(0, |selection| selection.selected_bytes_for_piece(index))
+    }
+
+    /// Bytes still needed from the selected files, used by progress and the
+    /// tracker `left` value. A wanted piece counts only its selected bytes.
+    pub fn selected_remaining_bytes(&self, piece_len: &dyn Fn(u32) -> u64) -> u64 {
+        match &self.selection {
+            Some(selection) => selection.selected_remaining(&self.tracker),
+            None => (0..self.tracker.piece_count())
+                .filter(|&index| !self.tracker.has_piece(index))
+                .map(piece_len)
+                .sum(),
+        }
+    }
+
+    /// Full bytes needed on disk for every wanted piece that is still absent.
+    /// A shared piece is written in full, so the disk check must use this
+    /// value, not the selected-byte count.
+    pub fn wanted_remaining_bytes(&self, piece_len: &dyn Fn(u32) -> u64) -> u64 {
+        (0..self.tracker.piece_count())
+            .filter(|&index| self.is_wanted(index) && !self.tracker.has_piece(index))
+            .map(piece_len)
+            .sum()
+    }
+
+    fn wanted_remaining_pieces(&self) -> usize {
+        (0..self.tracker.piece_count())
+            .filter(|&index| self.is_wanted(index) && !self.tracker.has_piece(index))
+            .count()
     }
 
     /// Reserve assembly budget for a new partial piece.
@@ -287,9 +473,9 @@ impl SchedulerState {
         self.assembling_bytes = self.assembling_bytes.saturating_sub(piece_len as usize);
     }
 
-    /// Whether endgame mode is active (few pieces remain).
+    /// Whether endgame mode is active (few wanted pieces remain).
     pub fn in_endgame(&self) -> bool {
-        self.tracker.remaining() <= self.endgame_threshold
+        self.wanted_remaining_pieces() <= self.endgame_threshold
     }
 
     /// Drop expired leases and unmark their pieces so they can be re-picked.
@@ -349,7 +535,7 @@ impl SchedulerState {
     fn select_piece(&self, peer: &[u8; 20]) -> Option<u32> {
         let mut owned: Option<(usize, u32)> = None;
         for (index, owner) in &self.piece_owner {
-            if owner.task != *peer || self.tracker.has_piece(*index) {
+            if owner.task != *peer || self.tracker.has_piece(*index) || !self.is_wanted(*index) {
                 continue;
             }
             let count = self.tracker.peer_count_for(*index);
@@ -361,11 +547,12 @@ impl SchedulerState {
             return Some(index);
         }
 
-        let mut best: Option<(usize, u32)> = None;
+        let mut best: Option<(u8, usize, u32)> = None;
         for index in 0..self.tracker.piece_count() {
             if self.tracker.has_piece(index)
                 || self.tracker.is_requested(index)
                 || self.piece_owner.contains_key(&index)
+                || !self.is_wanted(index)
                 || !self.tracker.peer_has_piece(peer, index)
                 || self
                     .stalled
@@ -378,13 +565,19 @@ impl SchedulerState {
             if count == 0 {
                 continue;
             }
+            let priority = self.piece_priority(index);
             match best {
-                None => best = Some((count, index)),
-                Some((best_count, _)) if count < best_count => best = Some((count, index)),
+                None => best = Some((priority, count, index)),
+                Some((best_priority, best_count, _))
+                    if priority > best_priority
+                        || (priority == best_priority && count < best_count) =>
+                {
+                    best = Some((priority, count, index))
+                }
                 _ => {}
             }
         }
-        best.map(|(_, index)| index)
+        best.map(|(_, _, index)| index)
     }
 
     /// Select the next block to request: (piece, begin, length).
@@ -575,6 +768,106 @@ mod tests {
         state.tracker.set_peer_bitfield([2u8; 20], &[0xE0]);
         // Piece 3 is rarest (1 peer) vs pieces 0,1,2 (2 peers).
         assert_eq!(state.select_piece(&[1u8; 20]), Some(3));
+    }
+
+    fn file(path: &str, length: u64) -> crate::metainfo::TorrentFile {
+        crate::metainfo::TorrentFile {
+            path: vec![path.into()],
+            length,
+            md5sum: None,
+        }
+    }
+
+    #[test]
+    fn piece_selection_masks_skipped_files_and_orders_priorities() {
+        let files = vec![file("a", 4), file("b", 4), file("c", 4)];
+        let selection = PieceSelection::new(
+            &files,
+            4,
+            3,
+            &[FilePriority::High, FilePriority::Skip, FilePriority::Low],
+        )
+        .unwrap();
+        assert_eq!(selection.selected_total(), 8);
+        assert!(selection.wanted(0));
+        assert!(!selection.wanted(1));
+        assert!(selection.wanted(2));
+        assert_eq!(selection.priority(0), 3);
+        assert_eq!(selection.selected_bytes_for_piece(0), 4);
+        assert_eq!(selection.selected_bytes_for_piece(1), 0);
+        let mut tracker = PieceTracker::new(3);
+        tracker.mark_have(0);
+        tracker.mark_have(2);
+        assert!(selection.all_wanted_complete(&tracker));
+        assert_eq!(selection.selected_bytes_done(&tracker), 8);
+        assert!(!tracker.is_complete(), "the skipped piece is still absent");
+    }
+
+    #[test]
+    fn a_piece_shared_with_a_skipped_file_is_still_needed() {
+        let files = vec![file("a", 3), file("b", 5)];
+        let selection =
+            PieceSelection::new(&files, 4, 2, &[FilePriority::Normal, FilePriority::Skip]).unwrap();
+        assert!(
+            selection.wanted(0),
+            "the selected file owns bytes in piece 0"
+        );
+        assert!(
+            !selection.wanted(1),
+            "piece 1 belongs only to the skipped file"
+        );
+        assert_eq!(selection.selected_bytes_for_piece(0), 3);
+        assert_eq!(selection.selected_total(), 3);
+        let mut state = SchedulerState::new(2);
+        state.set_selection(selection);
+        let piece_len = |_: u32| 4;
+        assert_eq!(state.selected_remaining_bytes(&piece_len), 3);
+        assert_eq!(
+            state.wanted_remaining_bytes(&piece_len),
+            4,
+            "the whole shared piece must fit on disk"
+        );
+    }
+
+    #[test]
+    fn high_priority_beats_a_rarer_normal_piece() {
+        let files = vec![file("a", 4), file("b", 4), file("c", 4)];
+        let selection = PieceSelection::new(
+            &files,
+            4,
+            3,
+            &[FilePriority::Skip, FilePriority::High, FilePriority::Normal],
+        )
+        .unwrap();
+        let mut state = SchedulerState::new(3);
+        state.set_selection(selection);
+        // Peer 1 has every piece; peer 2 has only the High piece 1.
+        // Piece 2 is rarer but Normal, so priority must win.
+        state.tracker.set_peer_bitfield([1u8; 20], &[0xE0]);
+        state.tracker.set_peer_bitfield([2u8; 20], &[0x40]);
+        assert_eq!(state.select_piece(&[1u8; 20]), Some(1));
+    }
+
+    #[test]
+    fn completion_ignores_skipped_pieces() {
+        let files = vec![file("a", 4), file("b", 4), file("c", 4)];
+        let selection = PieceSelection::new(
+            &files,
+            4,
+            3,
+            &[
+                FilePriority::Normal,
+                FilePriority::Skip,
+                FilePriority::Normal,
+            ],
+        )
+        .unwrap();
+        let mut state = SchedulerState::new(3);
+        state.set_selection(selection);
+        state.tracker.mark_have(0);
+        state.tracker.mark_have(2);
+        assert!(state.all_wanted_complete());
+        assert!(!state.tracker.is_complete());
     }
 
     #[test]

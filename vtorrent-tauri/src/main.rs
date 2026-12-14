@@ -81,6 +81,7 @@ fn main() {
             commands::pause_torrent,
             commands::resume_torrent,
             commands::recheck_torrent,
+            commands::set_torrent_file_priorities,
             commands::remove_torrent,
             commands::force_remove_torrent,
             commands::list_torrent_catalog,

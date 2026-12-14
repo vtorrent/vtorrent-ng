@@ -1,0 +1,64 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import TorrentFilesPanel from './TorrentFilesPanel'
+import { setTorrentFilePriorities, type TorrentSession } from '../hooks/useNode'
+
+vi.mock('../hooks/useNode', () => ({
+  setTorrentFilePriorities: vi.fn(),
+}))
+
+const torrent: TorrentSession = {
+  id: 'torrent-1',
+  name: 'Test torrent',
+  infoHash: 'abc123',
+  state: 'Paused',
+  progress: 50,
+  sizeBytes: 8,
+  downloadedBytes: 4,
+  uploadedBytes: 0,
+  downloadSpeed: 0,
+  uploadSpeed: 0,
+  peerCount: 1,
+  error: null,
+  files: [
+    { index: 0, path: 'a.bin', length: 4, priority: 'normal' },
+    { index: 1, path: 'b.bin', length: 4, priority: 'normal' },
+  ],
+  selectedBytesTotal: 8,
+  selectedBytesDone: 4,
+  vtrEarnedSatoshis: 0,
+  vtrPaidSatoshis: 0,
+  vtrPendingEarnedSatoshis: 0,
+  vtrPendingOwedSatoshis: 0,
+  vtrSettledEarnedSatoshis: 0,
+  vtrSettledPaidSatoshis: 0,
+}
+
+describe('TorrentFilesPanel', () => {
+  afterEach(cleanup)
+
+  it('saves the whole priority list when one file changes', async () => {
+    const onSaved = vi.fn()
+    render(<TorrentFilesPanel torrent={torrent} onSaved={onSaved} />)
+    fireEvent.change(screen.getByLabelText('Priority for b.bin'), {
+      target: { value: 'skip' },
+    })
+    await waitFor(() =>
+      expect(setTorrentFilePriorities).toHaveBeenCalledWith('torrent-1', ['normal', 'skip']),
+    )
+    expect(onSaved).toHaveBeenCalled()
+  })
+
+  it('refuses to skip every file', async () => {
+    render(<TorrentFilesPanel torrent={torrent} onSaved={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Priority for a.bin'), {
+      target: { value: 'skip' },
+    })
+    fireEvent.change(screen.getByLabelText('Priority for b.bin'), {
+      target: { value: 'skip' },
+    })
+    expect(await screen.findByText('Select at least one file')).toBeInTheDocument()
+  })
+})
