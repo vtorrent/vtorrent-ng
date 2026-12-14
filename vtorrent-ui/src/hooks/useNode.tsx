@@ -120,6 +120,8 @@ export interface TorrentSettings extends TorrentSettingsUpdate {
   seeding: boolean
   /** Completed torrents currently served to inbound peers. */
   seededTorrents: number
+  /** Confirmed VTR holding required for downloads and chat. Zero disables it. */
+  vtrMinHoldingSats: number
 }
 
 export interface CreateTorrentRequest {

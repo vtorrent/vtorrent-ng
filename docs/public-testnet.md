@@ -46,6 +46,18 @@ scripts/start-public-testnet.sh
 Open P2P `22526/tcp` and `22526/udp`. Do **not** expose the RPC port; the faucet
 is published through a reverse proxy that allows only the faucet path.
 
+## Torrent holding policy
+
+The daemon and the public-testnet desktop require a confirmed VTR holding of
+**100 VTR** to add or resume a torrent download. The faucet sends 150 VTR, enough
+to qualify. The check counts spendable, staked, and delegated cold-stake VTR;
+unconfirmed funds do not count.
+
+Infrastructure that must add a torrent without holding VTR can pass
+`--vtr-min-holding-vtr 0` to the daemon, or fund the wallet. Keep the default for
+user-facing nodes. Local desktop regtest defaults to 0; set
+`VTR_MIN_HOLDING_VTR` to override it.
+
 The retired soak fleet is not reused.
 
 ## Docker bundle

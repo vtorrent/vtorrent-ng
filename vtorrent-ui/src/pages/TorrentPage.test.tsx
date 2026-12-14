@@ -58,6 +58,7 @@ vi.mock('../hooks/useNode', () => ({
       incentivePaymentCapSats: 100_000_000,
       seeding: false,
       seededTorrents: 0,
+      vtrMinHoldingSats: 10_000_000_000,
     },
     loading: false,
     error: null,
@@ -104,6 +105,12 @@ describe('torrent controls', () => {
     fireEvent.click(screen.getByRole('button', { name: /Choose files/ }))
     expect(screen.getByTestId('torrent-files-panel')).toBeInTheDocument()
     torrent.state = 'Downloading'
+  })
+
+  it('shows the VTR holding requirement in the add form', () => {
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Add Torrent/ }))
+    expect(screen.getByText(/Downloads require holding 100 VTR/)).toBeInTheDocument()
   })
 
   it('shows why a torrent stopped', () => {

@@ -313,6 +313,12 @@ export default function TorrentPage() {
                 {addError}
               </div>
             )}
+            {torrentSettings && torrentSettings.vtrMinHoldingSats > 0 && (
+              <p className="text-xs text-gray-400">
+                Downloads require holding {formatVTR(torrentSettings.vtrMinHoldingSats)}. Staked
+                and delegated VTR count.
+              </p>
+            )}
             <div className="flex gap-3">
               <button onClick={() => { setShowAdd(false); setAddError(null) }} className="btn-secondary">
                 Cancel

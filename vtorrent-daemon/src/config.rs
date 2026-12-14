@@ -197,6 +197,12 @@ pub struct Cli {
     #[arg(long, default_value_t = 32)]
     pub torrent_max_connections: usize,
 
+    /// Minimum VTR holding required to add or resume a torrent download.
+    ///
+    /// Set 0 to disable for local regtest. Staked and delegated VTR count.
+    #[arg(long, default_value_t = 100.0, value_name = "VTR")]
+    pub vtr_min_holding_vtr: f64,
+
     /// Fresh-scan window for the on-chain torrent catalog, in blocks.
     ///
     /// A new data directory scans this recent history once; the index is then

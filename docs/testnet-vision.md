@@ -21,6 +21,11 @@ features. Access does not spend VTR or charge per download or message. Publicati
 fees, seeding incentives, and trades are separate transactions. The threshold
 applies to vTorrent, not to independent BitTorrent clients.
 
+The torrent add and resume paths now enforce this holding policy. The check counts
+confirmed spendable, staked, and delegated cold-stake VTR. Chat will reuse the
+same check. The daemon flag is `--vtr-min-holding-vtr`; local regtest defaults to
+0, while public testnet and mainnet default to 100.
+
 Before implementation, decide which confirmed, staked, delegated, or reserved
 funds count. Define what happens to active sessions when the balance falls or
 the wallet loses sync. Show the qualifying balance and shortfall before users

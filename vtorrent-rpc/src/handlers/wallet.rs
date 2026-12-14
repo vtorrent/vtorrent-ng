@@ -102,6 +102,72 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
     }))
 }
 
+/// Confirmed VTR that counts toward the download and chat holding policy:
+/// spendable outputs at the hot wallet addresses, staked outputs at the
+/// staking address, and registered cold-stake scripts. Unconfirmed outputs do
+/// not count. Outputs are deduplicated by outpoint because the staking address
+/// can overlap the change address.
+pub async fn qualifying_vtr_balance(state: &AppState) -> u64 {
+    let staking_address = state.staking_address.read().await.clone();
+    let change_address = state.wallet_change_address.read().await.clone();
+    let pq_address = state.wallet_pq_address.read().await.clone();
+    let cold_scripts: Vec<Vec<u8>> = state
+        .cold_stake_scripts
+        .read()
+        .await
+        .iter()
+        .cloned()
+        .collect();
+
+    let chain = state.chain.lock().await;
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0u64;
+    let mut add = |utxo: &vtorrent_node::chain::Utxo| {
+        if seen.insert((utxo.txid, utxo.vout)) {
+            total = total.saturating_add(utxo.value);
+        }
+    };
+    for address in [change_address.as_deref(), pq_address.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(script) = vtorrent_wallet::tx_builder::output_script_for_address(address) {
+            for utxo in chain.get_utxos_for_script(&script) {
+                add(utxo);
+            }
+        }
+    }
+    if let Some(address) = staking_address.as_deref() {
+        for utxo in chain.get_utxos_for_staking_address(address) {
+            add(&utxo);
+        }
+    }
+    for script in &cold_scripts {
+        for utxo in chain.get_utxos_for_script(script) {
+            add(utxo);
+        }
+    }
+    total
+}
+
+/// Enforce the VTR holding policy for an action such as a download or a chat
+/// message. A zero threshold disables the check.
+pub async fn require_vtr_holding(state: &AppState, action: &str) -> Result<(), String> {
+    let required = state.vtr_min_holding_sats;
+    if required == 0 {
+        return Ok(());
+    }
+    let balance = qualifying_vtr_balance(state).await;
+    if balance >= required {
+        return Ok(());
+    }
+    Err(format!(
+        "{action} requires holding at least {:.2} VTR; this wallet has {:.2} VTR. Staked and delegated VTR count.",
+        required as f64 / 100_000_000.0,
+        balance as f64 / 100_000_000.0,
+    ))
+}
+
 /// List spendable UTXOs for an explicitly requested or imported wallet address.
 pub async fn get_wallet_utxos(
     State(state): State<Arc<AppState>>,
@@ -1609,4 +1675,93 @@ pub async fn create_cold_stake(
             locktime: keys.locktime,
         }),
     ))
+}
+
+#[cfg(test)]
+mod holding_tests {
+    use super::*;
+    use vtorrent_node::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
+    use vtorrent_node::chain::Chain;
+    use vtorrent_node::consensus::compute_stake_modifier;
+    use vtorrent_node::genesis::GENESIS_BITS;
+
+    fn coinbase_block(
+        prev_hash: [u8; 32],
+        prev_stake_modifier: u64,
+        height: u32,
+        script: Vec<u8>,
+        value: u64,
+    ) -> Block {
+        let transactions = vec![Transaction {
+            version: 1,
+            tx_type: TxType::Coinbase,
+            inputs: vec![TxInput {
+                prev_txid: [0u8; 32],
+                prev_vout: u32::MAX,
+                script_sig: vec![height as u8],
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOutput {
+                value,
+                script_pubkey: script,
+            }],
+            lock_time: height,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        }];
+        let mut block = Block {
+            header: BlockHeader {
+                version: 1,
+                prev_block_hash: prev_hash,
+                merkle_root: [0u8; 32],
+                utxo_root: [0u8; 32],
+                timestamp: 1_700_000_000 + height,
+                bits: GENESIS_BITS,
+                nonce: height,
+                stake_modifier: compute_stake_modifier(prev_stake_modifier, &prev_hash),
+            },
+            transactions,
+        };
+        block.header.merkle_root = block.compute_merkle_root();
+        block
+    }
+
+    #[tokio::test]
+    async fn confirmed_wallet_funds_satisfy_the_holding_policy() {
+        let mut state = AppState::new();
+        let address = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+        *state.wallet_change_address.write().await = Some(address.into());
+        state.vtr_min_holding_sats = 1_000_000;
+
+        let script = vtorrent_wallet::tx_builder::output_script_for_address(address).unwrap();
+        let mut chain = Chain::new_regtest().unwrap();
+        let prev = chain.best_hash().unwrap();
+        let prev_modifier = chain.get_header(&prev).unwrap().stake_modifier;
+        let block = coinbase_block(prev, prev_modifier, 1, script, 1_000_000);
+        chain.add_block(block).unwrap();
+        *state.chain.lock().await = chain;
+
+        assert_eq!(qualifying_vtr_balance(&state).await, 1_000_000);
+        assert!(require_vtr_holding(&state, "Adding a torrent")
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn holding_policy_reports_the_shortfall() {
+        let mut state = AppState::new();
+        assert!(require_vtr_holding(&state, "Adding a torrent")
+            .await
+            .is_ok());
+        assert_eq!(qualifying_vtr_balance(&state).await, 0);
+
+        state.vtr_min_holding_sats = 100 * 100_000_000;
+        let error = require_vtr_holding(&state, "Adding a torrent")
+            .await
+            .unwrap_err();
+        assert!(error.contains("100.00 VTR"), "{error}");
+        assert!(error.contains("0.00 VTR"), "{error}");
+        assert!(error.contains("Staked and delegated VTR count"), "{error}");
+    }
 }

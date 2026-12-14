@@ -493,6 +493,7 @@ pub async fn start_node(
     chain.set_body_source(block_store.clone());
     let regtest = config.regtest;
     let regtest_fast_stake = config.regtest_fast_stake;
+    let public_testnet = config.public_testnet;
     let mut node =
         Node::new_with_chain(config, chain).map_err(|e| TauriError::NodeError(e.to_string()))?;
 
@@ -520,6 +521,19 @@ pub async fn start_node(
 
     let mut rpc_state = RpcAppState::new_with_shared(node.chain_arc(), node.mempool_arc());
     rpc_state.network = network_name.to_string();
+    // Public testnet and mainnet enforce the 100 VTR holding policy. Local
+    // regtest stays open unless an operator overrides it.
+    let default_holding_vtr = if public_testnet || !regtest {
+        100.0
+    } else {
+        0.0
+    };
+    let holding_vtr = std::env::var("VTR_MIN_HOLDING_VTR")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .unwrap_or(default_holding_vtr);
+    rpc_state.vtr_min_holding_sats = (holding_vtr * 100_000_000.0).round() as u64;
 
     rpc_state.regtest = regtest;
     rpc_state.staking_state_path = Some(data_dir.join("staking.json"));

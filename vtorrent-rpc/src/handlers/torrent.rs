@@ -96,6 +96,7 @@ pub async fn get_torrent_settings(
         seed_ratio_target: *state.seed_ratio_target.read().await,
         seeding,
         seeded_torrents,
+        vtr_min_holding_sats: state.vtr_min_holding_sats,
     }))
 }
 
@@ -801,6 +802,16 @@ pub async fn pause_torrent_session(state: &AppState, id: &str) -> Result<(), Str
 
 /// Resume a paused session from its persisted resume bitfield.
 pub async fn resume_torrent_session(state: &AppState, id: &str) -> Result<(), String> {
+    let complete = {
+        let sessions = state.torrent_sessions.read().await;
+        let session = sessions
+            .get_session(id)
+            .map_err(|_| format!("Session {id} not found"))?;
+        session.is_complete()
+    };
+    if !complete {
+        crate::handlers::wallet::require_vtr_holding(state, "Resuming a torrent").await?;
+    }
     let download_dir = match state
         .torrent_sources
         .read()
@@ -1138,6 +1149,9 @@ async fn add_torrent_metainfo(
             "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
         ));
     }
+    crate::handlers::wallet::require_vtr_holding(state, "Adding a torrent")
+        .await
+        .map_err(RpcError::BadRequest)?;
     let session = TorrentSession::new(metainfo, wallet_address);
     let session_id = {
         let mut sessions = state.torrent_sessions.write().await;
@@ -1502,6 +1516,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resume_requires_the_configured_vtr_holding() {
+        let mut state = AppState::new();
+        state.vtr_min_holding_sats = 100 * 100_000_000;
+        let mut session =
+            TorrentSession::new(test_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        session.state = SessionState::Paused;
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+
+        let error = resume_torrent_session(&state, &id).await.unwrap_err();
+        assert!(error.contains("100.00 VTR"), "{error}");
+        let sessions = state.torrent_sessions.read().await;
+        assert_eq!(
+            sessions.get_session(&id).unwrap().state,
+            SessionState::Paused,
+            "a failed holding check must leave the session paused"
+        );
+    }
+
+    #[tokio::test]
     async fn pause_marks_the_session_paused_and_cancels_the_engine() {
         let state = AppState::new();
         let session =
@@ -1792,6 +1830,40 @@ mod tests {
         assert!(
             result.is_err(),
             "a locked wallet has no signing key for incentive receipts"
+        );
+        assert!(state.torrent_sessions.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn add_torrent_requires_the_configured_vtr_holding() {
+        let mut state = AppState::new();
+        let address = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+        let wif = vtorrent_core::keys::PrivateKey::from_bytes([4u8; 32], true)
+            .unwrap()
+            .to_wif(198);
+        *state.wallet_change_address.write().await = Some(address.into());
+        *state.wallet_wif.write().await = Some(zeroize::Zeroizing::new(wif));
+        *state.wallet_unlock_expiry.write().await = Some(0);
+        state.vtr_min_holding_sats = 100 * 100_000_000;
+        let state = Arc::new(state);
+
+        let result = add_torrent(
+            State(Arc::clone(&state)),
+            Json(AddTorrentRequest {
+                source: "magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=test"
+                    .into(),
+                source_type: "magnet".into(),
+                wallet_address: address.into(),
+            }),
+        )
+        .await;
+
+        let error = result.expect_err("the holding gate must reject the add");
+        assert!(
+            error
+                .to_string()
+                .contains("Adding a torrent requires holding"),
+            "{error}"
         );
         assert!(state.torrent_sessions.read().await.is_empty());
     }

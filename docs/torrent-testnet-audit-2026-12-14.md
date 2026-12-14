@@ -17,13 +17,13 @@ interoperability testing, a security review, or a soak on the final image.
 - `cargo test -p vtorrent-torrent` passed on 2026-12-14 after the fixes: 178
   library tests, 2 live-swarm tests, 1 metadata-serving test, 2 temporary-root
   tests, and 1 two-peer split test. All 184 passed.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 33 tests,
-  including the recheck and file-priority paths.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 35 tests,
+  including the access gate, recheck, and file-priority paths. The wallet
+  holding tests pass separately.
 - The live-swarm test runs a real seeder listener, a local HTTP tracker, and the
   real engine over TCP. It downloads, verifies, and seeds a 50,000-byte torrent.
-- The last full release gate passed on `d2ed3884`. The private-isolation,
-  disk-space, and recheck changes have targeted tests and Clippy, not a new
-  full gate.
+- The last full release gate passed on `acc72ac0`. The access-gate changes have
+  targeted tests and Clippy, not a new full gate.
 - The previous 168-hour window was retired at 22 hours. No soak currently covers
   this branch.
 
@@ -38,7 +38,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Decentralized discovery | Basic | Build the Discover experience |
 | Exchange | Partial | Provide a shared BTC test environment |
 | Messaging | Missing | New subsystem, start after torrent P0 |
-| Access policy | Missing | Implement the 100 VTR holding check |
+| Access policy | Verified | Configurable 100 VTR hold for add and resume; chat will reuse it |
 
 ## 1. Download management
 
@@ -143,38 +143,38 @@ protocol choice, storage design, and review. Do not attach it to wallet keys.
 
 ## 6. Access policy
 
-Browsing is free. Download and chat require a 100 VTR balance under the current
-proposal. No balance check exists today. Adding a torrent currently requires an
-unlocked wallet because receipts need a signing key, but that is not a holding
-check.
+Browsing is free. Adding a torrent, or resuming an incomplete one, now requires
+a confirmed VTR holding. The daemon, public testnet, and mainnet default to 100
+VTR; local regtest defaults to 0. The daemon flag is `--vtr-min-holding-vtr`; the
+desktop accepts `VTR_MIN_HOLDING_VTR`.
 
-Recommended policy for testnet:
+The implemented check:
 
-- Count confirmed spendable VTR plus staked and delegated VTR. Exclude
-  unconfirmed funds, swap reservations, and incentive debt.
-- Check the balance on the server before adding a download or sending a chat
-  message. Do not rely on the UI. Recheck on resume and before a retry starts a
-  new transfer. Let a transfer that already started finish; block new sessions
-  and resumes instead of interrupting an active download.
-- Cache the balance and refresh it after wallet sync, stake changes, and sends.
-- Show the qualifying balance and the shortfall. Do not start a download that
-  will immediately fail the check.
-- Keep the threshold in configuration so testnet can tune it without a rebuild.
+- Counts confirmed spendable outputs at the hot wallet addresses, staked outputs
+  at the staking address, and registered cold-stake scripts. Outpoints are
+  deduplicated, so an address that is both the change and staking address is not
+  counted twice.
+- Does not count unconfirmed outputs.
+- Runs on add and resume. An active transfer continues if the balance later
+  falls. A failed resume leaves the session paused.
+- Reports the required and current balance in the error. The desktop add form
+  shows the requirement from the torrent settings response.
+- Reuses `require_vtr_holding` for chat when that surface lands.
 
-The final definition of qualifying funds is a product decision. Publish it in
-the client before the testnet invite.
+The check does not subtract swap reservations or outstanding incentive debt
+yet. It counts owned confirmed outputs even if they are committed elsewhere.
+Revisit that before mainnet if the policy should count only free funds.
 
 ## 7. Prioritized plan
 
 ### P0: before public testnet
 
-Private torrent isolation, the disk-space precheck, force recheck, and file
-selection with per-file priorities landed on 2026-12-14. The remaining items are
-still open.
+Private torrent isolation, the disk-space precheck, force recheck, file selection
+with per-file priorities, and the VTR holding gate landed on 2026-12-14. The
+remaining items are still open.
 
 | Item | Size | Why |
 |---|---|---|
-| VTR access check for download and chat | M | The testnet policy must be real |
 | Discover MVP: search, categories, publisher, availability, duplicate warning | L | Flagship differentiator |
 | Independent client interoperability matrix | M | Prove the client works outside its own swarm |
 | Shared BTC test environment | M | Trading must be testable by outsiders |
@@ -233,7 +233,7 @@ machines with the shipped desktop build:
 
 | Decision | Recommended default | Owner |
 |---|---|---|
-| Which funds count for the 100 VTR threshold | Confirmed spendable, staked, and delegated VTR | Product |
+| Which funds count for the 100 VTR threshold | Implemented: confirmed spendable, staked, and delegated; decide whether to subtract swap reservations | Product |
 | Testnet Bitcoin environment | Shared regtest service with documented keys | Release |
 | Discover metadata storage | Signed off-chain records with on-chain commitments | Architecture |
 | Chat protocol | A reviewed end-to-end encrypted protocol, separate identity keys | Security and product |

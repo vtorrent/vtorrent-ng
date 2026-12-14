@@ -451,6 +451,10 @@ async fn main() -> anyhow::Result<()> {
     let staking_control_sender = node.staking_control();
     let stake_proofs = node.stake_proofs_arc();
     let mut rpc_state = AppState::new_with_shared(chain_arc, mempool_arc);
+    if !cli.vtr_min_holding_vtr.is_finite() || cli.vtr_min_holding_vtr < 0.0 {
+        anyhow::bail!("--vtr-min-holding-vtr must be a non-negative number");
+    }
+    rpc_state.vtr_min_holding_sats = (cli.vtr_min_holding_vtr * 100_000_000.0).round() as u64;
     rpc_state.stake_proofs = stake_proofs;
     // Wire the tx broadcast channel so RPC wallet can push txs into the P2P loop.
     rpc_state.tx_submit = Some(tx_submit_sender);

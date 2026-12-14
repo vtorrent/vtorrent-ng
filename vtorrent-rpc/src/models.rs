@@ -324,6 +324,8 @@ pub struct TorrentSettingsResponse {
     pub seeding: bool,
     /// Number of completed torrents currently served to inbound peers.
     pub seeded_torrents: usize,
+    /// Confirmed VTR holding required for downloads and chat. Zero disables it.
+    pub vtr_min_holding_sats: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

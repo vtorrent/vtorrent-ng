@@ -58,6 +58,13 @@ claim more than the shipped code.
   prefers High, then Normal, then Low, and uses rarest-first within a priority.
   Progress counts selected bytes. A piece shared with a skipped file is written
   in full, so a skipped file may contain partial data.
+- **VTR holding gate.** Adding a torrent, or resuming an incomplete one, requires
+  a confirmed VTR holding of `vtr_min_holding_sats`. The daemon, public testnet,
+  and mainnet default to 100 VTR; local regtest defaults to 0. The check counts
+  spendable, staked, and registered cold-stake outputs, deduplicated by outpoint;
+  unconfirmed outputs do not count. An active transfer is not interrupted. The
+  daemon flag is `--vtr-min-holding-vtr`; the desktop accepts
+  `VTR_MIN_HOLDING_VTR`.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -119,6 +126,10 @@ claim more than the shipped code.
 - There is no download queue or sequential mode yet. Every added torrent starts
   its own engine, limited by the active-session cap.
 - The download manager does not preallocate files or use sparse-file maps.
+- The holding balance counts every confirmed owned output, including funds
+  reserved for an open swap order or owed as incentive debt. It does not subtract
+  those reservations yet. The gate checks add and resume only; an active
+  transfer continues if the balance later falls.
 - A download whose seeder is not yet serving retries with jittered backoff and
   resets its budget on progress; after ten stalled attempts the session stops
   with the byte count in its error. A session in a retry backoff is `Queued`
