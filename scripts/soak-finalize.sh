@@ -9,10 +9,13 @@
 #   SOAK_EVIDENCE="$PWD/target/release-<sha>" \
 #   SOAK_WINDOW_START=<epoch> \
 #   SOAK_IMAGE=vtorrent/node:release-<sha> \
+#   PROM_URL=http://127.0.0.1:<prom-port> \
 #   scripts/soak-finalize.sh
 #
 # Set SOAK_ALLOW_EARLY=1 to run the checks before the full 168 hours (useful
-# for a dry run). Optional expected digests:
+# for a dry run); also set SOAK_MIN_OBSERVATIONS=0, since the observation-count
+# gate would otherwise fail an early run.
+# Optional expected digests:
 #   EXPECTED_DAEMON_SHA256=... EXPECTED_BTC_STAGE_SHA256=...
 # Set SOAK_NTFY_URL to post PASS/FAIL/DRY RUN to a topic after the sign-off
 # file is written; the message contains no paths or secrets.
@@ -28,6 +31,12 @@ required="${SOAK_REQUIRED_SECS:-604800}"
 min_observations="${SOAK_MIN_OBSERVATIONS:-150}"
 max_observation_age="${SOAK_MAX_OBSERVATION_AGE:-7200}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Require the fleet's Prometheus explicitly. The observer's fallback port is a
+# different fleet's, so an omitted PROM_URL could sign off against metrics that
+# do not belong to this window.
+prom="${PROM_URL:?set PROM_URL to the Prometheus endpoint for this fleet}"
+export PROM_URL="$prom"
 
 now="$(date +%s)"
 elapsed=$((now - window_start))

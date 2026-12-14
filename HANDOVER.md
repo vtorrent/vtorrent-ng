@@ -70,7 +70,7 @@ Both archives are staged and `scripts/verify-release.sh` passes (unsigned).
 | Evidence | `target/release-bf0c6800/` |
 | API key file | `target/release-bf0c6800-secrets/api-key` |
 | First evidence | `02:49:17Z`, height 31, BTC 979,912, `3/3`, raw samples complete, 0 restarts |
-| Early finalizer | **DRY RUN PASS** |
+| Early finalizer | **DRY RUN PASS** (`PROM_URL=23977`, `2026-12-14T00:34Z`) |
 
 Cron points at this window:
 
@@ -91,6 +91,7 @@ SOAK_WINDOW_START=1797128382 \
 SOAK_IMAGE=vtorrent/node:release-bf0c6800 \
 EXPECTED_DAEMON_SHA256=b608aef536addf700fda2460c9412da2b1d751e4647f08c3291c3b41c9a5601d \
 EXPECTED_BTC_STAGE_SHA256=1b881212433a99c32666fa521434fc4b98308d81e26944445ba6991c6e8d1478 \
+PROM_URL=http://127.0.0.1:23977 \
 SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 scripts/soak-finalize.sh
 ```

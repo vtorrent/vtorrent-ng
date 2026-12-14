@@ -53,7 +53,8 @@ class CandidateTests(unittest.TestCase):
         (root / 'range.json').write_text(json.dumps({'data': {'result': rows}}))
         env = dict(PATH=f'{scripts}:{os.environ["PATH"]}', SOAK_NAME='node', SOAK_RPC_BASE='1000',
                    SOAK_API_KEY_FILE=str(root / 'key'), SOAK_EVIDENCE=directory,
-                   SOAK_IMAGE='candidate', SOAK_WINDOW_START=str(now - 340))
+                   SOAK_IMAGE='candidate', SOAK_WINDOW_START=str(now - 340),
+                   PROM_URL='http://prometheus')
         return scripts, root, env, now
 
     def test_btc_transient_errors_are_not_stalls(self):

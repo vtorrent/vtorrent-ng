@@ -75,7 +75,8 @@ enabled), evidence at `target/release-bf0c6800` (persistent), Prometheus at
 `http://127.0.0.1:23977`. The first evidence block at `02:49:17Z` showed tip
 agreement at height 31, Prometheus targets `3/3`, every raw 30-second scrape
 present for all three instances, BTC 979,912 with `synced=true`, zero
-restarts, and RSS 125–137 MiB. The early finalizer dry run passed.
+restarts, and RSS 125–137 MiB. The early finalizer dry run passed against the
+fleet Prometheus at `23977` (with `SOAK_ALLOW_EARLY=1 SOAK_MIN_OBSERVATIONS=0`).
 
 The `release-c9e62745` and `release-f516e240` windows were retired when the
 shipping daemon changed; both keep `RETIRED.md`. `release-fb6eef58` and
@@ -103,6 +104,7 @@ SOAK_WINDOW_START=1797128382 \
 SOAK_IMAGE=vtorrent/node:release-bf0c6800 \
 EXPECTED_DAEMON_SHA256=b608aef536addf700fda2460c9412da2b1d751e4647f08c3291c3b41c9a5601d \
 EXPECTED_BTC_STAGE_SHA256=1b881212433a99c32666fa521434fc4b98308d81e26944445ba6991c6e8d1478 \
+PROM_URL=http://127.0.0.1:23977 \
 SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
 scripts/soak-finalize.sh
 ```

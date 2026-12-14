@@ -135,7 +135,7 @@ snapshot, two-person review, and an explicit decision for each record.
   dial loop. Current window: `vtorrent/node:rc23`, daemon `888ea142…`, SHA `52d1c9d`.
   `review-rc15` remains source-level evidence for the 1.90 build only.
   See `docs/release-candidate-rc23.md`.
-- [ ] **RC18 frontier AI review**: record the exact-SHA security review and findings disposition under the [RC18 review policy](release-candidate-rc14.md#review-policy-for-200). The maintainer waived independent human review for this release only. The release-evidence review alone does not close this item.
+- [ ] **RC18 frontier AI review**: record the exact-SHA security review and findings disposition under the [RC18 review policy](release-candidate-rc4.md#review-policy-for-200). The maintainer waived independent human review for this release only. The release-evidence review alone does not close this item.
 
 ## 2. Testnet Soak
 
