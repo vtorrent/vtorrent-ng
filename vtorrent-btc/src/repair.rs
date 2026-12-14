@@ -1357,22 +1357,43 @@ mod tests {
         !staging_dirs(dir).is_empty()
     }
 
+    /// Retry only writer contention. A state lock closes synchronously, but the
+    /// test binary forks child processes for the interruption cases; a child
+    /// that inherited the descriptor keeps the lock until it execs. The retry
+    /// is bounded so a real leaked lock still fails the test.
+    fn open_with_retry<T>(mut open: impl FnMut() -> std::io::Result<T>) -> T {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match open() {
+                Ok(value) => return value,
+                Err(error)
+                    if crate::utxo::is_writer_contention(&error)
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("opening the repaired BTC wallet failed: {error}"),
+            }
+        }
+    }
+
     fn open_both_after_repair(paths: &RepairPaths) {
         assert_empty_state_and_markers(paths);
         for (network, path) in [
             (bitcoin::Network::Bitcoin, &paths.mainnet),
             (bitcoin::Network::Regtest, &paths.regtest),
         ] {
-            drop(
+            drop(open_with_retry(|| {
                 crate::wallet::BtcWallet::with_persistence_checked(
                     SEED,
                     network,
                     path.clone(),
                     || paths.ensure_idle(),
                 )
-                .unwrap(),
-            );
-            drop(crate::wallet::BtcWallet::with_persistence(SEED, network, path.clone()).unwrap());
+            }));
+            drop(open_with_retry(|| {
+                crate::wallet::BtcWallet::with_persistence(SEED, network, path.clone())
+            }));
         }
     }
 
