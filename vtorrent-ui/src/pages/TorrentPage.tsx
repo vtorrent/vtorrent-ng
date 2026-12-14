@@ -3,11 +3,12 @@ import { Link } from 'react-router-dom'
 import { describeError } from '../api'
 import {
   Upload, Download, Play, Pause, Trash2, Plus,
-  Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle, Wrench, ListChecks
+  Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle, Wrench, ListChecks, Gauge, Timer
 } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import TorrentSettingsPanel from '../components/TorrentSettingsPanel'
 import TorrentFilesPanel from '../components/TorrentFilesPanel'
+import TorrentLimitsPanel from '../components/TorrentLimitsPanel'
 import { useTorrentSessions, useTorrentSettings, addTorrent, pauseTorrent, resumeTorrent, recheckTorrent, removeTorrent, forceRemoveTorrent, type TorrentSession } from '../hooks/useNode'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -40,6 +41,16 @@ function formatHoldingAge(seconds: number): string {
   return `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`
 }
 
+function formatEta(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds))
+  const hours = Math.floor(total / 3_600)
+  const minutes = Math.floor((total % 3_600) / 60)
+  const secs = total % 60
+  if (hours > 0) return `${hours}h ${minutes}m`
+  if (minutes > 0) return `${minutes}m ${secs}s`
+  return `${secs}s`
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 function EmptyState({ title, action }: { title: string; action: string }) {
@@ -65,6 +76,7 @@ export default function TorrentPage() {
   const [removeError, setRemoveError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [filesFor, setFilesFor] = useState<string | null>(null)
+  const [limitsFor, setLimitsFor] = useState<string | null>(null)
   const [forceTarget, setForceTarget] = useState<TorrentSession | null>(null)
   const [forcePassphrase, setForcePassphrase] = useState('')
   const [forceOtp, setForceOtp] = useState('')
@@ -442,6 +454,22 @@ export default function TorrentPage() {
                     </div>
                   </div>
 
+                  <details className="text-[11px] text-gray-500 mb-3">
+                    <summary className="cursor-pointer select-none">Peers and trackers</summary>
+                    <div className="mt-1 space-y-1">
+                      {torrent.peers.length > 0 ? (
+                        <p className="font-mono break-all">
+                          {torrent.peers.map(peer => `${peer.ip}:${peer.port}`).join(', ')}
+                        </p>
+                      ) : (
+                        <p>No peer details yet.</p>
+                      )}
+                      {torrent.trackers.length > 0 && (
+                        <p className="font-mono break-all">{torrent.trackers.join(', ')}</p>
+                      )}
+                    </div>
+                  </details>
+
                   {/* Speed and earnings */}
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-4 text-xs text-gray-400">
@@ -455,6 +483,12 @@ export default function TorrentPage() {
                         <span className="flex items-center gap-1">
                           <Upload size={11} className="text-emerald-400" />
                           {formatSpeed(torrent.uploadSpeed)}
+                        </span>
+                      )}
+                      {torrent.etaSecs != null && (
+                        <span className="flex items-center gap-1">
+                          <Timer size={11} className="text-gray-400" />
+                          ETA {formatEta(torrent.etaSecs)}
                         </span>
                       )}
                     </div>
@@ -477,6 +511,15 @@ export default function TorrentPage() {
                         </span>
                       )}
                       <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setLimitsFor(limitsFor === torrent.id ? null : torrent.id)}
+                          title="Per-torrent speed limits"
+                          aria-label={`Limits for ${torrent.name}`}
+                          className="p-1.5 rounded-lg text-gray-400 hover:bg-navy-800 hover:text-gray-200 transition-colors"
+                        >
+                          <Gauge size={13} />
+                        </button>
                         {(torrent.state === 'Paused' || torrent.state === 'Stopped' || torrent.state === 'Error') &&
                           torrent.files.length > 0 && (
                             <button
@@ -522,6 +565,9 @@ export default function TorrentPage() {
                         </button>
                       </div>
                     </div>
+                    {limitsFor === torrent.id && (
+                      <TorrentLimitsPanel torrent={torrent} onSaved={refresh} />
+                    )}
                     {filesFor === torrent.id &&
                       torrent.files.length > 0 &&
                       (torrent.state === 'Paused' ||

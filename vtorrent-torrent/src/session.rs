@@ -21,6 +21,8 @@ const ACCOUNT_IDLE_EVICT_SECS: u64 = 3_600;
 pub enum SessionState {
     /// Waiting to start (queued).
     Queued,
+    /// Waiting for a download slot.
+    Waiting,
     /// Connecting to tracker and peers.
     Connecting,
     /// Actively downloading.
@@ -52,6 +54,7 @@ impl std::fmt::Display for SessionState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SessionState::Queued => write!(f, "Queued"),
+            SessionState::Waiting => write!(f, "Waiting"),
             SessionState::Connecting => write!(f, "Connecting"),
             SessionState::Downloading => write!(f, "Downloading"),
             SessionState::Seeding => write!(f, "Seeding"),
@@ -79,6 +82,12 @@ pub struct TorrentSession {
     pub download_speed: u64,
     /// Upload speed in bytes/sec (rolling average).
     pub upload_speed: u64,
+    /// Per-torrent download limit. Zero inherits the global limit.
+    #[serde(default)]
+    pub download_limit_bytes_per_sec: u64,
+    /// Per-torrent upload limit. Zero inherits the global limit.
+    #[serde(default)]
+    pub upload_limit_bytes_per_sec: u64,
     /// Connected peers.
     pub peers: Vec<TrackerPeer>,
     /// Incentive accounts per peer address.
@@ -121,6 +130,8 @@ impl TorrentSession {
             bytes_uploaded: 0,
             download_speed: 0,
             upload_speed: 0,
+            download_limit_bytes_per_sec: 0,
+            upload_limit_bytes_per_sec: 0,
             peers: Vec::new(),
             incentive_accounts: HashMap::new(),
             wallet_address,
@@ -155,6 +166,26 @@ impl TorrentSession {
         } else {
             self.bytes_downloaded >= self.metainfo.total_size
         }
+    }
+
+    /// Estimated seconds remaining at the current download speed. `None` when
+    /// complete, stalled, or already at the selected total.
+    pub fn eta_secs(&self) -> Option<u64> {
+        if self.is_complete() || self.download_speed == 0 {
+            return None;
+        }
+        let total = if self.selected_bytes_total > 0 {
+            self.selected_bytes_total
+        } else {
+            self.metainfo.total_size
+        };
+        let done = if self.selected_bytes_total > 0 {
+            self.selected_bytes_done
+        } else {
+            self.bytes_downloaded
+        };
+        let remaining = total.saturating_sub(done);
+        (remaining > 0).then(|| remaining.div_ceil(self.download_speed))
     }
 
     /// Get the incentive summary for this session.
@@ -561,6 +592,21 @@ mod tests {
         session.selected_bytes_done = 128 * 1024 * 1024;
         session.bytes_downloaded = 1024 * 1024 * 1024;
         assert!((session.progress() - 50.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn eta_uses_selected_remaining_and_speed() {
+        let mut session =
+            TorrentSession::new(make_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        session.selected_bytes_total = 1_000_000;
+        session.selected_bytes_done = 400_000;
+        session.download_speed = 100_000;
+        assert_eq!(session.eta_secs(), Some(6));
+        session.download_speed = 0;
+        assert_eq!(session.eta_secs(), None);
+        session.download_speed = 100_000;
+        session.selected_bytes_done = 1_000_000;
+        assert_eq!(session.eta_secs(), None);
     }
 
     #[test]

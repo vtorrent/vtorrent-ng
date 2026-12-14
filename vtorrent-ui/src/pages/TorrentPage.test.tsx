@@ -25,6 +25,11 @@ const torrent = vi.hoisted(() => ({
   ],
   selectedBytesTotal: 1024,
   selectedBytesDone: 256,
+  etaSecs: 90,
+  peers: [{ ip: '1.2.3.4', port: 6881, peerId: null }],
+  trackers: ['http://tracker.example/announce'],
+  downloadLimitBytesPerSec: 0,
+  uploadLimitBytesPerSec: 0,
   vtrEarnedSatoshis: 0,
   vtrPaidSatoshis: 0,
   vtrPendingEarnedSatoshis: 0,
@@ -45,6 +50,7 @@ vi.mock('../hooks/useNode', () => ({
   resumeTorrent: vi.fn(),
   recheckTorrent: vi.fn(),
   setTorrentFilePriorities: vi.fn(),
+  setTorrentLimits: vi.fn(),
   removeTorrent: vi.fn(),
   forceRemoveTorrent: vi.fn(),
   setTorrentSeeding: vi.fn(),
@@ -112,6 +118,13 @@ describe('torrent controls', () => {
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: /Add Torrent/ }))
     expect(screen.getByText(/Downloads require holding 100 VTR/)).toBeInTheDocument()
+  })
+
+  it('shows the ETA and opens per-torrent limits', () => {
+    renderPage()
+    expect(screen.getByText(/ETA 1m 30s/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Limits for/ }))
+    expect(screen.getByTestId('torrent-limits-panel')).toBeInTheDocument()
   })
 
   it('shows why a torrent stopped', () => {

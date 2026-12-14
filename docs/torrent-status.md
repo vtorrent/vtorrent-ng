@@ -79,6 +79,16 @@ claim more than the shipped code.
   warnings, one-click add, and tracker scrape availability. Availability covers
   HTTP and HTTPS trackers; UDP trackers show unknown. The availability result is
   cached for one minute.
+- **Download queue and per-torrent limits.** `AppState.max_active_downloads`
+  (default 3) bounds concurrent engines. Waiting sessions use the `Waiting` state
+  and a FIFO queue; the daemon and desktop run a supervisor that fills free slots
+  every two seconds. Seeding does not hold a slot. Each session can override the
+  global download and upload limits through
+  `POST /api/v1/torrent/:id/limits`; zero inherits the global rate, and a live
+  engine sees a change through its session limiter.
+- **ETA and diagnostics.** The session response includes `eta_secs`, bounded peer
+  addresses with ports, tracker URLs, and the per-torrent limits. The desktop
+  shows the ETA and expands peer and tracker details.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -142,8 +152,8 @@ claim more than the shipped code.
 - A piece shared by a selected and a skipped file is downloaded and written in
   full. The skipped file can therefore contain partial data, but it is never
   counted as complete.
-- There is no download queue or sequential mode yet. Every added torrent starts
-  its own engine, limited by the active-session cap.
+- There is no sequential download mode yet. The queue starts waiting sessions in
+  FIFO order as slots free.
 - The download manager does not preallocate files or use sparse-file maps.
 - The holding balance subtracts pending mempool spends but does not subtract
   funds reserved for an open swap order or owed as incentive debt yet.
@@ -188,11 +198,10 @@ claim more than the shipped code.
 
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
-  private-isolation, disk-space, recheck, file-selection, holding, and scrape
-  changes: **179 library tests and 6 integration tests**, all passing.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **38 tests**, including
-  the access gate, recheck, file-priority, and catalog paths. The catalog codec
-  and discovery tests are also in this count.
+  private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
+  and limit changes: **180 library tests and 6 integration tests**, all passing.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **40 tests**, including
+  the access gate, recheck, file-priority, queue, limit, and catalog paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is

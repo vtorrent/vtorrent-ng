@@ -96,6 +96,11 @@ export interface TorrentSession {
   files: TorrentFileInfo[]
   selectedBytesTotal: number
   selectedBytesDone: number
+  etaSecs: number | null
+  peers: { ip: string; port: number; peerId?: string | null }[]
+  trackers: string[]
+  downloadLimitBytesPerSec: number
+  uploadLimitBytesPerSec: number
   vtrEarnedSatoshis: number
   vtrPaidSatoshis: number
   vtrPendingEarnedSatoshis: number
@@ -587,6 +592,24 @@ export async function setTorrentFilePriorities(
     return tauriInvoke('set_torrent_file_priorities', { id, priorities })
   }
   await rpcPost(`/api/v1/torrent/${id}/files`, { priorities })
+}
+
+export async function setTorrentLimits(
+  id: string,
+  downloadBytesPerSec: number,
+  uploadBytesPerSec: number,
+): Promise<void> {
+  if (isTauri()) {
+    return tauriInvoke('set_torrent_limits', {
+      id,
+      downloadBytesPerSec,
+      uploadBytesPerSec,
+    })
+  }
+  await rpcPost(`/api/v1/torrent/${id}/limits`, {
+    download_bytes_per_sec: downloadBytesPerSec,
+    upload_bytes_per_sec: uploadBytesPerSec,
+  })
 }
 
 export async function forceRemoveTorrent(

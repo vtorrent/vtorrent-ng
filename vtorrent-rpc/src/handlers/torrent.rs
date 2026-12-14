@@ -39,6 +39,15 @@ pub async fn list_torrent_sessions(
                         .unwrap_or(FilePriority::Normal),
                 })
                 .collect();
+            let peers = s
+                .peers
+                .iter()
+                .map(|peer| TorrentPeerResponse {
+                    ip: peer.ip.clone(),
+                    port: peer.port,
+                    peer_id: peer.peer_id.map(hex::encode),
+                })
+                .collect();
             TorrentSessionResponse {
                 id: s.id.clone(),
                 name: s.metainfo.name.clone(),
@@ -63,6 +72,11 @@ pub async fn list_torrent_sessions(
                 files,
                 selected_bytes_total: s.selected_bytes_total,
                 selected_bytes_done: s.selected_bytes_done,
+                eta_secs: s.eta_secs(),
+                peers,
+                trackers: s.metainfo.all_trackers(),
+                download_limit_bytes_per_sec: s.download_limit_bytes_per_sec,
+                upload_limit_bytes_per_sec: s.upload_limit_bytes_per_sec,
                 vtr_earned_satoshis: summary.total_earned_satoshis,
                 vtr_paid_satoshis: summary.total_paid_satoshis,
                 vtr_pending_earned_satoshis: summary.pending_earned_satoshis,
@@ -118,6 +132,39 @@ pub async fn set_torrent_settings(
         req.download_limit_bytes_per_sec,
         req.upload_limit_bytes_per_sec,
     );
+    {
+        let limits_by_session: Vec<(String, u64, u64)> = state
+            .torrent_sessions
+            .read()
+            .await
+            .list_sessions()
+            .iter()
+            .map(|session| {
+                (
+                    session.id.clone(),
+                    session.download_limit_bytes_per_sec,
+                    session.upload_limit_bytes_per_sec,
+                )
+            })
+            .collect();
+        let limiters = state.torrent_session_limiters.lock().await;
+        for (id, download_override, upload_override) in limits_by_session {
+            if let Some(limiter) = limiters.get(&id) {
+                limiter.set_rates(
+                    if download_override > 0 {
+                        download_override
+                    } else {
+                        req.download_limit_bytes_per_sec
+                    },
+                    if upload_override > 0 {
+                        upload_override
+                    } else {
+                        req.upload_limit_bytes_per_sec
+                    },
+                );
+            }
+        }
+    }
     *state.seed_ratio_target.write().await = req.seed_ratio_target.clamp(0.0, 100.0);
     if let Err(error) = save_torrent_state(&state).await {
         tracing::warn!("Could not persist torrent settings: {error}");
@@ -182,6 +229,12 @@ struct PersistedTorrentSession {
     created_at: u64,
     #[serde(default)]
     file_priorities: Vec<FilePriority>,
+    #[serde(default)]
+    waiting: bool,
+    #[serde(default)]
+    download_limit_bytes_per_sec: u64,
+    #[serde(default)]
+    upload_limit_bytes_per_sec: u64,
 }
 
 /// Write the original `.torrent` bytes beside the state file and return the
@@ -246,6 +299,9 @@ pub async fn save_torrent_state(state: &AppState) -> std::io::Result<()> {
                 ),
                 created_at: session.created_at,
                 file_priorities: session.file_priorities.clone(),
+                waiting: session.state == SessionState::Waiting,
+                download_limit_bytes_per_sec: session.download_limit_bytes_per_sec,
+                upload_limit_bytes_per_sec: session.upload_limit_bytes_per_sec,
             });
         }
     }
@@ -344,6 +400,8 @@ pub async fn load_torrent_state(state: &AppState) -> std::io::Result<()> {
         }
         let wait_for_unlock = !unlocked && !entry.paused;
         let mut session = TorrentSession::new(metainfo.clone(), entry.wallet_address);
+        session.download_limit_bytes_per_sec = entry.download_limit_bytes_per_sec;
+        session.upload_limit_bytes_per_sec = entry.upload_limit_bytes_per_sec;
         if !session.metainfo.files.is_empty() {
             let priorities = if entry.file_priorities.len() == session.metainfo.files.len() {
                 entry.file_priorities
@@ -361,6 +419,8 @@ pub async fn load_torrent_state(state: &AppState) -> std::io::Result<()> {
         }
         if entry.paused || wait_for_unlock {
             session.state = SessionState::Paused;
+        } else if entry.waiting {
+            session.state = SessionState::Waiting;
         }
         let session_id = {
             let mut sessions = state.torrent_sessions.write().await;
@@ -389,14 +449,14 @@ pub async fn load_torrent_state(state: &AppState) -> std::io::Result<()> {
                 .write()
                 .await
                 .insert(session_id.clone());
-        } else if !entry.paused {
-            let cancel = CancellationToken::new();
+        } else if entry.waiting {
             state
-                .torrent_cancels
-                .write()
+                .torrent_queue
+                .lock()
                 .await
-                .insert(session_id.clone(), cancel.clone());
-            spawn_torrent_engine(state.clone(), session_id.clone(), download_dir, cancel).await;
+                .push_back(session_id.clone());
+        } else if !entry.paused {
+            start_or_queue_torrent(state, &session_id, download_dir).await;
         }
         tracing::info!(
             session = %session_id,
@@ -405,6 +465,7 @@ pub async fn load_torrent_state(state: &AppState) -> std::io::Result<()> {
             "Restored torrent session"
         );
     }
+    pump_torrent_queue(state).await;
     Ok(())
 }
 
@@ -439,6 +500,125 @@ async fn holding_watch(state: &AppState) -> String {
     }
 }
 
+fn is_active_download(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Queued | SessionState::Connecting | SessionState::Downloading
+    )
+}
+
+async fn active_download_count(state: &AppState, exclude: Option<&str>) -> usize {
+    let sessions = state.torrent_sessions.read().await;
+    sessions
+        .list_sessions()
+        .iter()
+        .filter(|session| Some(session.id.as_str()) != exclude && is_active_download(session.state))
+        .count()
+}
+
+fn download_slot_limit(state: &AppState) -> usize {
+    if state.max_active_downloads == 0 {
+        usize::MAX
+    } else {
+        state.max_active_downloads
+    }
+}
+
+/// Start an engine if a slot is free; otherwise mark the session `Waiting` and
+/// append it to the FIFO queue.
+pub async fn start_or_queue_torrent(state: &AppState, id: &str, download_dir: PathBuf) {
+    if active_download_count(state, Some(id)).await >= download_slot_limit(state) {
+        {
+            let mut sessions = state.torrent_sessions.write().await;
+            if let Ok(session) = sessions.get_session_mut(id) {
+                session.state = SessionState::Waiting;
+                session.error = None;
+            }
+        }
+        let mut queue = state.torrent_queue.lock().await;
+        if !queue.iter().any(|queued| queued == id) {
+            queue.push_back(id.to_string());
+        }
+        drop(queue);
+        if let Err(error) = save_torrent_state(state).await {
+            tracing::warn!("Could not persist waiting torrent state: {error}");
+        }
+        return;
+    }
+    {
+        let mut sessions = state.torrent_sessions.write().await;
+        if let Ok(session) = sessions.get_session_mut(id) {
+            session.state = SessionState::Queued;
+            session.error = None;
+        }
+    }
+    let cancel = CancellationToken::new();
+    state
+        .torrent_cancels
+        .write()
+        .await
+        .insert(id.to_string(), cancel.clone());
+    spawn_torrent_engine(state.clone(), id.to_string(), download_dir, cancel).await;
+}
+
+/// Start waiting sessions until the download slots are full or the queue is
+/// empty. Stale ids are dropped.
+pub async fn pump_torrent_queue(state: &AppState) {
+    loop {
+        if active_download_count(state, None).await >= download_slot_limit(state) {
+            return;
+        }
+        let next = {
+            let mut queue = state.torrent_queue.lock().await;
+            loop {
+                let Some(id) = queue.pop_front() else {
+                    return;
+                };
+                let waiting = {
+                    let sessions = state.torrent_sessions.read().await;
+                    sessions
+                        .get_session(&id)
+                        .ok()
+                        .is_some_and(|session| session.state == SessionState::Waiting)
+                };
+                if waiting {
+                    break Some(id);
+                }
+            }
+        };
+        let Some(id) = next else {
+            return;
+        };
+        let download_dir = session_download_dir(state, &id).await;
+        {
+            let mut sessions = state.torrent_sessions.write().await;
+            let Ok(session) = sessions.get_session_mut(&id) else {
+                continue;
+            };
+            session.state = SessionState::Queued;
+            session.error = None;
+        }
+        let cancel = CancellationToken::new();
+        state
+            .torrent_cancels
+            .write()
+            .await
+            .insert(id.clone(), cancel.clone());
+        spawn_torrent_engine(state.clone(), id, download_dir, cancel).await;
+    }
+}
+
+/// Fill open download slots every couple of seconds. The daemon and desktop
+/// spawn this once after building the RPC state; tests call
+/// `pump_torrent_queue` directly.
+pub async fn run_torrent_queue_supervisor(state: AppState) {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
+    loop {
+        ticker.tick().await;
+        pump_torrent_queue(&state).await;
+    }
+}
+
 /// Spawn the download/seed engine for a session and register it with the
 /// inbound seeder when it completes. Shared by the daemon RPC and the desktop
 /// Tauri commands so pause/resume/add all use the same completion path.
@@ -456,7 +636,35 @@ pub async fn spawn_torrent_engine(
     let seeder_slot = Arc::clone(&state.torrent_seeder);
     let seeder_session_id = session_id.clone();
     let seeder_download_dir = download_dir.clone();
-    let limits = Arc::clone(&state.torrent_limits);
+    let (session_download_limit, session_upload_limit) = {
+        let guard = state.torrent_sessions.read().await;
+        guard
+            .get_session(&session_id)
+            .map(|session| {
+                (
+                    session.download_limit_bytes_per_sec,
+                    session.upload_limit_bytes_per_sec,
+                )
+            })
+            .unwrap_or((0, 0))
+    };
+    let limits = Arc::new(vtorrent_torrent::limits::TorrentRateLimiter::new(
+        if session_download_limit > 0 {
+            session_download_limit
+        } else {
+            state.torrent_limits.download_rate()
+        },
+        if session_upload_limit > 0 {
+            session_upload_limit
+        } else {
+            state.torrent_limits.upload_rate()
+        },
+    ));
+    state
+        .torrent_session_limiters
+        .lock()
+        .await
+        .insert(session_id.clone(), Arc::clone(&limits));
     let seed_ratio_target = Arc::clone(&state.seed_ratio_target);
     let local_wif = state.wallet_wif.read().await.clone();
     // Read the advertised port on every attempt: the desktop can enable or
@@ -857,9 +1065,16 @@ pub async fn pause_torrent_session(state: &AppState, id: &str) -> Result<(), Str
     if let Some(cancel) = state.torrent_cancels.write().await.remove(id) {
         cancel.cancel();
     }
+    state
+        .torrent_queue
+        .lock()
+        .await
+        .retain(|queued| queued.as_str() != id);
+    state.torrent_session_limiters.lock().await.remove(id);
     if let Err(error) = save_torrent_state(state).await {
         tracing::warn!("Could not persist paused torrent state: {error}");
     }
+    pump_torrent_queue(state).await;
     Ok(())
 }
 
@@ -886,23 +1101,15 @@ pub async fn resume_torrent_session(state: &AppState, id: &str) -> Result<(), St
         None => state.download_dir.read().await.clone(),
     };
     {
-        let mut sessions = state.torrent_sessions.write().await;
+        let sessions = state.torrent_sessions.read().await;
         let session = sessions
-            .get_session_mut(id)
+            .get_session(id)
             .map_err(|_| format!("Session {id} not found"))?;
         if session.state != SessionState::Paused {
             return Err("Torrent is not paused".into());
         }
-        session.state = SessionState::Queued;
-        session.error = None;
     }
-    let cancel = CancellationToken::new();
-    state
-        .torrent_cancels
-        .write()
-        .await
-        .insert(id.to_string(), cancel.clone());
-    spawn_torrent_engine(state.clone(), id.to_string(), download_dir, cancel).await;
+    start_or_queue_torrent(state, id, download_dir).await;
     if let Err(error) = save_torrent_state(state).await {
         tracing::warn!("Could not persist resumed torrent state: {error}");
     }
@@ -1138,6 +1345,63 @@ pub async fn set_torrent_file_priorities(
     Ok(())
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SetTorrentLimitsRequest {
+    pub download_bytes_per_sec: u64,
+    pub upload_bytes_per_sec: u64,
+}
+
+pub async fn set_torrent_limits(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<SetTorrentLimitsRequest>,
+) -> RpcResult<Json<Value>> {
+    set_torrent_limits_inner(
+        &state,
+        &id,
+        req.download_bytes_per_sec,
+        req.upload_bytes_per_sec,
+    )
+    .await
+    .map_err(RpcError::BadRequest)?;
+    Ok(Json(json!({ "success": true })))
+}
+
+/// Set or clear per-torrent speed overrides. Zero inherits the global limit.
+/// A live engine sees the change through its session limiter.
+pub async fn set_torrent_limits_inner(
+    state: &AppState,
+    id: &str,
+    download_bytes_per_sec: u64,
+    upload_bytes_per_sec: u64,
+) -> Result<(), String> {
+    {
+        let mut sessions = state.torrent_sessions.write().await;
+        let session = sessions
+            .get_session_mut(id)
+            .map_err(|_| format!("Session {id} not found"))?;
+        session.download_limit_bytes_per_sec = download_bytes_per_sec;
+        session.upload_limit_bytes_per_sec = upload_bytes_per_sec;
+    }
+    let effective_download = if download_bytes_per_sec > 0 {
+        download_bytes_per_sec
+    } else {
+        state.torrent_limits.download_rate()
+    };
+    let effective_upload = if upload_bytes_per_sec > 0 {
+        upload_bytes_per_sec
+    } else {
+        state.torrent_limits.upload_rate()
+    };
+    if let Some(limiter) = state.torrent_session_limiters.lock().await.get(id) {
+        limiter.set_rates(effective_download, effective_upload);
+    }
+    if let Err(error) = save_torrent_state(state).await {
+        tracing::warn!("Could not persist torrent limits: {error}");
+    }
+    Ok(())
+}
+
 pub async fn add_torrent(
     State(state): State<Arc<AppState>>,
     Json(req): Json<AddTorrentRequest>,
@@ -1247,14 +1511,8 @@ async fn add_torrent_metainfo(
         tracing::warn!("Could not persist torrent state: {error}");
     }
 
-    // Spawn the download engine for this session.
-    let cancel = CancellationToken::new();
-    state
-        .torrent_cancels
-        .write()
-        .await
-        .insert(session_id.clone(), cancel.clone());
-    spawn_torrent_engine((**state).clone(), session_id.clone(), download_dir, cancel).await;
+    // Start the download engine, or queue it behind the active-download limit.
+    start_or_queue_torrent(state.as_ref(), &session_id, download_dir).await;
 
     Ok(AddTorrentResponse {
         session_id,
@@ -1501,6 +1759,12 @@ async fn remove_torrent_inner(
     if let Some(cancel) = state.torrent_cancels.write().await.remove(id) {
         cancel.cancel();
     }
+    state
+        .torrent_queue
+        .lock()
+        .await
+        .retain(|queued| queued.as_str() != id);
+    state.torrent_session_limiters.lock().await.remove(id);
     // Stop serving it immediately, even if the engine task is still winding
     // down: the session it would read from is gone.
     if let Some(seeder) = state.torrent_seeder.read().await.clone() {
@@ -1512,6 +1776,7 @@ async fn remove_torrent_inner(
     if let Err(error) = save_torrent_state(state).await {
         tracing::warn!("Could not persist removed torrent state: {error}");
     }
+    pump_torrent_queue(state.as_ref()).await;
     Ok(Json(
         json!({ "success": true, "message": format!("Session {} removed", id) }),
     ))
@@ -1611,6 +1876,77 @@ mod tests {
             SessionState::Paused,
             "a failed holding check must leave the session paused"
         );
+    }
+
+    #[tokio::test]
+    async fn per_torrent_limits_update_the_session_and_live_limiter() {
+        let state = AppState::new();
+        let mut session =
+            TorrentSession::new(test_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        session.state = SessionState::Downloading;
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        let limiter = Arc::new(vtorrent_torrent::limits::TorrentRateLimiter::new(0, 0));
+        state
+            .torrent_session_limiters
+            .lock()
+            .await
+            .insert(id.clone(), Arc::clone(&limiter));
+
+        set_torrent_limits_inner(&state, &id, 1024, 2048)
+            .await
+            .unwrap();
+        {
+            let sessions = state.torrent_sessions.read().await;
+            let session = sessions.get_session(&id).unwrap();
+            assert_eq!(session.download_limit_bytes_per_sec, 1024);
+            assert_eq!(session.upload_limit_bytes_per_sec, 2048);
+        }
+        assert_eq!(limiter.download_rate(), 1024);
+        assert_eq!(limiter.upload_rate(), 2048);
+
+        state.torrent_limits.set_rates(111, 222);
+        set_torrent_limits_inner(&state, &id, 0, 0).await.unwrap();
+        assert_eq!(limiter.download_rate(), 111);
+        assert_eq!(limiter.upload_rate(), 222);
+    }
+
+    #[tokio::test]
+    async fn download_queue_counts_only_active_sessions() {
+        let mut state = AppState::new();
+        state.max_active_downloads = 1;
+        let mut ids = Vec::new();
+        for session_state in [
+            SessionState::Downloading,
+            SessionState::Waiting,
+            SessionState::Seeding,
+            SessionState::Paused,
+        ] {
+            let mut session =
+                TorrentSession::new(test_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+            session.state = session_state;
+            ids.push(
+                state
+                    .torrent_sessions
+                    .write()
+                    .await
+                    .add_session(session)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(active_download_count(&state, None).await, 1);
+        assert_eq!(
+            active_download_count(&state, Some(&ids[0])).await,
+            0,
+            "the session being started must not count itself"
+        );
+        assert_eq!(download_slot_limit(&state), 1);
+        state.max_active_downloads = 0;
+        assert_eq!(download_slot_limit(&state), usize::MAX);
     }
 
     #[tokio::test]

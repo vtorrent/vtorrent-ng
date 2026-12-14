@@ -228,6 +228,14 @@ pub struct AppState {
     /// Minimum age in seconds for a confirmed output to count toward the
     /// holding policy. Zero disables the age check.
     pub vtr_min_holding_age_secs: u64,
+    /// Maximum concurrent download engines. Zero means unlimited.
+    pub max_active_downloads: usize,
+    /// FIFO sessions waiting for a download slot.
+    pub torrent_queue: Arc<Mutex<std::collections::VecDeque<String>>>,
+    /// Live limiter for sessions with per-torrent overrides.
+    pub torrent_session_limiters: Arc<
+        Mutex<std::collections::HashMap<String, Arc<vtorrent_torrent::limits::TorrentRateLimiter>>>,
+    >,
     /// Optional ledger-aware guard for torrent removal. The daemon installs a
     /// check against its durable incentive ledger; the desktop has no ledger
     /// and falls back to the session's own outstanding-incentive check.
@@ -405,6 +413,9 @@ impl AppState {
             torrent_announce_port: Arc::new(AtomicU16::new(0)),
             vtr_min_holding_sats: 0,
             vtr_min_holding_age_secs: 0,
+            max_active_downloads: 3,
+            torrent_queue: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            torrent_session_limiters: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_removal_guard: Arc::new(std::sync::Mutex::new(None)),
             spv_chain: Arc::new(RwLock::new(SpvChain::new())),
             stake_proofs: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -502,6 +513,9 @@ impl AppState {
             torrent_announce_port: Arc::new(AtomicU16::new(0)),
             vtr_min_holding_sats: 0,
             vtr_min_holding_age_secs: 0,
+            max_active_downloads: 3,
+            torrent_queue: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            torrent_session_limiters: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_removal_guard: Arc::new(std::sync::Mutex::new(None)),
             spv_chain: Arc::new(RwLock::new(SpvChain::new())),
             stake_proofs: Arc::new(RwLock::new(std::collections::HashMap::new())),

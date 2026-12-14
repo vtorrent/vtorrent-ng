@@ -546,6 +546,27 @@ pub async fn set_torrent_file_priorities(
 }
 
 #[tauri::command]
+pub async fn set_torrent_limits(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    download_bytes_per_sec: u64,
+    upload_bytes_per_sec: u64,
+) -> Result<()> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    vtorrent_rpc::handlers::torrent::set_torrent_limits_inner(
+        &handle.rpc_state,
+        &id,
+        download_bytes_per_sec,
+        upload_bytes_per_sec,
+    )
+    .await
+    .map_err(TauriError::Torrent)
+}
+
+#[tauri::command]
 pub async fn remove_torrent(state: tauri::State<'_, AppState>, id: String) -> Result<()> {
     remove_torrent_inner(state, id, false).await
 }

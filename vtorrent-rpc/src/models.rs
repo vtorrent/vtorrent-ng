@@ -288,6 +288,13 @@ pub struct TorrentFileResponse {
     pub priority: vtorrent_torrent::metainfo::FilePriority,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorrentPeerResponse {
+    pub ip: String,
+    pub port: u16,
+    pub peer_id: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TorrentSessionResponse {
     pub id: String,
@@ -306,6 +313,11 @@ pub struct TorrentSessionResponse {
     pub files: Vec<TorrentFileResponse>,
     pub selected_bytes_total: u64,
     pub selected_bytes_done: u64,
+    pub eta_secs: Option<u64>,
+    pub peers: Vec<TorrentPeerResponse>,
+    pub trackers: Vec<String>,
+    pub download_limit_bytes_per_sec: u64,
+    pub upload_limit_bytes_per_sec: u64,
     pub vtr_earned_satoshis: u64,
     pub vtr_paid_satoshis: u64,
     pub vtr_pending_earned_satoshis: u64,
