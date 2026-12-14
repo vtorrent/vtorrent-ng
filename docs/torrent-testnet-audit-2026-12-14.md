@@ -36,7 +36,7 @@ interoperability testing, a security review, or a soak on the final image.
 |---|---|---|
 | Core download and resume | Strong | Queue and per-torrent limits landed; add sequential and move |
 | Peer discovery | Partial | Private isolation is done; add PEX and interoperability tests |
-| Client compatibility | Good | Transmission verified in both directions with MSE/PE; add qBittorrent |
+| Client compatibility | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 verified in both directions with MSE/PE |
 | Earnings | Partial | Add lifetime totals, estimates, and export |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Partial | Provide a shared BTC test environment |
@@ -76,15 +76,16 @@ users who download multi-file content.
 | Peer exchange (PEX) | Missing | `PeerMessage` has no `ut_pex` message | Add BEP-11 after interop testing |
 | IPv6 | Partial | Seeder accepts IPv6, but compact tracker peers are parsed as 6-byte IPv4 only | Add IPv6 compact peers and DHT nodes |
 | UPnP and NAT-PMP | Missing | No port-mapping code | Add inbound reachability for home users |
-| Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; both Transmission directions showed `encrypted=true` | Add a desktop toggle and tracker `supportcrypto` if desired |
+| Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; Transmission and qBittorrent showed `encrypted=true` in both directions | Add a desktop toggle and tracker `supportcrypto` if desired |
 | Web seeds | Missing | `Metainfo` has no `url-list` or `httpseeds` field | Add BEP-17 and BEP-19 |
 | BitTorrent v2 and hybrid | Missing | `Metainfo` models v1 only | Add v2 after v1 interop is stable |
-| Independent client interop | Partial | `scripts/interop-transmission.sh` and `scripts/interop-transmission-seed.sh` transfer an 8 MiB torrent in both directions with Transmission 4.1.5 and match the bytes | qBittorrent |
+| Independent client interop | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 transfer torrents in both directions with MSE/PE and match the bytes | v2 and uTP clients |
 
 PEX is not required to exchange pieces with common clients, but its absence
 makes vTorrent look immature and can fail private-tracker rules. Encryption now
-matches Transmission's default `preferred` mode. Run the remaining
-interoperability matrix before choosing which compatibility work lands first.
+matches Transmission's default `preferred` mode and interoperates with
+qBittorrent's Require-encryption mode in both directions. Run the remaining
+v2, uTP, and NAT matrix before choosing which compatibility work lands first.
 
 ## 3. Earnings and settlement
 
@@ -190,7 +191,7 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 
 | Item | Size | Why |
 |---|---|---|
-| Independent client interoperability matrix | M | Transmission passed in both directions; add qBittorrent |
+| Independent client interoperability matrix | M | Transmission and qBittorrent passed in both directions |
 | Shared BTC test environment | M | Trading must be testable by outsiders |
 | Linux and Windows smoke journeys | M | The testnet is a desktop product |
 | Fresh full gate and a new soak on the final image | L | Release evidence |
@@ -260,9 +261,14 @@ machines with the shipped desktop build:
 - Transmission 4.1.5 interoperability was run in both directions on
   2026-12-14 with MSE/PE active: vTorrent downloaded an 8 MiB torrent from
   Transmission and seeded it back, matching the payload each time. See
-  `docs/interop-2026-12-14-transmission.md`. qBittorrent was not run. The
-  reverse harness advertises the host's LAN address because Transmission
-  refuses to dial loopback peer addresses.
+  `docs/interop-2026-12-14-transmission.md`.
+- qBittorrent 5.3.1 (libtorrent 2.1.3) interoperability was run in both
+  directions on 2026-12-15 with MSE/PE active. qBittorrent used Require
+  encryption for the reverse direction. See
+  `docs/interop-2026-12-15-qbittorrent.md`.
+- Both reverse harnesses advertise the host's LAN address because some clients
+  avoid loopback peers. qBittorrent's Prefer encryption accepts plaintext on
+  outbound connections; its Require encryption mode initiates MSE.
 - No Windows or macOS desktop journey was run on this commit.
 - No public multi-host testnet run was performed.
 - The retired 22-hour window does not cover this branch.

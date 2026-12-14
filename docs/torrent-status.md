@@ -100,7 +100,9 @@ claim more than the shipped code.
   peers in both directions. Successful handshakes log the encryption status.
   RC4 is used for interoperability only; it is obfuscation against DPI and
   throttling, not strong confidentiality. The library default stays `off` so
-  unit tests and callers that do not opt in are unchanged.
+  unit tests and callers that do not opt in are unchanged. qBittorrent 5.3.1
+  only initiates MSE in its "Require encryption" mode; "Prefer encryption"
+  accepts plaintext on outbound connections.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -219,6 +221,10 @@ claim more than the shipped code.
   default `preferred` encryption (`encrypted=true`). The download harness found
   and fixed a zero-length leecher bitfield; the seed harness found the missing
   MSE support. See `docs/interop-2026-12-14-transmission.md`.
+- qBittorrent 5.3.1 (libtorrent 2.1.3) interop: **PASS in both directions** with
+  MSE/PE. `scripts/interop-qbittorrent.sh` sets qBittorrent to Require
+  encryption for the reverse direction and asserts `encrypted=true` in both
+  directions. See `docs/interop-2026-12-15-qbittorrent.md`.
 - MSE/PE: DH agreement, RC4 discard, full initiator/receiver round-trip,
   encrypted `PeerConnection` round-trip, `prefer` plaintext fallback, and
   `require`/`off` rejection are covered by unit tests.

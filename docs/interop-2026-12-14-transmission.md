@@ -72,7 +72,6 @@ Diagnostics added while isolating the defects:
 
 ## Not covered
 
-- qBittorrent.
 - uTP.
 - DHT-only discovery, UDP trackers, and v2 torrents.
 - Public-network NAT and firewalls.

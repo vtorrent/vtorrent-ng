@@ -118,6 +118,9 @@ mandatory; the req/VC construction must match the spec exactly.
   from vTorrent and matches the payload (`encrypted=true`).
 - Forward interop downloads from Transmission with MSE
   (`encrypted=true`).
+- qBittorrent 5.3.1 in Require-encryption mode initiates MSE to the vTorrent
+  seeder, and vTorrent initiates MSE to qBittorrent as a seeder; both match the
+  payload (`encrypted=true`).
 
 ## 6. Non-goals
 
@@ -150,5 +153,8 @@ mandatory; the req/VC construction must match the spec exactly.
 - Transmission ignores peers on loopback addresses. The reverse harness
   therefore binds and advertises the host's LAN address (override with
   `ADVERTISE_IP`). This is a test-harness constraint, not a protocol change.
-- qBittorrent remains untested. uTP, PEX, and tracker `supportcrypto` remain
+- qBittorrent 5.3.1 (libtorrent 2.1.3), image digest
+  `sha256:28815c59056685ecaa8a5daa56c632912093f834268f29763bb51c48600167fc`,
+  passed both directions on 2026-12-15; its Require-encryption mode is the one
+  that initiates MSE, while Prefer accepts plaintext on outbound. uTP, PEX, and tracker `supportcrypto` remain
   follow-ups.
