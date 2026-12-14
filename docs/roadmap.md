@@ -3,6 +3,9 @@
 Status: living doc. Indexes the design docs in `docs/` by area, consensus
 impact, dependencies, and recommended ship order. Update as designs land.
 
+The [testnet product vision](testnet-vision.md) sets the current feature priorities,
+VTR access policy, and acceptance criteria for the next testnet release.
+
 ## 1. How to read this
 
 - **Consensus?** — `yes` means the change alters consensus rules and needs

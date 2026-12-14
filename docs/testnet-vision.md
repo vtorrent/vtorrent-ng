@@ -1,0 +1,139 @@
+# vTorrent testnet product vision
+
+The maintainer endorsed this direction on 2026-12-14. The proposed release name
+is **vTorrent 2.1.0 Testnet**. This document records product goals, not shipped features.
+
+**Discover → Download → Seed → Earn → Trade → Communicate**
+
+## 1. Current implementation and VTR access policy
+
+Torrent sharing is the flagship. Anyone can explore the catalog before acquiring
+VTR. Holding VTR gives users an ongoing reason to participate in the network.
+
+| Action | Proposed access rule |
+|---|---|
+| Browse, search, and view public listings | Free at 0 VTR. No funded wallet required. |
+| Download in vTorrent | Hold at least 100 VTR. |
+| Use P2P chat | Hold at least 100 VTR. |
+
+**100 VTR is the initial testnet proposal.** The same balance qualifies for both
+features. Access does not spend VTR or charge per download or message. Publication
+fees, seeding incentives, and trades are separate transactions. The threshold
+applies to vTorrent, not to independent BitTorrent clients.
+
+Before implementation, decide which confirmed, staked, delegated, or reserved
+funds count. Define what happens to active sessions when the balance falls or
+the wallet loses sync. Show the qualifying balance and shortfall before users
+start an action. Test whether a new user can reach the threshold with testnet
+coins and still cover fees. Keep the final amount open to testnet feedback.
+
+The [torrent client](torrent-status.md) already supports magnets, torrent files,
+DHT discovery, verified downloads, resume, creation, adoption, and seeding rewards.
+Torrent Tools hosts a basic on-chain catalog. Trade has a VTR/BTC order book and
+atomic swaps. Publisher reputation, streaming, encrypted torrent transport, and
+dedicated P2P chat need further work. Desktop validation across platforms remains open.
+
+## 2. vTorrent Discover
+
+Make discovery a primary destination. Users should be able to publish and find
+content without depending on one listing website, search server, or tracker.
+
+- Search locally by title, category, tag, or publisher. Browse recent, popular,
+  and trending listings. Save favorites and watchlists.
+- Show descriptions, screenshots, verified publisher identities, profiles,
+  subscriptions, ratings, and comments. Distinguish publisher identity from content quality.
+- Show when the client last observed seeders and leechers. Distinguish unknown
+  availability from zero peers. Detect duplicates and support community filters.
+- Let users publish from a seeding session and start a download from a listing.
+  Keep private torrents and tracker credentials out of public announcements.
+
+Build on `torrent_catalog.rs`. The proposed design uses small signed publication
+commitments on the VTR chain, replicated off-chain metadata, and a local search
+index. BitTorrent DHT finds peers. Keep descriptions, images, and comments off-chain.
+Show what becomes permanent and public before publication. Test index recovery
+after missing blocks and chain reorganizations. A listing does not guarantee a live seed.
+
+## 3. Torrent client and earnings
+
+Audit each capability before adding code. Compare behavior with qBittorrent and
+Transmission using the same torrents and network conditions.
+
+- **Downloads:** file selection, priorities, sequential mode, queues, scheduling,
+  bandwidth controls, per-torrent limits, disk-space checks, duplicate handling,
+  force recheck, moving files, time estimates, and recovery after interruption.
+- **Connectivity:** peer and tracker diagnostics, peer exchange, IPv6, UPnP,
+  NAT-PMP, tracker failover, web seeds, v2 and hybrid torrents, encrypted peer
+  connections, and private torrent isolation.
+- **Earnings:** show uploads, earnings per torrent, lifetime totals, pending and
+  confirmed payments, estimates, and seeder reputation. Explain failures, expose
+  spending budgets, automate settlement, and export reward history.
+
+## 4. In-client exchange
+
+Complete one reliable VTR/BTC market before adding pairs. Build on `TradePage.tsx`
+and the [atomic swap protocol](atomic-swap-protocol.md). Show limit orders, market
+depth, completed-trade charts, history, open orders, cancellation, and reserved funds.
+Preview fees and rates. Guide settlement, show refund deadlines, and recover after restart.
+
+The desktop public-testnet profile selects Bitcoin regtest. Provide a shared BTC
+test environment so independent testers can trade without risking real BTC.
+
+## 5. Encrypted P2P messaging
+
+Start with end-to-end encrypted direct messages using a reviewed protocol.
+Keep chat keys separate from spending keys. Keep messages off-chain and local
+history encrypted. Make wallet identity linking and presence opt-in. Design the
+balance check so chat recipients do not need the sender's wallet balance.
+
+Include contact requests, QR contacts, delivery acknowledgments, blocking, muting,
+spam controls, magnet sharing, torrent discussions, and trade conversations.
+Later candidates include group chats, community channels, offline delivery,
+BitTorrent file sharing, disappearing messages, and device synchronization.
+
+## 6. Desktop navigation
+
+| Destination | Main views |
+|---|---|
+| Home | Activity and next actions |
+| Discover | Search, trending, categories, following, favorites |
+| Torrents | Downloading, seeding, completed, create and publish, tools |
+| Earnings | Rewards, payments, and history |
+| Trade | Markets, orders, and swap history |
+| Messages | Conversations, contacts, and communities |
+| Wallet | VTR, BTC, send, receive, and transactions |
+| Other destinations | Staking, governance, activity, and settings |
+
+## 7. Roadmap and acceptance criteria
+
+| Phase | Deliverable | Priority |
+|---|---|---|
+| 1 | Torrent audit, interoperability, and reliability | P0 |
+| 2 | Decentralized catalog, discovery, and search | P0 |
+| 3 | Publishing, reputation, and community features | P0 |
+| 4 | VTR access, seeding rewards, and settlement | P0 |
+| 5 | In-client exchange completion | P1 |
+| 6 | Encrypted P2P messaging | P1 |
+| 7 | Unified desktop experience and onboarding | P1 |
+| 8 | Streaming and advanced torrent compatibility | P2 |
+| 9 | Security review and Linux, macOS, and Windows validation | Release gate |
+| 10 | Fresh 168-hour soak on the feature-complete candidate | Release gate |
+| 11 | Public testnet release | Launch |
+
+The release demonstration must cover these journeys:
+
+- Install, join testnet, and search at zero balance. Verify download and chat
+  access just below, exactly at, and above the selected threshold.
+- Publish on one client. Discover and download on another without a central
+  listing service. Repeat with unavailable trackers and intermittent peers.
+- Restart during a transfer, resume, verify the files, seed, and receive rewards.
+- Complete a trade and separately demonstrate recovery from an interrupted swap.
+- Exchange encrypted messages between independent clients and verify blocking.
+- Pass the full soak on the final image. No time from the retired `bf0c6800`
+  window counts toward it.
+
+## 8. Release direction and first action
+
+Prioritize the complete torrent journey over expanding the number of markets or
+chat modes. Start with a reproducible torrent audit. Record each capability as
+verified, partial, missing, or untested, with evidence and a proposed fix for each
+gap. Use the results to plan Discover and the first independent-client test.

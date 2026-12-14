@@ -1,4 +1,11 @@
-# vTorrent 2.0.0 — session handover
+# vTorrent testnet handover
+
+**2026-12-14:** Follow the [eight-part testnet vision](docs/testnet-vision.md).
+The maintainer retired `release-bf0c6800` early. Its evidence is historical.
+Do not finalize that window or use the instructions below to tag a release.
+Start a fresh 168-hour soak after the testnet features are complete.
+
+## Historical v2.0.0 handover
 
 Last updated: 2026-12-13 02:56 UTC
 Working tree at handover: clean (`git log -1` is the docs tip)
