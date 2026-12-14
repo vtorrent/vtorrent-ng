@@ -5,10 +5,15 @@
 #   scripts/release-check.sh
 #   FAST_GATE=1 scripts/release-check.sh
 #   RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-<sha> scripts/release-check.sh
+#   RUN_PACKAGE=1 scripts/release-check.sh
 #   ALLOW_DIRTY=1 scripts/release-check.sh
 #
 # FAST_GATE=1 substitutes the fast test lane for the full workspace suite. Use
 # it while iterating; record the final release only with the full gate.
+#
+# RUN_DESKTOP_E2E=1 or RUN_PACKAGE=1 builds the desktop package and verifies
+# the result. Without either flag, an existing package is only verified, so a
+# stale file can pass a non-release check.
 #
 # The soak itself is separate; this validates the tree and artifacts. A dirty
 # tree (modified or untracked) fails before any check runs unless ALLOW_DIRTY=1
@@ -81,9 +86,13 @@ fi
 
 echo "== artifacts =="
 deb="$ROOT/target/release/bundle/deb/vTorrent_2.0.0_amd64.deb"
-if [[ -f "$deb" ]]; then
+if [[ "${RUN_DESKTOP_E2E:-0}" == "1" || "${RUN_PACKAGE:-0}" == "1" ]]; then
+    # Build from the current tree. Verifying a pre-existing .deb lets a stale
+    # package pass the gate after the frontend or daemon changed.
+    "$ROOT/scripts/package-desktop.sh"
+elif [[ -f "$deb" ]]; then
     "$ROOT/scripts/package-desktop.sh" --verify-only "$deb"
 else
-    echo "no .deb at $deb; package verification skipped"
+    echo "no .deb at $deb; package build skipped (set RUN_PACKAGE=1 or RUN_DESKTOP_E2E=1)"
 fi
 echo "result=ok"
