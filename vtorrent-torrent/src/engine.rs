@@ -1043,15 +1043,25 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
 
     let mut conn = match PeerConnection::connect(addr, metainfo.info_hash, peer_id).await {
         Ok(c) => c,
-        Err(_) => return,
+        Err(error) => {
+            tracing::debug!(%addr, "Peer connection failed: {error}");
+            return;
+        }
     };
     // A download connection receives blocks (16 KiB) and small control or
     // extension messages. A bitfield for a metainfo-sized torrent is at most
     // 128 KiB; never size the inbound buffer by the piece length.
     conn.set_max_message_len(crate::peer_wire::MAX_INBOUND_FRAME);
 
-    // Send our (empty) bitfield and interested.
-    let _ = conn.send(&PeerMessage::Bitfield { bits: vec![] }).await;
+    // Send our bitfield and interested. The bitfield must be the correct
+    // length for the torrent even when we hold no pieces; a zero-length
+    // bitfield is invalid and some clients close the connection.
+    let bitfield_len = (metainfo.piece_count as usize).div_ceil(8);
+    let _ = conn
+        .send(&PeerMessage::Bitfield {
+            bits: vec![0u8; bitfield_len],
+        })
+        .await;
     let _ = conn.send(&PeerMessage::Interested).await;
 
     // Exchange VTR addresses via the ut_vtr extension (BEP-10).
@@ -2151,6 +2161,8 @@ async fn announce_trackers(
             if let Ok(p) = udp.announce(&params).await {
                 peers = p;
                 break;
+            } else {
+                tracing::warn!("UDP tracker announce failed: {url}");
             }
         } else {
             let req = AnnounceRequest {
@@ -2164,9 +2176,12 @@ async fn announce_trackers(
                 event: AnnounceEvent::Started,
                 num_want: 50,
             };
-            if let Ok(resp) = tracker.announce(&req).await {
-                peers = resp.peers;
-                break;
+            match tracker.announce(&req).await {
+                Ok(resp) => {
+                    peers = resp.peers;
+                    break;
+                }
+                Err(error) => tracing::warn!("Tracker announce failed for {url}: {error}"),
             }
         }
     }
