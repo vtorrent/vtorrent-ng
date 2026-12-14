@@ -89,6 +89,18 @@ claim more than the shipped code.
 - **ETA and diagnostics.** The session response includes `eta_secs`, bounded peer
   addresses with ports, tracker URLs, and the per-torrent limits. The desktop
   shows the ETA and expands peer and tracker details.
+- **Peer encryption (MSE/PE).** The peer wire supports Message Stream
+  Encryption / Protocol Encryption: the fixed 768-bit MODE group, a 160-bit DH
+  exponent, SHA-1 `req1`/`req2`/`req3` and `VC` verification, RC4 in each
+  direction with the mandatory 1024-byte keystream discard, and the
+  `crypto_provide`/`crypto_select` exchange. `--torrent-encryption` accepts
+  `off`, `prefer` (default), or `require`; the desktop reads
+  `VTR_TORRENT_ENCRYPTION` and defaults to `prefer`. `prefer` retries
+  plaintext when an outbound MSE handshake fails; `require` refuses plaintext
+  peers in both directions. Successful handshakes log the encryption status.
+  RC4 is used for interoperability only; it is obfuscation against DPI and
+  throttling, not strong confidentiality. The library default stays `off` so
+  unit tests and callers that do not opt in are unchanged.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -199,10 +211,17 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
-  and limit changes: **180 library tests and 6 integration tests**, all passing.
-- Transmission 4.1.5 download interop: **PASS** on 2026-12-14. The harness found
-  and fixed a zero-length leecher bitfield that made Transmission close the
-  connection. See `docs/interop-2026-12-14-transmission.md`.
+  limit, and MSE/PE changes: **189 library tests and 7 integration tests**, all
+  passing.
+- Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
+  MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
+  (`encrypted=true`) and seeded the same payload back to Transmission using its
+  default `preferred` encryption (`encrypted=true`). The download harness found
+  and fixed a zero-length leecher bitfield; the seed harness found the missing
+  MSE support. See `docs/interop-2026-12-14-transmission.md`.
+- MSE/PE: DH agreement, RC4 discard, full initiator/receiver round-trip,
+  encrypted `PeerConnection` round-trip, `prefer` plaintext fallback, and
+  `require`/`off` rejection are covered by unit tests.
 - `cargo test -p vtorrent-rpc --lib handlers::torrent` — **40 tests**, including
   the access gate, recheck, file-priority, queue, limit, and catalog paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.

@@ -36,6 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("usage: interop_download <torrent> <dir>")?;
     let bytes = std::fs::read(&torrent_path)?;
     let metainfo = Metainfo::from_bytes(&bytes)?;
+    vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Prefer);
 
     // The tracker and peers are loopback in this harness.
     vtorrent_torrent::tracker::set_allow_private_tracker_targets(true);

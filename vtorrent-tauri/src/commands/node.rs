@@ -439,6 +439,16 @@ pub async fn start_node(
     }
     // Keep the torrent engine's DHT fallback consistent with the node profile.
     vtorrent_torrent::dht::set_dht_enabled(!config.isolated && config.use_dht);
+    // Peer encryption defaults to `prefer` on the desktop. `require` hides the
+    // torrent from plaintext-only peers; `off` is for local debugging.
+    let encryption_mode = match std::env::var("VTR_TORRENT_ENCRYPTION") {
+        Ok(value) => vtorrent_torrent::mse::MseMode::parse(&value).unwrap_or_else(|| {
+            tracing::warn!("ignoring invalid VTR_TORRENT_ENCRYPTION={value:?}; using prefer");
+            vtorrent_torrent::mse::MseMode::Prefer
+        }),
+        Err(_) => vtorrent_torrent::mse::MseMode::Prefer,
+    };
+    vtorrent_torrent::mse::set_mode(encryption_mode);
     // Local and public-testnet swarms use loopback or LAN trackers. The
     // announcement path already permits them; the scrape endpoint must too.
     vtorrent_torrent::tracker::set_allow_private_tracker_targets(config.testnet || config.regtest);

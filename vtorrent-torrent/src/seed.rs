@@ -208,6 +208,11 @@ impl SeederRegistry {
         Self::default()
     }
 
+    /// Info hashes this seeder can serve, used to match an inbound MSE handshake.
+    pub async fn info_hashes(&self) -> Vec<[u8; 20]> {
+        self.entries.read().await.keys().copied().collect()
+    }
+
     /// Register a torrent we hold.
     ///
     /// Replaces a stale entry for the same info-hash (for example one left by
@@ -637,9 +642,13 @@ async fn announce_to_trackers(
 
 /// Serve one inbound peer connection.
 async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederState) -> Result<()> {
-    // The peer names the torrent first. Answer only for one we hold, so an
-    // arbitrary info-hash cannot make us read the disk.
-    let (info_hash, peer_id, mut conn) = PeerConnection::accept(stream).await?;
+    let known = state.registry.info_hashes().await;
+    let (info_hash, peer_id, mut conn) = PeerConnection::accept(stream, &known).await?;
+    tracing::debug!(
+        peer = %addr,
+        encrypted = conn.is_encrypted(),
+        "inbound torrent peer connected"
+    );
     let Some(torrent) = state.registry.get(&info_hash).await else {
         return Err(TorrentError::PeerWireError("unknown info-hash".into()));
     };
@@ -1326,7 +1335,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            PeerConnection::accept(stream).await
+            PeerConnection::accept(stream, &[[9u8; 20]]).await
         });
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client
@@ -1353,7 +1362,8 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let (hash, peer, mut conn) = PeerConnection::accept(stream).await.unwrap();
+            let (hash, peer, mut conn) =
+                PeerConnection::accept(stream, &[[4u8; 20]]).await.unwrap();
             conn.accept_reply(hash, [0x2du8; 20]).await.unwrap();
             (hash, peer)
         });

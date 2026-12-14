@@ -1,88 +1,154 @@
 # Torrent Peer Encryption (MSE/PE) — Design
 
-Status: DRAFT (no consensus change; torrent peer wire)
+Status: implemented and interop-tested on 2026-12-14
 Scope: `vtorrent-torrent` (peer wire, engine), config/UI.
-Motivation: the torrent handshake is **plaintext** (`peer_wire.rs:1-60`,
-`"BitTorrent protocol"`), so traffic is trivially identifiable — ISPs and
-network observers can **throttle, fingerprint, or block** it, and peers are
-linkable. Message Stream Encryption / Protocol Encryption (MSE/PE) is the
-standard fix and is table stakes for a modern torrent client.
+Motivation: the torrent handshake is plaintext (`peer_wire.rs`), so traffic is
+trivially identifiable. ISPs and network observers can throttle, fingerprint, or
+block it, and peers are linkable. Message Stream Encryption / Protocol Encryption
+(MSE/PE) is the standard fix.
 
-## 1. What exists
+The Transmission reverse-interop test on 2026-12-14 made this concrete:
+Transmission prefers MSE on outbound connections, sent an MSE handshake to the
+then plaintext-only seeder, and the seeder closed the connection. After this
+implementation, both Transmission directions complete with `encrypted=true`.
 
-- Plaintext handshake + wire (`peer_wire.rs`).
-- `sha1` + `rand` deps; no crypto for the handshake.
-- `vtorrent-onion` for transport anonymity (Tor/I2P) — orthogonal (MSE hides
-  *what* the traffic is; onion hides *who*).
+## 1. Exact wire format
 
-## 2. Design
+Implement MSE/PE as specified by the de-facto Vuze/libtorrent format.
 
-### 2.1 MSE/PE handshake
+- `P` is the 96-byte (768-bit) prime:
+  `ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a63a36210000000000090563`.
+- `G = 2`.
+- Private exponent: 160 random bits, nonzero and less than `P - 1`.
+- Public key: `Y = G^X mod P`, encoded as a 96-byte big-endian integer.
+- Shared secret `S = Y_peer^X mod P`, encoded as a 96-byte big-endian integer.
+- `SKEY` is the 20-byte torrent info hash.
+- `HASH(X)` is SHA-1.
 
-- Implement the MSE/PE handshake (BitTorrent's de-facto standard):
-  - Diffie-Hellman (768-bit MODP group) key exchange with a random `SKEY`.
-  - RC4 stream cipher (two directions) with a **discard** of the first N bytes
-    (1024) to avoid RC4's weak keystream prefix.
-  - `HASH('req1', S)`, `HASH('req2', SKEY) xor HASH('req3', S)`, `HASH('req2', SKEY)`
-    for the info-hash obfuscation, and `VC` verification constant.
-- After the handshake, the normal BitTorrent wire runs **inside** the RC4 stream.
-- **Info-hash obfuscation**: the `req2`/`req3` construction hides the info-hash
-  from a passive observer (so a sniffer can't tell *which* torrent).
+Packet flow:
 
-### 2.2 Negotiation
+1. Initiator: `Ya (96) || PadA (0..=512 random)`.
+2. Receiver: `Yb (96) || PadB (0..=512 random)`.
+3. Initiator: `HASH("req1" + S) || (HASH("req2" + SKEY) XOR HASH("req3" + S))`
+   followed by the RC4-encrypted `VC (8 zero) || crypto_provide (4) ||
+   len(PadC) (2) || PadC || len(IA) (2) || IA`.
+4. Receiver: RC4-encrypted `VC (8 zero) || crypto_select (4) ||
+   len(PadD) (2) || PadD`.
+5. Both sides continue with the selected method. RC4 keys:
+   `SHA1("keyA" + S + SKEY)` for initiator-to-receiver and
+   `SHA1("keyB" + S + SKEY)` for receiver-to-initiator. Discard the first 1024
+   bytes of each keystream.
 
-- Advertise MSE support in the handshake (the reserved bits / the MSE handshake
-  itself); **prefer encrypted**, fall back to plaintext for peers that don't
-  support it (configurable: `prefer` / `require` / `disable`).
-- `require` mode refuses plaintext peers (stronger, fewer peers).
+The receiver scans the plaintext stream for `HASH("req1" + S)` to find the end
+of `PadA`. The initiator scans the ciphertext for the encrypted eight-byte
+`VC` marker to find the end of `PadB`; the marker is computed from a clone of the
+incoming RC4 state so the real keystream is not advanced by the scan.
 
-### 2.3 Crypto choices
+## 2. Negotiation
 
-- MSE/PE specifies **RC4** (legacy but interoperable). RC4 is weak, but the
-  threat model here is **traffic classification/throttling**, not confidentiality
-  against a powerful adversary — and interoperability requires RC4. Document the
-  limitation honestly.
-- Use a vetted DH implementation; never roll the group math by hand.
+- `crypto_provide` and `crypto_select` advertise and choose RC4 (`0x02`). The
+  client offers RC4 only; a post-handshake plaintext selection is not useful
+  for this feature.
+- Config modes:
+  - `prefer` (default for daemon and desktop): try MSE first; on failure,
+    reconnect and use plaintext.
+  - `require`: refuse plaintext peers and refuse a plaintext MSE selection.
+  - `off`: plaintext only; refuse inbound MSE.
+- The library default stays `off` so existing unit tests and callers do not
+  change behavior. Daemon and desktop startup set `prefer`.
+- Inbound detection: peek the first 20 bytes. If they equal
+  `\x13BitTorrent protocol`, use plaintext (unless `require`). Otherwise use
+  MSE (unless `off`). The seeder passes its registered info hashes to the MSE
+  receiver so it can match `HASH("req2" + info_hash)`.
+- Inbound plaintext still requires the BEP-10 extension bit; the MSE path reads
+  the BitTorrent handshake through the encrypted stream and applies the same
+  check.
 
-### 2.4 Config / UI
+## 3. Implementation plan
 
-- A setting: **Encryption: prefer / require / off**, default **prefer**.
-- Show the encryption status per peer in the UI (encrypted vs plaintext).
+New `vtorrent-torrent/src/mse.rs`:
 
-## 3. Adversarial review
+- DH helpers using `num-bigint` for the fixed group. Do not hand-roll modular
+  exponentiation.
+- RC4 using the RustCrypto `rc4` crate, with a 20-byte key and the mandatory
+  1024-byte discard. Unit-test the discard with a known RC4 vector.
+- `MseStream<S>` wraps an `AsyncRead + AsyncWrite` and applies two RC4 states.
+  It exposes `read`, `read_exact`, and `write_all`; the selected method can be
+  RC4 or plaintext after the obfuscated handshake.
+- `initiate(stream, info_hash, require_rc4)` and
+  `accept(stream, known_hashes)` perform the handshake and return the stream and
+  the matched info hash.
+- A process-wide mode (`Off`, `Prefer`, `Require`) with a setter used by the
+  daemon and desktop startup.
 
-- **R1 — RC4 is weak; be honest.** MSE/PE's RC4 is not strong confidentiality; its
-  purpose is defeating naive DPI/throttling. Don't market it as "secure." For
-  real anonymity, use `docs/privacy-design.md` (Tor/I2P).
-- **R2 — the DH must be correct.** A botched DH (bad group, weak exponent,
-  missing discard) breaks interoperability or security. Use a vetted
-  implementation and test against a reference client.
-- **R3 — the discard is mandatory.** Skipping the RC4 keystream discard
-  (1024 bytes) leaks the weak prefix and can break the handshake. Test.
-- **R4 — info-hash obfuscation.** The `req2`/`req3` construction must be exact, or
-  the handshake fails or leaks the info-hash. Test against a known vector.
-- **R5 — fallback policy.** `prefer` falls back to plaintext (defeats the point
-  against an active blocker); `require` is stronger but reduces peers. Make the
-  trade-off explicit (same class as `docs/privacy-design.md` R2).
-- **R6 — no consensus change.** Torrent peer wire only.
+Integrate:
 
-## 4. Test plan
+- `PeerConnection` stores a `PeerIo` enum (`Plain(TcpStream)` or
+  `Mse(MseStream<TcpStream>)`). Its send, receive, handshake, and reply paths use
+  the enum.
+- Outbound `PeerConnection::connect` tries MSE in `prefer`/`require`; `prefer`
+  reconnects plaintext on failure.
+- Inbound `PeerConnection::accept` peeks 20 bytes, chooses plaintext or MSE, and
+  receives the seeder's known info hashes.
+- The seeder calls `accept` with `registry.info_hashes()`.
+- Daemon flag `--torrent-encryption`; desktop env `VTR_TORRENT_ENCRYPTION`.
+- Tracker announces may add `supportcrypto=1`; this is optional for direct
+  interop and can follow.
 
-- MSE handshake against a reference implementation (or a known test vector):
-  key exchange, `VC`, info-hash obfuscation, RC4 discard.
-- Post-handshake wire round-trips inside the RC4 stream.
-- `prefer` falls back to plaintext; `require` refuses plaintext peers.
-- A passive observer can't read the info-hash (obfuscation test).
-- No consensus/chain change.
+## 4. Security position
 
-## 5. Non-goals
+RC4 is weak. MSE/PE's purpose is defeating naive DPI, throttling, and passive
+fingerprinting, not resisting a powerful adversary. Do not market it as strong
+confidentiality. For anonymity, use Tor/I2P (`docs/privacy-design.md`). The DH
+must use the fixed MSE group and a 160-bit exponent; the RC4 discard is
+mandatory; the req/VC construction must match the spec exactly.
+
+## 5. Tests
+
+- DH agreement and 96-byte encoding.
+- RC4 key derivation and 1024-byte discard.
+- Full handshake over a loopback duplex/TCP pair: both sides derive the same S,
+  the receiver matches the info hash, VC passes, and payload bytes round-trip
+  encrypted in both directions.
+- `prefer` falls back to plaintext against a plaintext-only listener; `require`
+  refuses it; `off` refuses an inbound MSE connection.
+- The two live-swarm integration tests run with `MseMode::Require`, so a
+  successful download proves the live seeder and engine both completed MSE.
+- Transmission reverse interop with its default `preferred` encryption seeds
+  from vTorrent and matches the payload (`encrypted=true`).
+- Forward interop downloads from Transmission with MSE
+  (`encrypted=true`).
+
+## 6. Non-goals
 
 - Not a replacement for Tor/I2P anonymity (orthogonal).
 - Not a new cipher (MSE/PE uses RC4 for interop).
 - Not part of the current soak window.
+- uTP, PEX, and tracker `crypto_flags` are separate work.
 
-## 6. References
+## 7. References
 
-- `vtorrent-torrent/src/peer_wire.rs:1-60` plaintext handshake/wire.
-- `vtorrent-torrent/Cargo.toml` (sha1/rand; no MSE crypto yet).
-- `docs/privacy-design.md` (transport anonymity, orthogonal).
+- `vtorrent-torrent/src/peer_wire.rs` plaintext handshake/wire.
+- `docs/privacy-design.md` transport anonymity, orthogonal.
+- Vuze MSE wiki and the libtorrent `pe_crypto`/`bt_peer_connection` state machine.
+- `scripts/interop-transmission-seed.sh` runs the reverse interop.
+
+## 8. Implementation and interop result
+
+- `vtorrent-torrent/src/mse.rs` implements the initiator and receiver state
+  machines, the fixed group, RC4 with the mandatory discard, and
+  `Off`/`Prefer`/`Require`.
+- `PeerConnection` wraps plain TCP or an MSE stream behind `PeerIo`. Inbound
+  detection peeks 20 bytes; the seeder passes `SeederRegistry::info_hashes()`
+  so the receiver can match `HASH("req2" + info_hash)`.
+- Daemon: `--torrent-encryption <off|prefer|require>`, default `prefer`.
+- Desktop: `VTR_TORRENT_ENCRYPTION`, default `prefer`.
+- Transmission 4.1.5 digest
+  `sha256:5965c4fa29bdc5f2da0be179e12724c80c4afce1a839fcec265d534bd414c180`
+  passed both directions. Evidence:
+  `docs/interop-2026-12-14-transmission.md`.
+- Transmission ignores peers on loopback addresses. The reverse harness
+  therefore binds and advertises the host's LAN address (override with
+  `ADVERTISE_IP`). This is a test-harness constraint, not a protocol change.
+- qBittorrent remains untested. uTP, PEX, and tracker `supportcrypto` remain
+  follow-ups.

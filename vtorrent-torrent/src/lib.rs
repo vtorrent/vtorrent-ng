@@ -16,6 +16,7 @@ pub mod incentive;
 pub mod limits;
 pub mod metadata;
 pub mod metainfo;
+pub mod mse;
 pub mod payment;
 pub mod peer_wire;
 pub mod scheduler;

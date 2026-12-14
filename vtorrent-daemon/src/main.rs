@@ -173,6 +173,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let torrent_encryption = vtorrent_torrent::mse::MseMode::parse(&cli.torrent_encryption)
+        .ok_or_else(|| {
+            anyhow::anyhow!("--torrent-encryption must be one of: off, prefer, require")
+        })?;
+    vtorrent_torrent::mse::set_mode(torrent_encryption);
+
     #[cfg(feature = "heap-profile")]
     tokio::spawn(async move {
         use tokio::signal::unix::{signal, SignalKind};

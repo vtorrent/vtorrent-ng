@@ -102,6 +102,9 @@ async fn spawn_tracker(seeder: SocketAddr) -> SocketAddr {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_swarm_downloads_and_verifies() {
+    // Both ends are this client. Require MSE so the live path cannot silently
+    // fall back to plaintext.
+    vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Require);
     // The tracker and peers are loopback; the production policy rejects them
     // unless a test/local deployment explicitly opts in.
     vtorrent_torrent::tracker::set_allow_private_tracker_targets(true);
@@ -261,6 +264,7 @@ fn single_file_metainfo(tracker_url: String, data: &[u8]) -> Metainfo {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_swarm_downloads_a_single_file_at_the_download_root() {
+    vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Require);
     vtorrent_torrent::tracker::set_allow_private_tracker_targets(true);
 
     let seeder_dir = tempfile::tempdir().unwrap();

@@ -36,7 +36,7 @@ interoperability testing, a security review, or a soak on the final image.
 |---|---|---|
 | Core download and resume | Strong | Queue and per-torrent limits landed; add sequential and move |
 | Peer discovery | Partial | Private isolation is done; add PEX and interoperability tests |
-| Client compatibility | Partial | Transmission download verified; run qBittorrent and the reverse direction |
+| Client compatibility | Good | Transmission verified in both directions with MSE/PE; add qBittorrent |
 | Earnings | Partial | Add lifetime totals, estimates, and export |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Partial | Provide a shared BTC test environment |
@@ -76,15 +76,15 @@ users who download multi-file content.
 | Peer exchange (PEX) | Missing | `PeerMessage` has no `ut_pex` message | Add BEP-11 after interop testing |
 | IPv6 | Partial | Seeder accepts IPv6, but compact tracker peers are parsed as 6-byte IPv4 only | Add IPv6 compact peers and DHT nodes |
 | UPnP and NAT-PMP | Missing | No port-mapping code | Add inbound reachability for home users |
-| Encrypted peer connections | Missing | Handshake is plaintext (`peer_wire.rs`) | Add MSE/PE or a reviewed equivalent |
+| Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; both Transmission directions showed `encrypted=true` | Add a desktop toggle and tracker `supportcrypto` if desired |
 | Web seeds | Missing | `Metainfo` has no `url-list` or `httpseeds` field | Add BEP-17 and BEP-19 |
 | BitTorrent v2 and hybrid | Missing | `Metainfo` models v1 only | Add v2 after v1 interop is stable |
-| Independent client interop | Partial | `scripts/interop-transmission.sh` downloads an 8 MiB torrent from Transmission 4.1.5 and matches the bytes | qBittorrent and the reverse direction |
+| Independent client interop | Partial | `scripts/interop-transmission.sh` and `scripts/interop-transmission-seed.sh` transfer an 8 MiB torrent in both directions with Transmission 4.1.5 and match the bytes | qBittorrent |
 
-PEX and encryption are not required to exchange pieces with common clients, but
-their absence makes vTorrent look immature and can fail private-tracker rules.
-Run the interoperability matrix before choosing which compatibility work lands
-first.
+PEX is not required to exchange pieces with common clients, but its absence
+makes vTorrent look immature and can fail private-tracker rules. Encryption now
+matches Transmission's default `preferred` mode. Run the remaining
+interoperability matrix before choosing which compatibility work lands first.
 
 ## 3. Earnings and settlement
 
@@ -190,7 +190,7 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 
 | Item | Size | Why |
 |---|---|---|
-| Independent client interoperability matrix | M | Transmission download passed; add qBittorrent and the reverse direction |
+| Independent client interoperability matrix | M | Transmission passed in both directions; add qBittorrent |
 | Shared BTC test environment | M | Trading must be testable by outsiders |
 | Linux and Windows smoke journeys | M | The testnet is a desktop product |
 | Fresh full gate and a new soak on the final image | L | Release evidence |
@@ -253,14 +253,16 @@ machines with the shipped desktop build:
 | Discover metadata storage | Signed off-chain records with on-chain commitments | Architecture |
 | Chat protocol | A reviewed end-to-end encrypted protocol, separate identity keys | Security and product |
 | Private torrent support | Enforce isolation and hide private torrents from public discovery | Product |
-| Compatibility order | PEX, then encryption, then v2 | Engineering |
+| Compatibility order | PEX, then v2; MSE/PE landed | Engineering |
 
 ## 10. Limits of this audit
 
-- Transmission 4.1.5 interoperability was run in the download direction on
-  2026-12-14: vTorrent downloaded an 8 MiB torrent and matched the payload. See
-  `docs/interop-2026-12-14-transmission.md`. qBittorrent and the reverse
-  direction were not run.
+- Transmission 4.1.5 interoperability was run in both directions on
+  2026-12-14 with MSE/PE active: vTorrent downloaded an 8 MiB torrent from
+  Transmission and seeded it back, matching the payload each time. See
+  `docs/interop-2026-12-14-transmission.md`. qBittorrent was not run. The
+  reverse harness advertises the host's LAN address because Transmission
+  refuses to dial loopback peer addresses.
 - No Windows or macOS desktop journey was run on this commit.
 - No public multi-host testnet run was performed.
 - The retired 22-hour window does not cover this branch.

@@ -371,9 +371,73 @@ impl Drop for PieceOwnership {
 const PEER_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PEER_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// A peer connection's byte stream, optionally wrapped in MSE/RC4.
+enum PeerIo {
+    Plain(TcpStream),
+    Mse(Box<crate::mse::MseStream<TcpStream>>),
+}
+
+impl PeerIo {
+    async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.read(buf).await,
+            Self::Mse(stream) => stream.read(buf).await,
+        }
+    }
+
+    async fn read_exact(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
+        match self {
+            Self::Plain(stream) => {
+                stream.read_exact(buf).await?;
+                Ok(())
+            }
+            Self::Mse(stream) => stream.read_exact(buf).await,
+        }
+    }
+
+    async fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.write_all(data).await,
+            Self::Mse(stream) => stream.write_all(data).await,
+        }
+    }
+
+    fn is_encrypted(&self) -> bool {
+        matches!(self, Self::Mse(_))
+    }
+}
+
+/// Read the BitTorrent handshake from a plain or MSE-wrapped stream.
+async fn read_bt_handshake(io: &mut PeerIo) -> Result<([u8; 20], [u8; 20], [u8; 8])> {
+    let mut buf = [0u8; 68];
+    tokio::time::timeout(PEER_CONNECT_TIMEOUT, io.read_exact(&mut buf))
+        .await
+        .map_err(|_| TorrentError::PeerWireError("peer handshake read timed out".into()))?
+        .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
+    let (hs, _) = PeerMessage::decode_handshake(&buf)?
+        .ok_or_else(|| TorrentError::PeerWireError("incomplete handshake".into()))?;
+    let (info_hash, peer_id, reserved) = match hs {
+        PeerMessage::Handshake {
+            info_hash,
+            peer_id,
+            reserved,
+        } => (info_hash, peer_id, reserved),
+        _ => return Err(TorrentError::PeerWireError("expected handshake".into())),
+    };
+    // Refuse to talk to a client that does not advertise BEP-10: without
+    // the extension handshake there is no VTR address and no receipt, so
+    // such a peer could only ever consume upload bandwidth unpaid.
+    if reserved[5] & 0x10 == 0 {
+        return Err(TorrentError::PeerWireError(
+            "peer does not support the extension protocol".into(),
+        ));
+    }
+    Ok((info_hash, peer_id, reserved))
+}
+
 /// A single peer connection: handshake + message read/write.
 pub struct PeerConnection {
-    stream: TcpStream,
+    io: PeerIo,
     /// The remote peer's ID (from the handshake).
     pub remote_peer_id: [u8; 20],
     /// Bytes read past the current message. TCP is a stream, so one read can
@@ -396,23 +460,55 @@ impl PeerConnection {
         info_hash: [u8; 20],
         our_peer_id: [u8; 20],
     ) -> Result<Self> {
-        let mut stream = tokio::time::timeout(PEER_CONNECT_TIMEOUT, TcpStream::connect(addr))
+        Self::connect_with_mode(addr, info_hash, our_peer_id, crate::mse::mode()).await
+    }
+
+    /// Connect with an explicit encryption policy. Tests use this to avoid
+    /// mutating the process-wide mode.
+    pub async fn connect_with_mode(
+        addr: SocketAddr,
+        info_hash: [u8; 20],
+        our_peer_id: [u8; 20],
+        mode: crate::mse::MseMode,
+    ) -> Result<Self> {
+        let stream = tokio::time::timeout(PEER_CONNECT_TIMEOUT, TcpStream::connect(addr))
             .await
             .map_err(|_| TorrentError::PeerWireError("peer connect timed out".into()))?
             .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
+
+        let mut io = if mode == crate::mse::MseMode::Off {
+            PeerIo::Plain(stream)
+        } else {
+            match crate::mse::initiate(stream, info_hash).await {
+                Ok(stream) => PeerIo::Mse(Box::new(stream)),
+                Err(_) if mode == crate::mse::MseMode::Prefer => {
+                    // The peer did not complete MSE. Reconnect and use the
+                    // plaintext handshake.
+                    let stream =
+                        tokio::time::timeout(PEER_CONNECT_TIMEOUT, TcpStream::connect(addr))
+                            .await
+                            .map_err(|_| {
+                                TorrentError::PeerWireError("peer connect timed out".into())
+                            })?
+                            .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
+                    PeerIo::Plain(stream)
+                }
+                Err(error) => return Err(error),
+            }
+        };
 
         let handshake = PeerMessage::Handshake {
             info_hash,
             peer_id: our_peer_id,
             reserved: EXTENSION_RESERVED,
         };
-        tokio::time::timeout(PEER_CONNECT_TIMEOUT, stream.write_all(&handshake.encode()))
+        tokio::time::timeout(PEER_CONNECT_TIMEOUT, io.write_all(&handshake.encode()))
             .await
             .map_err(|_| TorrentError::PeerWireError("peer handshake write timed out".into()))?
             .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
 
         let mut buf = [0u8; 68];
-        tokio::time::timeout(PEER_CONNECT_TIMEOUT, stream.read_exact(&mut buf))
+        tokio::time::timeout(PEER_CONNECT_TIMEOUT, io.read_exact(&mut buf))
             .await
             .map_err(|_| TorrentError::PeerWireError("peer handshake read timed out".into()))?
             .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
@@ -437,8 +533,13 @@ impl PeerConnection {
             _ => return Err(TorrentError::PeerWireError("expected handshake".into())),
         };
 
+        tracing::debug!(
+            peer = %addr,
+            encrypted = io.is_encrypted(),
+            "outbound peer wire handshake complete"
+        );
         Ok(Self {
-            stream,
+            io,
             remote_peer_id,
             read_buf: Vec::new(),
             read_pos: 0,
@@ -452,41 +553,87 @@ impl PeerConnection {
     /// looks up the session and either replies with the matching info-hash or
     /// drops the connection. Nothing is sent back until `info_hash` is known to
     /// belong to a torrent we actually hold.
-    pub async fn accept(mut stream: TcpStream) -> Result<([u8; 20], [u8; 20], Self)> {
-        let mut buf = [0u8; 68];
-        tokio::time::timeout(PEER_CONNECT_TIMEOUT, stream.read_exact(&mut buf))
-            .await
-            .map_err(|_| TorrentError::PeerWireError("peer handshake read timed out".into()))?
-            .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
-        let (hs, _) = PeerMessage::decode_handshake(&buf)?
-            .ok_or_else(|| TorrentError::PeerWireError("incomplete handshake".into()))?;
-        let (info_hash, peer_id, reserved) = match hs {
-            PeerMessage::Handshake {
+    pub async fn accept(
+        stream: TcpStream,
+        known: &[[u8; 20]],
+    ) -> Result<([u8; 20], [u8; 20], Self)> {
+        Self::accept_with_mode(stream, known, crate::mse::mode()).await
+    }
+
+    /// Accept with an explicit encryption policy.
+    pub async fn accept_with_mode(
+        stream: TcpStream,
+        known: &[[u8; 20]],
+        mode: crate::mse::MseMode,
+    ) -> Result<([u8; 20], [u8; 20], Self)> {
+        // Distinguish a plaintext BitTorrent handshake from an MSE/PE one
+        // without consuming bytes.
+        let mut header = [0u8; 20];
+        let deadline = tokio::time::Instant::now() + PEER_CONNECT_TIMEOUT;
+        loop {
+            let n = tokio::time::timeout_at(deadline, stream.peek(&mut header))
+                .await
+                .map_err(|_| TorrentError::PeerWireError("peer handshake read timed out".into()))?
+                .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
+            if n >= header.len() {
+                break;
+            }
+            if n == 0 {
+                return Err(TorrentError::PeerWireError("connection closed".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        if header == *b"\x13BitTorrent protocol" {
+            if mode == crate::mse::MseMode::Require {
+                return Err(TorrentError::PeerWireError(
+                    "plaintext peer refused in MSE require mode".into(),
+                ));
+            }
+            let mut io = PeerIo::Plain(stream);
+            let (info_hash, peer_id, _) = read_bt_handshake(&mut io).await?;
+            return Ok((
                 info_hash,
                 peer_id,
-                reserved,
-            } => (info_hash, peer_id, reserved),
-            _ => return Err(TorrentError::PeerWireError("expected handshake".into())),
-        };
-        // Refuse to talk to a client that does not advertise BEP-10: without
-        // the extension handshake there is no VTR address and no receipt, so
-        // such a peer could only ever consume upload bandwidth unpaid.
-        if reserved[5] & 0x10 == 0 {
+                Self {
+                    io,
+                    remote_peer_id: peer_id,
+                    read_buf: Vec::new(),
+                    read_pos: 0,
+                    max_message_len: MAX_MESSAGE_LENGTH,
+                },
+            ));
+        }
+
+        if mode == crate::mse::MseMode::Off {
             return Err(TorrentError::PeerWireError(
-                "peer does not support the extension protocol".into(),
+                "encrypted peer refused while MSE is off".into(),
+            ));
+        }
+        let (matched, stream) = crate::mse::accept(stream, known).await?;
+        let mut io = PeerIo::Mse(Box::new(stream));
+        let (info_hash, peer_id, _) = read_bt_handshake(&mut io).await?;
+        if info_hash != matched {
+            return Err(TorrentError::PeerWireError(
+                "MSE and BitTorrent info hashes differ".into(),
             ));
         }
         Ok((
-            info_hash,
+            matched,
             peer_id,
             Self {
-                stream,
+                io,
                 remote_peer_id: peer_id,
                 read_buf: Vec::new(),
                 read_pos: 0,
                 max_message_len: MAX_MESSAGE_LENGTH,
             },
         ))
+    }
+
+    /// Whether this connection runs inside MSE/RC4.
+    pub fn is_encrypted(&self) -> bool {
+        self.io.is_encrypted()
     }
 
     /// Complete an inbound handshake by echoing `info_hash` and our peer id.
@@ -496,7 +643,7 @@ impl PeerConnection {
             peer_id: our_peer_id,
             reserved: EXTENSION_RESERVED,
         };
-        tokio::time::timeout(PEER_CONNECT_TIMEOUT, self.stream.write_all(&reply.encode()))
+        tokio::time::timeout(PEER_CONNECT_TIMEOUT, self.io.write_all(&reply.encode()))
             .await
             .map_err(|_| TorrentError::PeerWireError("peer handshake write timed out".into()))?
             .map_err(|e| TorrentError::PeerWireError(e.to_string()))
@@ -511,7 +658,7 @@ impl PeerConnection {
     /// Send a message.
     pub async fn send(&mut self, msg: &PeerMessage) -> Result<()> {
         let bytes = msg.encode();
-        tokio::time::timeout(PEER_SEND_TIMEOUT, self.stream.write_all(&bytes))
+        tokio::time::timeout(PEER_SEND_TIMEOUT, self.io.write_all(&bytes))
             .await
             .map_err(|_| TorrentError::PeerWireError("peer send timed out".into()))?
             .map_err(|e| TorrentError::PeerWireError(e.to_string()))
@@ -541,7 +688,7 @@ impl PeerConnection {
             if remaining.is_zero() {
                 return Err(TorrentError::PeerWireError("peer receive timed out".into()));
             }
-            let n = tokio::time::timeout(remaining, self.stream.read(&mut tmp))
+            let n = tokio::time::timeout(remaining, self.io.read(&mut tmp))
                 .await
                 .map_err(|_| TorrentError::PeerWireError("peer receive timed out".into()))?
                 .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
@@ -2604,5 +2751,148 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[tokio::test]
+    async fn mse_encrypts_a_peer_connection_end_to_end() {
+        use crate::mse::MseMode;
+        use tokio::net::TcpListener;
+
+        let info_hash = [0xA7; 20];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (hash, peer, mut conn) =
+                PeerConnection::accept_with_mode(sock, &[info_hash], MseMode::Prefer)
+                    .await
+                    .unwrap();
+            assert!(conn.is_encrypted(), "inbound handshake must select MSE");
+            assert_eq!(hash, info_hash);
+            conn.accept_reply(hash, [0x2Bu8; 20]).await.unwrap();
+            conn.send(&PeerMessage::Interested).await.unwrap();
+            assert_eq!(conn.recv().await.unwrap(), PeerMessage::Unchoke);
+            peer
+        });
+
+        let mut client =
+            PeerConnection::connect_with_mode(addr, info_hash, [0x1Cu8; 20], MseMode::Prefer)
+                .await
+                .unwrap();
+        assert!(client.is_encrypted(), "outbound handshake must select MSE");
+        client.send(&PeerMessage::Unchoke).await.unwrap();
+        assert_eq!(client.recv().await.unwrap(), PeerMessage::Interested);
+        assert_eq!(server.await.unwrap(), [0x1Cu8; 20]);
+    }
+
+    #[tokio::test]
+    async fn mse_prefer_falls_back_to_plaintext() {
+        use crate::mse::MseMode;
+        use tokio::net::TcpListener;
+
+        let info_hash = [0x7Du8; 20];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            // A plaintext-only peer drops the MSE attempt, then serves the
+            // reconnect with the ordinary BitTorrent handshake.
+            let (mut first, _) = listener.accept().await.unwrap();
+            let mut probe = [0u8; 20];
+            let _ = first.read(&mut probe).await;
+            drop(first);
+
+            let (sock, _) = listener.accept().await.unwrap();
+            let (hash, _, mut conn) =
+                PeerConnection::accept_with_mode(sock, &[info_hash], MseMode::Off)
+                    .await
+                    .unwrap();
+            assert!(!conn.is_encrypted(), "the fallback connection is plaintext");
+            conn.accept_reply(hash, [0x54u8; 20]).await.unwrap();
+            conn.send(&PeerMessage::Interested).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+
+        let mut client =
+            PeerConnection::connect_with_mode(addr, info_hash, [0x33u8; 20], MseMode::Prefer)
+                .await
+                .unwrap();
+        assert!(
+            !client.is_encrypted(),
+            "prefer must not fail on a plaintext peer"
+        );
+        assert_eq!(client.recv().await.unwrap(), PeerMessage::Interested);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mse_require_rejects_a_plaintext_peer() {
+        use crate::mse::MseMode;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut probe = [0u8; 68];
+            // A plaintext-only peer cannot parse the MSE request and drops it.
+            let _ = sock.read(&mut probe).await;
+            drop(sock);
+        });
+
+        let error =
+            PeerConnection::connect_with_mode(addr, [0x99u8; 20], [0x44u8; 20], MseMode::Require)
+                .await;
+        assert!(
+            error.is_err(),
+            "require mode must not fall back to plaintext"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mse_require_rejects_an_inbound_plaintext_peer() {
+        use crate::mse::MseMode;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            PeerConnection::accept_with_mode(sock, &[[0x12u8; 20]], MseMode::Require).await
+        });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(
+                &PeerMessage::Handshake {
+                    info_hash: [0x12u8; 20],
+                    peer_id: [0x34u8; 20],
+                    reserved: [0, 0, 0, 0, 0, 0x10, 0, 0],
+                }
+                .encode(),
+            )
+            .await
+            .unwrap();
+        assert!(server.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn mse_off_rejects_an_inbound_encrypted_peer() {
+        use crate::mse::MseMode;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            PeerConnection::accept_with_mode(sock, &[[0x66u8; 20]], MseMode::Off).await
+        });
+
+        let client = tokio::spawn(async move {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            let _ = crate::mse::initiate(stream, [0x66u8; 20]).await;
+        });
+        assert!(server.await.unwrap().is_err());
+        client.abort();
     }
 }

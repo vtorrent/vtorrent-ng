@@ -197,6 +197,13 @@ pub struct Cli {
     #[arg(long, default_value_t = 32)]
     pub torrent_max_connections: usize,
 
+    /// BitTorrent peer encryption policy: `off`, `prefer`, or `require`.
+    ///
+    /// `prefer` tries MSE/PE (RC4) first and falls back to plaintext;
+    /// `require` refuses plaintext peers; `off` speaks plaintext only.
+    #[arg(long, default_value = "prefer", value_name = "MODE")]
+    pub torrent_encryption: String,
+
     /// Minimum VTR holding required to add or resume a torrent download.
     ///
     /// Set 0 to disable for local regtest. Staked and delegated VTR count.
