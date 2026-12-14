@@ -27,6 +27,8 @@ pub const DEFAULT_MAX_ENTRIES: usize = 50_000;
 pub const MAX_CATCHUP_BLOCKS: u32 = 1_000_000;
 pub const MAX_ENTRIES: usize = 1_000_000;
 const ANNOUNCE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(300);
+/// Cap on remembered catch-up heights, oldest dropped first.
+const MAX_MISSING_HEIGHTS: usize = 4096;
 
 /// Encode a catalog announcement, truncating the name at a UTF-8 boundary.
 /// Enforce the per-wallet catalog announcement cooldown, returning a clear
@@ -284,9 +286,27 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
     if !cursor_valid {
         catalog = TorrentCatalog::default();
     }
+    catalog.missing.retain(|height| *height <= tip);
     catalog.entries.truncate(state.catalog_max_entries);
     while catalog.undo.len() > state.catalog_max_entries {
         catalog.undo.pop_front();
+    }
+    let mut recovered = 0u32;
+    let queued: Vec<u32> = catalog.missing.iter().copied().collect();
+    for height in queued {
+        let block = {
+            let chain = state.chain.lock().await;
+            chain.get_block_at_height_owned(height)
+        };
+        let Some(block) = block else {
+            continue;
+        };
+        let hash = block.header.hash();
+        for entry in entries_for_block(height, &hash, block.header.timestamp, &block.transactions) {
+            merge_entry(&mut catalog, entry, state.catalog_max_entries);
+        }
+        catalog.missing.remove(&height);
+        recovered = recovered.saturating_add(1);
     }
     let start = catalog.last_height.saturating_add(1).max(
         tip.saturating_sub(state.catalog_catchup_blocks)
@@ -300,8 +320,10 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
                 chain.get_block_at_height_owned(height)
             };
             let Some(block) = block else {
-                // A pruned body without a store copy cannot be indexed. Keep the
-                // rest of the range instead of discarding the whole catalog.
+                // A pruned body without a store copy cannot be indexed now.
+                // Keep the rest of the range and retry this height on the next
+                // load instead of advancing past it for good.
+                catalog.missing.insert(height);
                 skipped = skipped.saturating_add(1);
                 continue;
             };
@@ -313,12 +335,19 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
             }
         }
     }
+    while catalog.missing.len() > MAX_MISSING_HEIGHTS {
+        catalog.missing.pop_first();
+    }
     catalog.last_height = tip;
     catalog.last_hash = tip_hash;
+    if recovered > 0 {
+        tracing::info!("Torrent catalog recovered {recovered} previously unavailable block(s)");
+    }
     if skipped > 0 {
         tracing::warn!(
             "Torrent catalog catch-up skipped {skipped} block(s) with unavailable bodies; \
-             announcements in them are not indexed"
+             {} height(s) queued for retry",
+            catalog.missing.len()
         );
     }
     *state.torrent_catalog.write().await = catalog;
@@ -342,14 +371,16 @@ pub async fn index_catalog_block(
         }
         catalog.last_height = height;
         catalog.last_hash = hex::encode(block_hash);
-    }
-    // Writes happen only when an announcement was found; the in-memory
-    // last_height advances on every block, and a restart safely rescans the
-    // (bounded) gap to recover any missed entries.
-    if changed {
-        if let Err(error) = save_catalog(state).await {
-            tracing::warn!("Could not persist the torrent catalog: {error}");
+        let cleared = catalog.missing.remove(&height);
+        // Writes happen when an announcement was found or a queued height is
+        // finally available; the in-memory cursor advances on every block, and
+        // a restart safely rescans the (bounded) gap.
+        if !changed && !cleared {
+            return;
         }
+    }
+    if let Err(error) = save_catalog(state).await {
+        tracing::warn!("Could not persist the torrent catalog: {error}");
     }
 }
 
@@ -376,6 +407,9 @@ pub async fn rollback_catalog(state: &AppState, height: u32) {
             .entries
             .sort_by_key(|e| std::cmp::Reverse(e.block_height));
         catalog.entries.truncate(state.catalog_max_entries);
+        catalog
+            .missing
+            .retain(|missing_height| *missing_height < height);
         catalog.last_height = parent;
         catalog.last_hash = parent_hash;
     }
@@ -497,7 +531,65 @@ pub async fn announce_catalog_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vtorrent_node::block::{Transaction, TxOutput, TxType};
+    use std::collections::HashMap;
+    use std::sync::Mutex as StdMutex;
+    use vtorrent_node::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
+    use vtorrent_node::chain::{BlockBodySource, Chain};
+    use vtorrent_node::consensus::compute_stake_modifier;
+    use vtorrent_node::genesis::GENESIS_BITS;
+
+    struct HeightBodySource {
+        blocks: StdMutex<HashMap<u32, Block>>,
+    }
+
+    impl BlockBodySource for HeightBodySource {
+        fn block_body(&self, _hash: &[u8; 32]) -> Option<Block> {
+            None
+        }
+
+        fn block_body_at_height(&self, height: u32) -> Option<Block> {
+            self.blocks.lock().unwrap().get(&height).cloned()
+        }
+    }
+
+    fn coinbase_block(prev_hash: [u8; 32], prev_stake_modifier: u64, height: u32) -> Block {
+        let transactions = vec![Transaction {
+            version: 1,
+            tx_type: TxType::Coinbase,
+            inputs: vec![TxInput {
+                prev_txid: [0u8; 32],
+                prev_vout: 0xffffffff,
+                script_sig: vec![height as u8],
+                sequence: 0xffffffff,
+            }],
+            outputs: vec![TxOutput {
+                value: 1_000_000,
+                script_pubkey: vec![
+                    0x76, 0xa9, 0x14, 0xab, 0xcd, 0xef, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0x88, 0xac,
+                ],
+            }],
+            lock_time: height,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        }];
+        let mut block = Block {
+            header: BlockHeader {
+                version: 1,
+                prev_block_hash: prev_hash,
+                merkle_root: [0u8; 32],
+                utxo_root: [0u8; 32],
+                timestamp: 1_700_000_000 + height,
+                bits: GENESIS_BITS,
+                nonce: height,
+                stake_modifier: compute_stake_modifier(prev_stake_modifier, &prev_hash),
+            },
+            transactions,
+        };
+        block.header.merkle_root = block.compute_merkle_root();
+        block
+    }
 
     fn test_tx(info_hash: [u8; 20], name: &str, size: u64) -> Transaction {
         Transaction {
@@ -571,6 +663,86 @@ mod tests {
         index_catalog_block(&state, 0, &[77; 32], 1, &[test_tx([42; 20], "orphan", 123)]).await;
         load_catalog(&state).await.unwrap();
         assert!(state.torrent_catalog.read().await.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn catalog_retries_a_body_that_was_unavailable_during_catch_up() {
+        let mut chain = Chain::new_regtest().unwrap();
+        chain.set_max_reorg_depth(4);
+        chain.set_block_body_cache(8);
+        let announced = [0x5a; 20];
+        let mut prev = chain.best_hash().unwrap();
+        let mut prev_modifier = chain.get_header(&prev).unwrap().stake_modifier;
+        let mut bodies = HashMap::new();
+        for height in 1..=30u32 {
+            let mut block = coinbase_block(prev, prev_modifier, height);
+            if height == 5 {
+                block.transactions[0].outputs.push(TxOutput {
+                    value: 1,
+                    script_pubkey: announcement_script(&announced, "recovered", 123).unwrap(),
+                });
+                block.header.merkle_root = block.compute_merkle_root();
+            }
+            prev = block.hash();
+            prev_modifier = block.header.stake_modifier;
+            bodies.insert(height, block.clone());
+            chain.add_block(block).unwrap();
+        }
+        assert!(
+            chain.get_block_at_height(5).is_none(),
+            "height 5 must be pruned for this test"
+        );
+
+        let source = Arc::new(HeightBodySource {
+            blocks: StdMutex::new(HashMap::new()),
+        });
+        chain.set_body_source(source.clone());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.torrent_catalog_path = Some(dir.path().join("catalog.json"));
+        state.catalog_catchup_blocks = 100;
+        *state.chain.lock().await = chain;
+
+        load_catalog(&state).await.unwrap();
+        {
+            let catalog = state.torrent_catalog.read().await;
+            assert_eq!(catalog.last_height, 30);
+            assert!(catalog.entries.is_empty());
+            assert!(catalog.missing.contains(&5));
+        }
+
+        source.blocks.lock().unwrap().insert(5, bodies[&5].clone());
+        load_catalog(&state).await.unwrap();
+        let catalog = state.torrent_catalog.read().await;
+        assert!(!catalog.missing.contains(&5));
+        assert!(catalog.missing.contains(&6));
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(catalog.entries[0].name, "recovered");
+        assert_eq!(catalog.entries[0].block_height, 5);
+    }
+
+    #[tokio::test]
+    async fn catalog_rollback_drops_missing_heights_above_the_fork() {
+        let state = AppState::new();
+        state
+            .torrent_catalog
+            .write()
+            .await
+            .missing
+            .extend([5, 10, 12]);
+        rollback_catalog(&state, 10).await;
+        let catalog = state.torrent_catalog.read().await;
+        assert_eq!(catalog.missing.iter().copied().collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[tokio::test]
+    async fn catalog_indexing_a_queued_height_clears_it() {
+        let state = AppState::new();
+        state.torrent_catalog.write().await.missing.insert(7);
+        index_catalog_block(&state, 7, &[0x22; 32], 1, &[]).await;
+        let catalog = state.torrent_catalog.read().await;
+        assert!(!catalog.missing.contains(&7));
     }
 
     #[tokio::test]

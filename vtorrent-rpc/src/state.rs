@@ -145,6 +145,10 @@ pub struct TorrentCatalog {
     pub last_height: u32,
     #[serde(default)]
     pub last_hash: String,
+    /// Heights whose bodies were unavailable during catch-up. They are retried
+    /// on the next load instead of being lost when the cursor advances.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub missing: std::collections::BTreeSet<u32>,
 }
 
 /// Shared application state for the RPC API server.
