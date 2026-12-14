@@ -5,21 +5,53 @@
 //! name length, and up to 46 bytes of UTF-8 name. Blocks are scanned as they
 //! arrive; the index is persisted beside the node data.
 
-use axum::{extract::State, Json};
+use axum::{
+    extract::{Query, State},
+    Json,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::error::{RpcError, RpcResult};
-use crate::state::{AppState, CatalogEntry, TorrentCatalog};
+use crate::state::{AppState, CatalogAvailability, CatalogEntry, TorrentCatalog};
 
 pub const MAGIC: [u8; 4] = *b"VTRT";
+/// Version 1 is still used by tracker records and legacy announcements.
 pub const VERSION: u8 = 1;
+/// Torrent announcements use version 2 with a category byte. Version 1 records
+/// remain readable.
+const TORRENT_VERSION: u8 = 2;
 pub const MAX_PAYLOAD: usize = 80;
-const HEADER: usize = 4 + 1 + 1 + 20 + 8 + 1;
-const MAX_NAME_BYTES: usize = MAX_PAYLOAD - HEADER;
+const HEADER_V1: usize = 4 + 1 + 1 + 20 + 8 + 1;
+const HEADER_V2: usize = 4 + 1 + 1 + 20 + 8 + 1 + 1 + 1;
+const MAX_NAME_BYTES_V2: usize = MAX_PAYLOAD - HEADER_V2;
 const TYPE_TORRENT: u8 = 1;
 const TYPE_TRACKER: u8 = 2;
+
+pub const CATEGORY_LABELS: [&str; 8] = [
+    "other", "movies", "tv", "music", "games", "software", "books", "adult",
+];
+
+pub fn category_code(label: &str) -> u8 {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "movies" => 1,
+        "tv" => 2,
+        "music" => 3,
+        "games" => 4,
+        "software" => 5,
+        "books" => 6,
+        "adult" => 7,
+        _ => 0,
+    }
+}
+
+pub fn category_label(code: u8) -> &'static str {
+    CATEGORY_LABELS
+        .get(code as usize)
+        .copied()
+        .unwrap_or("other")
+}
 /// Default fresh-scan window for a new catalog index (~35 days at 60s blocks).
 pub const DEFAULT_CATCHUP_BLOCKS: u32 = 50_000;
 /// Default persisted catalog archive size.
@@ -55,6 +87,7 @@ pub fn encode_announcement(
     info_hash: &[u8; 20],
     name: &str,
     total_size: u64,
+    category: u8,
 ) -> Result<Vec<u8>, String> {
     if total_size == 0 {
         return Err("total_size must be greater than zero".into());
@@ -63,38 +96,52 @@ pub fn encode_announcement(
     for ch in name.trim().chars() {
         let mut buf = [0u8; 4];
         let encoded = ch.encode_utf8(&mut buf);
-        if name_bytes.len() + encoded.len() > MAX_NAME_BYTES {
+        if name_bytes.len() + encoded.len() > MAX_NAME_BYTES_V2 {
             break;
         }
         name_bytes.extend_from_slice(encoded.as_bytes());
     }
-    let mut out = Vec::with_capacity(HEADER + name_bytes.len());
+    let mut out = Vec::with_capacity(HEADER_V2 + name_bytes.len());
     out.extend_from_slice(&MAGIC);
-    out.push(VERSION);
+    out.push(TORRENT_VERSION);
     out.push(TYPE_TORRENT);
     out.extend_from_slice(info_hash);
     out.extend_from_slice(&total_size.to_le_bytes());
+    out.push(category);
+    out.push(0); // reserved flags
     out.push(name_bytes.len() as u8);
     out.extend_from_slice(&name_bytes);
     Ok(out)
 }
 
-/// Decode an announcement from the raw OP_RETURN data.
-pub fn decode_announcement(data: &[u8]) -> Option<([u8; 20], String, u64)> {
-    if data.len() < HEADER || data[..4] != MAGIC || data[4] != VERSION || data[5] != TYPE_TORRENT {
+/// Decode a torrent announcement. Version 1 records carry no category and
+/// decode as `other`; version 2 records carry a category byte and a reserved
+/// flags byte before the name length.
+pub fn decode_announcement(data: &[u8]) -> Option<([u8; 20], String, u64, u8)> {
+    if data.len() < HEADER_V1 || data[..4] != MAGIC || data[5] != TYPE_TORRENT {
         return None;
     }
+    let (header, category) = match data[4] {
+        VERSION => (HEADER_V1, 0),
+        TORRENT_VERSION => {
+            if data.len() < HEADER_V2 {
+                return None;
+            }
+            (HEADER_V2, data[34])
+        }
+        _ => return None,
+    };
     let info_hash: [u8; 20] = data[6..26].try_into().ok()?;
     let total_size = u64::from_le_bytes(data[26..34].try_into().ok()?);
     if total_size == 0 {
         return None;
     }
-    let name_len = data[34] as usize;
-    if data.len() != HEADER + name_len {
+    let name_len = data[header - 1] as usize;
+    if data.len() != header + name_len {
         return None;
     }
-    let name = std::str::from_utf8(&data[HEADER..]).ok()?.to_string();
-    Some((info_hash, name, total_size))
+    let name = std::str::from_utf8(&data[header..]).ok()?.to_string();
+    Some((info_hash, name, total_size, category))
 }
 
 /// Encode a tracker URL as a second, type-tagged OP_RETURN payload.
@@ -152,8 +199,9 @@ fn announcement_script(
     info_hash: &[u8; 20],
     name: &str,
     total_size: u64,
+    category: u8,
 ) -> Result<Vec<u8>, String> {
-    let payload = encode_announcement(info_hash, name, total_size)?;
+    let payload = encode_announcement(info_hash, name, total_size, category)?;
     vtorrent_script::build_op_return(&payload)
         .map(|script| script.as_bytes().to_vec())
         .map_err(|error| error.to_string())
@@ -166,6 +214,62 @@ fn tracker_script(url: &str) -> Option<Vec<u8>> {
         .map(|script| script.as_bytes().to_vec())
 }
 
+fn last_script_push(script: &[u8]) -> Option<&[u8]> {
+    let mut last = None;
+    let mut index = 0;
+    while index < script.len() {
+        let opcode = script[index];
+        index += 1;
+        let len = match opcode {
+            1..=75 => opcode as usize,
+            0x4c => {
+                let len = *script.get(index)? as usize;
+                index += 1;
+                len
+            }
+            0x4d => {
+                let len =
+                    u16::from_le_bytes([*script.get(index)?, *script.get(index + 1)?]) as usize;
+                index += 2;
+                len
+            }
+            _ => continue,
+        };
+        let end = index.checked_add(len)?;
+        last = Some(script.get(index..end)?);
+        index = end;
+    }
+    last
+}
+
+/// Derive the announcing wallet from the first non-coinbase input's public
+/// key. P2PKH-style inputs are supported; a PQ input without an ECDSA key
+/// leaves the publisher unknown.
+fn publisher_from_tx(tx: &vtorrent_node::block::Transaction) -> Option<String> {
+    for input in &tx.inputs {
+        if input.prev_vout == u32::MAX {
+            continue;
+        }
+        let Some(pubkey) = last_script_push(&input.script_sig) else {
+            continue;
+        };
+        if pubkey.len() != 33 && pubkey.len() != 65 {
+            continue;
+        }
+        let Ok(pubkey) = secp256k1::PublicKey::from_slice(pubkey) else {
+            continue;
+        };
+        let compressed = pubkey.serialize().len() == 33;
+        let address = vtorrent_core::address::Address::from_pubkey(
+            &pubkey,
+            compressed,
+            vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
+        );
+        return Some(address.to_string());
+    }
+    None
+}
+
 fn entries_for_block(
     height: u32,
     block_hash: &[u8; 32],
@@ -176,23 +280,26 @@ fn entries_for_block(
     let mut entries = Vec::new();
     for tx in transactions {
         let txid = hex::encode(tx.txid());
+        let publisher = publisher_from_tx(tx);
         let mut primary = Vec::new();
         let mut tracker = None;
         for output in &tx.outputs {
             let Some(payload) = op_return_payload(&output.script_pubkey) else {
                 continue;
             };
-            if let Some((info_hash, name, total_size)) = decode_announcement(payload) {
-                primary.push((info_hash, name, total_size));
+            if let Some((info_hash, name, total_size, category)) = decode_announcement(payload) {
+                primary.push((info_hash, name, total_size, category));
             } else if let Some(url) = decode_tracker(payload) {
                 tracker = Some(url);
             }
         }
-        for (info_hash, name, total_size) in primary {
+        for (info_hash, name, total_size, category) in primary {
             entries.push(CatalogEntry {
                 info_hash: hex::encode(info_hash),
                 name,
                 total_size,
+                category: category_label(category).to_string(),
+                publisher: publisher.clone(),
                 tracker: tracker.clone(),
                 txid: txid.clone(),
                 block_height: height,
@@ -423,10 +530,98 @@ pub async fn list_catalog(State(state): State<Arc<AppState>>) -> Json<Vec<Catalo
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AvailabilityQuery {
+    pub info_hash: String,
+    pub tracker: String,
+}
+
+const AVAILABILITY_TTL_SECS: u64 = 60;
+
+pub async fn catalog_availability(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AvailabilityQuery>,
+) -> RpcResult<Json<CatalogAvailability>> {
+    Ok(Json(
+        catalog_availability_inner(&state, &query.info_hash, &query.tracker).await?,
+    ))
+}
+
+/// Best-effort tracker scrape for one listing. HTTP(S) trackers are queried;
+/// UDP trackers and failures return an unknown result with a reason. Results
+/// are cached for one minute so a busy Discover page does not hammer trackers.
+pub async fn catalog_availability_inner(
+    state: &AppState,
+    info_hash: &str,
+    tracker: &str,
+) -> Result<CatalogAvailability, RpcError> {
+    let hash: [u8; 20] = hex::decode(info_hash.trim())
+        .map_err(|_| RpcError::BadRequest("info_hash must be 40 hex characters".into()))?
+        .try_into()
+        .map_err(|_| RpcError::BadRequest("info_hash must be 40 hex characters".into()))?;
+    let tracker = tracker.trim();
+    if tracker.is_empty() {
+        return Err(RpcError::BadRequest("tracker is required".into()));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let key = format!("{}@{}", hex::encode(hash), tracker);
+    {
+        let cache = state.catalog_availability_cache.lock().await;
+        if let Some((checked_at, value)) = cache.get(&key) {
+            if now.saturating_sub(*checked_at) < AVAILABILITY_TTL_SECS {
+                return Ok(value.clone());
+            }
+        }
+    }
+
+    let value = if tracker.starts_with("http://") || tracker.starts_with("https://") {
+        match vtorrent_torrent::tracker::HttpTracker::new() {
+            Ok(client) => match client.scrape(tracker, &hash).await {
+                Ok((seeders, leechers)) => CatalogAvailability {
+                    seeders: Some(seeders),
+                    leechers: Some(leechers),
+                    checked_at: now,
+                    error: None,
+                },
+                Err(error) => CatalogAvailability {
+                    seeders: None,
+                    leechers: None,
+                    checked_at: now,
+                    error: Some(error.to_string()),
+                },
+            },
+            Err(error) => CatalogAvailability {
+                seeders: None,
+                leechers: None,
+                checked_at: now,
+                error: Some(error.to_string()),
+            },
+        }
+    } else {
+        CatalogAvailability {
+            seeders: None,
+            leechers: None,
+            checked_at: now,
+            error: Some("Only HTTP(S) trackers support scrape".into()),
+        }
+    };
+    state
+        .catalog_availability_cache
+        .lock()
+        .await
+        .insert(key, (now, value.clone()));
+    Ok(value)
+}
+
+#[derive(Debug, Deserialize)]
 pub struct AnnounceCatalogRequest {
     pub info_hash: String,
     pub name: String,
     pub total_size: u64,
+    #[serde(default)]
+    pub category: Option<String>,
     pub passphrase: Zeroizing<String>,
     pub otp_code: Option<String>,
 }
@@ -473,8 +668,9 @@ pub async fn announce_catalog_inner(
         .await
         .clone()
         .ok_or(RpcError::WalletLocked)?;
-    let script =
-        announcement_script(&info_hash, &req.name, req.total_size).map_err(RpcError::BadRequest)?;
+    let category = category_code(req.category.as_deref().unwrap_or("other"));
+    let script = announcement_script(&info_hash, &req.name, req.total_size, category)
+        .map_err(RpcError::BadRequest)?;
     let tracker = {
         let sessions = state.torrent_sessions.read().await;
         sessions
@@ -598,7 +794,7 @@ mod tests {
             inputs: Vec::new(),
             outputs: vec![TxOutput {
                 value: 1,
-                script_pubkey: announcement_script(&info_hash, name, size).unwrap(),
+                script_pubkey: announcement_script(&info_hash, name, size, 0).unwrap(),
             }],
             lock_time: 0,
             claim_address: None,
@@ -679,7 +875,7 @@ mod tests {
             if height == 5 {
                 block.transactions[0].outputs.push(TxOutput {
                     value: 1,
-                    script_pubkey: announcement_script(&announced, "recovered", 123).unwrap(),
+                    script_pubkey: announcement_script(&announced, "recovered", 123, 0).unwrap(),
                 });
                 block.header.merkle_root = block.compute_merkle_root();
             }
@@ -773,13 +969,66 @@ mod tests {
     #[test]
     fn announcement_round_trips_and_truncates_utf8() {
         let hash = [0x7Fu8; 20];
-        let payload = encode_announcement(&hash, &"é".repeat(40), 123).unwrap();
+        let payload = encode_announcement(&hash, &"é".repeat(40), 123, 1).unwrap();
         assert!(payload.len() <= MAX_PAYLOAD);
-        let (decoded, name, size) = decode_announcement(&payload).unwrap();
+        let (decoded, name, size, category) = decode_announcement(&payload).unwrap();
         assert_eq!(decoded, hash);
         assert_eq!(size, 123);
+        assert_eq!(category, 1);
         assert!(name.chars().all(|ch| ch == 'é'));
-        assert!(name.len() <= MAX_NAME_BYTES);
+        assert!(name.len() <= MAX_PAYLOAD - HEADER_V2);
+    }
+
+    #[test]
+    fn version_one_announcements_remain_readable() {
+        let hash = [0x11u8; 20];
+        let name = b"legacy";
+        let mut payload = MAGIC.to_vec();
+        payload.push(VERSION);
+        payload.push(TYPE_TORRENT);
+        payload.extend_from_slice(&hash);
+        payload.extend_from_slice(&123u64.to_le_bytes());
+        payload.push(name.len() as u8);
+        payload.extend_from_slice(name);
+
+        let (decoded, decoded_name, size, category) = decode_announcement(&payload).unwrap();
+        assert_eq!(decoded, hash);
+        assert_eq!(decoded_name, "legacy");
+        assert_eq!(size, 123);
+        assert_eq!(category, 0, "legacy records have no category");
+    }
+
+    #[test]
+    fn publisher_is_derived_from_the_first_input_pubkey() {
+        let secp = secp256k1::Secp256k1::new();
+        let key = secp256k1::SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let pubkey = secp256k1::PublicKey::from_secret_key(&secp, &key);
+        let mut script_sig = vec![0x01, 0xAA];
+        let bytes = pubkey.serialize();
+        script_sig.push(bytes.len() as u8);
+        script_sig.extend_from_slice(&bytes);
+        let tx = Transaction {
+            version: 1,
+            tx_type: TxType::Standard,
+            inputs: vec![vtorrent_node::block::TxInput {
+                prev_txid: [1u8; 32],
+                prev_vout: 0,
+                script_sig,
+                sequence: 0,
+            }],
+            outputs: Vec::new(),
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        };
+        let expected = vtorrent_core::address::Address::from_pubkey(
+            &pubkey,
+            true,
+            vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
+        )
+        .to_string();
+        assert_eq!(publisher_from_tx(&tx), Some(expected));
     }
 
     #[test]
@@ -797,7 +1046,7 @@ mod tests {
         let mut state = AppState::new();
         state.torrent_catalog_path = Some(dir.path().join("catalog.json"));
         let hash = [0x44u8; 20];
-        let primary = announcement_script(&hash, "with-tracker", 1024).unwrap();
+        let primary = announcement_script(&hash, "with-tracker", 1024, 0).unwrap();
         let tracker = tracker_script("http://tracker.example/announce").unwrap();
         let tx = Transaction {
             version: 1,
@@ -847,6 +1096,8 @@ mod tests {
                     info_hash: format!("{index:040x}"),
                     name: "payload.bin".into(),
                     total_size: 1,
+                    category: "other".into(),
+                    publisher: None,
                     tracker: None,
                     txid: format!("{index:064x}"),
                     block_height: index as u32,
@@ -870,6 +1121,8 @@ mod tests {
                     info_hash: format!("{index:040x}"),
                     name: "payload.bin".into(),
                     total_size: 1,
+                    category: "other".into(),
+                    publisher: None,
                     tracker: None,
                     txid: format!("{index:064x}"),
                     block_height: index as u32,

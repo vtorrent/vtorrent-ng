@@ -63,6 +63,8 @@ describe('TorrentCatalogPanel', () => {
         infoHash: 'bb'.repeat(20),
         name: 'catalog.bin',
         totalSize: 2_048,
+        category: 'other',
+        publisher: null,
         tracker: 'http://tracker.example/announce',
         txid: 'tx-1',
         blockHeight: 12,
@@ -118,6 +120,7 @@ describe('TorrentCatalogPanel', () => {
         4_194_304,
         'wallet-pass',
         undefined,
+        'other',
       ),
     )
     expect(await screen.findByTestId('torrent-catalog-result')).toHaveTextContent('deadbeef')

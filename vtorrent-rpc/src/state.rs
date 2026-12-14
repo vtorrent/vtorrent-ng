@@ -126,11 +126,25 @@ pub struct CatalogEntry {
     pub name: String,
     pub total_size: u64,
     #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
     pub tracker: Option<String>,
     pub txid: String,
     pub block_height: u32,
     pub block_hash: String,
     pub announced_at: u32,
+}
+
+/// Last scrape result for one catalog listing. `None` seeders or leechers means
+/// the tracker could not be queried; `error` explains why.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CatalogAvailability {
+    pub seeders: Option<u32>,
+    pub leechers: Option<u32>,
+    pub checked_at: u64,
+    pub error: Option<String>,
 }
 
 /// Index of on-chain torrent announcements, persisted beside the node data.
@@ -185,6 +199,9 @@ pub struct AppState {
     pub torrent_state_path: Option<PathBuf>,
     /// Indexed on-chain torrent announcements.
     pub torrent_catalog: Arc<RwLock<TorrentCatalog>>,
+    /// Short-lived tracker scrape results, keyed by info hash and tracker.
+    pub catalog_availability_cache:
+        Arc<Mutex<std::collections::HashMap<String, (u64, CatalogAvailability)>>>,
     /// Path used to persist the catalog index.
     pub torrent_catalog_path: Option<PathBuf>,
     /// Fresh-scan window for the on-chain catalog, in blocks.
@@ -375,6 +392,7 @@ impl AppState {
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
+            catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_catalog_path: None,
             catalog_catchup_blocks: 50_000,
             catalog_max_entries: 50_000,
@@ -471,6 +489,7 @@ impl AppState {
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
+            catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_catalog_path: None,
             catalog_catchup_blocks: 50_000,
             catalog_max_entries: 50_000,

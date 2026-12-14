@@ -1,6 +1,8 @@
 # Torrent Discovery & Registry — Design
 
-Status: DRAFT (no consensus change; convention + indexer + P2P)
+Status: PARTIALLY IMPLEMENTED. The v2 catalog record, publisher derivation,
+Discover page, and tracker availability are shipped; this document remains the
+original broader proposal. See `docs/torrent-status.md` for current behavior.
 Scope: `vtorrent-torrent` (DHT, announce), `vtorrent-node`/`vtorrent-rpc`
 (registry convention + indexer), UI.
 Motivation: the torrent feature has **no discovery** — a user must already have a

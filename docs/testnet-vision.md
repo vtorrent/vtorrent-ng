@@ -36,9 +36,12 @@ coins and still cover fees. Keep the final amount open to testnet feedback.
 
 The [torrent client](torrent-status.md) already supports magnets, torrent files,
 DHT discovery, verified downloads, resume, creation, adoption, and seeding rewards.
-Torrent Tools hosts a basic on-chain catalog. Trade has a VTR/BTC order book and
-atomic swaps. Publisher reputation, streaming, encrypted torrent transport, and
-dedicated P2P chat need further work. Desktop validation across platforms remains open.
+Discover now indexes version 2 announcements with a category and a derived
+publisher, and supports search, filtering, duplicate warnings, one-click add, and
+tracker scrape availability. Trade has a VTR/BTC order book and atomic swaps.
+Profiles, favorites, ratings, descriptions, publisher reputation, streaming,
+encrypted torrent transport, and dedicated P2P chat need further work. Desktop
+validation across platforms remains open.
 
 ## 2. vTorrent Discover
 
@@ -53,6 +56,10 @@ content without depending on one listing website, search server, or tracker.
   availability from zero peers. Detect duplicates and support community filters.
 - Let users publish from a seeding session and start a download from a listing.
   Keep private torrents and tracker credentials out of public announcements.
+
+The first Discover MVP is implemented: search, category, publisher, duplicate
+warning, one-click add, and tracker availability. Profiles, favorites, ratings,
+comments, and moderation remain.
 
 Build on `torrent_catalog.rs`. The proposed design uses small signed publication
 commitments on the VTR chain, replicated off-chain metadata, and a local search

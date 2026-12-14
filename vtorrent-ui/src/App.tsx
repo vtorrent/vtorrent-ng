@@ -12,6 +12,7 @@ import SettingsPage from './pages/SettingsPage'
 import SecurityCenterPage from './pages/SecurityCenterPage'
 import TorrentPage from './pages/TorrentPage'
 import TorrentToolsPage from './pages/TorrentToolsPage'
+import DiscoverPage from './pages/DiscoverPage'
 import TradePage from './pages/TradePage'
 import StakingPage from './pages/StakingPage'
 import EarningsPage from './pages/EarningsPage'
@@ -53,6 +54,10 @@ function AppRoutes() {
         <Route
           path="/torrents"
           element={isUnlocked ? <TorrentPage /> : <Navigate to="/" replace />}
+        />
+        <Route
+          path="/discover"
+          element={isUnlocked ? <DiscoverPage /> : <Navigate to="/" replace />}
         />
         <Route
           path="/torrents/tools"

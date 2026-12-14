@@ -239,6 +239,10 @@ pub fn build_router(state: AppState) -> Router {
             post(torrent_catalog::announce_catalog),
         )
         .route(
+            "/api/v1/torrent/catalog/availability",
+            get(torrent_catalog::catalog_availability),
+        )
+        .route(
             "/api/v1/torrent/settings",
             get(get_torrent_settings).post(set_torrent_settings),
         )

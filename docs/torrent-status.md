@@ -71,6 +71,14 @@ claim more than the shipped code.
   falls. A complete session can resume to seed. The daemon flags are
   `--vtr-min-holding-vtr` and `--vtr-min-holding-age-secs`; the desktop accepts
   `VTR_MIN_HOLDING_VTR` and `VTR_MIN_HOLDING_AGE_SECS`.
+- **Discover.** The on-chain record is version 2 with a category byte and a
+  reserved flags byte. Version 1 announcements remain readable and decode as
+  `other`. The indexer derives the publisher from the first input's public key
+  and stores it with the listing. The desktop Discover page supports search,
+  category filters, newest/name/size sorting, publisher filtering, duplicate
+  warnings, one-click add, and tracker scrape availability. Availability covers
+  HTTP and HTTPS trackers; UDP trackers show unknown. The availability result is
+  cached for one minute.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -120,6 +128,11 @@ claim more than the shipped code.
 - The catalog tracker OP_RETURN is capped at 74 URL bytes; longer tracker URLs
   are omitted and the magnet falls back to DHT. The record is type-tagged;
   pre-release announcements in the older untyped layout are not migrated.
+- Version 2 announcements reserve two bytes for category and flags, leaving 43
+  bytes for the name. Version 1 records still show, with category `other` and an
+  unknown publisher.
+- Availability is a best-effort tracker scrape. UDP trackers, token-gated
+  trackers, and trackers without scrape return unknown.
 - The catalog is announcement-only: there is no moderation, reputation, or
   on-chain registry of files beyond the OP_RETURN record. A fresh data
   directory scans only the configured history (50,000 blocks by default).
@@ -175,12 +188,11 @@ claim more than the shipped code.
 
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
-  private-isolation, disk-space, and recheck changes: **178 library tests and 6
-  integration tests**, all passing. The file-selection and priority tests are in
-  this count.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **36 tests**, including
-  the access gate, recheck, file-priority, and catalog paths. The wallet holding
-  tests pass separately.
+  private-isolation, disk-space, recheck, file-selection, holding, and scrape
+  changes: **179 library tests and 6 integration tests**, all passing.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **38 tests**, including
+  the access gate, recheck, file-priority, and catalog paths. The catalog codec
+  and discovery tests are also in this count.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is

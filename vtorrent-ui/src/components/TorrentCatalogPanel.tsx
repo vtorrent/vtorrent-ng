@@ -32,6 +32,7 @@ export default function TorrentCatalogPanel() {
   const [passphrase, setPassphrase] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [announcing, setAnnouncing] = useState(false)
+  const [category, setCategory] = useState('other')
   const [announceError, setAnnounceError] = useState('')
   const [announcement, setAnnouncement] = useState('')
   const { unlock } = useWallet()
@@ -123,6 +124,7 @@ export default function TorrentCatalogPanel() {
         chosen.sizeBytes,
         passphrase,
         otpCode || undefined,
+        category,
       )
     try {
       let result
@@ -197,8 +199,9 @@ export default function TorrentCatalogPanel() {
               <div className="min-w-0 flex-1">
                 <p className="text-sm text-white truncate">{entry.name || 'unnamed torrent'}</p>
                 <p className="text-[11px] text-gray-400 font-mono">
-                  {shortHash(entry.infoHash)} · {formatBytes(entry.totalSize)} · block{' '}
+                  {entry.category} · {shortHash(entry.infoHash)} · {formatBytes(entry.totalSize)} · block{' '}
                   {entry.blockHeight} · tracker {trackerHost(entry)}
+                  {entry.publisher ? ` · by ${shortHash(entry.publisher)}` : ''}
                 </p>
               </div>
               <button
@@ -250,6 +253,26 @@ export default function TorrentCatalogPanel() {
                     {session.name} · {shortHash(session.infoHash)}
                   </option>
                 ))}
+              </select>
+            </div>
+            <div>
+              <label className="label" htmlFor="torrent-catalog-category">
+                Category
+              </label>
+              <select
+                id="torrent-catalog-category"
+                data-testid="torrent-catalog-category"
+                className="input-field"
+                value={category}
+                onChange={event => setCategory(event.target.value)}
+              >
+                {['other', 'movies', 'tv', 'music', 'games', 'software', 'books', 'adult'].map(
+                  option => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ),
+                )}
               </select>
             </div>
             <div className="grid grid-cols-2 gap-2">

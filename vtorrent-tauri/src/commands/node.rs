@@ -439,6 +439,9 @@ pub async fn start_node(
     }
     // Keep the torrent engine's DHT fallback consistent with the node profile.
     vtorrent_torrent::dht::set_dht_enabled(!config.isolated && config.use_dht);
+    // Local and public-testnet swarms use loopback or LAN trackers. The
+    // announcement path already permits them; the scrape endpoint must too.
+    vtorrent_torrent::tracker::set_allow_private_tracker_targets(config.testnet || config.regtest);
     let btc_network = if config.regtest {
         bitcoin::Network::Regtest
     } else if config.testnet {

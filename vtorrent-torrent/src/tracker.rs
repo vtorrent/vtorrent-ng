@@ -368,12 +368,118 @@ impl HttpTracker {
 
         parse_tracker_response(&bytes)
     }
+
+    /// Query a tracker's scrape endpoint for one torrent. Only HTTP(S)
+    /// trackers support this; UDP callers should treat the result as unknown.
+    pub async fn scrape(&self, tracker_url: &str, info_hash: &[u8; 20]) -> Result<(u32, u32)> {
+        let (host, pinned) = resolve_tracker_url(tracker_url).await?;
+        let client = if pinned.is_empty() {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(5))
+                .user_agent("vTorrent-NG/2.0")
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| TorrentError::TrackerError(e.to_string()))?
+        } else {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(5))
+                .user_agent("vTorrent-NG/2.0")
+                .redirect(reqwest::redirect::Policy::none())
+                .resolve_to_addrs(&host, &pinned)
+                .build()
+                .map_err(|e| TorrentError::TrackerError(e.to_string()))?
+        };
+
+        let parsed = reqwest::Url::parse(tracker_url)
+            .map_err(|e| TorrentError::TrackerError(format!("Invalid tracker URL: {e}")))?;
+        let existing_query = parsed.query().map(str::to_owned);
+        let mut base = parsed;
+        base.set_path("/scrape");
+        base.set_query(None);
+        let mut url = base.to_string();
+        url.push('?');
+        if let Some(query) = existing_query {
+            url.push_str(&query);
+            url.push('&');
+        }
+        url.push_str("info_hash=");
+        url.push_str(&url_encode_bytes(info_hash));
+
+        let response = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| TorrentError::TrackerError(e.to_string()))?;
+        if !response.status().is_success() {
+            return Err(TorrentError::TrackerError(format!(
+                "HTTP {}",
+                response.status()
+            )));
+        }
+        const MAX_SCRAPE_RESPONSE: u64 = 64 * 1024;
+        if let Some(len) = response.content_length() {
+            if len > MAX_SCRAPE_RESPONSE {
+                return Err(TorrentError::TrackerError(format!(
+                    "Scrape response too large: {len} bytes"
+                )));
+            }
+        }
+        let mut response = response;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| TorrentError::TrackerError(e.to_string()))?
+        {
+            if bytes.len().saturating_add(chunk.len()) as u64 > MAX_SCRAPE_RESPONSE {
+                return Err(TorrentError::TrackerError(format!(
+                    "Scrape response too large: more than {MAX_SCRAPE_RESPONSE} bytes"
+                )));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        parse_scrape_response(&bytes, info_hash)
+    }
 }
 
 impl Default for HttpTracker {
     fn default() -> Self {
         Self::new().expect("Failed to build HTTP client")
     }
+}
+
+/// Parse a bencoded scrape response for one info hash.
+fn parse_scrape_response(data: &[u8], info_hash: &[u8; 20]) -> Result<(u32, u32)> {
+    let value: serde_bencode::value::Value = crate::bencode_guard::parse_untrusted(data)
+        .ok_or_else(|| TorrentError::BencodeError("bencode nesting too deep".into()))?
+        .map_err(TorrentError::BencodeError)?;
+    let serde_bencode::value::Value::Dict(root) = value else {
+        return Err(TorrentError::TrackerError(
+            "scrape response is not a dictionary".into(),
+        ));
+    };
+    let Some(serde_bencode::value::Value::Dict(files)) = root.get(b"files".as_slice()) else {
+        return Err(TorrentError::TrackerError(
+            "scrape response has no files dictionary".into(),
+        ));
+    };
+    let Some(serde_bencode::value::Value::Dict(file)) = files.get(info_hash.as_slice()) else {
+        return Err(TorrentError::TrackerError(
+            "scrape response does not include this torrent".into(),
+        ));
+    };
+    let complete = match file.get(b"complete".as_slice()) {
+        Some(serde_bencode::value::Value::Int(value)) => *value,
+        _ => 0,
+    };
+    let incomplete = match file.get(b"incomplete".as_slice()) {
+        Some(serde_bencode::value::Value::Int(value)) => *value,
+        _ => 0,
+    };
+    Ok((
+        u32::try_from(complete).unwrap_or(0),
+        u32::try_from(incomplete).unwrap_or(0),
+    ))
 }
 
 /// Parse a bencoded tracker response.
@@ -503,6 +609,16 @@ fn url_encode_bytes(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrape_response_parses_seeders_and_leechers() {
+        let info_hash = [0x42u8; 20];
+        let mut data = b"d5:filesd20:".to_vec();
+        data.extend_from_slice(&info_hash);
+        data.extend_from_slice(b"d8:completei7e10:incompletei3eeee");
+        assert_eq!(parse_scrape_response(&data, &info_hash).unwrap(), (7, 3));
+        assert!(parse_scrape_response(&data, &[0x43u8; 20]).is_err());
+    }
 
     #[test]
     fn test_compact_peer_parse() {

@@ -14,18 +14,19 @@ interoperability testing, a security review, or a soak on the final image.
 
 ## Evidence
 
-- `cargo test -p vtorrent-torrent` passed on 2026-12-14 after the fixes: 178
+- `cargo test -p vtorrent-torrent` passed on 2026-12-14 after the fixes: 179
   library tests, 2 live-swarm tests, 1 metadata-serving test, 2 temporary-root
-  tests, and 1 two-peer split test. All 184 passed.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 36 tests,
-  including the access gate, recheck, and file-priority paths. The seven holding
-  tests cover the funded balance, age, staking-pool ownership, shortfall, add,
-  resume, and continuous check.
+  tests, and 1 two-peer split test. All 185 passed.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 38 tests,
+  including the access gate, recheck, file-priority, and catalog paths. The seven
+  holding tests cover the funded balance, age, staking-pool ownership, shortfall,
+  add, resume, and continuous check.
+- The Discover page tests cover listing, availability, duplicate warnings,
+  search, and category filters. The UI suite passes 123 tests.
 - The live-swarm test runs a real seeder listener, a local HTTP tracker, and the
   real engine over TCP. It downloads, verifies, and seeds a 50,000-byte torrent.
-- The last full release gate passed on `59774643`. The age, ownership, pending
-  spend, and continuous-check changes have targeted tests and Clippy, not a new
-  full gate.
+- The last full release gate passed on `c1431eea`. The Discover and catalog v2
+  changes have targeted tests and Clippy, not a new full gate.
 - The previous 168-hour window was retired at 22 hours. No soak currently covers
   this branch.
 
@@ -37,7 +38,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Peer discovery | Partial | Private isolation is done; add PEX and interoperability tests |
 | Client compatibility | Weak | Add PEX, encryption, and v2 only after interop testing |
 | Earnings | Partial | Add lifetime totals, estimates, and export |
-| Decentralized discovery | Basic | Build the Discover experience |
+| Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Partial | Provide a shared BTC test environment |
 | Messaging | Missing | New subsystem, start after torrent P0 |
 | Access policy | Verified | Configurable 100 VTR hold for add and resume; chat will reuse it |
@@ -107,27 +108,29 @@ make the reward system understandable without reading logs.
 
 | Capability | State | Evidence | Gap |
 |---|---|---|---|
-| On-chain announcements | Verified | `torrent_catalog.rs`; codec, index, reorg, and retry tests | Extend the record for discovery |
+| On-chain announcements | Verified | `torrent_catalog.rs`; v2 category record, publisher derivation, codec, index, reorg, and retry tests | None |
 | Catalog persistence and reorg recovery | Verified | Catalog tests and live daemon evidence | None |
 | Bounded historical scan | Partial | 50,000 blocks by default, 1,000,000 maximum | Archive and import older ranges |
-| Search | Missing | `TorrentCatalogPanel.tsx` lists every entry | Local search index |
-| Categories and tags | Missing | `CatalogEntry` has info hash, name, size, tracker, txid, height, time | Add a versioned metadata record |
-| Recent, popular, and trending | Missing | No listing metrics | Add local and network signals |
-| Seeder and leecher availability | Missing | Tracker responses carry `complete` and `incomplete`, but the catalog does not show them | Add availability with a timestamp |
-| Publisher identity | Missing | `CatalogEntry` does not store the announcing address | Add a signed publisher field |
-| Publisher profiles and subscriptions | Missing | No profiles | Build after publisher identity |
-| Descriptions and screenshots | Missing | Payload is capped at 80 bytes and carries a name only | Add off-chain signed metadata |
+| Search | Verified | `DiscoverPage.tsx` name and publisher search | Add a ranked local index for large catalogs |
+| Categories and tags | Partial | Version 2 category byte; desktop filter | Tags are not represented |
+| Recent, popular, and trending | Partial | Newest/name/size sort | No popularity or trending metrics |
+| Seeder and leecher availability | Verified | Tracker scrape endpoint, one-minute cache, Discover badges | UDP trackers show unknown |
+| Publisher identity | Verified | Derived from the first input public key and shown in Discover | Not a signed publisher profile |
+| Publisher profiles and subscriptions | Missing | No profiles | Build after signed publisher identity |
+| Descriptions and screenshots | Missing | Payload carries a name and category only | Add off-chain signed metadata |
 | Ratings and comments | Missing | No review model | Build after moderation design |
 | Favorites and watchlists | Missing | No local lists | Add local storage first |
-| Duplicate detection | Partial | `merge_entry` keeps one row per info hash | Warn on near-duplicate names and sizes |
+| Duplicate detection | Verified | Discover warns on matching normalized name and size | Similar-name matching is basic |
 | One-click add | Verified | Catalog add button creates a magnet | Gated by the new VTR policy |
-| One-click publish | Partial | Announce a live session with passphrase and TOTP | Add a guided publish flow |
+| One-click publish | Partial | Announce a live session with passphrase and TOTP, with a category | Add a guided publish flow |
 | Community filtering and moderation | Missing | No filters or blocklists | Add local blocklists before shared lists |
 
-The on-chain catalog is a foundation, not a discovery product. The current record
-cannot carry categories, publisher identity, or descriptions. A versioned record
-and an off-chain metadata layer are required before Discover can replace a
-listing site.
+The catalog now carries a category in version 2, and the indexer derives a
+publisher from the announcing input. Discover supports search, category filters,
+publisher filtering, sorting, duplicate warnings, one-click add, and tracker
+scrape availability. Profiles, favorites, ratings, descriptions, and moderation
+remain open. The on-chain record is still a compact announcement; rich metadata
+needs a signed off-chain layer.
 
 ## 5. Exchange and messaging
 
@@ -182,12 +185,11 @@ verify a holding proof are required for enforcement beyond the local client.
 ### P0: before public testnet
 
 Private torrent isolation, the disk-space precheck, force recheck, file selection
-with per-file priorities, and the VTR holding gate landed on 2026-12-14. The
-remaining items are still open.
+with per-file priorities, the VTR holding gate, and the Discover MVP landed on
+2026-12-14. The remaining items are still open.
 
 | Item | Size | Why |
 |---|---|---|
-| Discover MVP: search, categories, publisher, availability, duplicate warning | L | Flagship differentiator |
 | Independent client interoperability matrix | M | Prove the client works outside its own swarm |
 | Shared BTC test environment | M | Trading must be testable by outsiders |
 | Linux and Windows smoke journeys | M | The testnet is a desktop product |
