@@ -189,11 +189,13 @@ pub(crate) async fn enable_desktop_seeder(
             .register(id, metainfo, download_dir.clone(), info_dict)
             .await;
     }
-    *rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
     // Matches the seeder's listener so the node recognises its own endpoint.
+    // Set it before publishing the registry so a download completing in that
+    // window cannot announce the previous (zero) port.
     rpc_state
         .torrent_announce_port
         .store(listen.port(), std::sync::atomic::Ordering::Relaxed);
+    *rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
     let cancel = tokio_util::sync::CancellationToken::new();
     *state
         .torrent_seeder_cancel

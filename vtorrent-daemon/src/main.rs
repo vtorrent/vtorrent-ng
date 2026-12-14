@@ -611,13 +611,16 @@ async fn main() -> anyhow::Result<()> {
         // Advertise the port inbound peers can actually reach. The torrent
         // engine used a fixed 6881 before, which also hid the node's own
         // seeder entry from the self-exclusion check.
-        rpc_state.torrent_announce_port.store(
-            cli.torrent_announce_port.unwrap_or(listen_addr.port()),
-            std::sync::atomic::Ordering::Relaxed,
-        );
         // Bind before publishing the registry: a bind failure must fail
         // startup, not report `seeding: true` while accepting nothing.
         let listener = vtorrent_torrent::seed::bind_seeder(listen_addr).await?;
+        // With an ephemeral listen port (0), only the bound listener knows the
+        // number that peers can use.
+        let bound_port = listener.local_addr()?.port();
+        rpc_state.torrent_announce_port.store(
+            cli.torrent_announce_port.unwrap_or(bound_port),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let registry = std::sync::Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
         *rpc_state.torrent_seeder.write().await = Some(std::sync::Arc::clone(&registry));
         let seeder_state = vtorrent_torrent::seed::SeederState {
