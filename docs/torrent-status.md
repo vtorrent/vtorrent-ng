@@ -200,6 +200,9 @@ claim more than the shipped code.
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
   and limit changes: **180 library tests and 6 integration tests**, all passing.
+- Transmission 4.1.5 download interop: **PASS** on 2026-12-14. The harness found
+  and fixed a zero-length leecher bitfield that made Transmission close the
+  connection. See `docs/interop-2026-12-14-transmission.md`.
 - `cargo test -p vtorrent-rpc --lib handlers::torrent` — **40 tests**, including
   the access gate, recheck, file-priority, queue, limit, and catalog paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.

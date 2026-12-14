@@ -36,7 +36,7 @@ interoperability testing, a security review, or a soak on the final image.
 |---|---|---|
 | Core download and resume | Strong | Queue and per-torrent limits landed; add sequential and move |
 | Peer discovery | Partial | Private isolation is done; add PEX and interoperability tests |
-| Client compatibility | Weak | Add PEX, encryption, and v2 only after interop testing |
+| Client compatibility | Partial | Transmission download verified; run qBittorrent and the reverse direction |
 | Earnings | Partial | Add lifetime totals, estimates, and export |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Partial | Provide a shared BTC test environment |
@@ -79,7 +79,7 @@ users who download multi-file content.
 | Encrypted peer connections | Missing | Handshake is plaintext (`peer_wire.rs`) | Add MSE/PE or a reviewed equivalent |
 | Web seeds | Missing | `Metainfo` has no `url-list` or `httpseeds` field | Add BEP-17 and BEP-19 |
 | BitTorrent v2 and hybrid | Missing | `Metainfo` models v1 only | Add v2 after v1 interop is stable |
-| Independent client interop | Untested | Live tests use only vTorrent's own seeder and engine | Test qBittorrent, Transmission, and libtorrent |
+| Independent client interop | Partial | `scripts/interop-transmission.sh` downloads an 8 MiB torrent from Transmission 4.1.5 and matches the bytes | qBittorrent and the reverse direction |
 
 PEX and encryption are not required to exchange pieces with common clients, but
 their absence makes vTorrent look immature and can fail private-tracker rules.
@@ -190,7 +190,7 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 
 | Item | Size | Why |
 |---|---|---|
-| Independent client interoperability matrix | M | Prove the client works outside its own swarm |
+| Independent client interoperability matrix | M | Transmission download passed; add qBittorrent and the reverse direction |
 | Shared BTC test environment | M | Trading must be testable by outsiders |
 | Linux and Windows smoke journeys | M | The testnet is a desktop product |
 | Fresh full gate and a new soak on the final image | L | Release evidence |
@@ -257,7 +257,10 @@ machines with the shipped desktop build:
 
 ## 10. Limits of this audit
 
-- No qBittorrent or Transmission interoperability run was performed.
+- Transmission 4.1.5 interoperability was run in the download direction on
+  2026-12-14: vTorrent downloaded an 8 MiB torrent and matched the payload. See
+  `docs/interop-2026-12-14-transmission.md`. qBittorrent and the reverse
+  direction were not run.
 - No Windows or macOS desktop journey was run on this commit.
 - No public multi-host testnet run was performed.
 - The retired 22-hour window does not cover this branch.
