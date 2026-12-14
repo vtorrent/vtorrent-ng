@@ -50,13 +50,15 @@ is published through a reverse proxy that allows only the faucet path.
 
 The daemon and the public-testnet desktop require a confirmed VTR holding of
 **100 VTR** to add or resume a torrent download. The faucet sends 150 VTR, enough
-to qualify. The check counts spendable, staked, and delegated cold-stake VTR;
-unconfirmed funds do not count.
+to qualify. The check counts spendable, staking-address, and registered
+cold-stake VTR; unconfirmed funds do not count. Qualifying outputs must be at
+least **1 hour** old on public testnet and **24 hours** old on mainnet. The engine
+rechecks every 60 seconds and pauses with the shortfall if the balance falls.
 
 Infrastructure that must add a torrent without holding VTR can pass
 `--vtr-min-holding-vtr 0` to the daemon, or fund the wallet. Keep the default for
 user-facing nodes. Local desktop regtest defaults to 0; set
-`VTR_MIN_HOLDING_VTR` to override it.
+`VTR_MIN_HOLDING_VTR` and `VTR_MIN_HOLDING_AGE_SECS` to override it.
 
 The retired soak fleet is not reused.
 

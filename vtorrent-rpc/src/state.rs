@@ -208,6 +208,9 @@ pub struct AppState {
     /// disables the check. The daemon and desktop set the policy at startup;
     /// library and test constructors stay open.
     pub vtr_min_holding_sats: u64,
+    /// Minimum age in seconds for a confirmed output to count toward the
+    /// holding policy. Zero disables the age check.
+    pub vtr_min_holding_age_secs: u64,
     /// Optional ledger-aware guard for torrent removal. The daemon installs a
     /// check against its durable incentive ledger; the desktop has no ledger
     /// and falls back to the session's own outstanding-incentive check.
@@ -383,6 +386,7 @@ impl AppState {
             torrent_seeding_requested: Arc::new(RwLock::new(false)),
             torrent_announce_port: Arc::new(AtomicU16::new(0)),
             vtr_min_holding_sats: 0,
+            vtr_min_holding_age_secs: 0,
             torrent_removal_guard: Arc::new(std::sync::Mutex::new(None)),
             spv_chain: Arc::new(RwLock::new(SpvChain::new())),
             stake_proofs: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -478,6 +482,7 @@ impl AppState {
             torrent_seeding_requested: Arc::new(RwLock::new(false)),
             torrent_announce_port: Arc::new(AtomicU16::new(0)),
             vtr_min_holding_sats: 0,
+            vtr_min_holding_age_secs: 0,
             torrent_removal_guard: Arc::new(std::sync::Mutex::new(None)),
             spv_chain: Arc::new(RwLock::new(SpvChain::new())),
             stake_proofs: Arc::new(RwLock::new(std::collections::HashMap::new())),

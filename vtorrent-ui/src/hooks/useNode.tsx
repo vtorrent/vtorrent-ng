@@ -122,6 +122,8 @@ export interface TorrentSettings extends TorrentSettingsUpdate {
   seededTorrents: number
   /** Confirmed VTR holding required for downloads and chat. Zero disables it. */
   vtrMinHoldingSats: number
+  /** Minimum age in seconds for a confirmed output to count. Zero disables it. */
+  vtrMinHoldingAgeSecs: number
 }
 
 export interface CreateTorrentRequest {

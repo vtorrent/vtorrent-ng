@@ -103,10 +103,12 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
 }
 
 /// Confirmed VTR that counts toward the download and chat holding policy:
-/// spendable outputs at the hot wallet addresses, staked outputs at the
-/// staking address, and registered cold-stake scripts. Unconfirmed outputs do
-/// not count. Outputs are deduplicated by outpoint because the staking address
-/// can overlap the change address.
+/// spendable outputs at the hot wallet addresses, staking-address P2PKH or
+/// P2PQH outputs, and cold-stake scripts registered to this wallet. A P2CS
+/// output matched only by the staking address is not counted, so a staking
+/// service cannot qualify with delegated funds. Unconfirmed outputs do not
+/// count, outputs younger than `vtr_min_holding_age_secs` do not count, and
+/// mempool inputs spending a qualifying output are subtracted.
 pub async fn qualifying_vtr_balance(state: &AppState) -> u64 {
     let staking_address = state.staking_address.read().await.clone();
     let change_address = state.wallet_change_address.read().await.clone();
@@ -118,36 +120,70 @@ pub async fn qualifying_vtr_balance(state: &AppState) -> u64 {
         .iter()
         .cloned()
         .collect();
+    let min_age_secs = state.vtr_min_holding_age_secs;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
 
-    let chain = state.chain.lock().await;
-    let mut seen = std::collections::HashSet::new();
-    let mut total = 0u64;
-    let mut add = |utxo: &vtorrent_node::chain::Utxo| {
-        if seen.insert((utxo.txid, utxo.vout)) {
-            total = total.saturating_add(utxo.value);
-        }
-    };
-    for address in [change_address.as_deref(), pq_address.as_deref()]
-        .into_iter()
-        .flatten()
+    let mut scripts = Vec::new();
+    for address in [
+        change_address.as_deref(),
+        pq_address.as_deref(),
+        staking_address.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
     {
         if let Ok(script) = vtorrent_wallet::tx_builder::output_script_for_address(address) {
-            for utxo in chain.get_utxos_for_script(&script) {
-                add(utxo);
+            scripts.push(script);
+        }
+    }
+    scripts.extend(cold_scripts);
+
+    let mut qualifying: std::collections::HashMap<([u8; 32], u32), u64> =
+        std::collections::HashMap::new();
+    {
+        let chain = state.chain.lock().await;
+        for script in &scripts {
+            for utxo in chain.get_utxos_for_script(script) {
+                if min_age_secs > 0 {
+                    let old_enough =
+                        chain
+                            .get_header_at_height(utxo.height)
+                            .is_some_and(|header| {
+                                now.saturating_sub(u64::from(header.timestamp)) >= min_age_secs
+                            });
+                    if !old_enough {
+                        continue;
+                    }
+                }
+                qualifying.insert((utxo.txid, utxo.vout), utxo.value);
             }
         }
     }
-    if let Some(address) = staking_address.as_deref() {
-        for utxo in chain.get_utxos_for_staking_address(address) {
-            add(&utxo);
+    if qualifying.is_empty() {
+        return 0;
+    }
+
+    let mut remaining = qualifying
+        .values()
+        .fold(0u64, |total, value| total.saturating_add(*value));
+    {
+        let mempool = state.mempool.lock().await;
+        let mut spent = std::collections::HashSet::new();
+        for tx in mempool.get_transactions() {
+            for input in &tx.inputs {
+                let outpoint = (input.prev_txid, input.prev_vout);
+                if spent.insert(outpoint) {
+                    if let Some(value) = qualifying.get(&outpoint) {
+                        remaining = remaining.saturating_sub(*value);
+                    }
+                }
+            }
         }
     }
-    for script in &cold_scripts {
-        for utxo in chain.get_utxos_for_script(script) {
-            add(utxo);
-        }
-    }
-    total
+    remaining
 }
 
 /// Enforce the VTR holding policy for an action such as a download or a chat
@@ -1727,25 +1763,73 @@ mod holding_tests {
         block
     }
 
+    fn funded_chain(script: Vec<u8>, value: u64) -> Chain {
+        let mut chain = Chain::new_regtest().unwrap();
+        let prev = chain.best_hash().unwrap();
+        let prev_modifier = chain.get_header(&prev).unwrap().stake_modifier;
+        let block = coinbase_block(prev, prev_modifier, 1, script, value);
+        chain.add_block(block).unwrap();
+        chain
+    }
+
     #[tokio::test]
     async fn confirmed_wallet_funds_satisfy_the_holding_policy() {
         let mut state = AppState::new();
         let address = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
         *state.wallet_change_address.write().await = Some(address.into());
         state.vtr_min_holding_sats = 1_000_000;
+        state.vtr_min_holding_age_secs = 3_600;
 
         let script = vtorrent_wallet::tx_builder::output_script_for_address(address).unwrap();
-        let mut chain = Chain::new_regtest().unwrap();
-        let prev = chain.best_hash().unwrap();
-        let prev_modifier = chain.get_header(&prev).unwrap().stake_modifier;
-        let block = coinbase_block(prev, prev_modifier, 1, script, 1_000_000);
-        chain.add_block(block).unwrap();
-        *state.chain.lock().await = chain;
+        *state.chain.lock().await = funded_chain(script, 1_000_000);
 
         assert_eq!(qualifying_vtr_balance(&state).await, 1_000_000);
         assert!(require_vtr_holding(&state, "Adding a torrent")
             .await
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn holding_age_filters_outputs_that_are_too_new() {
+        let mut state = AppState::new();
+        let address = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+        *state.wallet_change_address.write().await = Some(address.into());
+        let script = vtorrent_wallet::tx_builder::output_script_for_address(address).unwrap();
+        *state.chain.lock().await = funded_chain(script, 1_000_000);
+
+        state.vtr_min_holding_age_secs = 3_600;
+        assert_eq!(qualifying_vtr_balance(&state).await, 1_000_000);
+        state.vtr_min_holding_age_secs = u64::MAX / 2;
+        assert_eq!(
+            qualifying_vtr_balance(&state).await,
+            0,
+            "an output younger than the configured age must not count"
+        );
+    }
+
+    #[tokio::test]
+    async fn staking_pool_delegations_do_not_count_without_the_spending_key() {
+        let state = AppState::new();
+        let keys = vtorrent_wallet::wallet::generate_cold_stake_keys(0, None).unwrap();
+        *state.staking_address.write().await = Some(keys.staking_address.clone());
+        *state.chain.lock().await = funded_chain(keys.script_pubkey.clone(), 1_000_000);
+
+        assert_eq!(
+            qualifying_vtr_balance(&state).await,
+            0,
+            "a staking service must not count delegated P2CS funds it cannot spend"
+        );
+
+        state
+            .cold_stake_scripts
+            .write()
+            .await
+            .insert(keys.script_pubkey);
+        assert_eq!(
+            qualifying_vtr_balance(&state).await,
+            1_000_000,
+            "the wallet that registered the cold-stake script owns the output"
+        );
     }
 
     #[tokio::test]

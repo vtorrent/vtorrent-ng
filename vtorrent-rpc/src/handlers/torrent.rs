@@ -97,6 +97,7 @@ pub async fn get_torrent_settings(
         seeding,
         seeded_torrents,
         vtr_min_holding_sats: state.vtr_min_holding_sats,
+        vtr_min_holding_age_secs: state.vtr_min_holding_age_secs,
     }))
 }
 
@@ -422,6 +423,22 @@ pub async fn resume_torrents_after_unlock(state: &AppState) {
     }
 }
 
+/// Recheck the holding policy while an engine is running. The first check is
+/// one interval after the engine starts, so a normal short download can finish
+/// without an extra chain lock.
+const HOLDING_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn holding_watch(state: &AppState) -> String {
+    loop {
+        tokio::time::sleep(HOLDING_RECHECK_INTERVAL).await;
+        if let Err(error) =
+            crate::handlers::wallet::require_vtr_holding(state, "Downloading a torrent").await
+        {
+            return error;
+        }
+    }
+}
+
 /// Spawn the download/seed engine for a session and register it with the
 /// inbound seeder when it completes. Shared by the daemon RPC and the desktop
 /// Tauri commands so pause/resume/add all use the same completion path.
@@ -535,7 +552,24 @@ pub async fn spawn_torrent_engine(
         let mut attempt = 0;
         let mut last_bytes = 0u64;
         loop {
-            vtorrent_torrent::engine::run_engine(
+            if state_for_metadata.vtr_min_holding_sats > 0 {
+                if let Err(error) = crate::handlers::wallet::require_vtr_holding(
+                    &state_for_metadata,
+                    "Downloading a torrent",
+                )
+                .await
+                {
+                    let mut guard = engine_sessions.write().await;
+                    if let Ok(session) = guard.get_session_mut(&sid) {
+                        session.state = SessionState::Paused;
+                        session.error = Some(error);
+                        session.download_speed = 0;
+                        session.upload_speed = 0;
+                    }
+                    break;
+                }
+            }
+            let run = vtorrent_torrent::engine::run_engine(
                 sid.clone(),
                 engine_sessions.clone(),
                 download_dir.clone(),
@@ -545,8 +579,37 @@ pub async fn spawn_torrent_engine(
                 cancel.clone(),
                 local_wif.clone(),
                 metadata_path.clone(),
-            )
-            .await;
+            );
+            if state_for_metadata.vtr_min_holding_sats > 0 {
+                tokio::select! {
+                    _ = run => {}
+                    error = holding_watch(&state_for_metadata) => {
+                        let complete = {
+                            let guard = engine_sessions.read().await;
+                            guard
+                                .get_session(&sid)
+                                .ok()
+                                .is_some_and(|session| session.is_complete())
+                        };
+                        cancel.cancel();
+                        let mut guard = engine_sessions.write().await;
+                        if let Ok(session) = guard.get_session_mut(&sid) {
+                            if complete {
+                                session.state = SessionState::Seeding;
+                                session.error = None;
+                            } else {
+                                session.state = SessionState::Paused;
+                                session.error = Some(error);
+                            }
+                            session.download_speed = 0;
+                            session.upload_speed = 0;
+                        }
+                        break;
+                    }
+                }
+            } else {
+                run.await;
+            }
             // A magnet that fetched BEP-9 metadata now has a raw `.torrent`
             // sidecar; switch the persisted source to it so a restart does not
             // re-fetch the metadata.
@@ -1513,6 +1576,17 @@ mod tests {
             "ownership cannot be checked while the wallet is locked"
         );
         assert!(resolve_torrent_wallet_address("", None).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn holding_watch_reports_a_shortfall() {
+        let mut state = AppState::new();
+        state.vtr_min_holding_sats = 100 * 100_000_000;
+        let watch = tokio::spawn(async move { holding_watch(&state).await });
+        tokio::task::yield_now().await;
+        tokio::time::advance(HOLDING_RECHECK_INTERVAL).await;
+        let error = watch.await.unwrap();
+        assert!(error.contains("100.00 VTR"), "{error}");
     }
 
     #[tokio::test]

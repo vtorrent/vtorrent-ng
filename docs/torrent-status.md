@@ -61,10 +61,16 @@ claim more than the shipped code.
 - **VTR holding gate.** Adding a torrent, or resuming an incomplete one, requires
   a confirmed VTR holding of `vtr_min_holding_sats`. The daemon, public testnet,
   and mainnet default to 100 VTR; local regtest defaults to 0. The check counts
-  spendable, staked, and registered cold-stake outputs, deduplicated by outpoint;
-  unconfirmed outputs do not count. An active transfer is not interrupted. The
-  daemon flag is `--vtr-min-holding-vtr`; the desktop accepts
-  `VTR_MIN_HOLDING_VTR`.
+  spendable outputs, staking-address P2PKH or P2PQH outputs, and cold-stake
+  scripts registered to this wallet. It does not count a P2CS output matched only
+  by a staking address, so a staking service cannot qualify with delegated funds.
+  Outputs must be at least `vtr_min_holding_age_secs` old (default 1 hour on public
+  testnet, 24 hours on mainnet, 0 on local regtest); pending mempool spends of
+  qualifying outputs are subtracted. The engine rechecks before every retry and
+  every 60 seconds while it runs, and pauses with the shortfall if the balance
+  falls. A complete session can resume to seed. The daemon flags are
+  `--vtr-min-holding-vtr` and `--vtr-min-holding-age-secs`; the desktop accepts
+  `VTR_MIN_HOLDING_VTR` and `VTR_MIN_HOLDING_AGE_SECS`.
 - **Daemon incentives**: signed bandwidth receipts (`ut_vtr`), a durable
   journal/ledger, periodic **on-chain VTR settlement** (every ~5 minutes, with
   a process budget and per-payment cap), and a removal guard while debt is
@@ -126,10 +132,8 @@ claim more than the shipped code.
 - There is no download queue or sequential mode yet. Every added torrent starts
   its own engine, limited by the active-session cap.
 - The download manager does not preallocate files or use sparse-file maps.
-- The holding balance counts every confirmed owned output, including funds
-  reserved for an open swap order or owed as incentive debt. It does not subtract
-  those reservations yet. The gate checks add and resume only; an active
-  transfer continues if the balance later falls.
+- The holding balance subtracts pending mempool spends but does not subtract
+  funds reserved for an open swap order or owed as incentive debt yet.
 - A download whose seeder is not yet serving retries with jittered backoff and
   resets its budget on progress; after ten stalled attempts the session stops
   with the byte count in its error. A session in a retry backoff is `Queued`
@@ -174,8 +178,9 @@ claim more than the shipped code.
   private-isolation, disk-space, and recheck changes: **178 library tests and 6
   integration tests**, all passing. The file-selection and priority tests are in
   this count.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **33 tests**, including
-  the recheck, file-priority, and catalog paths.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **36 tests**, including
+  the access gate, recheck, file-priority, and catalog paths. The wallet holding
+  tests pass separately.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is

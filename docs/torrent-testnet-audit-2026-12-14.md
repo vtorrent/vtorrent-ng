@@ -17,13 +17,15 @@ interoperability testing, a security review, or a soak on the final image.
 - `cargo test -p vtorrent-torrent` passed on 2026-12-14 after the fixes: 178
   library tests, 2 live-swarm tests, 1 metadata-serving test, 2 temporary-root
   tests, and 1 two-peer split test. All 184 passed.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 35 tests,
-  including the access gate, recheck, and file-priority paths. The wallet
-  holding tests pass separately.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 36 tests,
+  including the access gate, recheck, and file-priority paths. The seven holding
+  tests cover the funded balance, age, staking-pool ownership, shortfall, add,
+  resume, and continuous check.
 - The live-swarm test runs a real seeder listener, a local HTTP tracker, and the
   real engine over TCP. It downloads, verifies, and seeds a 50,000-byte torrent.
-- The last full release gate passed on `acc72ac0`. The access-gate changes have
-  targeted tests and Clippy, not a new full gate.
+- The last full release gate passed on `59774643`. The age, ownership, pending
+  spend, and continuous-check changes have targeted tests and Clippy, not a new
+  full gate.
 - The previous 168-hour window was retired at 22 hours. No soak currently covers
   this branch.
 
@@ -143,27 +145,37 @@ protocol choice, storage design, and review. Do not attach it to wallet keys.
 
 ## 6. Access policy
 
-Browsing is free. Adding a torrent, or resuming an incomplete one, now requires
-a confirmed VTR holding. The daemon, public testnet, and mainnet default to 100
-VTR; local regtest defaults to 0. The daemon flag is `--vtr-min-holding-vtr`; the
-desktop accepts `VTR_MIN_HOLDING_VTR`.
+Browsing is free. Adding a torrent, or resuming an incomplete one, requires a
+confirmed VTR holding. The daemon, public testnet, and mainnet default to 100
+VTR; local regtest defaults to 0. The daemon flags are `--vtr-min-holding-vtr`
+and `--vtr-min-holding-age-secs`; the desktop accepts `VTR_MIN_HOLDING_VTR` and
+`VTR_MIN_HOLDING_AGE_SECS`.
 
 The implemented check:
 
-- Counts confirmed spendable outputs at the hot wallet addresses, staked outputs
-  at the staking address, and registered cold-stake scripts. Outpoints are
-  deduplicated, so an address that is both the change and staking address is not
-  counted twice.
+- Counts spendable outputs at the hot wallet addresses, staking-address P2PKH or
+  P2PQH outputs, and cold-stake scripts registered to this wallet. It does not
+  count a P2CS output matched only by a staking address, so a staking service
+  cannot qualify with delegated funds. Outpoints are deduplicated.
 - Does not count unconfirmed outputs.
-- Runs on add and resume. An active transfer continues if the balance later
-  falls. A failed resume leaves the session paused.
+- Requires each output to be at least `vtr_min_holding_age_secs` old. Defaults:
+  1 hour on public testnet, 24 hours on mainnet, 0 on local regtest.
+- Subtracts mempool inputs that spend qualifying outputs, so moving funds lowers
+  the balance before the spend confirms.
+- Runs on add, resume, every engine retry, and every 60 seconds while the engine
+  runs. If the balance falls, the engine is cancelled and the session pauses with
+  the shortfall. A complete session may resume to seed.
 - Reports the required and current balance in the error. The desktop add form
-  shows the requirement from the torrent settings response.
+  shows the requirement and holding age from the torrent settings response.
 - Reuses `require_vtr_holding` for chat when that surface lands.
 
 The check does not subtract swap reservations or outstanding incentive debt
-yet. It counts owned confirmed outputs even if they are committed elsewhere.
-Revisit that before mainnet if the policy should count only free funds.
+yet. It also does not reserve 100 VTR per active download; one qualifying holding
+unlocks downloads on that wallet. Revisit both before mainnet.
+
+**Hard limit:** this is a local policy in an open-source client. A modified
+client can skip it. An on-chain bond or project-run seeders and trackers that
+verify a holding proof are required for enforcement beyond the local client.
 
 ## 7. Prioritized plan
 

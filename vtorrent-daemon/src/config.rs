@@ -203,6 +203,11 @@ pub struct Cli {
     #[arg(long, default_value_t = 100.0, value_name = "VTR")]
     pub vtr_min_holding_vtr: f64,
 
+    /// Minimum age in seconds for a confirmed output to count toward the VTR
+    /// holding policy. Set 0 to disable the age check.
+    #[arg(long, default_value_t = 3600, value_name = "SECONDS")]
+    pub vtr_min_holding_age_secs: u64,
+
     /// Fresh-scan window for the on-chain torrent catalog, in blocks.
     ///
     /// A new data directory scans this recent history once; the index is then

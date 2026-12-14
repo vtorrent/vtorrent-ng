@@ -455,6 +455,7 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("--vtr-min-holding-vtr must be a non-negative number");
     }
     rpc_state.vtr_min_holding_sats = (cli.vtr_min_holding_vtr * 100_000_000.0).round() as u64;
+    rpc_state.vtr_min_holding_age_secs = cli.vtr_min_holding_age_secs;
     rpc_state.stake_proofs = stake_proofs;
     // Wire the tx broadcast channel so RPC wallet can push txs into the P2P loop.
     rpc_state.tx_submit = Some(tx_submit_sender);

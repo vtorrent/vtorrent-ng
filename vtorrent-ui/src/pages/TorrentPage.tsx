@@ -24,6 +24,22 @@ function formatSpeed(bps: number): string {
   return bps + ' B/s'
 }
 
+function formatHoldingAge(seconds: number): string {
+  if (seconds >= 86_400) {
+    const days = seconds / 86_400
+    return `${days % 1 === 0 ? days : days.toFixed(1)} ${days === 1 ? 'day' : 'days'}`
+  }
+  if (seconds >= 3_600) {
+    const hours = seconds / 3_600
+    return `${hours % 1 === 0 ? hours : hours.toFixed(1)} ${hours === 1 ? 'hour' : 'hours'}`
+  }
+  if (seconds >= 60) {
+    const minutes = Math.round(seconds / 60)
+    return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`
+  }
+  return `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 function EmptyState({ title, action }: { title: string; action: string }) {
@@ -315,8 +331,11 @@ export default function TorrentPage() {
             )}
             {torrentSettings && torrentSettings.vtrMinHoldingSats > 0 && (
               <p className="text-xs text-gray-400">
-                Downloads require holding {formatVTR(torrentSettings.vtrMinHoldingSats)}. Staked
-                and delegated VTR count.
+                Downloads require holding {formatVTR(torrentSettings.vtrMinHoldingSats)}
+                {torrentSettings.vtrMinHoldingAgeSecs > 0
+                  ? ` for at least ${formatHoldingAge(torrentSettings.vtrMinHoldingAgeSecs)}`
+                  : ''}
+                . Staked and delegated VTR count.
               </p>
             )}
             <div className="flex gap-3">

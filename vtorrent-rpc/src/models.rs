@@ -326,6 +326,8 @@ pub struct TorrentSettingsResponse {
     pub seeded_torrents: usize,
     /// Confirmed VTR holding required for downloads and chat. Zero disables it.
     pub vtr_min_holding_sats: u64,
+    /// Minimum age in seconds for a confirmed output to count. Zero disables it.
+    pub vtr_min_holding_age_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

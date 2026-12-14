@@ -534,6 +534,17 @@ pub async fn start_node(
         .filter(|value| value.is_finite() && *value >= 0.0)
         .unwrap_or(default_holding_vtr);
     rpc_state.vtr_min_holding_sats = (holding_vtr * 100_000_000.0).round() as u64;
+    let default_holding_age = if public_testnet {
+        3600
+    } else if !regtest {
+        86400
+    } else {
+        0
+    };
+    rpc_state.vtr_min_holding_age_secs = std::env::var("VTR_MIN_HOLDING_AGE_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(default_holding_age);
 
     rpc_state.regtest = regtest;
     rpc_state.staking_state_path = Some(data_dir.join("staking.json"));

@@ -20,6 +20,7 @@ vi.mock('../hooks/useNode', () => ({
       seeding: false,
       seededTorrents: 0,
       vtrMinHoldingSats: 0,
+      vtrMinHoldingAgeSecs: 0,
     },
     loading: false,
     error: null,
