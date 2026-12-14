@@ -331,6 +331,30 @@ async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Open a BTC wallet state, retrying only writer contention. Concurrent tests
+/// can fork a child while another thread holds the state lock; the child keeps
+/// the inherited descriptor until it execs. The retry is bounded so a real
+/// second writer still fails the test.
+fn open_btc_state(
+    seed: [u8; 64],
+    network: bitcoin::Network,
+    path: std::path::PathBuf,
+) -> vtorrent_btc::wallet::BtcWallet {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match vtorrent_btc::wallet::BtcWallet::with_persistence(seed, network, path.clone()) {
+            Ok(wallet) => return wallet,
+            Err(error)
+                if vtorrent_btc::utxo::is_writer_contention(&error)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => panic!("opening the BTC wallet state failed: {error}"),
+        }
+    }
+}
+
 #[test]
 fn btc_utxo_path_is_scoped_by_wallet_seed() {
     let first = [1u8; 64];
@@ -360,8 +384,7 @@ fn created_wallet_gets_openable_state_for_both_networks() {
     for network in [bitcoin::Network::Bitcoin, bitcoin::Network::Regtest] {
         let path = btc_utxo_path(Some(&wallet), network, &seed);
         assert!(path.exists());
-        let opened =
-            vtorrent_btc::wallet::BtcWallet::with_persistence(seed, network, path).unwrap();
+        let opened = open_btc_state(seed, network, path);
         drop(opened);
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -399,8 +422,7 @@ fn imported_wallet_rebind_keeps_openable_btc_state() {
         let path = btc_utxo_path(Some(&wallet_path), network, &seed_after);
         assert!(path.exists());
         // Drop the wallet before the next network opens its own state file.
-        let opened =
-            vtorrent_btc::wallet::BtcWallet::with_persistence(seed_after, network, path).unwrap();
+        let opened = open_btc_state(seed_after, network, path);
         drop(opened);
     }
     std::fs::remove_dir_all(dir).unwrap();
