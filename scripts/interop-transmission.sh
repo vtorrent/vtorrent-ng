@@ -138,8 +138,13 @@ fi
 sleep 5
 
 echo "== download with vTorrent =="
-"$ROOT/target/debug/examples/interop_download" "$WORK/payload.torrent" "$WORK/leech"
+"$ROOT/target/debug/examples/interop_download" "$WORK/payload.torrent" "$WORK/leech" \
+    2>&1 | tee "$WORK/leech.log"
+if ! grep -Eq 'encrypted.*true' "$WORK/leech.log"; then
+    echo "vTorrent did not negotiate MSE with Transmission" >&2
+    exit 1
+fi
 
 echo "== verify =="
 cmp "$WORK/seed/payload.bin" "$WORK/leech/payload.bin"
-echo "interop download from Transmission: PASS"
+echo "interop download from Transmission: PASS (MSE)"

@@ -44,6 +44,9 @@ matched byte for byte. Transmission used its default encryption setting
 inbound torrent peer connected peer=10.0.2.51:<port> encrypted=true
 ```
 
+Both harnesses fail unless the peer handshake logs `encrypted=true`, so a
+plaintext fallback cannot pass as MSE.
+
 The reverse harness creates a torrent whose announce URL uses the host's LAN
 address. Transmission refuses to dial peers on loopback addresses, so a
 loopback-only test never reaches the seeder even though the tracker returns the

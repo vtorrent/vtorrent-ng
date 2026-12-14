@@ -19,6 +19,9 @@ SEEDER_PID=""
 # host's LAN address. Override with ADVERTISE_IP on unusual networks.
 ADVERTISE_IP="${ADVERTISE_IP:-$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')}"
 if [[ -z "${ADVERTISE_IP:-}" ]]; then
+    ADVERTISE_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+fi
+if [[ -z "${ADVERTISE_IP:-}" ]]; then
     echo "could not determine a LAN address; set ADVERTISE_IP" >&2
     exit 2
 fi
@@ -168,4 +171,9 @@ if [[ -z "$downloaded" ]]; then
     exit 1
 fi
 cmp "$WORK/seed/payload.bin" "$downloaded"
+if ! grep -Eq 'encrypted.*true' "$WORK/seeder.log"; then
+    echo "Transmission did not negotiate MSE with the vTorrent seeder" >&2
+    tail -20 "$WORK/seeder.log" >&2
+    exit 1
+fi
 echo "interop seed to Transmission: PASS (peer $ADVERTISE_IP, MSE)"
