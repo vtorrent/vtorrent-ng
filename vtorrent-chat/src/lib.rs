@@ -4,6 +4,7 @@ pub mod contact;
 pub mod error;
 pub mod identity;
 pub mod model;
+pub mod service;
 pub mod store;
 
 pub use contact::{
@@ -16,4 +17,5 @@ pub use model::{
     BlockedIdentity, ChatContact, ChatState, Invitation, CHAT_STATE_VERSION, MAX_BLOCKS,
     MAX_CONTACTS,
 };
+pub use service::{ChatProfile, ChatService};
 pub use store::{existing_profiles, ChatStore};
