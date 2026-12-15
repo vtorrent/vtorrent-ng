@@ -51,6 +51,11 @@ function formatEta(seconds: number): string {
   return `${secs}s`
 }
 
+function formatPeerAddress(peer: { ip: string; port: number }): string {
+  const host = peer.ip.includes(':') ? `[${peer.ip}]` : peer.ip
+  return `${host}:${peer.port}`
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 function EmptyState({ title, action }: { title: string; action: string }) {
@@ -459,7 +464,7 @@ export default function TorrentPage() {
                     <div className="mt-1 space-y-1">
                       {torrent.peers.length > 0 ? (
                         <p className="font-mono break-all">
-                          {torrent.peers.map(peer => `${peer.ip}:${peer.port}`).join(', ')}
+                          {torrent.peers.map(formatPeerAddress).join(', ')}
                         </p>
                       ) : (
                         <p>No peer details yet.</p>

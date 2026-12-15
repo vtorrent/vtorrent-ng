@@ -6,10 +6,11 @@ claim more than the shipped code.
 ## Working
 
 - **Core client** (`vtorrent-torrent`): BEP-3 `.torrent` and magnet parsing,
-  BEP-9 metadata fetch, HTTP and UDP tracker announces, DHT `get_peers`
-  fallback, TCP peer wire, rarest-first block scheduling, SHA-1 piece
-  verification, resume files, disk-failure handling, rate limits, and the
-  seed-ratio target.
+  BEP-9 metadata fetch, HTTP and UDP tracker announces including compact IPv6
+  peers (`peers6`), DHT `get_peers` fallback, TCP peer wire, rarest-first block
+  scheduling, SHA-1 piece verification, resume files, disk-failure handling,
+  rate limits, and the seed-ratio target. Tracker peers are converted to
+  `SocketAddr` so IPv6 addresses are bracketed correctly.
 - **Daemon**: RPC add/list/pause/resume/remove/force-remove/settings, and an
   opt-in inbound seeder (`--torrent-listen`, default off) that re-hashes pieces
   before serving them and serves the exact raw BEP-9 info dict when the
@@ -216,8 +217,8 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
-  limit, and MSE/PE changes: **190 library tests and 6 integration tests**, all
-  passing.
+  limit, MSE/PE, and IPv6 peer changes: **193 library tests and 6 integration
+  tests**, all passing.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -234,6 +235,10 @@ claim more than the shipped code.
   advertises `supportcrypto=1` only when encryption is enabled. The desktop
   settings panel persists the mode without dropping the settlement keys, and
   the RPC setter rejects an unknown mode.
+- IPv6 tracker peers: compact `peers6` records are merged with IPv4 peers, and
+  the engine builds `SocketAddr` values so IPv6 peers connect instead of
+  failing on an ambiguous `ip:port` string. The desktop brackets IPv6 addresses
+  in the peer diagnostics.
 - `cargo test -p vtorrent-rpc --lib handlers::torrent` — **41 tests**, including
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.

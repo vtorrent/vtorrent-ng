@@ -69,6 +69,13 @@ fn peer_target_allowed(peer: &crate::tracker::TrackerPeer, allow_private: bool) 
             .map(|ip| tracker_target_allowed_with(ip, allow_private))
             .unwrap_or(false)
 }
+
+/// Tracker peers carry the IP and port separately. Build a SocketAddr so IPv6
+/// addresses are bracketed correctly instead of being concatenated blindly.
+fn peer_socket_addr(peer: &crate::tracker::TrackerPeer) -> Option<SocketAddr> {
+    let ip = peer.ip.parse().ok()?;
+    Some(SocketAddr::new(ip, peer.port))
+}
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -813,9 +820,8 @@ pub async fn run_engine(
             .filter(|peer| peer_target_allowed(peer, crate::tracker::private_targets_allowed()))
             .take(8)
         {
-            let addr: SocketAddr = match format!("{}:{}", peer.ip, peer.port).parse() {
-                Ok(a) => a,
-                Err(_) => continue,
+            let Some(addr) = peer_socket_addr(peer) else {
+                continue;
             };
             let connected = tokio::time::timeout_at(
                 metadata_deadline,
@@ -995,9 +1001,8 @@ pub async fn run_engine(
         if !peer_target_allowed(&peer, crate::tracker::private_targets_allowed()) {
             continue;
         }
-        let addr: SocketAddr = match format!("{}:{}", peer.ip, peer.port).parse() {
-            Ok(a) => a,
-            Err(_) => continue,
+        let Some(addr) = peer_socket_addr(&peer) else {
+            continue;
         };
         // Scheduler leases and rarest-first counters are keyed by this id. It
         // must be unique per task: the remote peer id is self-reported, so two
@@ -2339,6 +2344,33 @@ async fn announce_trackers(
 mod tests {
     use super::*;
     use crate::engine_disk::sanitize_path;
+
+    #[test]
+    fn peer_socket_addr_handles_ipv4_and_ipv6() {
+        let v4 = crate::tracker::TrackerPeer {
+            ip: "1.2.3.4".into(),
+            port: 6881,
+            peer_id: None,
+        };
+        assert_eq!(peer_socket_addr(&v4).unwrap().to_string(), "1.2.3.4:6881");
+
+        let v6 = crate::tracker::TrackerPeer {
+            ip: "2001:db8::1".into(),
+            port: 6881,
+            peer_id: None,
+        };
+        assert_eq!(
+            peer_socket_addr(&v6).unwrap().to_string(),
+            "[2001:db8::1]:6881"
+        );
+
+        let invalid = crate::tracker::TrackerPeer {
+            ip: "not-an-ip".into(),
+            port: 6881,
+            peer_id: None,
+        };
+        assert!(peer_socket_addr(&invalid).is_none());
+    }
 
     #[test]
     fn disk_space_check_requires_headroom() {

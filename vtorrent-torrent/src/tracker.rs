@@ -531,12 +531,16 @@ fn parse_tracker_response(data: &[u8]) -> Result<AnnounceResponse> {
         _ => None,
     };
 
-    // Parse peers — compact format (6 bytes per peer: 4 IP + 2 port)
-    let peers = match dict.get(&b"peers".to_vec()) {
+    // Parse peers — compact IPv4 (6 bytes) or a dictionary list.
+    let mut peers = match dict.get(&b"peers".to_vec()) {
         Some(serde_bencode::value::Value::Bytes(compact)) => parse_compact_peers(compact),
         Some(serde_bencode::value::Value::List(list)) => parse_dict_peers(list),
         _ => Vec::new(),
     };
+    // BEP-7 compact IPv6 peers (18 bytes: 16 IP + 2 port).
+    if let Some(serde_bencode::value::Value::Bytes(compact)) = dict.get(&b"peers6".to_vec()) {
+        peers.extend(parse_compact_peers6(compact));
+    }
 
     Ok(AnnounceResponse {
         interval,
@@ -567,6 +571,25 @@ fn parse_compact_peers(data: &[u8]) -> Vec<TrackerPeer> {
             peer_id: None,
         });
         i += 6;
+    }
+    peers
+}
+
+/// Parse compact IPv6 peer format (16 bytes IP + 2 bytes port per peer).
+fn parse_compact_peers6(data: &[u8]) -> Vec<TrackerPeer> {
+    let mut peers = Vec::new();
+    let mut i = 0;
+    while i + 18 <= data.len() {
+        let mut octets = [0u8; 16];
+        octets.copy_from_slice(&data[i..i + 16]);
+        let ip = std::net::Ipv6Addr::from(octets).to_string();
+        let port = u16::from_be_bytes([data[i + 16], data[i + 17]]);
+        peers.push(TrackerPeer {
+            ip,
+            port,
+            peer_id: None,
+        });
+        i += 18;
     }
     peers
 }
@@ -643,6 +666,39 @@ mod tests {
         assert_eq!(AnnounceEvent::Completed.as_str(), Some("completed"));
         assert_eq!(AnnounceEvent::Stopped.as_str(), Some("stopped"));
         assert_eq!(AnnounceEvent::None.as_str(), None);
+    }
+
+    #[test]
+    fn compact_ipv6_peers_are_parsed() {
+        let mut data = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)
+            .octets()
+            .to_vec();
+        data.extend_from_slice(&6881u16.to_be_bytes());
+        let peers = parse_compact_peers6(&data);
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].ip, "2001:db8::1");
+        assert_eq!(peers[0].port, 6881);
+        assert!(parse_compact_peers6(&data[..17]).is_empty());
+    }
+
+    #[test]
+    fn tracker_response_merges_ipv4_and_ipv6_peers() {
+        let mut dict = std::collections::HashMap::new();
+        dict.insert(b"interval".to_vec(), serde_bencode::value::Value::Int(1800));
+        dict.insert(
+            b"peers".to_vec(),
+            serde_bencode::value::Value::Bytes(vec![127, 0, 0, 1, 0x1a, 0xe1]),
+        );
+        let mut v6 = std::net::Ipv6Addr::LOCALHOST.octets().to_vec();
+        v6.extend_from_slice(&6882u16.to_be_bytes());
+        dict.insert(b"peers6".to_vec(), serde_bencode::value::Value::Bytes(v6));
+        let data = serde_bencode::to_bytes(&serde_bencode::value::Value::Dict(dict)).unwrap();
+        let response = parse_tracker_response(&data).unwrap();
+        assert_eq!(response.peers.len(), 2);
+        assert!(response
+            .peers
+            .iter()
+            .any(|peer| peer.ip == "::1" && peer.port == 6882));
     }
 
     #[test]

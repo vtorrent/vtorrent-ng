@@ -17,7 +17,7 @@ const torrent = vi.hoisted(() => ({
   uploadedBytes: 0,
   downloadSpeed: 0,
   uploadSpeed: 0,
-  peerCount: 1,
+  peerCount: 2,
   error: null as string | null,
   files: [
     { index: 0, path: 'a.bin', length: 512, priority: 'normal' as const },
@@ -26,7 +26,10 @@ const torrent = vi.hoisted(() => ({
   selectedBytesTotal: 1024,
   selectedBytesDone: 256,
   etaSecs: 90,
-  peers: [{ ip: '1.2.3.4', port: 6881, peerId: null }],
+  peers: [
+    { ip: '1.2.3.4', port: 6881, peerId: null },
+    { ip: '2001:db8::1', port: 51413, peerId: null },
+  ],
   trackers: ['http://tracker.example/announce'],
   downloadLimitBytesPerSec: 0,
   uploadLimitBytesPerSec: 0,
@@ -119,6 +122,11 @@ describe('torrent controls', () => {
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: /Add Torrent/ }))
     expect(screen.getByText(/Downloads require holding 100 VTR/)).toBeInTheDocument()
+  })
+
+  it('brackets IPv6 peer addresses in the diagnostics', () => {
+    renderPage()
+    expect(screen.getByText(/\[2001:db8::1\]:51413/)).toBeInTheDocument()
   })
 
   it('shows the ETA and opens per-torrent limits', () => {
