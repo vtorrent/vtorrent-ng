@@ -3,7 +3,7 @@
 use crate::error::{Result, TorrentError};
 use crate::tracker::tracker_target_allowed;
 use crate::tracker::TrackerPeer;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,25 @@ impl CompactNode {
             })
             .collect()
     }
+
+    /// Parse a `nodes6` list (38 bytes: 20 id + 16 ip + 2 port).
+    pub fn parse_list_v6(data: &[u8]) -> Vec<Self> {
+        data.as_chunks::<38>()
+            .0
+            .iter()
+            .filter_map(|chunk| {
+                let mut id = [0u8; 20];
+                id.copy_from_slice(&chunk[..20]);
+                let mut octets = [0u8; 16];
+                octets.copy_from_slice(&chunk[20..36]);
+                let port = u16::from_be_bytes([chunk[36], chunk[37]]);
+                (port > 0).then(|| CompactNode {
+                    id: NodeId(id),
+                    addr: SocketAddr::from((Ipv6Addr::from(octets), port)),
+                })
+            })
+            .collect()
+    }
 }
 
 /// Build a BEP-5 `get_peers` query.
@@ -73,7 +92,7 @@ pub fn build_get_peers_query(node_id: &NodeId, info_hash: &[u8; 20], tid: &[u8; 
     msg.extend_from_slice(node_id.as_bytes());
     msg.extend_from_slice(b"9:info_hash20:");
     msg.extend_from_slice(info_hash);
-    msg.extend_from_slice(b"e1:q9:get_peers1:t2:");
+    msg.extend_from_slice(b"4:wantl2:n42:n6ee1:q9:get_peers1:t2:");
     msg.extend_from_slice(tid);
     msg.extend_from_slice(b"1:y1:qe");
     msg
@@ -86,7 +105,7 @@ pub fn build_find_node_query(node_id: &NodeId, target: &[u8; 20], tid: &[u8; 2])
     msg.extend_from_slice(node_id.as_bytes());
     msg.extend_from_slice(b"6:target20:");
     msg.extend_from_slice(target);
-    msg.extend_from_slice(b"e1:q9:find_node1:t2:");
+    msg.extend_from_slice(b"4:wantl2:n42:n6ee1:q9:find_node1:t2:");
     msg.extend_from_slice(tid);
     msg.extend_from_slice(b"1:y1:qe");
     msg
@@ -133,6 +152,9 @@ pub fn parse_dht_response(data: &[u8]) -> (Vec<TrackerPeer>, Vec<CompactNode>, O
         if let Some(BVal::Dict(r)) = root.iter().find(|(k, _)| k == b"r").map(|(_, v)| v) {
             if let Some((_, BVal::Bytes(node_data))) = r.iter().find(|(k, _)| k == b"nodes") {
                 nodes = CompactNode::parse_list(node_data);
+            }
+            if let Some((_, BVal::Bytes(node_data))) = r.iter().find(|(k, _)| k == b"nodes6") {
+                nodes.extend(CompactNode::parse_list_v6(node_data));
             }
             if let Some((_, BVal::List(values))) = r.iter().find(|(k, _)| k == b"values") {
                 for v in values {
@@ -227,6 +249,20 @@ fn parse_bencode_value(data: &[u8], pos: &mut usize, depth: usize) -> Option<BVa
 
 /// Parse compact peers (6 bytes each: 4 IP + 2 port).
 fn parse_compact_peers(data: &[u8]) -> Vec<TrackerPeer> {
+    if data.len() == 18 {
+        let mut octets = [0u8; 16];
+        octets.copy_from_slice(&data[..16]);
+        let port = u16::from_be_bytes([data[16], data[17]]);
+        return if port > 0 {
+            vec![TrackerPeer {
+                ip: Ipv6Addr::from(octets).to_string(),
+                port,
+                peer_id: None,
+            }]
+        } else {
+            Vec::new()
+        };
+    }
     let mut peers = Vec::new();
     let mut i = 0;
     while i + 6 <= data.len() {
@@ -257,6 +293,53 @@ pub const DHT_BOOTSTRAP_NODES: &[&str] = &[
     "dht.transmissionbt.com:6881",
     "router.utorrent.com:6881",
 ];
+
+/// Bind a UDP socket for DHT traffic. Prefer a dual-stack IPv6 socket so a
+/// single lookup can query `nodes` and `nodes6`; fall back to IPv4 on hosts
+/// without IPv6.
+async fn bind_dht_socket() -> Result<UdpSocket> {
+    if let Some(socket) = bind_dual_stack_udp() {
+        return Ok(socket);
+    }
+    UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|error| TorrentError::TrackerError(error.to_string()))
+}
+
+fn bind_dual_stack_udp() -> Option<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    socket.set_only_v6(false).ok()?;
+    let bind: SocketAddr = (Ipv6Addr::UNSPECIFIED, 0).into();
+    socket.bind(&bind.into()).ok()?;
+    socket.set_nonblocking(true).ok()?;
+    let std_socket: std::net::UdpSocket = socket.into();
+    UdpSocket::from_std(std_socket).ok()
+}
+
+fn map_to_socket(addr: SocketAddr, dual_stack: bool) -> SocketAddr {
+    if !dual_stack {
+        return addr;
+    }
+    match addr {
+        SocketAddr::V4(v4) => {
+            SocketAddr::V6(SocketAddrV6::new(v4.ip().to_ipv6_mapped(), v4.port(), 0, 0))
+        }
+        v6 => v6,
+    }
+}
+
+fn unmap_from_socket(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V6(v6) => v6
+            .ip()
+            .to_ipv4_mapped()
+            .map(|v4| SocketAddr::from((v4, v6.port())))
+            .unwrap_or(addr),
+        _ => addr,
+    }
+}
 
 /// A BitTorrent DHT client (BEP-5).
 pub struct DhtClient {
@@ -306,13 +389,19 @@ impl DhtClient {
     pub async fn get_peers(&self, info_hash: &[u8; 20]) -> Result<Vec<TrackerPeer>> {
         const DHT_LOOKUP_DEADLINE: Duration = Duration::from_secs(30);
         let deadline = Instant::now() + DHT_LOOKUP_DEADLINE;
-        let socket = UdpSocket::bind("0.0.0.0:0")
-            .await
-            .map_err(|e| TorrentError::TrackerError(e.to_string()))?;
+        let socket = bind_dht_socket().await?;
+        let dual_stack = socket
+            .local_addr()
+            .map(|addr| addr.is_ipv6())
+            .unwrap_or(false);
 
         let mut peers = Vec::new();
         let mut queried: std::collections::HashSet<SocketAddr> = std::collections::HashSet::new();
-        let mut pending: Vec<SocketAddr> = self.bootstrap.clone();
+        let mut pending: Vec<SocketAddr> = self
+            .bootstrap
+            .iter()
+            .map(|addr| map_to_socket(*addr, dual_stack))
+            .collect();
         // Bound the frontier: a hostile node can return ~2500 fresh addresses
         // per reply, and `queried` is only populated when an address is popped,
         // so the same addresses can be re-pushed before being queried. Without
@@ -343,6 +432,7 @@ impl DhtClient {
                     // Only accept replies from the node we actually queried,
                     // and only when the transaction id matches our query —
                     // otherwise any internet host could inject fake peers.
+                    let src = map_to_socket(unmap_from_socket(src), dual_stack);
                     if src != node_addr {
                         continue;
                     }
@@ -367,11 +457,13 @@ impl DhtClient {
                         if pending.len() >= MAX_PENDING {
                             break;
                         }
-                        if node.addr.port() == 0 || !tracker_target_allowed(node.addr.ip()) {
+                        let addr = map_to_socket(node.addr, dual_stack);
+                        if addr.port() == 0 || !tracker_target_allowed(unmap_from_socket(addr).ip())
+                        {
                             continue;
                         }
-                        if !queried.contains(&node.addr) && !pending.contains(&node.addr) {
-                            pending.push(node.addr);
+                        if !queried.contains(&addr) && !pending.contains(&addr) {
+                            pending.push(addr);
                         }
                     }
                 }
@@ -384,11 +476,14 @@ impl DhtClient {
 
     /// Announce ourselves as a peer for an info hash.
     pub async fn announce_peer(&self, info_hash: &[u8; 20], port: u16) -> Result<()> {
-        let socket = UdpSocket::bind("0.0.0.0:0")
-            .await
-            .map_err(|e| TorrentError::TrackerError(e.to_string()))?;
+        let socket = bind_dht_socket().await?;
+        let dual_stack = socket
+            .local_addr()
+            .map(|addr| addr.is_ipv6())
+            .unwrap_or(false);
 
-        for node_addr in &self.bootstrap {
+        for bootstrap in &self.bootstrap {
+            let node_addr = map_to_socket(*bootstrap, dual_stack);
             let tid = [0x61u8, 0x61u8];
             let query = build_get_peers_query(&self.node_id, info_hash, &tid);
             if socket.send_to(&query, node_addr).await.is_err() {
@@ -398,7 +493,7 @@ impl DhtClient {
             if let Ok(Ok((len, src))) =
                 timeout(Duration::from_secs(3), socket.recv_from(&mut buf)).await
             {
-                if src != *node_addr {
+                if map_to_socket(unmap_from_socket(src), dual_stack) != node_addr {
                     continue;
                 }
                 // Extract the token from the response (if present) and announce.
@@ -562,5 +657,72 @@ mod tests {
         assert_eq!(peers[0].ip, "10.0.0.1");
 
         server_task.await.unwrap();
+    }
+
+    #[test]
+    fn test_parse_compact_peers_ipv6() {
+        let ip = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+        let mut bytes = ip.octets().to_vec();
+        bytes.extend_from_slice(&6881u16.to_be_bytes());
+        let peers = parse_compact_peers(&bytes);
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].ip, ip.to_string());
+        assert_eq!(peers[0].port, 6881);
+    }
+
+    #[test]
+    fn test_parse_dht_response_nodes6() {
+        let ip = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+        let mut resp = b"d1:y1:r1:rd2:id20:".to_vec();
+        resp.extend_from_slice(&[0u8; 20]);
+        resp.extend_from_slice(b"6:nodes638:");
+        resp.extend_from_slice(&[0x42u8; 20]);
+        resp.extend_from_slice(&ip.octets());
+        resp.extend_from_slice(&6881u16.to_be_bytes());
+        resp.extend_from_slice(b"ee");
+        let (_, nodes, _) = parse_dht_response(&resp);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].addr.ip().to_string(), ip.to_string());
+        assert_eq!(nodes[0].addr.port(), 6881);
+    }
+
+    #[tokio::test]
+    async fn test_get_peers_over_ipv6() {
+        use tokio::net::UdpSocket;
+
+        let Ok(server) = UdpSocket::bind("[::1]:0").await else {
+            return;
+        };
+        if bind_dual_stack_udp().is_none() {
+            return;
+        }
+        let server_addr = server.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            let (n, client_addr) = server.recv_from(&mut buf).await.unwrap();
+            let query = &buf[..n];
+            let tid_pos = query
+                .windows(5)
+                .rposition(|w| w == b"1:t2:")
+                .expect("query carries t2:");
+            let tid = [query[tid_pos + 5], query[tid_pos + 6]];
+            let ip = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+            let mut resp = Vec::new();
+            resp.extend_from_slice(b"d1:t2:");
+            resp.extend_from_slice(&tid);
+            resp.extend_from_slice(b"1:y1:r1:rd2:id20:");
+            resp.extend_from_slice(&[0u8; 20]);
+            resp.extend_from_slice(b"6:valuesl18:");
+            resp.extend_from_slice(&ip.octets());
+            resp.extend_from_slice(&6881u16.to_be_bytes());
+            resp.extend_from_slice(b"eee");
+            server.send_to(&resp, client_addr).await.unwrap();
+        });
+
+        let client = DhtClient::new(vec![server_addr]);
+        let peers = client.get_peers(&[0xAA; 20]).await.unwrap();
+        server_task.await.unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].ip, "2001:4860:4860::8888");
     }
 }

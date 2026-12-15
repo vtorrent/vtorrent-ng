@@ -15,16 +15,17 @@ interoperability testing, a security review, or a soak on the final image.
 ## Evidence
 
 - `cargo test -p vtorrent-torrent` passed on 2026-12-15 after the MSE/PE, PEX,
-  IPv6, sequential, move, port-mapping, and dual-stack seeder changes: 210
-  library tests, 2 live-swarm tests, 1 metadata-serving test, 1 temporary-root
-  uniqueness test, and 1 two-peer split test. All 215 passed.
+  IPv6, sequential, move, port-mapping, dual-stack seeder, and IPv6 DHT
+  changes: 213 library tests, 2 live-swarm tests, 1 metadata-serving test, 1
+  temporary-root uniqueness test, and 1 two-peer split test. All 218 passed.
 - `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 43 tests,
   including the access gate, recheck, file-priority, queue, limit, catalog,
   encryption-setting, sequential, and move paths.
 - Port-mapping status/override tests pass. The UPnP/PCP/NAT-PMP client was not
   exercised against a consumer router in this environment.
 - The dual-stack seeder test accepts IPv4 and IPv6 loopback connections when
-  the host supports dual-stack. The seven holding tests cover the funded balance, age, staking-pool
+  the host supports dual-stack. DHT tests cover `nodes6`, 18-byte IPv6 peer
+  values, `n4`/`n6` want flags, and a live IPv6 loopback lookup. The seven holding tests cover the funded balance, age, staking-pool
   ownership, shortfall, add, resume, and continuous check.
 - The Discover page tests cover listing, availability, duplicate warnings,
   search, and category filters. The UI suite passes 125 tests.
@@ -40,7 +41,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Area | State | Testnet decision |
 |---|---|---|
 | Core download and resume | Strong | Queue, limits, sequential order, and verified moves landed |
-| Peer discovery | Strong | Private isolation, PEX, and automatic port mapping landed; add IPv6 DHT nodes |
+| Peer discovery | Strong | Private isolation, PEX, automatic port mapping, and IPv6 DHT landed |
 | Client compatibility | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 verified in both directions with MSE/PE |
 | Earnings | Strong | Lifetime totals, average yield, and CSV export; add payment-failure explanations |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
@@ -70,7 +71,7 @@ interoperability testing, a security review, or a soak on the final image.
 The core download path and per-file controls are in place. File selection,
 priorities, sequential order, and verified moves cover the everyday
 client-parity gaps. Automatic port mapping now covers home seeding; the
-remaining P1 work is per-session payment mapping, IPv6 DHT, and chat.
+remaining P1 work is per-session payment mapping and chat.
 
 ## 2. Connectivity and compatibility
 
@@ -80,7 +81,7 @@ remaining P1 work is per-session payment mapping, IPv6 DHT, and chat.
 | Multiple tracker failover | Verified | Up to eight attempts within a 120-second deadline (`engine.rs`) | Expose per-tracker status |
 | DHT peer discovery | Verified | `dht.rs`; engine fallback when trackers return no peers | Add private-torrent exclusion |
 | Peer exchange (PEX) | Verified | BEP-11 `ut_pex` negotiation, added/added6 parsing, bounded discovery queue; disabled for private torrents | Send dropped lists and surface PEX peers in diagnostics |
-| IPv6 | Partial | Dual-stack seeder listener and compact tracker peers (`peers6`) connect; DHT nodes remain IPv4-only | Add IPv6 DHT nodes |
+| IPv6 | Verified | Compact tracker peers (`peers6`), dual-stack seeder accept, and IPv6 DHT `nodes6`/peer values | None |
 | UPnP and NAT-PMP | Partial | `portmapper` (UPnP/PCP/NAT-PMP), automatic renewal, and settings status; skipped on local testnet/regtest | Field-test a consumer router and expose a desktop toggle |
 | Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; persisted desktop setting; `supportcrypto=1` announces; Transmission and qBittorrent showed `encrypted=true` in both directions | Per-peer encryption status in diagnostics |
 | Web seeds | Missing | `Metainfo` has no `url-list` or `httpseeds` field | Add BEP-17 and BEP-19 |
@@ -211,7 +212,6 @@ are still open.
 | Item | Size | Why |
 |---|---|---|
 | Per-session payment failure mapping | S | Remaining earnings explainability |
-| IPv6 DHT nodes | M | Peer discovery beyond IPv4 tracker peers |
 | Chat MVP: direct messages, contacts, blocking | XL | New product surface |
 
 ### P2: after testnet feedback

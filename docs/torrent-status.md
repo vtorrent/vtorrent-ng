@@ -114,6 +114,10 @@ claim more than the shipped code.
   testnet/regtest and `--torrent-port-mapping off` skip mapping; an
   `--torrent-announce-port` different from the bound port requires manual
   forwarding. The desktop reads `VTR_TORRENT_PORT_MAPPING=off` to disable it.
+- **IPv6 DHT nodes.** The DHT lookup uses a dual-stack UDP socket, parses
+  `nodes6` routing entries and 18-byte IPv6 peer values, advertises `n4`/`n6`
+  in `want`, and normalizes IPv4-mapped sources for the socket. Hosts without
+  IPv6 fall back to IPv4.
 - **Dual-stack inbound seeding.** When the seeder is configured with an
   unspecified address, it binds a dual-stack IPv6 listener and accepts both
   native IPv6 and IPv4-mapped peers, falling back to IPv4 when the host has
@@ -265,8 +269,9 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
-  limit, MSE/PE, IPv6 peer, PEX, sequential, move, port-mapping, and dual-stack
-  seeder changes: **210 library tests and 5 integration tests**, all passing.
+  limit, MSE/PE, IPv6 peer, PEX, sequential, move, port-mapping, dual-stack
+  seeder, and IPv6 DHT changes: **213 library tests and 5 integration tests**,
+  all passing.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
