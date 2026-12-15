@@ -11,6 +11,13 @@ claim more than the shipped code.
   scheduling, SHA-1 piece verification, resume files, disk-failure handling,
   rate limits, and the seed-ratio target. Tracker peers are converted to
   `SocketAddr` so IPv6 addresses are bracketed correctly.
+- **Peer exchange (BEP-11).** The leecher advertises `ut_pex` in its BEP-10
+  handshake, learns the peer's `ut_pex` id, and exchanges compact IPv4/IPv6
+  address lists. Every added address passes the tracker target policy, is
+  deduplicated in a bounded known-peer set, and is offered to the peer
+  supervisor, which runs up to 200 peer tasks and queues the rest. PEX is
+  disabled for private torrents. `dropped` lists are parsed but not applied,
+  and PEX-discovered peers are not merged into the session's tracker snapshot.
 - **Daemon**: RPC add/list/pause/resume/remove/force-remove/settings, and an
   opt-in inbound seeder (`--torrent-listen`, default off) that re-hashes pieces
   before serving them and serves the exact raw BEP-9 info dict when the
@@ -181,7 +188,11 @@ claim more than the shipped code.
   and can be paused.
 - The leecher announces the node's torrent listen port, and the tracker omits
   the requester's own endpoint. A node that also runs the inbound seeder does
-  not dial itself.
+  not dial itself. The peer task also drops a connection whose handshake echoes
+  our own peer id, which covers stale tracker entries and PEX self-addresses.
+- PEX accepts `added`/`added6` but ignores `dropped` lists. PEX-discovered peers
+  are not added to the session's tracker snapshot, so the per-session peer list
+  shows tracker/DHT peers only.
 - After the last piece, the engine gives final receipts a short grace and then
   closes its download connections, so the session reaches `Seeding` about a
   minute after completion.
@@ -239,6 +250,11 @@ claim more than the shipped code.
   the engine builds `SocketAddr` values so IPv6 peers connect instead of
   failing on an ambiguous `ip:port` string. The desktop brackets IPv6 addresses
   in the peer diagnostics.
+- PEX: `ut_pex` negotiation with Transmission 4.1.5
+  (`peer_pex_id=Some(1)`), inbound PEX parsing, and a two-seeder vTorrent
+  swarm. Unit tests cover IPv4/IPv6 encode/decode, flags, zero ports, and
+  malformed payloads. A peer learned solely through PEX is not part of the
+  automated gate yet.
 - `cargo test -p vtorrent-rpc --lib handlers::torrent` — **41 tests**, including
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.

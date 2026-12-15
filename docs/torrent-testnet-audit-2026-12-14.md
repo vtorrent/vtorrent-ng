@@ -35,7 +35,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Area | State | Testnet decision |
 |---|---|---|
 | Core download and resume | Strong | Queue and per-torrent limits landed; add sequential and move |
-| Peer discovery | Partial | Private isolation is done; add PEX and interoperability tests |
+| Peer discovery | Strong | Private isolation and PEX landed; add IPv6 DHT nodes and UPnP/NAT-PMP |
 | Client compatibility | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 verified in both directions with MSE/PE |
 | Earnings | Partial | Add lifetime totals, estimates, and export |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
@@ -73,7 +73,7 @@ users who download multi-file content.
 | HTTP and UDP trackers | Verified | `tracker.rs`, `udp.rs`; tracker tests | None |
 | Multiple tracker failover | Verified | Up to eight attempts within a 120-second deadline (`engine.rs`) | Expose per-tracker status |
 | DHT peer discovery | Verified | `dht.rs`; engine fallback when trackers return no peers | Add private-torrent exclusion |
-| Peer exchange (PEX) | Missing | `PeerMessage` has no `ut_pex` message | Add BEP-11 after interop testing |
+| Peer exchange (PEX) | Verified | BEP-11 `ut_pex` negotiation, added/added6 parsing, bounded discovery queue; disabled for private torrents | Send dropped lists and surface PEX peers in diagnostics |
 | IPv6 | Partial | Compact tracker peers (`peers6`) parse and connect; DHT nodes remain IPv4-only | Add IPv6 DHT nodes |
 | UPnP and NAT-PMP | Missing | No port-mapping code | Add inbound reachability for home users |
 | Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; persisted desktop setting; `supportcrypto=1` announces; Transmission and qBittorrent showed `encrypted=true` in both directions | Per-peer encryption status in diagnostics |
@@ -81,11 +81,10 @@ users who download multi-file content.
 | BitTorrent v2 and hybrid | Missing | `Metainfo` models v1 only | Add v2 after v1 interop is stable |
 | Independent client interop | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 transfer torrents in both directions with MSE/PE and match the bytes | v2 and uTP clients |
 
-PEX is not required to exchange pieces with common clients, but its absence
-makes vTorrent look immature and can fail private-tracker rules. Encryption now
-matches Transmission's default `preferred` mode and interoperates with
-qBittorrent's Require-encryption mode in both directions. Run the remaining
-v2, uTP, and NAT matrix before choosing which compatibility work lands first.
+PEX and MSE/PE are no longer gaps: the client exchanges peers with BEP-11 and
+encrypts peer traffic with MSE/PE, verified against Transmission and
+qBittorrent. The remaining compatibility work is v2, DHT IPv6, uTP, and NAT;
+run that matrix before choosing which item lands first.
 
 ## 3. Earnings and settlement
 
@@ -205,7 +204,7 @@ The queue, per-torrent limits, ETA, and peer/tracker diagnostics landed on
 |---|---|---|
 | Move files and sequential download | M | Everyday client use |
 | Lifetime earnings, estimates, export, failure reasons | M | The reward loop must be understandable |
-| PEX and encrypted peer connections | L | Compatibility and privacy |
+| IPv6 DHT nodes | M | Peer discovery beyond IPv4 tracker peers |
 | Chat MVP: direct messages, contacts, blocking | XL | New product surface |
 | UPnP and NAT-PMP | M | Home-network seeding |
 
@@ -254,7 +253,7 @@ machines with the shipped desktop build:
 | Discover metadata storage | Signed off-chain records with on-chain commitments | Architecture |
 | Chat protocol | A reviewed end-to-end encrypted protocol, separate identity keys | Security and product |
 | Private torrent support | Enforce isolation and hide private torrents from public discovery | Product |
-| Compatibility order | PEX, then v2; MSE/PE landed | Engineering |
+| Compatibility order | v2 next; PEX and MSE/PE landed | Engineering |
 
 ## 10. Limits of this audit
 
@@ -266,6 +265,9 @@ machines with the shipped desktop build:
   directions on 2026-12-15 with MSE/PE active. qBittorrent used Require
   encryption for the reverse direction. See
   `docs/interop-2026-12-15-qbittorrent.md`.
+- PEX negotiation was observed with Transmission 4.1.5 and a two-seeder
+  vTorrent swarm completed. A peer learned solely through PEX is not part of
+  the automated gate.
 - Both reverse harnesses advertise the host's LAN address because some clients
   avoid loopback peers. qBittorrent's Prefer encryption accepts plaintext on
   outbound connections; its Require encryption mode initiates MSE.

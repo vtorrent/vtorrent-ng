@@ -24,6 +24,11 @@ pub fn build_extension_handshake(ut_metadata_id: u8, metadata_size: u64) -> Vec<
 
 /// Build an extension handshake advertising `ut_vtr` at the given id.
 pub fn build_ut_vtr_handshake(ut_vtr_id: u8) -> Vec<u8> {
+    build_ut_vtr_handshake_with_pex(ut_vtr_id, None)
+}
+
+/// Build an extension handshake advertising `ut_vtr` and, optionally, `ut_pex`.
+pub fn build_ut_vtr_handshake_with_pex(ut_vtr_id: u8, ut_pex_id: Option<u8>) -> Vec<u8> {
     let mut m = std::collections::HashMap::new();
     m.insert(b"ut_vtr".to_vec(), Value::Int(ut_vtr_id as i64));
     if ut_vtr_id < u8::MAX {
@@ -31,6 +36,9 @@ pub fn build_ut_vtr_handshake(ut_vtr_id: u8) -> Vec<u8> {
             b"ut_vtr_receipt".to_vec(),
             Value::Int(i64::from(ut_vtr_id) + 1),
         );
+    }
+    if let Some(id) = ut_pex_id {
+        m.insert(b"ut_pex".to_vec(), Value::Int(i64::from(id)));
     }
     let mut dict = std::collections::HashMap::new();
     dict.insert(b"m".to_vec(), Value::Dict(m));
@@ -325,12 +333,26 @@ mod tests {
             if let Some(Value::Dict(m)) = d.get(b"m".as_slice()) {
                 assert_eq!(m.get(b"ut_vtr".as_slice()), Some(&Value::Int(2)));
                 assert_eq!(m.get(b"ut_vtr_receipt".as_slice()), Some(&Value::Int(3)));
+                assert_eq!(m.get(b"ut_pex".as_slice()), None);
             } else {
                 panic!("missing m dict");
             }
         } else {
             panic!("expected dict");
         }
+    }
+
+    #[test]
+    fn test_ut_pex_handshake_advertisement() {
+        let bytes = build_ut_vtr_handshake_with_pex(2, Some(4));
+        let value: Value = serde_bencode::from_bytes(&bytes).unwrap();
+        let Value::Dict(d) = value else {
+            panic!("expected dict");
+        };
+        let Some(Value::Dict(m)) = d.get(b"m".as_slice()) else {
+            panic!("missing m dict");
+        };
+        assert_eq!(m.get(b"ut_pex".as_slice()), Some(&Value::Int(4)));
     }
 
     #[test]

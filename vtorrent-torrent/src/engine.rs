@@ -12,9 +12,10 @@ use crate::session::{SessionManager, SessionState};
 use crate::tracker::{tracker_target_allowed_with, AnnounceEvent, AnnounceRequest, HttpTracker};
 use serde_bencode::value::Value;
 use sha1::{Digest, Sha1};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// Leave this much free after a download so writes and other applications are
@@ -76,10 +77,16 @@ fn peer_socket_addr(peer: &crate::tracker::TrackerPeer) -> Option<SocketAddr> {
     let ip = peer.ip.parse().ok()?;
     Some(SocketAddr::new(ip, peer.port))
 }
+
+/// PEX addresses must pass the same public-target policy as tracker peers.
+fn pex_target_allowed(address: SocketAddr, allow_private: bool) -> bool {
+    address.port() != 0 && tracker_target_allowed_with(address.ip(), allow_private)
+}
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::RwLock;
+use tokio::sync::{mpsc, RwLock};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 /// BEP-10 extension bit: reserved[5] bit 0x10.
@@ -93,6 +100,10 @@ const MAX_BLOCKS_PER_PIECE: usize = 4096;
 /// Both are bounded because tracker responses are untrusted.
 const MAX_SESSION_PEERS: usize = 200;
 const MAX_PEERS: usize = 200;
+/// Bound the PEX address queue and the shared known-peer set. The tracker
+/// snapshot is already capped; PEX is the unbounded source.
+const MAX_PEX_QUEUE: usize = 256;
+const MAX_KNOWN_PEX_PEERS: usize = 2_000;
 
 /// Per-peer assembly budget. Pieces are verified as a whole, so a fixed
 /// assembler *count* either starves a normal 256 KiB piece or lets a 16 MiB
@@ -983,9 +994,9 @@ pub async fn run_engine(
         }
     }
 
-    // Spawn one task per peer, capped at MAX_PEERS to prevent resource exhaustion.
-    // Share the metainfo by reference: a full clone per peer would copy the
-    // entire piece hash list up to 200 times for large torrents.
+    // Spawn one task per peer, capped at MAX_PEERS to prevent resource
+    // exhaustion. Share the metainfo by reference: a full clone per peer would
+    // copy the entire piece hash list up to 200 times for large torrents.
     let shared_metainfo = Arc::new(metainfo);
     let shared_download_dir = Arc::new(download_dir);
     let shared_cancel = cancel.clone();
@@ -993,71 +1004,72 @@ pub async fn run_engine(
     let shared_limits = Arc::clone(&limits);
     let shared_seed_ratio = Arc::clone(&seed_ratio_target);
     let finish = CancellationToken::new();
-    let mut peer_tasks = Vec::new();
-    for (index, peer) in peers.into_iter().enumerate() {
-        if peer_tasks.len() >= MAX_PEERS {
-            break;
-        }
-        if !peer_target_allowed(&peer, crate::tracker::private_targets_allowed()) {
+    let allow_private = crate::tracker::private_targets_allowed();
+
+    // PEX is disabled for private torrents and for peers that do not advertise
+    // ut_pex. Every peer task shares the known-peer set for its outbound
+    // samples; discovered addresses go through this bounded channel to the
+    // supervisor, which validates and deduplicates them before spawning.
+    let pex_enabled = !shared_metainfo.is_private;
+    let known_peers: Arc<StdMutex<HashSet<SocketAddr>>> = Arc::new(StdMutex::new(HashSet::new()));
+    let (pex_tx, mut pex_rx) = mpsc::channel(MAX_PEX_QUEUE);
+    let pool = PeerPool {
+        template: PeerTaskContext {
+            metainfo: Arc::clone(&shared_metainfo),
+            peer_id,
+            task_id: [0u8; 20],
+            scheduler: Arc::clone(&scheduler),
+            download_dir: (*shared_download_dir).clone(),
+            sessions: Arc::clone(&sessions),
+            session_id: (*shared_session_id).clone(),
+            limits: Arc::clone(&shared_limits),
+            seed_ratio_target: Arc::clone(&shared_seed_ratio),
+            cancel: shared_cancel.clone(),
+            finish: finish.clone(),
+            receipt_key: receipt_key.clone(),
+            pex_tx,
+            known_peers: Arc::clone(&known_peers),
+            pex_enabled,
+        },
+        next_task_id: Arc::new(AtomicU64::new(0)),
+        active_tasks: Arc::new(AtomicUsize::new(0)),
+    };
+    let mut tasks: JoinSet<()> = JoinSet::new();
+    let mut queue: VecDeque<SocketAddr> = VecDeque::new();
+
+    for peer in peers {
+        if !peer_target_allowed(&peer, allow_private) {
             continue;
         }
         let Some(addr) = peer_socket_addr(&peer) else {
             continue;
         };
-        // Scheduler leases and rarest-first counters are keyed by this id. It
-        // must be unique per task: the remote peer id is self-reported, so two
-        // peers could otherwise share one lease namespace.
-        let mut task_id = [0u8; 20];
-        task_id[..8].copy_from_slice(&(index as u64).to_be_bytes());
-        task_id[8] = 0xE2;
-        task_id[9] = 0xE2;
-        let scheduler = Arc::clone(&scheduler);
-        let metainfo = Arc::clone(&shared_metainfo);
-        let download_dir = Arc::clone(&shared_download_dir);
-        let cancel = shared_cancel.clone();
-        let finish = finish.clone();
-        let sessions = Arc::clone(&sessions);
-        let session_id = Arc::clone(&shared_session_id);
-        let limits = Arc::clone(&shared_limits);
-        let seed_ratio_target = Arc::clone(&shared_seed_ratio);
-        let receipt_key = receipt_key.clone();
-        peer_tasks.push(tokio::spawn(async move {
-            run_peer_task(
-                addr,
-                PeerTaskContext {
-                    metainfo,
-                    peer_id,
-                    task_id,
-                    scheduler,
-                    download_dir: (*download_dir).clone(),
-                    sessions,
-                    session_id: (*session_id).clone(),
-                    limits,
-                    seed_ratio_target,
-                    cancel,
-                    finish,
-                    receipt_key,
-                },
-            )
-            .await;
-        }));
+        offer_peer(
+            &pool,
+            &mut tasks,
+            &mut queue,
+            &known_peers,
+            addr,
+            &shared_cancel,
+            &finish,
+        );
     }
 
-    // Wait for the peer tasks, but once the download is complete give the
-    // final receipt at most a short grace period. Peer tasks otherwise wait out
-    // their receive deadlines, delaying the `Seeding` transition and the
-    // inbound seeder registration.
+    // Once the download is complete, give the final receipt at most a short
+    // grace period. Peer tasks otherwise wait out their receive deadlines,
+    // delaying the `Seeding` transition and inbound seeder registration.
     const RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(45);
-    let mut joined = Box::pin(async move {
-        for task in peer_tasks {
-            let _ = task.await;
-        }
-    });
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(250));
     let mut complete_at: Option<std::time::Instant> = None;
     loop {
+        let mut new_pex: Option<SocketAddr> = None;
         tokio::select! {
-            _ = &mut joined => break,
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {
+                pool.task_finished();
+            }
+            Some(address) = pex_rx.recv() => {
+                new_pex = Some(address);
+            }
             _ = ticker.tick() => {
                 if complete_at.is_none()
                     && scheduler
@@ -1071,6 +1083,33 @@ pub async fn run_engine(
                     finish.cancel();
                 }
             }
+        }
+        if let Some(address) = new_pex {
+            if !shared_cancel.is_cancelled() && !finish.is_cancelled() {
+                offer_peer(
+                    &pool,
+                    &mut tasks,
+                    &mut queue,
+                    &known_peers,
+                    address,
+                    &shared_cancel,
+                    &finish,
+                );
+            }
+        }
+        while pool.active_tasks() < MAX_PEERS {
+            let Some(address) = queue.pop_front() else {
+                break;
+            };
+            if shared_cancel.is_cancelled() || finish.is_cancelled() {
+                break;
+            }
+            pool.spawn(&mut tasks, address);
+        }
+        if tasks.is_empty()
+            && (queue.is_empty() || shared_cancel.is_cancelled() || finish.is_cancelled())
+        {
+            break;
         }
     }
 
@@ -1126,6 +1165,7 @@ pub async fn run_engine(
 ///
 /// `metainfo` is shared by reference (`Arc`) — a full clone per peer would
 /// copy the entire piece hash list up to 200 times for large torrents.
+#[derive(Clone)]
 struct PeerTaskContext {
     metainfo: Arc<Metainfo>,
     peer_id: [u8; 20],
@@ -1143,6 +1183,76 @@ struct PeerTaskContext {
     /// Peer tasks exit promptly instead of waiting out a receive deadline.
     finish: CancellationToken,
     receipt_key: Option<Arc<vtorrent_core::keys::PrivateKey>>,
+    /// New PEX addresses are offered to the engine supervisor. A bounded
+    /// channel drops addresses when the supervisor is saturated.
+    pex_tx: mpsc::Sender<SocketAddr>,
+    /// Addresses shared with other peers in outbound PEX samples.
+    known_peers: Arc<StdMutex<HashSet<SocketAddr>>>,
+    pex_enabled: bool,
+}
+
+/// Spawns peer tasks and tracks how many are active. The context template is
+/// cloned per task and only its scheduler id changes.
+struct PeerPool {
+    template: PeerTaskContext,
+    next_task_id: Arc<AtomicU64>,
+    active_tasks: Arc<AtomicUsize>,
+}
+
+impl PeerPool {
+    fn active_tasks(&self) -> usize {
+        self.active_tasks.load(Ordering::Relaxed)
+    }
+
+    fn spawn(&self, tasks: &mut JoinSet<()>, address: SocketAddr) {
+        // Scheduler leases and rarest-first counters are keyed by this id. It
+        // must be unique per task: the remote peer id is self-reported, so two
+        // peers could otherwise share one lease namespace.
+        let serial = self.next_task_id.fetch_add(1, Ordering::Relaxed);
+        let mut task_id = [0u8; 20];
+        task_id[..8].copy_from_slice(&serial.to_be_bytes());
+        task_id[8] = 0xE2;
+        task_id[9] = 0xE2;
+        let mut context = self.template.clone();
+        context.task_id = task_id;
+        self.active_tasks.fetch_add(1, Ordering::Relaxed);
+        tasks.spawn(async move {
+            run_peer_task(address, context).await;
+        });
+    }
+
+    fn task_finished(&self) {
+        self.active_tasks.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn offer_peer(
+    pool: &PeerPool,
+    tasks: &mut JoinSet<()>,
+    queue: &mut VecDeque<SocketAddr>,
+    known_peers: &Arc<StdMutex<HashSet<SocketAddr>>>,
+    address: SocketAddr,
+    cancel: &CancellationToken,
+    finish: &CancellationToken,
+) {
+    if cancel.is_cancelled() || finish.is_cancelled() {
+        return;
+    }
+    {
+        let mut known = known_peers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if known.len() >= MAX_KNOWN_PEX_PEERS || !known.insert(address) {
+            return;
+        }
+    }
+    if pool.active_tasks() < MAX_PEERS {
+        pool.spawn(tasks, address);
+    } else if queue.len() < MAX_PEX_QUEUE {
+        queue.push_back(address);
+    } else if let Ok(mut known) = known_peers.lock() {
+        known.remove(&address);
+    }
 }
 
 /// Record a peer's advertised pieces during the handshake phase.
@@ -1191,6 +1301,9 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
         cancel,
         finish,
         receipt_key,
+        pex_tx,
+        known_peers,
+        pex_enabled,
     } = ctx;
 
     let mut conn = match PeerConnection::connect(addr, metainfo.info_hash, peer_id).await {
@@ -1204,6 +1317,14 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
     // extension messages. A bitfield for a metainfo-sized torrent is at most
     // 128 KiB; never size the inbound buffer by the piece length.
     conn.set_max_message_len(crate::peer_wire::MAX_INBOUND_FRAME);
+
+    // A tracker can be stale and PEX can echo our own endpoint. A loopback
+    // self-connection is harmless but wastes a slot; the echoed peer id is the
+    // reliable signal.
+    if conn.remote_peer_id == peer_id {
+        tracing::debug!(%addr, "Ignoring a peer connection that echoes our own peer id");
+        return;
+    }
 
     // Send our bitfield and interested. The bitfield must be the correct
     // length for the torrent even when we hold no pieces; a zero-length
@@ -1219,6 +1340,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
     // Exchange VTR addresses via the ut_vtr extension (BEP-10).
     let mut peer_vtr_address: Option<String> = None;
     let mut peer_receipt_id: Option<u8> = None;
+    let mut peer_pex_id: Option<u8> = None;
     let mut local_address = String::new();
     // Whether the peer's bitfield has been recorded. Declared before the
     // extension handshake because a real peer announces its pieces
@@ -1229,7 +1351,10 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
     // otherwise stretch ten messages per loop into tens of minutes.
     let handshake_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     {
-        let handshake = crate::metadata::build_ut_vtr_handshake(crate::metadata::OUR_UT_VTR_ID);
+        let handshake = crate::metadata::build_ut_vtr_handshake_with_pex(
+            crate::metadata::OUR_UT_VTR_ID,
+            pex_enabled.then_some(crate::pex::OUR_PEX_ID),
+        );
         let _ = conn
             .send(&PeerMessage::Extended {
                 id: 0,
@@ -1261,6 +1386,11 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                             if let Some(Value::Int(id)) = m.get(b"ut_vtr_receipt".as_slice()) {
                                 if (1..=u8::MAX as i64).contains(id) {
                                     peer_receipt_id = Some(*id as u8);
+                                }
+                            }
+                            if let Some(Value::Int(id)) = m.get(b"ut_pex".as_slice()) {
+                                if (1..=u8::MAX as i64).contains(id) {
+                                    peer_pex_id = Some(*id as u8);
                                 }
                             }
                         }
@@ -1357,6 +1487,12 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 }
             }
         }
+    }
+
+    let mut next_pex = std::time::Instant::now();
+    let mut last_pex_received: Option<std::time::Instant> = None;
+    if pex_enabled {
+        tracing::debug!(%addr, ?peer_pex_id, "PEX negotiated");
     }
 
     // Track in-flight blocks for this peer (recomputed from the scheduler at
@@ -1504,6 +1640,30 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 last_sent_receipt_at = Some(std::time::Instant::now());
             }
             next_receipt = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        }
+
+        if pex_enabled && std::time::Instant::now() >= next_pex {
+            if let Some(id) = peer_pex_id {
+                let sample: Vec<SocketAddr> = {
+                    let known = known_peers
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    known
+                        .iter()
+                        .copied()
+                        .filter(|peer| *peer != addr)
+                        .take(50)
+                        .collect()
+                };
+                if !sample.is_empty() {
+                    let payload = crate::pex::encode(&sample, &[]);
+                    if !payload.is_empty() {
+                        tracing::debug!(%addr, peers = sample.len(), "Sending PEX");
+                        let _ = conn.send(&PeerMessage::Extended { id, payload }).await;
+                    }
+                }
+            }
+            next_pex = std::time::Instant::now() + std::time::Duration::from_secs(60);
         }
 
         // Request blocks while we have pipeline capacity and pieces to fetch.
@@ -1910,6 +2070,31 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                     }
                     continue;
                 }
+            }
+            Ok(PeerMessage::Extended { id, payload })
+                if pex_enabled && id == crate::pex::OUR_PEX_ID =>
+            {
+                if last_pex_received.is_some_and(|last| last.elapsed() < Duration::from_secs(5)) {
+                    continue;
+                }
+                last_pex_received = Some(std::time::Instant::now());
+                let Ok(message) = crate::pex::decode(&payload) else {
+                    continue;
+                };
+                tracing::debug!(
+                    %addr,
+                    added = message.added.len(),
+                    dropped = message.dropped.len(),
+                    "Received PEX"
+                );
+                let allow_private = crate::tracker::private_targets_allowed();
+                for peer in message.added {
+                    if peer == addr || !pex_target_allowed(peer, allow_private) {
+                        continue;
+                    }
+                    let _ = pex_tx.try_send(peer);
+                }
+                continue;
             }
             Ok(PeerMessage::Extended { id, payload }) if id == crate::metadata::OUR_RECEIPT_ID => {
                 let Some(peer_addr) = peer_vtr_address.as_ref() else {
@@ -2344,6 +2529,107 @@ async fn announce_trackers(
 mod tests {
     use super::*;
     use crate::engine_disk::sanitize_path;
+
+    #[tokio::test]
+    async fn pex_supervisor_deduplicates_and_queues_peers() {
+        let metainfo = Arc::new(Metainfo {
+            info_hash: [0x51; 20],
+            name: "pex-test".into(),
+            total_size: 4,
+            piece_length: 4,
+            piece_count: 1,
+            pieces: vec![[0x52; 20]],
+            announce: None,
+            announce_list: Vec::new(),
+            files: vec![TorrentFile {
+                path: vec!["pex.bin".into()],
+                length: 4,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: true,
+            is_private: false,
+        });
+        let (pex_tx, _pex_rx) = mpsc::channel(1);
+        let known_peers = Arc::new(StdMutex::new(HashSet::new()));
+        let cancel = CancellationToken::new();
+        let finish = CancellationToken::new();
+        let pool = PeerPool {
+            template: PeerTaskContext {
+                metainfo,
+                peer_id: [0x11; 20],
+                task_id: [0u8; 20],
+                scheduler: Arc::new(StdMutex::new(SchedulerState::new(1))),
+                download_dir: std::env::temp_dir(),
+                sessions: Arc::new(RwLock::new(SessionManager::new())),
+                session_id: "pex-test".into(),
+                limits: Arc::new(crate::limits::TorrentRateLimiter::new(0, 0)),
+                seed_ratio_target: Arc::new(RwLock::new(0.0)),
+                cancel: cancel.clone(),
+                finish: finish.clone(),
+                receipt_key: None,
+                pex_tx,
+                known_peers: Arc::clone(&known_peers),
+                pex_enabled: true,
+            },
+            next_task_id: Arc::new(AtomicU64::new(0)),
+            active_tasks: Arc::new(AtomicUsize::new(0)),
+        };
+        let mut tasks = JoinSet::new();
+        let mut queue = VecDeque::new();
+        let first: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        offer_peer(
+            &pool,
+            &mut tasks,
+            &mut queue,
+            &known_peers,
+            first,
+            &cancel,
+            &finish,
+        );
+        assert_eq!(pool.active_tasks(), 1);
+        assert!(known_peers.lock().unwrap().contains(&first));
+
+        offer_peer(
+            &pool,
+            &mut tasks,
+            &mut queue,
+            &known_peers,
+            first,
+            &cancel,
+            &finish,
+        );
+        assert_eq!(
+            pool.active_tasks(),
+            1,
+            "a duplicate address must not spawn a second task"
+        );
+
+        pool.active_tasks.store(MAX_PEERS, Ordering::Relaxed);
+        let second: SocketAddr = "127.0.0.1:2".parse().unwrap();
+        offer_peer(
+            &pool,
+            &mut tasks,
+            &mut queue,
+            &known_peers,
+            second,
+            &cancel,
+            &finish,
+        );
+        assert_eq!(queue, VecDeque::from([second]));
+    }
+
+    #[test]
+    fn pex_addresses_use_the_peer_target_policy() {
+        assert!(!pex_target_allowed(
+            "127.0.0.1:6881".parse().unwrap(),
+            false
+        ));
+        assert!(pex_target_allowed("8.8.8.8:6881".parse().unwrap(), false));
+        assert!(pex_target_allowed("127.0.0.1:6881".parse().unwrap(), true));
+        assert!(!pex_target_allowed("8.8.8.8:0".parse().unwrap(), true));
+    }
 
     #[test]
     fn peer_socket_addr_handles_ipv4_and_ipv6() {
