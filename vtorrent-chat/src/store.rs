@@ -35,7 +35,7 @@ impl ChatStore {
     pub fn new(data_dir: &Path, network: ChatNetwork, secrets: &ChatSecrets) -> Result<Self> {
         secrets.validate()?;
         let profile_id = secrets.profile_id.clone();
-        let key = Zeroizing::new(secrets.history_key_bytes()?);
+        let key = secrets.history_key_bytes()?;
         let state_path = data_dir
             .join("chat")
             .join(network.as_str())
@@ -125,14 +125,19 @@ impl ChatStore {
             )
             .map_err(|_| ChatError::Corrupt("chat store encryption failed".into()))?;
 
-        let parent = self
+        let profile_dir = self
             .state_path
             .parent()
             .ok_or_else(|| ChatError::Corrupt("chat store has no parent".into()))?;
-        if !parent.exists() {
-            fs::create_dir_all(parent)?;
-            set_dir_permissions(parent)?;
-        }
+        let network_dir = profile_dir
+            .parent()
+            .ok_or_else(|| ChatError::Corrupt("chat network directory is missing".into()))?;
+        let chat_dir = network_dir
+            .parent()
+            .ok_or_else(|| ChatError::Corrupt("chat root directory is missing".into()))?;
+        ensure_private_dir(chat_dir, true)?;
+        ensure_private_dir(network_dir, true)?;
+        ensure_private_dir(profile_dir, false)?;
 
         let temp_path = self.state_path.with_extension(format!(
             "tmp.{}.{}",
@@ -156,7 +161,7 @@ impl ChatStore {
             set_file_permissions(&self.state_path)?;
             #[cfg(unix)]
             {
-                File::open(parent)?.sync_all()?;
+                File::open(profile_dir)?.sync_all()?;
             }
             Ok(())
         })();
@@ -207,6 +212,24 @@ pub fn existing_profiles(data_dir: &Path, network: ChatNetwork) -> Result<Vec<St
     }
     profiles.sort();
     Ok(profiles)
+}
+
+fn ensure_private_dir(path: &Path, enforce_existing: bool) -> Result<()> {
+    if !path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(path)?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(path)?;
+        }
+    }
+    if enforce_existing {
+        set_dir_permissions(path)?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -300,18 +323,21 @@ mod tests {
         let secrets = test_secrets();
         let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
         store.save(&ChatState::new(&secrets.profile_id, 1)).unwrap();
+        let profile_dir = store.path().parent().unwrap();
+        let network_dir = profile_dir.parent().unwrap();
+        let chat_dir = network_dir.parent().unwrap();
         let file_mode = std::fs::metadata(store.path())
             .unwrap()
             .permissions()
             .mode()
             & 0o777;
-        let dir_mode = std::fs::metadata(store.path().parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
+        let profile_mode = std::fs::metadata(profile_dir).unwrap().permissions().mode() & 0o777;
+        let network_mode = std::fs::metadata(network_dir).unwrap().permissions().mode() & 0o777;
+        let chat_mode = std::fs::metadata(chat_dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(file_mode, 0o600);
-        assert_eq!(dir_mode, 0o700);
+        assert_eq!(profile_mode, 0o700);
+        assert_eq!(network_mode, 0o700);
+        assert_eq!(chat_mode, 0o700);
     }
 
     #[cfg(unix)]

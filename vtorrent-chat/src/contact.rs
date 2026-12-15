@@ -91,6 +91,11 @@ impl ContactRecord {
         let noise_key: [u8; 32] = take(bytes, &mut cursor, 32)?
             .try_into()
             .map_err(|_| ChatError::InvalidQr("bad Noise key length".into()))?;
+        let noise_public = x25519_dalek::PublicKey::from(noise_key);
+        let probe = x25519_dalek::StaticSecret::from([0x42u8; 32]);
+        if probe.diffie_hellman(&noise_public).as_bytes() == &[0u8; 32] {
+            return Err(ChatError::InvalidQr("invalid Noise key".into()));
+        }
         let flags = take_u8(bytes, &mut cursor)?;
         if flags & !(FLAG_OVERLAY | FLAG_ENDPOINT) != 0 {
             return Err(ChatError::InvalidQr("unknown contact flags".into()));
@@ -376,6 +381,29 @@ mod tests {
             .unwrap()
             .record;
         assert_eq!(record.endpoint, Some(endpoint));
+    }
+
+    #[test]
+    fn rejects_zero_and_low_order_noise_keys() {
+        let identity = ChatIdentity::from_secrets(&test_secrets()).unwrap();
+        for noise in [[0u8; 32], {
+            let mut point = [0u8; 32];
+            point[0] = 1;
+            point
+        }] {
+            let record = ContactRecord {
+                version: 1,
+                network: ChatNetwork::Testnet,
+                signing_key: identity.signing_public(),
+                noise_key: noise,
+                overlay_node_id: None,
+                invitation: [0x04; 32],
+                issued_at: 1_700_000_000,
+                expires_at: 1_700_086_400,
+                endpoint: None,
+            };
+            assert!(ContactRecord::decode(&record.encode()).is_err());
+        }
     }
 
     #[test]

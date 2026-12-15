@@ -289,7 +289,7 @@ git commit -m "feat(chat): add encrypted per-profile contact store"
 - Produces:
   - `pub struct ChatService` with `new(identity: ChatIdentity, store: ChatStore) -> Self`, `network(&self) -> ChatNetwork`.
   - `pub struct ChatProfile { pub network: String, pub signing_key: String, pub noise_key: String, pub fingerprint: String, pub enabled: bool, pub qr: Option<String>, pub qr_expires_at: Option<u64>, pub contacts: Vec<ChatContact>, pub blocks: Vec<BlockedIdentity> }`.
-  - `ChatService::{profile(now), enable(now), disable(), rotate_invitation(now), import_contact(qr, alias, replace, now), remove_contact(signing_key, now), block(signing_key, now), unblock(signing_key, now)}`. Every method returns `Result<ChatProfile>` except `disable` which returns `Result<()>`.
+  - `ChatService::{profile(now), enable(now), disable(now), rotate_invitation(now), import_contact(qr, alias, replace, now), remove_contact(signing_key, now), block(signing_key, now), unblock(signing_key, now)}`. Every method returns `Result<ChatProfile>` except `disable` which returns `Result<()>`.
 
 - [ ] **Step 1: Write the failing service tests**
 

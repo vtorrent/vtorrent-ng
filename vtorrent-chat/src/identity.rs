@@ -98,14 +98,19 @@ impl ChatSecrets {
     /// Generate random chat secrets for a new profile.
     pub fn generate(now: u64) -> Self {
         let mut profile_id = [0u8; 16];
-        let mut signing_seed = [0u8; 32];
-        let mut noise_seed = [0u8; 32];
-        let mut history_key = [0u8; 32];
+        let mut signing_seed = Zeroizing::new([0u8; 32]);
+        let mut noise_seed = Zeroizing::new([0u8; 32]);
+        let mut history_key = Zeroizing::new([0u8; 32]);
         OsRng.fill_bytes(&mut profile_id);
-        OsRng.fill_bytes(&mut signing_seed);
-        OsRng.fill_bytes(&mut noise_seed);
-        OsRng.fill_bytes(&mut history_key);
-        Self::from_parts(profile_id, signing_seed, noise_seed, history_key, now)
+        loop {
+            OsRng.fill_bytes(&mut *signing_seed);
+            if SecretKey::from_slice(&*signing_seed).is_ok() {
+                break;
+            }
+        }
+        OsRng.fill_bytes(&mut *noise_seed);
+        OsRng.fill_bytes(&mut *history_key);
+        Self::from_parts(profile_id, *signing_seed, *noise_seed, *history_key, now)
     }
 
     /// Build secrets from raw parts. Callers must persist them before use.
@@ -116,11 +121,14 @@ impl ChatSecrets {
         history_key: [u8; 32],
         created_at: u64,
     ) -> Self {
+        let signing_seed = Zeroizing::new(signing_seed);
+        let noise_seed = Zeroizing::new(noise_seed);
+        let history_key = Zeroizing::new(history_key);
         Self {
             profile_id: hex::encode(profile_id),
-            signing_seed: Zeroizing::new(hex::encode(signing_seed)),
-            noise_seed: Zeroizing::new(hex::encode(noise_seed)),
-            history_key: Zeroizing::new(hex::encode(history_key)),
+            signing_seed: Zeroizing::new(hex::encode(&signing_seed[..])),
+            noise_seed: Zeroizing::new(hex::encode(&noise_seed[..])),
+            history_key: Zeroizing::new(hex::encode(&history_key[..])),
             created_at,
         }
     }
@@ -140,18 +148,27 @@ impl ChatSecrets {
     }
 
     /// Decode the secp256k1 signing seed.
-    pub fn signing_seed_bytes(&self) -> Result<[u8; 32]> {
-        decode_hex(self.signing_seed.as_str(), "signing seed")
+    pub fn signing_seed_bytes(&self) -> Result<Zeroizing<[u8; 32]>> {
+        Ok(Zeroizing::new(decode_hex(
+            self.signing_seed.as_str(),
+            "signing seed",
+        )?))
     }
 
     /// Decode the X25519 Noise seed.
-    pub fn noise_seed_bytes(&self) -> Result<[u8; 32]> {
-        decode_hex(self.noise_seed.as_str(), "noise seed")
+    pub fn noise_seed_bytes(&self) -> Result<Zeroizing<[u8; 32]>> {
+        Ok(Zeroizing::new(decode_hex(
+            self.noise_seed.as_str(),
+            "noise seed",
+        )?))
     }
 
     /// Decode the symmetric history key.
-    pub fn history_key_bytes(&self) -> Result<[u8; 32]> {
-        decode_hex(self.history_key.as_str(), "history key")
+    pub fn history_key_bytes(&self) -> Result<Zeroizing<[u8; 32]>> {
+        Ok(Zeroizing::new(decode_hex(
+            self.history_key.as_str(),
+            "history key",
+        )?))
     }
 }
 
@@ -176,15 +193,15 @@ impl ChatIdentity {
     pub fn from_secrets(secrets: &ChatSecrets) -> Result<Self> {
         secrets.validate()?;
         let signing_seed = secrets.signing_seed_bytes()?;
-        let secret = SecretKey::from_slice(&signing_seed).map_err(|_| {
+        let secret = SecretKey::from_slice(&signing_seed[..]).map_err(|_| {
             ChatError::Serialization("signing seed is not a valid secp256k1 key".into())
         })?;
         let signing_public = secret.public_key(SECP256K1).serialize();
         let noise_seed = secrets.noise_seed_bytes()?;
-        let noise_secret = StaticSecret::from(noise_seed);
+        let noise_secret = StaticSecret::from(*noise_seed);
         let noise_public = X25519PublicKey::from(&noise_secret).to_bytes();
         Ok(Self {
-            signing_seed: Zeroizing::new(signing_seed),
+            signing_seed,
             signing_public,
             noise_public,
         })

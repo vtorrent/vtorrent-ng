@@ -45,7 +45,7 @@ pub async fn enable_chat(state: tauri::State<'_, AppState>) -> Result<ChatProfil
 
 #[tauri::command]
 pub async fn disable_chat(state: tauri::State<'_, AppState>) -> Result<()> {
-    disable_chat_impl(state.inner()).await
+    disable_chat_impl(state.inner(), unix_now()).await
 }
 
 #[tauri::command]
@@ -219,7 +219,7 @@ async fn enable_chat_impl(state: &AppState, now: u64) -> Result<ChatProfile> {
     service.enable(now).map_err(TauriError::from)
 }
 
-async fn disable_chat_impl(state: &AppState) -> Result<()> {
+async fn disable_chat_impl(state: &AppState, now: u64) -> Result<()> {
     let _guard = state.chat_lock.lock().await;
     let rpc = {
         let guard = state.node.lock().await;
@@ -259,7 +259,7 @@ async fn disable_chat_impl(state: &AppState) -> Result<()> {
     }
     let identity = ChatIdentity::from_secrets(&secrets)?;
     let service = ChatService::new(identity, store);
-    service.disable().map_err(TauriError::from)
+    service.disable(now).map_err(TauriError::from)
 }
 
 async fn get_chat_profile_impl(state: &AppState, now: u64) -> Result<ChatProfile> {

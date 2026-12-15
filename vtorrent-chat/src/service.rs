@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -13,7 +11,7 @@ use crate::model::{
 use crate::store::ChatStore;
 
 /// Sanitized chat profile returned to the desktop API.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatProfile {
     pub network: String,
     pub signing_key: String,
@@ -26,6 +24,22 @@ pub struct ChatProfile {
     pub blocks: Vec<BlockedIdentity>,
 }
 
+impl std::fmt::Debug for ChatProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatProfile")
+            .field("network", &self.network)
+            .field("signing_key", &self.signing_key)
+            .field("noise_key", &self.noise_key)
+            .field("fingerprint", &self.fingerprint)
+            .field("enabled", &self.enabled)
+            .field("qr", &self.qr.as_ref().map(|_| "[REDACTED]"))
+            .field("qr_expires_at", &self.qr_expires_at)
+            .field("contacts", &self.contacts)
+            .field("blocks", &self.blocks)
+            .finish()
+    }
+}
+
 /// Local chat contact operations over one profile store.
 pub struct ChatService {
     identity: ChatIdentity,
@@ -33,10 +47,12 @@ pub struct ChatService {
 }
 
 impl ChatService {
+    /// Build a service for one identity and encrypted profile store.
     pub fn new(identity: ChatIdentity, store: ChatStore) -> Self {
         Self { identity, store }
     }
 
+    /// Network this service belongs to.
     pub fn network(&self) -> ChatNetwork {
         self.store.network()
     }
@@ -75,8 +91,7 @@ impl ChatService {
     }
 
     /// Disable chat and revoke the current invitation.
-    pub fn disable(&self) -> Result<()> {
-        let now = unix_now();
+    pub fn disable(&self, now: u64) -> Result<()> {
         let mut state = self.store.load(now)?;
         state.enabled = false;
         state.invitation = None;
@@ -162,6 +177,7 @@ impl ChatService {
 
     /// Remove a saved contact.
     pub fn remove_contact(&self, signing_key: &str, now: u64) -> Result<ChatProfile> {
+        let signing_key = validate_signing_key(signing_key)?;
         let mut state = self.store.load(now)?;
         let before = state.contacts.len();
         state
@@ -177,7 +193,7 @@ impl ChatService {
 
     /// Block an identity and remove it from saved contacts.
     pub fn block(&self, signing_key: &str, now: u64) -> Result<ChatProfile> {
-        validate_signing_key(signing_key)?;
+        let signing_key = validate_signing_key(signing_key)?;
         let mut state = self.store.load(now)?;
         state
             .contacts
@@ -191,7 +207,7 @@ impl ChatService {
                 return Err(ChatError::LimitReached);
             }
             state.blocks.push(BlockedIdentity {
-                signing_key: signing_key.to_string(),
+                signing_key: signing_key.clone(),
                 blocked_at: now,
             });
         }
@@ -202,7 +218,7 @@ impl ChatService {
 
     /// Remove an identity from the block list. Idempotent.
     pub fn unblock(&self, signing_key: &str, now: u64) -> Result<ChatProfile> {
-        validate_signing_key(signing_key)?;
+        let signing_key = validate_signing_key(signing_key)?;
         let mut state = self.store.load(now)?;
         state
             .blocks
@@ -277,20 +293,15 @@ fn normalize_alias(alias: Option<&str>) -> Result<Option<String>> {
     Ok(alias)
 }
 
-fn validate_signing_key(value: &str) -> Result<()> {
+fn validate_signing_key(value: &str) -> Result<String> {
     let bytes =
         hex::decode(value).map_err(|_| ChatError::InvalidQr("invalid signing key".into()))?;
     if bytes.len() != 33 {
         return Err(ChatError::InvalidQr("invalid signing key".into()));
     }
-    Ok(())
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    secp256k1::PublicKey::from_slice(&bytes)
+        .map_err(|_| ChatError::InvalidQr("invalid signing key".into()))?;
+    Ok(hex::encode(bytes))
 }
 
 #[cfg(test)]
@@ -410,6 +421,9 @@ mod tests {
         assert!(!json.contains(&hex::encode([0x22; 32])));
         assert!(!json.contains(&hex::encode([0x33; 32])));
         assert!(!json.contains(&hex::encode([0x44; 32])));
+        let debug = format!("{profile:?}");
+        assert!(!debug.contains(profile.qr.as_deref().unwrap_or("")));
+        assert!(debug.contains("REDACTED"));
     }
 
     #[test]
@@ -464,9 +478,25 @@ mod tests {
     fn disable_clears_the_invitation_and_re_enable_rotates() {
         let (service, _dir) = test_service();
         let first = service.enable(1_000).unwrap().qr.unwrap();
-        service.disable().unwrap();
-        assert!(service.profile(1_001).is_err());
-        let second = service.enable(1_002).unwrap().qr.unwrap();
+        service.disable(1_001).unwrap();
+        assert!(service.profile(1_002).is_err());
+        let second = service.enable(1_003).unwrap().qr.unwrap();
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn uppercase_signing_key_blocks_the_saved_contact() {
+        let (alice, _dir) = test_service();
+        let (bob, _bob_dir) = test_service_with(&other_secrets(0x55));
+        bob.enable(1_000).unwrap();
+        let bob_qr = bob.profile(1_000).unwrap().qr.unwrap();
+        let profile = alice
+            .import_contact(&bob_qr, Some("Bob"), false, 1_001)
+            .unwrap();
+        let key = profile.contacts[0].signing_key.to_uppercase();
+        let profile = alice.block(&key, 1_002).unwrap();
+        assert!(profile.contacts.is_empty());
+        assert_eq!(profile.blocks.len(), 1);
+        assert_eq!(profile.blocks[0].signing_key, key.to_lowercase());
     }
 }

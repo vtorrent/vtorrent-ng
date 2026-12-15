@@ -11,7 +11,7 @@ Status: Phase 1 local foundation. Chat does not send network messages yet.
 - Imported contacts are stored locally with an optional alias. The invitation token is discarded; only its digest is kept.
 - A changed key for an existing contact is rejected unless the user confirms replacement.
 - Contacts can be removed and identities blocked or unblocked. A blocked identity cannot be re-imported until it is unblocked.
-- The contact profile, invitation, contacts, and block list are encrypted with ChaCha20-Poly1305. On Unix the profile directory is `0700` and the state file is `0600`.
+- The contact profile, invitation, contacts, and block list are encrypted with ChaCha20-Poly1305. On Unix the chat, network, and profile directories are `0700` and the state file is `0600`.
 - The desktop shows the active `vtrchat1:` code so the user can share it. Treat the code as a bearer secret until it expires or is rotated. The raw invitation token is never returned separately or logged.
 
 ## What is not available

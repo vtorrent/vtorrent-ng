@@ -1946,6 +1946,7 @@ mod tests {
     fn v4_wallet_without_chat_secrets_migrates_to_v5() {
         let wallet = Wallet::create("test-pass").unwrap();
         let mut old_data = serde_json::to_value(wallet.data.clone()).unwrap();
+        old_data["version"] = serde_json::json!(4);
         old_data.as_object_mut().unwrap().remove("chat_secrets");
         let plaintext = serde_json::to_vec(&old_data).unwrap();
         let encrypted = encrypt_wallet(&plaintext, "test-pass").unwrap();
@@ -1958,6 +1959,10 @@ mod tests {
         assert_eq!(loaded.data.version, WALLET_FORMAT_VERSION);
         assert_eq!(WALLET_FORMAT_VERSION, 5);
         assert!(loaded.data.chat_secrets.is_empty());
+        let saved = loaded.to_json_file("test-pass").unwrap();
+        let reloaded = Wallet::from_json_file(&saved, "test-pass", None).unwrap();
+        assert_eq!(reloaded.data.version, 5);
+        assert!(reloaded.data.chat_secrets.is_empty());
     }
 
     #[test]

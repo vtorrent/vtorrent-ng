@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
@@ -15,13 +16,23 @@ pub const MAX_CONTACTS: usize = 500;
 pub const MAX_BLOCKS: usize = 1_000;
 
 /// A pending or active contact invitation issued by this profile.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Invitation {
     /// Hex-encoded 32-byte invitation token.
     pub token: String,
     pub issued_at: u64,
     pub expires_at: u64,
+}
+
+impl fmt::Debug for Invitation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Invitation")
+            .field("token", &"[REDACTED]")
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// A locally saved chat contact.
@@ -53,7 +64,7 @@ pub struct BlockedIdentity {
 }
 
 /// Encrypted chat profile state.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ChatState {
     pub version: u32,
@@ -64,6 +75,24 @@ pub struct ChatState {
     pub blocks: Vec<BlockedIdentity>,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+impl fmt::Debug for ChatState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChatState")
+            .field("version", &self.version)
+            .field("enabled", &self.enabled)
+            .field("profile_id", &self.profile_id)
+            .field(
+                "invitation",
+                &self.invitation.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("contacts", &self.contacts)
+            .field("blocks", &self.blocks)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 impl ChatState {
@@ -148,10 +177,24 @@ pub fn validate_alias(alias: Option<&str>) -> Result<()> {
     let Some(alias) = alias else {
         return Ok(());
     };
-    if alias.len() > MAX_ALIAS_BYTES || alias.chars().any(char::is_control) {
+    if alias.len() > MAX_ALIAS_BYTES || alias.chars().any(is_unsafe_alias_char) {
         return Err(ChatError::InvalidAlias);
     }
     Ok(())
+}
+
+fn is_unsafe_alias_char(value: char) -> bool {
+    value.is_control()
+        || matches!(
+            value,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
 }
 
 fn validate_hex<const N: usize>(value: &str, label: &str) -> Result<()> {
@@ -214,8 +257,25 @@ mod tests {
         state.contacts.push(contact([0x55; 33]));
         state.contacts[0].alias = Some("bad\u{7}alias".into());
         assert!(state.validate().is_err());
+        state.contacts[0].alias = Some("spoof\u{202E}txt".into());
+        assert!(state.validate().is_err());
         state.contacts[0].alias = Some("x".repeat(MAX_ALIAS_BYTES + 1));
         assert!(state.validate().is_err());
+    }
+
+    #[test]
+    fn debug_redacts_invitation_token() {
+        let secrets = test_secrets();
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        let token = "ab".repeat(32);
+        state.invitation = Some(Invitation {
+            token: token.clone(),
+            issued_at: 1,
+            expires_at: 2,
+        });
+        let debug = format!("{state:?}");
+        assert!(!debug.contains(&token));
+        assert!(debug.contains("REDACTED"));
     }
 
     #[test]
