@@ -740,8 +740,8 @@ pub async fn run_engine(
         return;
     }
 
-    // Snapshot the metainfo, tracker list, and file priorities.
-    let (metainfo, trackers, left, priorities) = {
+    // Snapshot the metainfo, tracker list, file priorities, and piece order.
+    let (metainfo, trackers, left, priorities, sequential) = {
         let guard = sessions.read().await;
         match guard.get_session(&session_id) {
             Ok(s) => (
@@ -749,6 +749,7 @@ pub async fn run_engine(
                 s.metainfo.all_trackers(),
                 s.metainfo.total_size.saturating_sub(s.bytes_downloaded),
                 s.file_priorities.clone(),
+                s.sequential,
             ),
             Err(_) => return,
         }
@@ -907,6 +908,10 @@ pub async fn run_engine(
         }
     }
     let scheduler = Arc::new(StdMutex::new(SchedulerState::new(metainfo.piece_count)));
+    scheduler
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .sequential = sequential;
     if let Some(selection) = selection {
         scheduler
             .lock()

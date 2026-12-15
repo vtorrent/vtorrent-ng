@@ -318,6 +318,8 @@ pub struct TorrentSessionResponse {
     pub trackers: Vec<String>,
     pub download_limit_bytes_per_sec: u64,
     pub upload_limit_bytes_per_sec: u64,
+    /// Request pieces in ascending order instead of rarest-first.
+    pub sequential: bool,
     pub vtr_earned_satoshis: u64,
     pub vtr_paid_satoshis: u64,
     pub vtr_pending_earned_satoshis: u64,

@@ -14,12 +14,13 @@ interoperability testing, a security review, or a soak on the final image.
 
 ## Evidence
 
-- `cargo test -p vtorrent-torrent` passed on 2026-12-14 after the fixes: 180
-  library tests, 2 live-swarm tests, 1 metadata-serving test, 2 temporary-root
-  tests, and 1 two-peer split test. All 186 passed.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 40 tests,
-  including the access gate, recheck, file-priority, queue, limit, and catalog
-  paths. The seven holding tests cover the funded balance, age, staking-pool
+- `cargo test -p vtorrent-torrent` passed on 2026-12-15 after the MSE/PE, PEX,
+  IPv6, and sequential changes: 201 library tests, 2 live-swarm tests, 1
+  metadata-serving test, 1 temporary-root uniqueness test, and 1 two-peer split
+  test. All 206 passed.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 42 tests,
+  including the access gate, recheck, file-priority, queue, limit, catalog,
+  encryption-setting, and sequential paths. The seven holding tests cover the funded balance, age, staking-pool
   ownership, shortfall, add, resume, and continuous check.
 - The Discover page tests cover listing, availability, duplicate warnings,
   search, and category filters. The UI suite passes 125 tests.
@@ -50,7 +51,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Add `.torrent` and magnet links | Verified | `vtorrent-rpc/src/handlers/torrent.rs` (`add_torrent`); UI form in `TorrentPage.tsx` | None for basic add |
 | File selection | Verified | `POST /api/v1/torrent/:id/files`; scheduler mask; desktop file panel | None |
 | Per-file priority | Verified | `FilePriority` Skip, Low, Normal, High; priority-first scheduling in `scheduler.rs` | None |
-| Sequential download | Missing | `scheduler.rs` is rarest-first only | Add a sequential mode for media and preview use |
+| Sequential download | Verified | Ascending-order scheduler mode; paused-session RPC and desktop file-panel toggle | None |
 | Download queue | Verified | `Waiting` state, FIFO queue, slot supervisor; default 3 active engines | Add priority ordering |
 | Bandwidth limits | Verified | Global limiter plus per-session overrides and live updates | Add adaptive mode |
 | Disk-space check | Verified | The engine checks free space after resume verification and refuses a download that cannot fit with 64 MiB headroom | None |
@@ -197,12 +198,12 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 
 ### P1: before the testnet is called complete
 
-The queue, per-torrent limits, ETA, and peer/tracker diagnostics landed on
-2026-12-14. The remaining items are still open.
+The queue, per-torrent limits, ETA, peer/tracker diagnostics, and sequential
+download landed. The remaining items are still open.
 
 | Item | Size | Why |
 |---|---|---|
-| Move files and sequential download | M | Everyday client use |
+| Move downloaded files | M | Remaining everyday client use |
 | Lifetime earnings, estimates, export, failure reasons | M | The reward loop must be understandable |
 | IPv6 DHT nodes | M | Peer discovery beyond IPv4 tracker peers |
 | Chat MVP: direct messages, contacts, blocking | XL | New product surface |

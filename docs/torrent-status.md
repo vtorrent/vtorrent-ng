@@ -95,8 +95,12 @@ claim more than the shipped code.
   `POST /api/v1/torrent/:id/limits`; zero inherits the global rate, and a live
   engine sees a change through its session limiter.
 - **ETA and diagnostics.** The session response includes `eta_secs`, bounded peer
-  addresses with ports, tracker URLs, and the per-torrent limits. The desktop
-  shows the ETA and expands peer and tracker details.
+  addresses with ports, tracker URLs, the per-torrent limits, and the sequential
+  download flag. The desktop shows the ETA and expands peer and tracker details.
+- **Sequential download.** A paused, stopped, or errored session can switch from
+  rarest-first to ascending piece order through
+  `POST /api/v1/torrent/:id/sequential` or the desktop file panel. The engine
+  snapshots the flag when it starts, so pause and resume to apply it.
 - **Peer encryption (MSE/PE).** The peer wire supports Message Stream
   Encryption / Protocol Encryption: the fixed 768-bit MODE group, a 160-bit DH
   exponent, SHA-1 `req1`/`req2`/`req3` and `VC` verification, RC4 in each
@@ -177,8 +181,8 @@ claim more than the shipped code.
 - A piece shared by a selected and a skipped file is downloaded and written in
   full. The skipped file can therefore contain partial data, but it is never
   counted as complete.
-- There is no sequential download mode yet. The queue starts waiting sessions in
-  FIFO order as slots free.
+- The queue starts waiting sessions in FIFO order as slots free. Sequential
+  download follows the same pause-before-change rule as file selection.
 - The download manager does not preallocate files or use sparse-file maps.
 - The holding balance subtracts pending mempool spends but does not subtract
   funds reserved for an open swap order or owed as incentive debt yet.
@@ -228,8 +232,8 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
-  limit, MSE/PE, and IPv6 peer changes: **193 library tests and 6 integration
-  tests**, all passing.
+  limit, MSE/PE, IPv6 peer, PEX, and sequential changes: **201 library tests
+  and 5 integration tests**, all passing.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -250,12 +254,16 @@ claim more than the shipped code.
   the engine builds `SocketAddr` values so IPv6 peers connect instead of
   failing on an ambiguous `ip:port` string. The desktop brackets IPv6 addresses
   in the peer diagnostics.
+- Sequential download: the scheduler test proves ascending piece selection, the
+  RPC test proves a running session must be paused and that a rejected change
+  leaves the mode intact, and the desktop checkbox is covered by a component
+  test.
 - PEX: `ut_pex` negotiation with Transmission 4.1.5
   (`peer_pex_id=Some(1)`), inbound PEX parsing, and a two-seeder vTorrent
   swarm. Unit tests cover IPv4/IPv6 encode/decode, flags, zero ports, and
   malformed payloads. A peer learned solely through PEX is not part of the
   automated gate yet.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **41 tests**, including
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **42 tests**, including
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.

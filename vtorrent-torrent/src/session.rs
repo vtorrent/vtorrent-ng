@@ -88,6 +88,9 @@ pub struct TorrentSession {
     /// Per-torrent upload limit. Zero inherits the global limit.
     #[serde(default)]
     pub upload_limit_bytes_per_sec: u64,
+    /// Request pieces in ascending order instead of rarest-first.
+    #[serde(default)]
+    pub sequential: bool,
     /// Connected peers.
     pub peers: Vec<TrackerPeer>,
     /// Incentive accounts per peer address.
@@ -132,6 +135,7 @@ impl TorrentSession {
             upload_speed: 0,
             download_limit_bytes_per_sec: 0,
             upload_limit_bytes_per_sec: 0,
+            sequential: false,
             peers: Vec::new(),
             incentive_accounts: HashMap::new(),
             wallet_address,

@@ -101,6 +101,8 @@ export interface TorrentSession {
   trackers: string[]
   downloadLimitBytesPerSec: number
   uploadLimitBytesPerSec: number
+  /** Request pieces in ascending order instead of rarest-first. */
+  sequential: boolean
   vtrEarnedSatoshis: number
   vtrPaidSatoshis: number
   vtrPendingEarnedSatoshis: number
@@ -598,6 +600,13 @@ export async function setTorrentFilePriorities(
     return tauriInvoke('set_torrent_file_priorities', { id, priorities })
   }
   await rpcPost(`/api/v1/torrent/${id}/files`, { priorities })
+}
+
+export async function setTorrentSequential(id: string, sequential: boolean): Promise<void> {
+  if (isTauri()) {
+    return tauriInvoke('set_torrent_sequential', { id, sequential })
+  }
+  await rpcPost(`/api/v1/torrent/${id}/sequential`, { sequential })
 }
 
 export async function setTorrentLimits(

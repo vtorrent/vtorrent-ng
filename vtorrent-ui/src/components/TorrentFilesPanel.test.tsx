@@ -3,10 +3,11 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TorrentFilesPanel from './TorrentFilesPanel'
-import { setTorrentFilePriorities, type TorrentSession } from '../hooks/useNode'
+import { setTorrentFilePriorities, setTorrentSequential, type TorrentSession } from '../hooks/useNode'
 
 vi.mock('../hooks/useNode', () => ({
   setTorrentFilePriorities: vi.fn(),
+  setTorrentSequential: vi.fn(),
 }))
 
 const torrent: TorrentSession = {
@@ -33,6 +34,7 @@ const torrent: TorrentSession = {
   trackers: [],
   downloadLimitBytesPerSec: 0,
   uploadLimitBytesPerSec: 0,
+  sequential: false,
   vtrEarnedSatoshis: 0,
   vtrPaidSatoshis: 0,
   vtrPendingEarnedSatoshis: 0,
@@ -52,6 +54,16 @@ describe('TorrentFilesPanel', () => {
     })
     await waitFor(() =>
       expect(setTorrentFilePriorities).toHaveBeenCalledWith('torrent-1', ['normal', 'skip']),
+    )
+    expect(onSaved).toHaveBeenCalled()
+  })
+
+  it('saves the sequential download setting', async () => {
+    const onSaved = vi.fn()
+    render(<TorrentFilesPanel torrent={torrent} onSaved={onSaved} />)
+    fireEvent.click(screen.getByTestId('torrent-sequential'))
+    await waitFor(() =>
+      expect(setTorrentSequential).toHaveBeenCalledWith('torrent-1', true),
     )
     expect(onSaved).toHaveBeenCalled()
   })

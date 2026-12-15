@@ -163,6 +163,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/torrent/:id/resume", post(resume_torrent))
         .route("/api/v1/torrent/:id/recheck", post(recheck_torrent))
         .route("/api/v1/torrent/:id/files", post(set_torrent_files))
+        .route(
+            "/api/v1/torrent/:id/sequential",
+            post(set_torrent_sequential_route),
+        )
         .route("/api/v1/torrent/:id/limits", post(set_torrent_limits))
         .route("/api/v1/dex/order", post(place_dex_order))
         .route("/api/v1/dex/order/:id", delete(cancel_dex_order))

@@ -77,6 +77,7 @@ pub async fn list_torrent_sessions(
                 trackers: s.metainfo.all_trackers(),
                 download_limit_bytes_per_sec: s.download_limit_bytes_per_sec,
                 upload_limit_bytes_per_sec: s.upload_limit_bytes_per_sec,
+                sequential: s.sequential,
                 vtr_earned_satoshis: summary.total_earned_satoshis,
                 vtr_paid_satoshis: summary.total_paid_satoshis,
                 vtr_pending_earned_satoshis: summary.pending_earned_satoshis,
@@ -248,6 +249,8 @@ struct PersistedTorrentSession {
     download_limit_bytes_per_sec: u64,
     #[serde(default)]
     upload_limit_bytes_per_sec: u64,
+    #[serde(default)]
+    sequential: bool,
 }
 
 /// Write the original `.torrent` bytes beside the state file and return the
@@ -315,6 +318,7 @@ pub async fn save_torrent_state(state: &AppState) -> std::io::Result<()> {
                 waiting: session.state == SessionState::Waiting,
                 download_limit_bytes_per_sec: session.download_limit_bytes_per_sec,
                 upload_limit_bytes_per_sec: session.upload_limit_bytes_per_sec,
+                sequential: session.sequential,
             });
         }
     }
@@ -415,6 +419,7 @@ pub async fn load_torrent_state(state: &AppState) -> std::io::Result<()> {
         let mut session = TorrentSession::new(metainfo.clone(), entry.wallet_address);
         session.download_limit_bytes_per_sec = entry.download_limit_bytes_per_sec;
         session.upload_limit_bytes_per_sec = entry.upload_limit_bytes_per_sec;
+        session.sequential = entry.sequential;
         if !session.metainfo.files.is_empty() {
             let priorities = if entry.file_priorities.len() == session.metainfo.files.len() {
                 entry.file_priorities
@@ -1354,6 +1359,48 @@ pub async fn set_torrent_file_priorities(
     }
     if let Err(error) = save_torrent_state(state).await {
         tracing::warn!("Could not persist torrent file priorities: {error}");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetTorrentSequentialRequest {
+    pub sequential: bool,
+}
+
+pub async fn set_torrent_sequential_route(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<SetTorrentSequentialRequest>,
+) -> RpcResult<Json<Value>> {
+    set_torrent_sequential(&state, &id, req.sequential)
+        .await
+        .map_err(RpcError::BadRequest)?;
+    Ok(Json(json!({ "success": true })))
+}
+
+/// Change a paused session's piece order. The engine reads the flag on the
+/// next resume.
+pub async fn set_torrent_sequential(
+    state: &AppState,
+    id: &str,
+    sequential: bool,
+) -> Result<(), String> {
+    {
+        let mut sessions = state.torrent_sessions.write().await;
+        let session = sessions
+            .get_session_mut(id)
+            .map_err(|_| format!("Session {id} not found"))?;
+        if !matches!(
+            session.state,
+            SessionState::Paused | SessionState::Stopped | SessionState::Error
+        ) {
+            return Err("Pause the torrent before changing sequential download".into());
+        }
+        session.sequential = sequential;
+    }
+    if let Err(error) = save_torrent_state(state).await {
+        tracing::warn!("Could not persist sequential download setting: {error}");
     }
     Ok(())
 }
@@ -2361,6 +2408,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sequential_download_requires_a_paused_session_and_persists() {
+        let state = Arc::new(AppState::new());
+        let mut session =
+            TorrentSession::new(test_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        session.state = SessionState::Paused;
+        let id = session.id.clone();
+        state.torrent_sessions.write().await.add_session(session);
+
+        set_torrent_sequential(&state, &id, true).await.unwrap();
+        assert!(
+            state
+                .torrent_sessions
+                .read()
+                .await
+                .get_session(&id)
+                .unwrap()
+                .sequential
+        );
+
+        state
+            .torrent_sessions
+            .write()
+            .await
+            .get_session_mut(&id)
+            .unwrap()
+            .state = SessionState::Downloading;
+        let error = set_torrent_sequential(&state, &id, false)
+            .await
+            .expect_err("a running session must be paused first");
+        assert!(error.contains("Pause"), "{error}");
+        assert!(
+            state
+                .torrent_sessions
+                .read()
+                .await
+                .get_session(&id)
+                .unwrap()
+                .sequential,
+            "a rejected change must not alter the mode"
+        );
+    }
+
+    #[tokio::test]
     async fn removal_is_refused_when_the_ledger_guard_reports_debt() {
         let state = Arc::new(AppState::new());
         let session =
@@ -2398,6 +2488,7 @@ mod tests {
         let mut session =
             TorrentSession::new(metainfo, "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
         session.state = SessionState::Paused;
+        session.sequential = true;
         let id = state
             .torrent_sessions
             .write()
@@ -2421,7 +2512,7 @@ mod tests {
         restored.torrent_state_path = Some(state_path);
         load_torrent_state(&restored).await.unwrap();
 
-        let (restored_id, restored_hash, restored_state) = {
+        let (restored_id, restored_hash, restored_state, restored_sequential) = {
             let sessions = restored.torrent_sessions.read().await;
             let list = sessions.list_sessions();
             assert_eq!(list.len(), 1);
@@ -2429,10 +2520,12 @@ mod tests {
                 list[0].id.clone(),
                 list[0].metainfo.info_hash,
                 list[0].state,
+                list[0].sequential,
             )
         };
         assert_eq!(restored_hash, info_hash);
         assert_eq!(restored_state, SessionState::Paused);
+        assert!(restored_sequential);
         assert_eq!(*restored.seed_ratio_target.read().await, 1.5);
         assert_eq!(restored.torrent_limits.download_rate(), 1024);
         assert_eq!(restored.torrent_limits.upload_rate(), 2048);

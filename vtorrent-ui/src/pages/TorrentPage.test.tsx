@@ -33,6 +33,7 @@ const torrent = vi.hoisted(() => ({
   trackers: ['http://tracker.example/announce'],
   downloadLimitBytesPerSec: 0,
   uploadLimitBytesPerSec: 0,
+  sequential: false,
   vtrEarnedSatoshis: 0,
   vtrPaidSatoshis: 0,
   vtrPendingEarnedSatoshis: 0,

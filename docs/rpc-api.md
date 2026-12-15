@@ -422,7 +422,21 @@ torrents it currently serves (`seeded_torrents`). Inbound seeding is opt-in
 
 Sessions and settings are persisted in `<data-dir>/torrents.json`; `.torrent`
 sources are stored under `<data-dir>/torrents/`. Sessions restored while the
-wallet is locked stay `Paused` and resume on unlock.
+wallet is locked stay `Paused` and resume on unlock. Each session includes
+`sequential`, the piece-selection order described below.
+
+### POST /api/v1/torrent/:id/sequential
+
+Change a paused, stopped, or errored torrent's piece order. The engine reads
+the flag when the session resumes; a running session is rejected.
+
+**Request:**
+```json
+{ "sequential": true }
+```
+
+`true` requests pieces in ascending index order; `false` restores
+rarest-first.
 
 ### GET /api/v1/torrent/catalog
 

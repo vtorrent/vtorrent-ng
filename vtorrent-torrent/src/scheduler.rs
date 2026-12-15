@@ -328,6 +328,8 @@ pub struct SchedulerState {
     pub max_pipelined_blocks: usize,
     /// Endgame threshold: when this many pieces remain, request from all peers.
     pub endgame_threshold: usize,
+    /// Request pieces in ascending index order instead of rarest-first.
+    pub sequential: bool,
     /// Optional per-file selection. `None` means every piece is wanted.
     selection: Option<PieceSelection>,
     /// Blocks currently in flight, keyed by piece index. Each lease expires
@@ -373,6 +375,7 @@ impl SchedulerState {
             block_size: 16 * 1024,
             max_pipelined_blocks: 5,
             endgame_threshold: 3,
+            sequential: false,
             selection: None,
             requested_blocks: HashMap::new(),
             piece_owner: HashMap::new(),
@@ -532,6 +535,18 @@ impl SchedulerState {
     /// advertised. Never lease a block of a piece the calling peer did not
     /// advertise: a well-behaved peer would ignore it and the block would be
     /// stuck until its lease expired.
+    fn piece_available(&self, peer: &[u8; 20], index: u32) -> bool {
+        !self.tracker.has_piece(index)
+            && !self.tracker.is_requested(index)
+            && !self.piece_owner.contains_key(&index)
+            && self.is_wanted(index)
+            && self.tracker.peer_has_piece(peer, index)
+            && self
+                .stalled
+                .get(&(index, *peer))
+                .is_none_or(|until| *until <= Instant::now())
+    }
+
     fn select_piece(&self, peer: &[u8; 20]) -> Option<u32> {
         let mut owned: Option<(usize, u32)> = None;
         for (index, owner) in &self.piece_owner {
@@ -547,18 +562,14 @@ impl SchedulerState {
             return Some(index);
         }
 
+        if self.sequential {
+            return (0..self.tracker.piece_count())
+                .find(|index| self.piece_available(peer, *index));
+        }
+
         let mut best: Option<(u8, usize, u32)> = None;
         for index in 0..self.tracker.piece_count() {
-            if self.tracker.has_piece(index)
-                || self.tracker.is_requested(index)
-                || self.piece_owner.contains_key(&index)
-                || !self.is_wanted(index)
-                || !self.tracker.peer_has_piece(peer, index)
-                || self
-                    .stalled
-                    .get(&(index, *peer))
-                    .is_some_and(|until| *until > Instant::now())
-            {
+            if !self.piece_available(peer, index) {
                 continue;
             }
             let count = self.tracker.peer_count_for(index);
@@ -768,6 +779,21 @@ mod tests {
         state.tracker.set_peer_bitfield([2u8; 20], &[0xE0]);
         // Piece 3 is rarest (1 peer) vs pieces 0,1,2 (2 peers).
         assert_eq!(state.select_piece(&[1u8; 20]), Some(3));
+    }
+
+    #[test]
+    fn sequential_selection_requests_pieces_in_order() {
+        let mut state = SchedulerState::new(4);
+        state.sequential = true;
+        let peer = [0x77u8; 20];
+        for index in 0..4 {
+            state.tracker.set_peer_have(peer, index);
+        }
+        assert_eq!(state.select_piece(&peer), Some(0));
+        state.mark_have(0);
+        assert_eq!(state.select_piece(&peer), Some(1));
+        state.mark_have(1);
+        assert_eq!(state.select_piece(&peer), Some(2));
     }
 
     fn file(path: &str, length: u64) -> crate::metainfo::TorrentFile {

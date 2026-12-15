@@ -20,6 +20,7 @@ pub struct TorrentResult {
     pub download_speed: u64,
     pub upload_speed: u64,
     pub peer_count: usize,
+    pub sequential: bool,
     pub error: Option<String>,
     pub vtr_earned_satoshis: u64,
     pub vtr_paid_satoshis: u64,
@@ -316,6 +317,7 @@ pub async fn get_torrent_sessions(state: tauri::State<'_, AppState>) -> Result<V
                 download_speed: s.download_speed,
                 upload_speed: s.upload_speed,
                 peer_count: s.peers.len(),
+                sequential: s.sequential,
                 error: s.error.clone(),
                 vtr_earned_satoshis: summary.total_earned_satoshis,
                 vtr_paid_satoshis: summary.total_paid_satoshis,
@@ -555,6 +557,21 @@ pub async fn set_torrent_file_priorities(
         .as_ref()
         .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
     vtorrent_rpc::handlers::torrent::set_torrent_file_priorities(&handle.rpc_state, &id, priorities)
+        .await
+        .map_err(TauriError::Torrent)
+}
+
+#[tauri::command]
+pub async fn set_torrent_sequential(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    sequential: bool,
+) -> Result<()> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    vtorrent_rpc::handlers::torrent::set_torrent_sequential(&handle.rpc_state, &id, sequential)
         .await
         .map_err(TauriError::Torrent)
 }

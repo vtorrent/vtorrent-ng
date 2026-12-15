@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { describeError } from '../api'
 import {
   setTorrentFilePriorities,
+  setTorrentSequential,
   type TorrentFilePriority,
   type TorrentSession,
 } from '../hooks/useNode'
@@ -34,6 +35,7 @@ export default function TorrentFilesPanel({
   const [priorities, setPriorities] = useState<TorrentFilePriority[]>(
     torrent.files.map(file => file.priority),
   )
+  const [sequential, setSequential] = useState(torrent.sequential)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -58,8 +60,34 @@ export default function TorrentFilesPanel({
     }
   }
 
+  const changeSequential = async (value: boolean) => {
+    const previous = sequential
+    setSequential(value)
+    setSaving(true)
+    setError(null)
+    try {
+      await setTorrentSequential(torrent.id, value)
+      onSaved()
+    } catch (reason) {
+      setSequential(previous)
+      setError(describeError(reason, 'Could not change sequential download'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return (
     <div className="mt-3 border-t border-navy-700/60 pt-3" data-testid="torrent-files-panel">
+      <label className="flex items-center gap-2 text-xs text-gray-300 mb-2">
+        <input
+          type="checkbox"
+          data-testid="torrent-sequential"
+          checked={sequential}
+          disabled={saving}
+          onChange={event => void changeSequential(event.target.checked)}
+        />
+        Sequential download (request pieces in order)
+      </label>
       <p className="text-xs text-gray-400 mb-2">
         Choose files to download. Skipped files may still contain data from pieces shared with
         selected files.
