@@ -8,29 +8,6 @@ use crate::{
 use vtorrent_torrent::session::TorrentSession;
 
 #[derive(Debug, Serialize)]
-pub struct TorrentResult {
-    pub id: String,
-    pub name: String,
-    pub info_hash: String,
-    pub state: String,
-    pub progress: f64,
-    pub size_bytes: u64,
-    pub downloaded_bytes: u64,
-    pub uploaded_bytes: u64,
-    pub download_speed: u64,
-    pub upload_speed: u64,
-    pub peer_count: usize,
-    pub sequential: bool,
-    pub error: Option<String>,
-    pub vtr_earned_satoshis: u64,
-    pub vtr_paid_satoshis: u64,
-    pub vtr_pending_earned_satoshis: u64,
-    pub vtr_pending_owed_satoshis: u64,
-    pub vtr_settled_earned_satoshis: u64,
-    pub vtr_settled_paid_satoshis: u64,
-}
-
-#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TorrentSettingsResult {
     pub download_dir: String,
@@ -294,40 +271,16 @@ pub struct AddTorrentResult {
 }
 
 #[tauri::command]
-pub async fn get_torrent_sessions(state: tauri::State<'_, AppState>) -> Result<Vec<TorrentResult>> {
+pub async fn get_torrent_sessions(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<vtorrent_rpc::models::TorrentSessionResponse>> {
     let guard = state.node.lock().await;
     let handle = guard
         .as_ref()
         .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
-    let sessions = handle.rpc_state.torrent_sessions.read().await;
-    Ok(sessions
-        .list_sessions()
-        .into_iter()
-        .map(|s| {
-            let summary = s.incentive_summary();
-            TorrentResult {
-                id: s.id.clone(),
-                name: s.metainfo.name.clone(),
-                info_hash: hex::encode(s.metainfo.info_hash),
-                state: format!("{:?}", s.state),
-                progress: s.progress(),
-                size_bytes: s.metainfo.total_size,
-                downloaded_bytes: s.bytes_downloaded,
-                uploaded_bytes: s.bytes_uploaded,
-                download_speed: s.download_speed,
-                upload_speed: s.upload_speed,
-                peer_count: s.peers.len(),
-                sequential: s.sequential,
-                error: s.error.clone(),
-                vtr_earned_satoshis: summary.total_earned_satoshis,
-                vtr_paid_satoshis: summary.total_paid_satoshis,
-                vtr_pending_earned_satoshis: summary.pending_earned_satoshis,
-                vtr_pending_owed_satoshis: summary.pending_owed_satoshis,
-                vtr_settled_earned_satoshis: summary.total_earned_satoshis,
-                vtr_settled_paid_satoshis: summary.total_paid_satoshis,
-            }
-        })
-        .collect())
+    vtorrent_rpc::handlers::torrent::list_torrent_sessions_data(&handle.rpc_state)
+        .await
+        .map_err(|error| TauriError::Torrent(error.to_string()))
 }
 
 #[tauri::command]
@@ -802,6 +755,45 @@ mod tests {
             rpc.torrent_sessions.read().await.get_session(&id).is_ok(),
             "the session must survive a refused removal"
         );
+    }
+
+    #[tokio::test]
+    async fn desktop_session_list_returns_the_full_rpc_shape() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let rpc = vtorrent_rpc::state::AppState::new();
+        let mut session =
+            TorrentSession::new(test_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        session.state = vtorrent_torrent::session::SessionState::Paused;
+        session.peers = vec![vtorrent_torrent::tracker::TrackerPeer {
+            ip: "8.8.8.8".into(),
+            port: 6881,
+            peer_id: Some([7u8; 20]),
+        }];
+        session.sequential = true;
+        rpc.torrent_sessions.write().await.add_session(session);
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc,
+            network: "vtorrent-mainnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
+        });
+
+        let sessions = get_torrent_sessions(state).await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].files.len(), 1);
+        assert_eq!(sessions[0].files[0].path, "desktop-removal-guard.iso");
+        assert_eq!(sessions[0].peers.len(), 1);
+        assert_eq!(sessions[0].peers[0].ip, "8.8.8.8");
+        assert!(sessions[0].sequential);
+        assert!(sessions[0].trackers.is_empty());
     }
 
     #[test]

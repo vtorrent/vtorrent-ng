@@ -132,7 +132,10 @@ claim more than the shipped code.
 - **Desktop**: add magnet or `.torrent`, list sessions/progress/speeds/peers,
   pause/resume, remove debt-free sessions, force-remove a debt-bearing session
   with passphrase/TOTP (explicit write-off), and edit download directory, rate
-  limits, seed ratio, and settlement budget/cap. Inbound seeding is an explicit
+  limits, seed ratio, and settlement budget/cap. The Tauri session list uses
+  the same `TorrentSessionResponse` as the RPC API, so files, peers, trackers,
+  limits, ETA, and the sequential flag cannot drift between the desktop and
+  headless surfaces. Inbound seeding is an explicit
   opt-in toggle, persisted across restarts. The desktop runs the same durable
   incentive journal/ledger/payment worker as the daemon, installs the removal
   guard, settles with the configured budget/cap, and flushes on stop/app exit.
@@ -276,7 +279,7 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-rpc --lib handlers::torrent` — **43 tests**, including
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
-- `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.
+- `cargo test -p vtorrent-tauri --lib commands::torrent` — **35 tests**.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`

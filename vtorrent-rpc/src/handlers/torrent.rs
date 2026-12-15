@@ -17,6 +17,14 @@ use vtorrent_torrent::session::SessionState;
 pub async fn list_torrent_sessions(
     State(state): State<Arc<AppState>>,
 ) -> RpcResult<Json<Vec<TorrentSessionResponse>>> {
+    Ok(Json(list_torrent_sessions_data(&state).await?))
+}
+
+/// The session list without the HTTP wrapper. The Tauri bridge uses this so
+/// the desktop and the RPC API cannot drift into different shapes.
+pub async fn list_torrent_sessions_data(
+    state: &AppState,
+) -> RpcResult<Vec<TorrentSessionResponse>> {
     let sessions = state.torrent_sessions.read().await;
     let result: Vec<TorrentSessionResponse> = sessions
         .list_sessions()
@@ -88,7 +96,7 @@ pub async fn list_torrent_sessions(
         })
         .collect();
 
-    Ok(Json(result))
+    Ok(result)
 }
 
 pub async fn get_torrent_settings(
