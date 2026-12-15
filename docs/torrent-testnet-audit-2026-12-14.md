@@ -15,12 +15,12 @@ interoperability testing, a security review, or a soak on the final image.
 ## Evidence
 
 - `cargo test -p vtorrent-torrent` passed on 2026-12-15 after the MSE/PE, PEX,
-  IPv6, and sequential changes: 201 library tests, 2 live-swarm tests, 1
+  IPv6, sequential, and move changes: 206 library tests, 2 live-swarm tests, 1
   metadata-serving test, 1 temporary-root uniqueness test, and 1 two-peer split
-  test. All 206 passed.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 42 tests,
+  test. All 211 passed.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 43 tests,
   including the access gate, recheck, file-priority, queue, limit, catalog,
-  encryption-setting, and sequential paths. The seven holding tests cover the funded balance, age, staking-pool
+  encryption-setting, sequential, and move paths. The seven holding tests cover the funded balance, age, staking-pool
   ownership, shortfall, add, resume, and continuous check.
 - The Discover page tests cover listing, availability, duplicate warnings,
   search, and category filters. The UI suite passes 125 tests.
@@ -35,7 +35,7 @@ interoperability testing, a security review, or a soak on the final image.
 
 | Area | State | Testnet decision |
 |---|---|---|
-| Core download and resume | Strong | Queue and per-torrent limits landed; add sequential and move |
+| Core download and resume | Strong | Queue, limits, sequential order, and verified moves landed |
 | Peer discovery | Strong | Private isolation and PEX landed; add IPv6 DHT nodes and UPnP/NAT-PMP |
 | Client compatibility | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 verified in both directions with MSE/PE |
 | Earnings | Partial | Add lifetime totals, estimates, and export |
@@ -57,15 +57,16 @@ interoperability testing, a security review, or a soak on the final image.
 | Disk-space check | Verified | The engine checks free space after resume verification and refuses a download that cannot fit with 64 MiB headroom | None |
 | Duplicate handling | Verified | `add_torrent_metainfo` rejects the same info hash with "Torrent is already added" | Also offer "open existing session" |
 | Force recheck | Verified | `recheck_torrent_session` re-hashes an owned session, rebuilds the resume bitfield, and updates progress; RPC and desktop button | None |
-| Move downloaded files | Missing | The global download directory applies to new adds only | Add a per-session move with verification |
+| Move downloaded files | Verified | `engine_disk::move_completed_torrent` verifies ownership and every destination piece; RPC and desktop file-panel move | None |
 | Time remaining | Verified | `TorrentSession::eta_secs` and the desktop ETA | None |
 | Peer and tracker diagnostics | Verified | RPC peer addresses/ports, tracker list, desktop expandable details | Add per-peer transfer state |
 | Restart recovery | Verified | Resume files, persistence, backoff, and live-swarm tests | Keep, extend to queue state |
 | Private torrent isolation | Verified | `Metainfo::may_use_dht` keeps BEP-27 torrents off the DHT in the engine and seeder | None |
 
-The core download path is sound. The missing file controls are the largest
-client-parity gap. A torrent client without file selection feels incomplete to
-users who download multi-file content.
+The core download path and per-file controls are in place. File selection,
+priorities, sequential order, and verified moves cover the everyday
+client-parity gaps; the remaining P1 work is earnings UX, IPv6 DHT, chat, and
+UPnP/NAT-PMP.
 
 ## 2. Connectivity and compatibility
 
@@ -198,12 +199,11 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 
 ### P1: before the testnet is called complete
 
-The queue, per-torrent limits, ETA, peer/tracker diagnostics, and sequential
-download landed. The remaining items are still open.
+The queue, per-torrent limits, ETA, peer/tracker diagnostics, sequential
+download, and verified file moves landed. The remaining items are still open.
 
 | Item | Size | Why |
 |---|---|---|
-| Move downloaded files | M | Remaining everyday client use |
 | Lifetime earnings, estimates, export, failure reasons | M | The reward loop must be understandable |
 | IPv6 DHT nodes | M | Peer discovery beyond IPv4 tracker peers |
 | Chat MVP: direct messages, contacts, blocking | XL | New product surface |

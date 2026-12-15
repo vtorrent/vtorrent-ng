@@ -101,6 +101,13 @@ claim more than the shipped code.
   rarest-first to ascending piece order through
   `POST /api/v1/torrent/:id/sequential` or the desktop file panel. The engine
   snapshots the flag when it starts, so pause and resume to apply it.
+- **Move downloaded data.** A paused, stopped, or errored torrent can move to a
+  per-session directory through `POST /api/v1/torrent/:id/move` or the desktop
+  file panel. The disk helper checks the ownership marker, moves or copies the
+  payload, verifies every piece at the destination, rolls back a same-filesystem
+  rename on failure, and removes the source only after a verified copy. The
+  source map and persisted state point at the new directory; the seeder is
+  unregistered until the session is resumed.
 - **Peer encryption (MSE/PE).** The peer wire supports Message Stream
   Encryption / Protocol Encryption: the fixed 768-bit MODE group, a 160-bit DH
   exponent, SHA-1 `req1`/`req2`/`req3` and `VC` verification, RC4 in each
@@ -232,8 +239,8 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
-  limit, MSE/PE, IPv6 peer, PEX, and sequential changes: **201 library tests
-  and 5 integration tests**, all passing.
+  limit, MSE/PE, IPv6 peer, PEX, sequential, and move changes: **206 library
+  tests and 5 integration tests**, all passing.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -258,12 +265,15 @@ claim more than the shipped code.
   RPC test proves a running session must be paused and that a rejected change
   leaves the mode intact, and the desktop checkbox is covered by a component
   test.
+- Move downloaded data: tests cover single-file and multi-file layouts, the
+  forced copy path, ownership refusal, existing-destination refusal, SHA-1
+  rollback on a corrupt payload, and the RPC source-map update.
 - PEX: `ut_pex` negotiation with Transmission 4.1.5
   (`peer_pex_id=Some(1)`), inbound PEX parsing, and a two-seeder vTorrent
   swarm. Unit tests cover IPv4/IPv6 encode/decode, flags, zero ports, and
   malformed payloads. A peer learned solely through PEX is not part of the
   automated gate yet.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **42 tests**, including
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **43 tests**, including
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.

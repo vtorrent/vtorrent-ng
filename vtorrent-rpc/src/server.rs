@@ -167,6 +167,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/torrent/:id/sequential",
             post(set_torrent_sequential_route),
         )
+        .route("/api/v1/torrent/:id/move", post(move_torrent_route))
         .route("/api/v1/torrent/:id/limits", post(set_torrent_limits))
         .route("/api/v1/dex/order", post(place_dex_order))
         .route("/api/v1/dex/order/:id", delete(cancel_dex_order))

@@ -577,6 +577,22 @@ pub async fn set_torrent_sequential(
 }
 
 #[tauri::command]
+pub async fn move_torrent(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    download_dir: String,
+) -> Result<()> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    vtorrent_rpc::handlers::torrent::move_torrent_session(&handle.rpc_state, &id, &download_dir)
+        .await
+        .map_err(TauriError::Torrent)?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_torrent_limits(
     state: tauri::State<'_, AppState>,
     id: String,

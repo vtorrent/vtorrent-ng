@@ -602,6 +602,13 @@ export async function setTorrentFilePriorities(
   await rpcPost(`/api/v1/torrent/${id}/files`, { priorities })
 }
 
+export async function moveTorrent(id: string, downloadDir: string): Promise<void> {
+  if (isTauri()) {
+    return tauriInvoke('move_torrent', { id, downloadDir })
+  }
+  await rpcPost(`/api/v1/torrent/${id}/move`, { download_dir: downloadDir })
+}
+
 export async function setTorrentSequential(id: string, sequential: boolean): Promise<void> {
   if (isTauri()) {
     return tauriInvoke('set_torrent_sequential', { id, sequential })

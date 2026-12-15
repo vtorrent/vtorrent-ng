@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { describeError } from '../api'
+import { describeError, isTauri } from '../api'
 import {
+  moveTorrent,
   setTorrentFilePriorities,
   setTorrentSequential,
   type TorrentFilePriority,
@@ -55,6 +56,37 @@ export default function TorrentFilesPanel({
     } catch (reason) {
       setPriorities(previous)
       setError(describeError(reason, 'Could not change file priorities'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const pickAndMove = async () => {
+    let target: string | null
+    try {
+      if (isTauri()) {
+        const { open } = await import('@tauri-apps/plugin-dialog')
+        const selected = await open({
+          directory: true,
+          multiple: false,
+          title: 'Move torrent data to a folder',
+        })
+        target = typeof selected === 'string' ? selected : null
+      } else {
+        target = window.prompt('Move torrent data to directory')
+      }
+    } catch (reason) {
+      setError(describeError(reason, 'Could not open the directory picker'))
+      return
+    }
+    if (!target) return
+    setSaving(true)
+    setError(null)
+    try {
+      await moveTorrent(torrent.id, target)
+      onSaved()
+    } catch (reason) {
+      setError(describeError(reason, 'Could not move torrent data'))
     } finally {
       setSaving(false)
     }
@@ -121,6 +153,20 @@ export default function TorrentFilesPanel({
         ))}
       </ul>
       {error && <p className="text-xs text-red-400 mt-2">{error}</p>}
+      <div className="mt-3 flex items-center justify-between gap-3 border-t border-navy-700/60 pt-3">
+        <p className="text-xs text-gray-400">
+          Move the complete payload to another folder.
+        </p>
+        <button
+          type="button"
+          data-testid="torrent-move"
+          className="btn-secondary text-xs"
+          disabled={saving}
+          onClick={() => void pickAndMove()}
+        >
+          Move…
+        </button>
+      </div>
     </div>
   )
 }

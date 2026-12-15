@@ -438,6 +438,23 @@ the flag when the session resumes; a running session is rejected.
 `true` requests pieces in ascending index order; `false` restores
 rarest-first.
 
+### POST /api/v1/torrent/:id/move
+
+Move a paused, stopped, or errored torrent's payload to another directory. The
+destination must be absolute and must not already contain the payload. The
+handler verifies every piece at the destination; a same-filesystem rename is
+rolled back if verification fails, and a copy is deleted from the source only
+after verification.
+
+**Request:**
+```json
+{ "download_dir": "/absolute/new/parent" }
+```
+
+The torrent's name is created under the given directory. The session's
+per-session download directory and persisted source are updated; resume the
+session to seed from the new location.
+
 ### GET /api/v1/torrent/catalog
 
 Returns the indexed on-chain catalog entries:

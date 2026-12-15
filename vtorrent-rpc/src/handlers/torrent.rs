@@ -1406,6 +1406,77 @@ pub async fn set_torrent_sequential(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct MoveTorrentRequest {
+    pub download_dir: String,
+}
+
+pub async fn move_torrent_route(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<MoveTorrentRequest>,
+) -> RpcResult<Json<Value>> {
+    let download_dir = move_torrent_session(&state, &id, &req.download_dir)
+        .await
+        .map_err(RpcError::BadRequest)?;
+    Ok(Json(json!({
+        "success": true,
+        "download_dir": download_dir.to_string_lossy(),
+    })))
+}
+
+/// Move a paused, complete torrent's payload to another directory. The disk
+/// helper verifies every piece at the destination and removes the source only
+/// after verification.
+pub async fn move_torrent_session(
+    state: &AppState,
+    id: &str,
+    new_download_dir: &str,
+) -> Result<PathBuf, String> {
+    let new_download_dir = new_download_dir.trim();
+    if new_download_dir.is_empty() {
+        return Err("Destination directory is required".into());
+    }
+    let destination = PathBuf::from(new_download_dir);
+    if !destination.is_absolute() {
+        return Err("Destination directory must be absolute".into());
+    }
+    let (metainfo, session_state) = {
+        let sessions = state.torrent_sessions.read().await;
+        let session = sessions
+            .get_session(id)
+            .map_err(|_| format!("Session {id} not found"))?;
+        (session.metainfo.clone(), session.state)
+    };
+    if !matches!(
+        session_state,
+        SessionState::Paused | SessionState::Stopped | SessionState::Error
+    ) {
+        return Err("Pause the torrent before moving its data".into());
+    }
+    let old_download_dir = session_download_dir(state, id).await;
+    if let Some(seeder) = state.torrent_seeder.read().await.clone() {
+        seeder.unregister_session(&metainfo.info_hash, id).await;
+    }
+    vtorrent_torrent::engine_disk::move_completed_torrent(
+        &metainfo,
+        &old_download_dir,
+        &destination,
+    )
+    .await?;
+    {
+        let mut sources = state.torrent_sources.write().await;
+        let source = sources
+            .get_mut(id)
+            .ok_or_else(|| format!("Session {id} has no persisted source"))?;
+        source.download_dir = Some(destination.clone());
+    }
+    if let Err(error) = save_torrent_state(state).await {
+        tracing::warn!("Could not persist the torrent move: {error}");
+    }
+    Ok(destination)
+}
+
+#[derive(Debug, Deserialize)]
 pub struct SetTorrentLimitsRequest {
     pub download_bytes_per_sec: u64,
     pub upload_bytes_per_sec: u64,
@@ -2405,6 +2476,87 @@ mod tests {
         );
 
         vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Off);
+    }
+
+    #[tokio::test]
+    async fn move_torrent_session_moves_completed_data_and_updates_the_source() {
+        use sha1::{Digest, Sha1};
+        use vtorrent_torrent::engine_disk::{resume_file_path, write_piece_to_disk};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let destination = dir.path().join("destination");
+        std::fs::create_dir_all(&source).unwrap();
+        let metainfo = Metainfo {
+            info_hash: [0x63; 20],
+            name: "payload".into(),
+            total_size: 4,
+            piece_length: 4,
+            piece_count: 1,
+            pieces: vec![Sha1::digest(b"good").into()],
+            announce: None,
+            announce_list: Vec::new(),
+            files: vec![TorrentFile {
+                path: vec!["data".into()],
+                length: 4,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: false,
+            is_private: false,
+        };
+        assert!(write_piece_to_disk(&metainfo, &source, 0, b"good").await);
+        let resume = resume_file_path(&source, &metainfo.info_hash);
+        std::fs::write(&resume, [0x80]).unwrap();
+
+        let state = Arc::new(AppState::new());
+        let mut session =
+            TorrentSession::new(metainfo, "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        session.state = SessionState::Paused;
+        let id = session.id.clone();
+        state.torrent_sessions.write().await.add_session(session);
+        state.torrent_sources.write().await.insert(
+            id.clone(),
+            TorrentSource {
+                source_type: "file".into(),
+                source: "test".into(),
+                download_dir: Some(source.clone()),
+            },
+        );
+
+        let moved = move_torrent_session(&state, &id, destination.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(moved, destination);
+        assert_eq!(
+            std::fs::read(destination.join("payload/data")).unwrap(),
+            b"good"
+        );
+        assert!(!source.join("payload").exists());
+        assert_eq!(
+            state
+                .torrent_sources
+                .read()
+                .await
+                .get(&id)
+                .unwrap()
+                .download_dir
+                .clone(),
+            Some(destination.clone())
+        );
+
+        state
+            .torrent_sessions
+            .write()
+            .await
+            .get_session_mut(&id)
+            .unwrap()
+            .state = SessionState::Downloading;
+        let error = move_torrent_session(&state, &id, destination.to_str().unwrap())
+            .await
+            .expect_err("a running session must be paused first");
+        assert!(error.contains("Pause"), "{error}");
     }
 
     #[tokio::test]

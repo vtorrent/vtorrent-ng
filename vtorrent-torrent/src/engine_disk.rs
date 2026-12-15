@@ -36,6 +36,278 @@ pub async fn piece_on_disk_matches(
     }
 }
 
+/// Move a complete torrent's payload to another directory, then verify every
+/// piece at the destination. The source is removed only after a copy has been
+/// verified; a same-filesystem rename is verified in place and rolled back on
+/// failure.
+pub async fn move_completed_torrent(
+    metainfo: &Metainfo,
+    old_download_dir: &std::path::Path,
+    new_download_dir: &std::path::Path,
+) -> Result<(), String> {
+    move_completed_torrent_inner(metainfo, old_download_dir, new_download_dir, false).await
+}
+
+async fn move_completed_torrent_inner(
+    metainfo: &Metainfo,
+    old_download_dir: &std::path::Path,
+    new_download_dir: &std::path::Path,
+    force_copy: bool,
+) -> Result<(), String> {
+    if !old_download_dir.is_absolute() || !new_download_dir.is_absolute() {
+        return Err("source and destination directories must be absolute".into());
+    }
+    if metainfo.piece_count == 0 {
+        return Err("torrent has no pieces".into());
+    }
+    let old_dir = tokio::fs::canonicalize(old_download_dir)
+        .await
+        .map_err(|error| format!("could not resolve the source directory: {error}"))?;
+    let old_base = torrent_base(&old_dir, metainfo, false)
+        .await
+        .ok_or_else(|| "torrent source directory is missing or unsafe".to_string())?;
+    let old_payload = if metainfo.single_file {
+        old_base.join(&metainfo.name)
+    } else {
+        old_base.clone()
+    };
+    let metadata = tokio::fs::symlink_metadata(&old_payload)
+        .await
+        .map_err(|error| format!("torrent payload is missing: {error}"))?;
+    if metadata.file_type().is_symlink()
+        || (metainfo.single_file && !metadata.is_file())
+        || (!metainfo.single_file && !metadata.is_dir())
+    {
+        return Err("torrent payload has an unsafe file type".into());
+    }
+
+    let old_marker = marker_path(&old_base, metainfo);
+    let expected_marker = marker_value(&metainfo.info_hash);
+    match read_marker(&old_marker).await {
+        Ok(value) if value == expected_marker => {}
+        _ => return Err("torrent data is not owned by this info hash; refusing to move".into()),
+    }
+
+    tokio::fs::create_dir_all(new_download_dir)
+        .await
+        .map_err(|error| format!("could not create the destination directory: {error}"))?;
+    let new_dir = tokio::fs::canonicalize(new_download_dir)
+        .await
+        .map_err(|error| format!("could not resolve the destination directory: {error}"))?;
+    if new_dir == old_dir {
+        return Err("source and destination are the same directory".into());
+    }
+    if !metainfo.single_file && new_dir.starts_with(&old_payload) {
+        return Err("cannot move a torrent directory into itself".into());
+    }
+    let new_payload = new_dir.join(&metainfo.name);
+    let new_marker = marker_path(&new_dir, metainfo);
+    let new_resume = resume_file_path(&new_dir, &metainfo.info_hash);
+    if tokio::fs::try_exists(&new_payload).await.unwrap_or(true) {
+        return Err(format!(
+            "destination already exists: {}",
+            new_payload.display()
+        ));
+    }
+    if metainfo.single_file && tokio::fs::try_exists(&new_marker).await.unwrap_or(true) {
+        return Err("destination ownership marker already exists".into());
+    }
+
+    let old_resume = resume_file_path(&old_dir, &metainfo.info_hash);
+    let resume = match tokio::fs::symlink_metadata(&old_resume).await {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= 4 * 1024 * 1024 => {
+            tokio::fs::read(&old_resume).await.ok()
+        }
+        Ok(_) => {
+            tracing::warn!(
+                path = %old_resume.display(),
+                "Ignoring an oversized or unsafe resume file while moving a torrent"
+            );
+            None
+        }
+        Err(_) => None,
+    };
+
+    if !force_copy {
+        match tokio::fs::rename(&old_payload, &new_payload).await {
+            Ok(()) => {
+                if !verify_moved_payload(metainfo, &new_dir).await {
+                    return Err(match tokio::fs::rename(&new_payload, &old_payload).await {
+                        Ok(()) => "moved data failed SHA-1 verification; source restored".into(),
+                        Err(rollback) => format!(
+                            "moved data failed SHA-1 verification and could not be restored to the source: {rollback}"
+                        ),
+                    });
+                }
+                if metainfo.single_file
+                    && !ensure_torrent_marker(&new_dir, &new_marker, metainfo, false).await
+                {
+                    return Err(match tokio::fs::rename(&new_payload, &old_payload).await {
+                        Ok(()) => "could not write the destination ownership marker; source restored"
+                            .into(),
+                        Err(rollback) => format!(
+                            "could not write the destination ownership marker and could not restore the source: {rollback}"
+                        ),
+                    });
+                }
+                if let Some(bytes) = resume.as_deref() {
+                    if let Err(error) = write_resume_copy(&new_resume, bytes).await {
+                        tracing::warn!(
+                            path = %new_resume.display(),
+                            "Could not move the resume bitfield: {error}"
+                        );
+                    }
+                }
+                if metainfo.single_file {
+                    let _ = tokio::fs::remove_file(&old_marker).await;
+                }
+                let _ = tokio::fs::remove_file(&old_resume).await;
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {}
+            Err(error) => {
+                return Err(format!("could not move the torrent payload: {error}"));
+            }
+        }
+    }
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let staging = new_dir.join(format!(
+        ".vtorrent-move-{}-{stamp}",
+        hex::encode(metainfo.info_hash)
+    ));
+    tokio::fs::create_dir(&staging)
+        .await
+        .map_err(|error| format!("could not create the move staging directory: {error}"))?;
+    let staged_payload = staging.join(&metainfo.name);
+    let copy_result = {
+        let source = old_payload.clone();
+        let target = staged_payload.clone();
+        tokio::task::spawn_blocking(move || copy_tree_blocking(&source, &target)).await
+    };
+    match copy_result {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(format!("could not copy the torrent payload: {error}"));
+        }
+        Err(error) => {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(format!("could not run the torrent copy: {error}"));
+        }
+    }
+    if !verify_moved_payload(metainfo, &staging).await {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err("copied data failed SHA-1 verification; source left untouched".into());
+    }
+    if metainfo.single_file
+        && !ensure_torrent_marker(&staging, &marker_path(&staging, metainfo), metainfo, false).await
+    {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err("could not write the staged ownership marker".into());
+    }
+    if let Some(bytes) = resume.as_deref() {
+        if let Err(error) =
+            write_resume_copy(&resume_file_path(&staging, &metainfo.info_hash), bytes).await
+        {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(format!("could not write the staged resume file: {error}"));
+        }
+    }
+    if let Err(error) = tokio::fs::rename(&staged_payload, &new_payload).await {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(format!("could not promote the moved payload: {error}"));
+    }
+    if metainfo.single_file {
+        let staged_marker = marker_path(&staging, metainfo);
+        if let Err(error) = tokio::fs::rename(&staged_marker, &new_marker).await {
+            let _ = tokio::fs::remove_dir_all(&new_payload).await;
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(format!("could not promote the ownership marker: {error}"));
+        }
+    }
+    if resume.is_some() {
+        let staged_resume = resume_file_path(&staging, &metainfo.info_hash);
+        if let Err(error) = tokio::fs::rename(&staged_resume, &new_resume).await {
+            tracing::warn!(
+                path = %new_resume.display(),
+                "Could not promote the resume bitfield: {error}"
+            );
+        }
+    }
+    let _ = tokio::fs::remove_dir(&staging).await;
+
+    if metainfo.single_file {
+        if let Err(error) = tokio::fs::remove_file(&old_payload).await {
+            tracing::warn!(
+                path = %old_payload.display(),
+                "Moved torrent data but could not remove the source file: {error}"
+            );
+        }
+        let _ = tokio::fs::remove_file(&old_marker).await;
+    } else if let Err(error) = tokio::fs::remove_dir_all(&old_payload).await {
+        tracing::warn!(
+            path = %old_payload.display(),
+            "Moved torrent data but could not remove the source directory: {error}"
+        );
+    }
+    let _ = tokio::fs::remove_file(&old_resume).await;
+    Ok(())
+}
+
+async fn verify_moved_payload(metainfo: &Metainfo, download_dir: &std::path::Path) -> bool {
+    for index in 0..metainfo.piece_count {
+        if !piece_on_disk_matches(metainfo, download_dir, index).await {
+            return false;
+        }
+    }
+    true
+}
+
+async fn write_resume_copy(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path).await?;
+    file.write_all(bytes).await?;
+    file.sync_all().await
+}
+
+fn copy_tree_blocking(source: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(source)?;
+    if metadata.file_type().is_symlink() {
+        return Err(std::io::Error::other(
+            "refusing to move a torrent payload containing a symlink",
+        ));
+    }
+    if metadata.is_dir() {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            if entry.file_type()?.is_symlink() {
+                return Err(std::io::Error::other(
+                    "refusing to move a torrent payload containing a symlink",
+                ));
+            }
+            copy_tree_blocking(&entry.path(), &target.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else if metadata.is_file() {
+        std::fs::copy(source, target)?;
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "refusing to move a torrent payload containing a special file",
+        ))
+    }
+}
+
 /// The length of a piece (the last piece may be shorter).
 ///
 /// Returns 0 for an out-of-range index or when the offset would overflow, so
@@ -1577,5 +1849,159 @@ mod adoption_tests {
             std::fs::read(payload.join(".vtorrent-torrent")).unwrap(),
             marker_value(&torrent.info_hash).as_bytes()
         );
+    }
+
+    fn single_fixture(hash: u8) -> Metainfo {
+        Metainfo {
+            info_hash: [hash; 20],
+            name: "file.bin".into(),
+            total_size: 4,
+            piece_length: 4,
+            piece_count: 1,
+            pieces: vec![Sha1::digest(b"good").into()],
+            announce: None,
+            announce_list: vec![],
+            files: vec![TorrentFile {
+                path: vec!["file.bin".into()],
+                length: 4,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: true,
+            is_private: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn move_completed_single_file_moves_payload_marker_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let destination = dir.path().join("destination");
+        std::fs::create_dir_all(&source).unwrap();
+        let torrent = single_fixture(0x41);
+        assert!(write_piece_to_disk(&torrent, &source, 0, b"good").await);
+        let resume = resume_file_path(&source, &torrent.info_hash);
+        std::fs::write(&resume, [0x80]).unwrap();
+
+        move_completed_torrent(&torrent, &source, &destination)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read(destination.join("file.bin")).unwrap(),
+            b"good"
+        );
+        assert!(destination
+            .join(format!(
+                ".vtorrent-torrent-{}",
+                hex::encode(torrent.info_hash)
+            ))
+            .exists());
+        assert!(destination
+            .join(format!("{}.vtorrent", hex::encode(torrent.info_hash)))
+            .exists());
+        assert!(!source.join("file.bin").exists());
+        assert!(!resume.exists());
+    }
+
+    #[tokio::test]
+    async fn move_completed_multi_file_moves_root_marker_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let destination = dir.path().join("destination");
+        std::fs::create_dir_all(&source).unwrap();
+        let torrent = fixture(0x42);
+        assert!(write_piece_to_disk(&torrent, &source, 0, b"good").await);
+        let resume = resume_file_path(&source, &torrent.info_hash);
+        std::fs::write(&resume, [0x80]).unwrap();
+
+        move_completed_torrent(&torrent, &source, &destination)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read(destination.join("payload/data")).unwrap(),
+            b"good"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("payload/.vtorrent-torrent")).unwrap(),
+            marker_value(&torrent.info_hash).as_bytes()
+        );
+        assert!(destination
+            .join(format!("{}.vtorrent", hex::encode(torrent.info_hash)))
+            .exists());
+        assert!(!source.join("payload").exists());
+        assert!(!resume.exists());
+    }
+
+    #[tokio::test]
+    async fn move_copy_path_verifies_then_removes_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let destination = dir.path().join("destination");
+        std::fs::create_dir_all(&source).unwrap();
+        let torrent = fixture(0x43);
+        assert!(write_piece_to_disk(&torrent, &source, 0, b"good").await);
+
+        move_completed_torrent_inner(&torrent, &source, &destination, true)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read(destination.join("payload/data")).unwrap(),
+            b"good"
+        );
+        assert!(!source.join("payload").exists());
+    }
+
+    #[tokio::test]
+    async fn move_refuses_unowned_data_and_an_existing_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let destination = dir.path().join("destination");
+        std::fs::create_dir_all(&source).unwrap();
+        let torrent = single_fixture(0x44);
+        std::fs::write(source.join("file.bin"), b"good").unwrap();
+
+        assert!(
+            move_completed_torrent(&torrent, &source, &destination)
+                .await
+                .is_err(),
+            "data without the ownership marker must not move"
+        );
+        assert!(source.join("file.bin").exists());
+
+        std::fs::remove_file(source.join("file.bin")).unwrap();
+        assert!(write_piece_to_disk(&torrent, &source, 0, b"good").await);
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("file.bin"), b"existing").unwrap();
+        assert!(
+            move_completed_torrent(&torrent, &source, &destination)
+                .await
+                .is_err(),
+            "an existing destination file must not be overwritten"
+        );
+        assert!(source.join("file.bin").exists());
+    }
+
+    #[tokio::test]
+    async fn move_rolls_back_when_the_moved_data_fails_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let destination = dir.path().join("destination");
+        std::fs::create_dir_all(&source).unwrap();
+        let torrent = single_fixture(0x45);
+        assert!(write_piece_to_disk(&torrent, &source, 0, b"good").await);
+        std::fs::write(source.join("file.bin"), b"evil").unwrap();
+
+        assert!(
+            move_completed_torrent(&torrent, &source, &destination)
+                .await
+                .is_err(),
+            "corrupt data must not be accepted"
+        );
+        assert_eq!(std::fs::read(source.join("file.bin")).unwrap(), b"evil");
+        assert!(!destination.join("file.bin").exists());
     }
 }
