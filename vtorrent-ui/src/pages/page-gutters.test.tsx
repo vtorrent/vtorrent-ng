@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import EarningsPage from './EarningsPage'
 import GovernancePage from './GovernancePage'
 import NotificationsPage from './NotificationsPage'
+import ChatPage from './ChatPage'
 
 vi.mock('../hooks/useWallet', () => ({
   useWallet: () => ({
@@ -47,6 +48,23 @@ vi.mock('../hooks/useNode', () => ({
   getWalletUtxos: vi.fn().mockResolvedValue([]),
 }))
 
+vi.mock('../hooks/useChat', () => ({
+  fetchChatStatus: vi.fn().mockResolvedValue({
+    state: 'disabled',
+    message: 'Chat is not enabled.',
+    requiredSats: 0,
+    balanceSats: 0,
+  }),
+  fetchChatProfile: vi.fn(),
+  enableChat: vi.fn(),
+  disableChat: vi.fn(),
+  rotateChatInvitation: vi.fn(),
+  importChatContact: vi.fn(),
+  removeChatContact: vi.fn(),
+  blockChatIdentity: vi.fn(),
+  unblockChatIdentity: vi.fn(),
+}))
+
 /**
  * Every page renders inside <main>, which has no padding of its own: each page
  * supplies its own gutter. A page that forgets it renders flush against the
@@ -59,6 +77,7 @@ describe('page gutters', () => {
     ['Governance', GovernancePage],
     ['Earnings', EarningsPage],
     ['Notifications', NotificationsPage],
+    ['Chat', ChatPage],
   ]
 
   for (const [name, Page] of pages) {

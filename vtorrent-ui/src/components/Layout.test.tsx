@@ -48,10 +48,12 @@ describe('layout navigation', () => {
 
     expect(screen.getByText('Wallet')).toBeInTheDocument()
     expect(screen.getByText('Earn')).toBeInTheDocument()
+    expect(screen.getByText('Connect')).toBeInTheDocument()
     expect(screen.getByText('Trade')).toBeInTheDocument()
     expect(screen.getByText('System')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Dashboard' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Staking' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Chat' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Lock Wallet' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Notifications' })).toBeInTheDocument()
   })

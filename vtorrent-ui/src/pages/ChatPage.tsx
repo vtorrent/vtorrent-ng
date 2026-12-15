@@ -1,0 +1,393 @@
+import { useEffect, useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
+import { Ban, Copy, RefreshCw, Trash2 } from 'lucide-react'
+import { describeError } from '../api'
+import {
+  blockChatIdentity,
+  disableChat,
+  enableChat,
+  fetchChatProfile,
+  fetchChatStatus,
+  importChatContact,
+  removeChatContact,
+  rotateChatInvitation,
+  unblockChatIdentity,
+  type ChatProfile,
+  type ChatStatus,
+} from '../hooks/useChat'
+
+function shortKey(key: string): string {
+  return key.length > 20 ? `${key.slice(0, 12)}...${key.slice(-8)}` : key
+}
+
+function formatExpiry(seconds: number | null): string {
+  if (!seconds) return ''
+  return new Date(seconds * 1000).toLocaleString()
+}
+
+export default function ChatPage() {
+  const [status, setStatus] = useState<ChatStatus | null>(null)
+  const [profile, setProfile] = useState<ChatProfile | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [qr, setQr] = useState('')
+  const [alias, setAlias] = useState('')
+  const [replace, setReplace] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      try {
+        const next = await fetchChatStatus()
+        if (cancelled) return
+        setStatus(next)
+        if (next.state === 'enabled') {
+          const nextProfile = await fetchChatProfile()
+          if (!cancelled) setProfile(nextProfile)
+        } else {
+          setProfile(null)
+        }
+      } catch (event) {
+        if (!cancelled) setError(describeError(event, 'Could not load chat'))
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await action()
+    } catch (event) {
+      setError(describeError(event, 'Chat action failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleEnable = () =>
+    run(async () => {
+      const next = await enableChat()
+      setProfile(next)
+      setStatus(current =>
+        current ? { ...current, state: 'enabled', message: 'Chat is enabled.' } : current,
+      )
+    })
+
+  const handleDisable = () =>
+    run(async () => {
+      await disableChat()
+      setProfile(null)
+      setStatus(current =>
+        current ? { ...current, state: 'disabled', message: 'Chat is not enabled.' } : current,
+      )
+    })
+
+  const handleRotate = () =>
+    run(async () => {
+      setProfile(await rotateChatInvitation())
+    })
+
+  const handleImport = () =>
+    run(async () => {
+      const next = await importChatContact(qr, alias || null, replace)
+      setProfile(next)
+      setQr('')
+      setAlias('')
+      setReplace(false)
+    })
+
+  const handleRemove = (signingKey: string) =>
+    run(async () => {
+      setProfile(await removeChatContact(signingKey))
+    })
+
+  const handleBlock = (signingKey: string) =>
+    run(async () => {
+      setProfile(await blockChatIdentity(signingKey))
+    })
+
+  const handleUnblock = (signingKey: string) =>
+    run(async () => {
+      setProfile(await unblockChatIdentity(signingKey))
+    })
+
+  const handleCopy = () =>
+    run(async () => {
+      if (!profile?.qr) return
+      if (!navigator.clipboard) throw new Error('Clipboard is not available')
+      await navigator.clipboard.writeText(profile.qr)
+      setNotice('Contact code copied.')
+    })
+
+  const orphaned = status?.message.toLowerCase().includes('chat data exists') ?? false
+
+  return (
+    <div className="p-6 space-y-6">
+      <header>
+        <h1 className="text-2xl font-semibold text-white">Chat</h1>
+        <p className="text-sm text-gray-400">
+          Private messages over the vTorrent overlay. Message transport is not enabled in this
+          build.
+        </p>
+      </header>
+
+      {error && (
+        <div
+          data-testid="chat-error"
+          className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
+        >
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300">
+          {notice}
+        </div>
+      )}
+
+      {loading && !status && (
+        <p data-testid="chat-loading" className="text-sm text-gray-400">
+          Checking chat access...
+        </p>
+      )}
+
+      {!loading && status && status.state !== 'enabled' && (
+        <section className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-4">
+          {(status.state === 'locked' ||
+            status.state === 'offline' ||
+            status.state === 'ineligible') && (
+            <p data-testid="chat-notice" className="text-sm text-amber-300">
+              {status.message}
+            </p>
+          )}
+
+          {status.state === 'disabled' && orphaned && (
+            <p data-testid="chat-orphaned" className="text-sm text-amber-300">
+              {status.message}
+            </p>
+          )}
+
+          {status.state === 'disabled' && !orphaned && (
+            <>
+              <p className="text-sm text-gray-300">
+                Chat is disabled. Enabling it creates an independent chat identity and a private
+                invitation code in this wallet.
+              </p>
+              <button
+                data-testid="chat-enable"
+                type="button"
+                disabled={busy}
+                onClick={handleEnable}
+                className="rounded-lg bg-vtorrent-500 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                Enable chat
+              </button>
+            </>
+          )}
+        </section>
+      )}
+
+      {status?.state === 'enabled' && !profile && !loading && (
+        <p className="text-sm text-gray-400">Loading chat profile...</p>
+      )}
+
+      {status?.state === 'enabled' && profile && (
+        <>
+          <section className="grid gap-4 lg:grid-cols-2">
+            <div className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-medium text-white">Your contact code</h2>
+                  <p className="text-xs text-gray-400">
+                    Fingerprint{' '}
+                    <code data-testid="chat-fingerprint" className="font-mono">
+                      {profile.fingerprint}
+                    </code>
+                  </p>
+                </div>
+                <button
+                  data-testid="chat-disable"
+                  type="button"
+                  disabled={busy}
+                  onClick={handleDisable}
+                  className="rounded-lg border border-red-500/30 px-3 py-1.5 text-xs font-medium text-red-300 disabled:opacity-50"
+                >
+                  Disable chat
+                </button>
+              </div>
+
+              {profile.qr ? (
+                <div className="flex flex-col items-center gap-3">
+                  <div className="rounded-lg bg-white p-3">
+                    <QRCodeSVG value={profile.qr} size={176} />
+                  </div>
+                  <code
+                    data-testid="chat-qr-value"
+                    className="max-w-full break-all text-center text-xs text-gray-300"
+                  >
+                    {profile.qr}
+                  </code>
+                  <p className="text-xs text-gray-500">
+                    Expires {formatExpiry(profile.qrExpiresAt)}. Share it privately.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      data-testid="chat-copy"
+                      type="button"
+                      disabled={busy}
+                      onClick={handleCopy}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-navy-700 px-3 py-1.5 text-xs text-gray-200 disabled:opacity-50"
+                    >
+                      <Copy size={13} /> Copy
+                    </button>
+                    <button
+                      data-testid="chat-rotate"
+                      type="button"
+                      disabled={busy}
+                      onClick={handleRotate}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-navy-700 px-3 py-1.5 text-xs text-gray-200 disabled:opacity-50"
+                    >
+                      <RefreshCw size={13} /> New code
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-sm text-gray-400">No active invitation.</p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-3">
+              <h2 className="text-lg font-medium text-white">Add a contact</h2>
+              <p className="text-xs text-gray-400">
+                Paste a contact code you received privately. Saving it does not start messaging.
+              </p>
+              <textarea
+                data-testid="chat-import-qr"
+                value={qr}
+                onChange={event => setQr(event.target.value)}
+                rows={4}
+                placeholder="vtrchat1:..."
+                className="w-full rounded-lg border border-navy-700 bg-navy-950 px-3 py-2 font-mono text-xs text-gray-200"
+              />
+              <input
+                data-testid="chat-import-alias"
+                value={alias}
+                onChange={event => setAlias(event.target.value)}
+                maxLength={64}
+                placeholder="Local name (optional)"
+                className="w-full rounded-lg border border-navy-700 bg-navy-950 px-3 py-2 text-sm text-gray-200"
+              />
+              <label className="flex items-start gap-2 text-xs text-gray-400">
+                <input
+                  data-testid="chat-import-replace"
+                  type="checkbox"
+                  checked={replace}
+                  onChange={event => setReplace(event.target.checked)}
+                  className="mt-0.5"
+                />
+                Replace the saved key if this identity already exists with a different key.
+              </label>
+              <button
+                data-testid="chat-import-submit"
+                type="button"
+                disabled={busy || !qr.trim()}
+                onClick={handleImport}
+                className="rounded-lg bg-vtorrent-500 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                Save contact
+              </button>
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-4">
+            <div>
+              <h2 className="text-lg font-medium text-white">Contacts</h2>
+              {profile.contacts.length === 0 ? (
+                <p className="text-sm text-gray-400">No saved contacts.</p>
+              ) : (
+                <ul className="mt-2 divide-y divide-navy-800">
+                  {profile.contacts.map(contact => (
+                    <li
+                      key={contact.signingKey}
+                      data-testid="chat-contact"
+                      className="flex flex-wrap items-center justify-between gap-3 py-3"
+                    >
+                      <div>
+                        <p className="text-sm text-gray-200">
+                          {contact.alias || shortKey(contact.signingKey)}
+                        </p>
+                        <p className="font-mono text-xs text-gray-500">
+                          {shortKey(contact.signingKey)}
+                        </p>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          data-testid={`chat-remove-${contact.signingKey}`}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleRemove(contact.signingKey)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-navy-700 px-2.5 py-1.5 text-xs text-gray-300 disabled:opacity-50"
+                        >
+                          <Trash2 size={12} /> Remove
+                        </button>
+                        <button
+                          data-testid={`chat-block-${contact.signingKey}`}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleBlock(contact.signingKey)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 px-2.5 py-1.5 text-xs text-red-300 disabled:opacity-50"
+                        >
+                          <Ban size={12} /> Block
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div>
+              <h2 className="text-lg font-medium text-white">Blocked</h2>
+              {profile.blocks.length === 0 ? (
+                <p className="text-sm text-gray-400">No blocked identities.</p>
+              ) : (
+                <ul className="mt-2 divide-y divide-navy-800">
+                  {profile.blocks.map(block => (
+                    <li
+                      key={block.signingKey}
+                      data-testid="chat-blocked"
+                      className="flex items-center justify-between gap-3 py-3"
+                    >
+                      <code className="font-mono text-xs text-gray-400">
+                        {shortKey(block.signingKey)}
+                      </code>
+                      <button
+                        data-testid={`chat-unblock-${block.signingKey}`}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleUnblock(block.signingKey)}
+                        className="rounded-lg border border-navy-700 px-2.5 py-1.5 text-xs text-gray-300 disabled:opacity-50"
+                      >
+                        Unblock
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  )
+}
