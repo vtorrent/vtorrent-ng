@@ -31,6 +31,7 @@ export default function ChatPage() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
   const [qr, setQr] = useState('')
   const [alias, setAlias] = useState('')
@@ -59,7 +60,13 @@ export default function ChatPage() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [reloadNonce])
+
+  const handleRetry = () => {
+    setLoading(true)
+    setError(null)
+    setReloadNonce(current => current + 1)
+  }
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true)
@@ -146,7 +153,15 @@ export default function ChatPage() {
           data-testid="chat-error"
           className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
         >
-          {error}
+          <p>{error}</p>
+          <button
+            data-testid="chat-retry"
+            type="button"
+            onClick={handleRetry}
+            className="mt-2 rounded-lg border border-red-400/40 px-3 py-1.5 text-xs font-medium text-red-200"
+          >
+            Retry
+          </button>
         </div>
       )}
       {notice && (
@@ -197,7 +212,7 @@ export default function ChatPage() {
         </section>
       )}
 
-      {status?.state === 'enabled' && !profile && !loading && (
+      {status?.state === 'enabled' && !profile && !loading && !error && (
         <p className="text-sm text-gray-400">Loading chat profile...</p>
       )}
 

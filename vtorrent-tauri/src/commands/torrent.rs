@@ -423,6 +423,9 @@ pub async fn add_torrent(
             "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
         ));
     }
+    vtorrent_rpc::handlers::wallet::require_vtr_holding(&handle.rpc_state, "Adding a torrent")
+        .await
+        .map_err(TauriError::InvalidInput)?;
     let session = TorrentSession::new(metainfo, wallet_address);
     let session_id = {
         let mut sessions = handle.rpc_state.torrent_sessions.write().await;
@@ -1051,5 +1054,53 @@ mod tests {
             "{error}"
         );
         vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Off);
+    }
+
+    #[tokio::test]
+    async fn add_torrent_requires_the_configured_vtr_holding() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let dir = tempfile::tempdir().unwrap();
+        state.set_app_data_dir(dir.path().to_path_buf());
+        let wallet = vtorrent_wallet::wallet::Wallet::create("test-passphrase").unwrap();
+        let address = wallet.default_address().unwrap().to_string();
+        let wif = wallet.get_default_wif().unwrap().to_string();
+        let wallet_path = dir.path().join("wallet.json");
+        wallet.save(&wallet_path).unwrap();
+        *state.wallet.lock().unwrap() = Some(wallet);
+        *state.wallet_path.lock().unwrap() = Some(wallet_path);
+
+        let mut rpc = vtorrent_rpc::state::AppState::new();
+        rpc.vtr_min_holding_sats = 1;
+        rpc.vtr_min_holding_age_secs = 0;
+        *rpc.wallet_change_address.write().await = Some(address.clone());
+        *rpc.wallet_wif.write().await = Some(zeroize::Zeroizing::new(wif));
+        *rpc.wallet_unlock_expiry.write().await = Some(0);
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc.clone(),
+            network: "vtorrent-mainnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
+        });
+
+        let source = format!(
+            "magnet:?xt=urn:btih:{}&dn=holding-gate.bin",
+            "ab".repeat(20)
+        );
+        let error = add_torrent(state.clone(), source, "magnet".into(), address, None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("requires holding at least"),
+            "{error}"
+        );
+        assert!(rpc.torrent_sessions.read().await.list_sessions().is_empty());
     }
 }

@@ -18,7 +18,7 @@
 - Chat identity keys are random and independent. Never derive them from a WIF, mnemonic, wallet seed, or overlay key. Never spend VTR.
 - Contact signing is secp256k1, not Ed25519. `scripts/audit-deps.sh` permits only `x25519-dalek` as a `curve25519-dalek` consumer; RUSTSEC-2026-0620 names `ed25519-dalek` as affected.
 - The history key is a random 256-bit value. Encrypt the store with ChaCha20-Poly1305 and a fresh 96-bit nonce per write. Use `0600` files, `0700` directories, and atomic replace.
-- Zeroize secret seeds and the history key on drop. Never log, return through RPC, or send to JavaScript any secret seed, history key, invitation token, or message body.
+- Zeroize secret seeds and the history key on drop. Never log or return secret seeds, the history key, or message bodies. The active invitation QR is shown only to the local UI for sharing; never log it or expose the raw token separately.
 - No network transport in this plan. Do not add overlay `chat` dispatch, Noise sessions, messages, acknowledgements, retries, presence, wallet proofs, or HTTP RPC routes.
 - Rust 2021, `thiserror`, `tracing`, `///` docs on public items, no comments unless they explain a non-obvious invariant.
 - Update the tracked `release/Cargo.lock` after dependency changes.

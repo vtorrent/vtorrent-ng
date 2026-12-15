@@ -155,6 +155,17 @@ describe('ChatPage', () => {
     await waitFor(() => expect(chat.unblock).toHaveBeenCalledWith(contact.signingKey))
   })
 
+  it('retries after the profile fails to load', async () => {
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile
+      .mockRejectedValueOnce('profile unavailable')
+      .mockResolvedValueOnce(profile)
+    render(<ChatPage />)
+    expect(await screen.findByText('profile unavailable')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-retry'))
+    expect(await screen.findByTestId('chat-qr-value')).toHaveTextContent('vtrchat1:')
+  })
+
   it('disables chat and hides the QR', async () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue(profile)

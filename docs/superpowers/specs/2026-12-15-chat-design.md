@@ -61,7 +61,9 @@ offer a fresh QR. Treat the QR as a private invitation. Allow revocation and exp
 after 24 hours. Do not assume the DHT resolves arbitrary contact IDs.
 
 Key contacts by signing public key. Show a fingerprint of the network and both chat
-public keys for independent comparison. A self-signature cannot prove who supplied a QR.
+public keys for independent comparison. Treat the active invitation QR as a bearer secret:
+show it only in the local UI for sharing, never log it, and never return the raw token
+separately. A self-signature cannot prove who supplied a QR.
 Pin accepted keys. Require explicit reverification for changed keys. Accept newer signed
 route updates only for the pinned identity. Never merge contacts by name or wallet address.
 For testnet, offer an optional proof of control of one selected VTR address inside an

@@ -110,7 +110,12 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
         .wallet
         .lock()
         .map(|wallet| wallet.is_some())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && state
+            .wallet_path
+            .lock()
+            .map(|path| path.is_some())
+            .unwrap_or(false);
     if !wallet_present || !rpc.is_wallet_unlocked().await {
         return Ok(ChatStatusResult {
             state: ChatAccessState::Locked,
@@ -307,14 +312,24 @@ async fn chat_service(state: &AppState, now: u64, create: bool) -> Result<ChatSe
         }
     };
     if created {
-        let wallet = state
-            .wallet
-            .lock()
-            .map_err(|_| TauriError::Internal("wallet lock poisoned".into()))?;
-        wallet
-            .as_ref()
-            .ok_or(TauriError::WalletLocked)?
-            .save(&wallet_path)?;
+        let save_result = {
+            let wallet = state
+                .wallet
+                .lock()
+                .map_err(|_| TauriError::Internal("wallet lock poisoned".into()))?;
+            wallet
+                .as_ref()
+                .ok_or(TauriError::WalletLocked)?
+                .save(&wallet_path)
+        };
+        if let Err(error) = save_result {
+            if let Ok(mut wallet) = state.wallet.lock() {
+                if let Some(wallet) = wallet.as_mut() {
+                    wallet.remove_chat_secrets(network);
+                }
+            }
+            return Err(error.into());
+        }
     }
     let identity = ChatIdentity::from_secrets(&secrets)?;
     let store = ChatStore::new(&app_data_dir, network, &secrets)?;
@@ -540,6 +555,34 @@ mod tests {
         let error = enable_chat(app.state::<AppState>()).await.unwrap_err();
         assert!(error.to_string().contains("chat data exists"));
         assert_eq!(std::fs::read_dir(&chat_root).unwrap().count(), before);
+    }
+
+    #[tokio::test]
+    async fn failed_wallet_save_rolls_back_chat_keys_before_store_creation() {
+        let (app, dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let real_wallet_path = state.wallet_path.lock().unwrap().clone().unwrap();
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"x").unwrap();
+        *state.wallet_path.lock().unwrap() = Some(blocker.join("wallet.json"));
+
+        assert!(enable_chat(app.state::<AppState>()).await.is_err());
+        assert!(!dir.path().join("chat").exists());
+
+        let qr = valid_qr(0x55, vtorrent_chat::ChatNetwork::Testnet);
+        let before = import_chat_contact_impl(state.inner(), &qr, None, false, unix_now()).await;
+        assert!(before.is_err());
+        assert!(!dir.path().join("chat").exists());
+
+        *state.wallet_path.lock().unwrap() = Some(real_wallet_path.clone());
+        let profile = enable_chat(app.state::<AppState>()).await.unwrap();
+        assert!(profile.qr.is_some());
+        let restored =
+            vtorrent_wallet::wallet::Wallet::load(&real_wallet_path, "test-passphrase", None)
+                .unwrap();
+        assert!(restored
+            .chat_secrets(vtorrent_chat::ChatNetwork::Testnet)
+            .is_some());
     }
 
     #[tokio::test]

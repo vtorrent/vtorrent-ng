@@ -1107,6 +1107,14 @@ impl Wallet {
         self.data.chat_secrets.get(network.as_str())
     }
 
+    /// Remove stored chat secrets, used to roll back an unsaved key generation.
+    pub fn remove_chat_secrets(
+        &mut self,
+        network: vtorrent_chat::ChatNetwork,
+    ) -> Option<vtorrent_chat::ChatSecrets> {
+        self.data.chat_secrets.remove(network.as_str())
+    }
+
     /// Get the WIF private key for a specific wallet address.
     ///
     /// Used by desktop staking so a manually selected imported key is signed
