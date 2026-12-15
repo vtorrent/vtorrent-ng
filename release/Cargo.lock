@@ -7304,6 +7304,7 @@ dependencies = [
  "thiserror 1.0.69",
  "totp-rs",
  "tracing",
+ "vtorrent-chat",
  "vtorrent-core",
  "vtorrent-node",
  "vtorrent-pq",

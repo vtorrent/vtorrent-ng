@@ -82,6 +82,15 @@ pub enum WalletError {
 
     #[error("Key generation error: {0}")]
     KeyGeneration(String),
+
+    #[error("Chat key error: {0}")]
+    Chat(String),
+}
+
+impl From<vtorrent_chat::ChatError> for WalletError {
+    fn from(error: vtorrent_chat::ChatError) -> Self {
+        WalletError::Chat(error.to_string())
+    }
 }
 
 pub type Result<T> = std::result::Result<T, WalletError>;

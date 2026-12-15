@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::{
     encryption::{decrypt_wallet, encrypt_wallet, EncryptedWallet},
     error::{Result, WalletError},
@@ -18,7 +20,7 @@ use vtorrent_pq::{PqAddress, PqKeypair};
 use vtorrent_script;
 
 /// The wallet file format version.
-const WALLET_FORMAT_VERSION: u32 = 4;
+const WALLET_FORMAT_VERSION: u32 = 5;
 
 /// Oldest wallet version this build migrates on load.
 const MIN_SUPPORTED_WALLET_VERSION: u32 = 1;
@@ -117,6 +119,9 @@ pub struct WalletData {
     /// Default `Q…` receive address.
     #[serde(default)]
     pub default_pq_address: Option<String>,
+    /// Per-network chat secrets. Older wallets omit this field.
+    #[serde(default)]
+    pub chat_secrets: BTreeMap<String, vtorrent_chat::ChatSecrets>,
     pub created_at: u64,
     pub last_modified: u64,
 }
@@ -421,6 +426,7 @@ impl Wallet {
                 pq_cold_stake: Vec::new(),
                 pq_keys: Vec::new(),
                 default_pq_address: None,
+                chat_secrets: BTreeMap::new(),
                 created_at: now,
                 last_modified: now,
             },
@@ -1072,6 +1078,33 @@ impl Wallet {
     /// Get the default (receive) address.
     pub fn default_address(&self) -> Option<&str> {
         self.data.default_address.as_deref()
+    }
+
+    /// Return the stored chat secrets for a network, generating and inserting
+    /// them on first use. The caller must save the wallet before advertising
+    /// the identity or writing chat history.
+    pub fn ensure_chat_secrets(
+        &mut self,
+        network: vtorrent_chat::ChatNetwork,
+        now: u64,
+    ) -> Result<(vtorrent_chat::ChatSecrets, bool)> {
+        if let Some(existing) = self.data.chat_secrets.get(network.as_str()) {
+            return Ok((existing.clone(), false));
+        }
+        let secrets = vtorrent_chat::ChatSecrets::generate(now);
+        secrets.validate()?;
+        self.data
+            .chat_secrets
+            .insert(network.as_str().to_string(), secrets.clone());
+        Ok((secrets, true))
+    }
+
+    /// Stored chat secrets for a network, if chat has been set up.
+    pub fn chat_secrets(
+        &self,
+        network: vtorrent_chat::ChatNetwork,
+    ) -> Option<&vtorrent_chat::ChatSecrets> {
+        self.data.chat_secrets.get(network.as_str())
     }
 
     /// Get the WIF private key for a specific wallet address.
@@ -1856,10 +1889,75 @@ mod tests {
     }
 
     #[test]
-    fn v3_wallet_migrates_to_format_4() {
+    fn chat_secrets_are_created_once_and_survive_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.json");
+        let mut wallet = Wallet::create("passphrase").unwrap();
+        let (first, created) = wallet
+            .ensure_chat_secrets(vtorrent_chat::ChatNetwork::Testnet, 1_700_000_000)
+            .unwrap();
+        assert!(created);
+        wallet.save(&path).unwrap();
+        let mut restored = Wallet::load(&path, "passphrase", None).unwrap();
+        let (second, created) = restored
+            .ensure_chat_secrets(vtorrent_chat::ChatNetwork::Testnet, 1_700_000_001)
+            .unwrap();
+        assert!(!created);
+        assert_eq!(first.profile_id, second.profile_id);
+        assert_eq!(first.signing_seed, second.signing_seed);
+    }
+
+    #[test]
+    fn chat_secrets_are_network_scoped() {
+        let mut wallet = Wallet::create("passphrase").unwrap();
+        let (testnet, _) = wallet
+            .ensure_chat_secrets(vtorrent_chat::ChatNetwork::Testnet, 1)
+            .unwrap();
+        let (mainnet, _) = wallet
+            .ensure_chat_secrets(vtorrent_chat::ChatNetwork::Mainnet, 1)
+            .unwrap();
+        assert_ne!(testnet.profile_id, mainnet.profile_id);
+        assert_ne!(testnet.signing_seed.as_str(), mainnet.signing_seed.as_str());
+    }
+
+    #[test]
+    fn chat_secret_debug_is_redacted() {
+        let mut wallet = Wallet::create("passphrase").unwrap();
+        let (secrets, _) = wallet
+            .ensure_chat_secrets(vtorrent_chat::ChatNetwork::Testnet, 1)
+            .unwrap();
+        let debug = format!("{secrets:?}");
+        assert!(!debug.contains(secrets.signing_seed.as_str()));
+        assert!(!debug.contains(secrets.history_key.as_str()));
+        assert!(debug.contains("REDACTED"));
+        let wallet_debug = format!("{:?}", wallet.data);
+        assert!(!wallet_debug.contains(secrets.signing_seed.as_str()));
+    }
+
+    #[test]
+    fn v4_wallet_without_chat_secrets_migrates_to_v5() {
+        let wallet = Wallet::create("test-pass").unwrap();
+        let mut old_data = serde_json::to_value(wallet.data.clone()).unwrap();
+        old_data.as_object_mut().unwrap().remove("chat_secrets");
+        let plaintext = serde_json::to_vec(&old_data).unwrap();
+        let encrypted = encrypt_wallet(&plaintext, "test-pass").unwrap();
+        let old_json = serde_json::to_string(&WalletFile {
+            format_version: 4,
+            encrypted,
+        })
+        .unwrap();
+        let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
+        assert_eq!(loaded.data.version, WALLET_FORMAT_VERSION);
+        assert_eq!(WALLET_FORMAT_VERSION, 5);
+        assert!(loaded.data.chat_secrets.is_empty());
+    }
+
+    #[test]
+    fn v3_wallet_migrates_to_the_current_format() {
         let wallet = Wallet::create("test-pass").unwrap();
         let mut old_data = wallet.data.clone();
         old_data.version = 3;
+        old_data.chat_secrets.clear();
         let plaintext = serde_json::to_vec(&old_data).unwrap();
         let encrypted = encrypt_wallet(&plaintext, "test-pass").unwrap();
         let old_json = serde_json::to_string(&WalletFile {
@@ -1869,7 +1967,7 @@ mod tests {
         .unwrap();
         let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
         assert_eq!(loaded.data.version, WALLET_FORMAT_VERSION);
-        assert_eq!(WALLET_FORMAT_VERSION, 4);
+        assert_eq!(WALLET_FORMAT_VERSION, 5);
     }
 
     #[test]
