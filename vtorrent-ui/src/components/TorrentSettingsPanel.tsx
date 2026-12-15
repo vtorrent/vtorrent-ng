@@ -70,6 +70,7 @@ export default function TorrentSettingsPanel() {
   const [budgetDraft, setBudgetDraft] = useState<string | null>(null)
   const [capDraft, setCapDraft] = useState<string | null>(null)
   const [encryptionDraft, setEncryptionDraft] = useState<TorrentEncryption | null>(null)
+  const [mappingDraft, setMappingDraft] = useState<boolean | null>(null)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [saveError, setSaveError] = useState('')
@@ -85,6 +86,7 @@ export default function TorrentSettingsPanel() {
   const budgetValue = budgetDraft ?? formatVtrAmount(settings?.incentiveBudgetSats ?? 10 * COIN_SATS)
   const capValue = capDraft ?? formatVtrAmount(settings?.incentivePaymentCapSats ?? COIN_SATS)
   const encryptionValue = encryptionDraft ?? settings?.torrentEncryption ?? 'prefer'
+  const mappingValue = mappingDraft ?? settings?.portMappingEnabled ?? true
 
   const toggleSeeding = async () => {
     setSeedingBusy(true)
@@ -129,6 +131,7 @@ export default function TorrentSettingsPanel() {
         incentiveBudgetSats: budgetSats,
         incentivePaymentCapSats: capSats,
         torrentEncryption: encryptionValue,
+        portMappingEnabled: mappingValue,
       })
       setMessage('Torrent settings saved. Settlement limits apply on the next node start; encryption applies immediately.')
       setDirDraft(updated.downloadDir)
@@ -138,6 +141,7 @@ export default function TorrentSettingsPanel() {
       setBudgetDraft(formatVtrAmount(updated.incentiveBudgetSats))
       setCapDraft(formatVtrAmount(updated.incentivePaymentCapSats))
       setEncryptionDraft(updated.torrentEncryption)
+      setMappingDraft(updated.portMappingEnabled ?? mappingValue)
       refresh()
     } catch (err) {
       setSaveError(formatInvokeError(err, 'Could not save torrent settings'))
@@ -285,6 +289,23 @@ export default function TorrentSettingsPanel() {
         (10 VTR / 1 VTR). Changes take effect the next time the node starts.
       </p>
       <PortMappingNotice mapping={settings?.portMapping} />
+      {isTauri() && (
+        <label className="flex items-center gap-2 text-xs text-gray-300">
+          <input
+            type="checkbox"
+            data-testid="torrent-port-mapping-enabled"
+            checked={mappingValue}
+            disabled={saving}
+            onChange={event => setMappingDraft(event.target.checked)}
+          />
+          Map my port automatically (UPnP/NAT-PMP)
+        </label>
+      )}
+      {isTauri() && (
+        <p className="text-xs text-gray-500">
+          The mapping preference applies the next time inbound seeding starts.
+        </p>
+      )}
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs text-gray-400">
           Inbound seeding: {settings ? (settings.seeding ? `on (${settings.seededTorrents} served)` : 'off') : 'unknown'}

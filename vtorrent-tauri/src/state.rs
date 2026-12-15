@@ -143,6 +143,8 @@ pub struct AppState {
     /// Persisted peer encryption policy. `None` until a setting or the env is
     /// read, so the startup path can distinguish "unset" from "prefer".
     torrent_encryption: Mutex<Option<vtorrent_torrent::mse::MseMode>>,
+    /// Persisted automatic port-mapping preference for the desktop seeder.
+    torrent_port_mapping_enabled: Mutex<Option<bool>>,
 }
 
 impl AppState {
@@ -263,6 +265,7 @@ impl AppState {
                 crate::incentive::worker::DEFAULT_INCENTIVE_PAYMENT_CAP_SATS,
             ),
             torrent_encryption: Mutex::new(None),
+            torrent_port_mapping_enabled: Mutex::new(None),
         }
     }
 
@@ -294,6 +297,25 @@ impl AppState {
             .torrent_encryption
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Current desktop automatic port-mapping preference, if one was loaded
+    /// or set.
+    pub fn torrent_port_mapping_enabled(&self) -> Option<bool> {
+        *self
+            .torrent_port_mapping_enabled
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Apply and persist the desktop automatic port-mapping choice. The
+    /// seeder reads it when it starts.
+    pub fn set_torrent_port_mapping_enabled(&self, enabled: bool) {
+        *self
+            .torrent_port_mapping_enabled
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(enabled);
+        self.persist_desktop_settings(&[("torrent_port_mapping", serde_json::json!(enabled))]);
     }
 
     /// Apply and persist the desktop peer encryption choice.
@@ -374,6 +396,12 @@ impl AppState {
                 vtorrent_torrent::mse::set_mode(mode);
             }
         }
+        if let Some(enabled) = value.get("torrent_port_mapping").and_then(|v| v.as_bool()) {
+            *self
+                .torrent_port_mapping_enabled
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(enabled);
+        }
     }
 }
 
@@ -401,6 +429,7 @@ mod tests {
         state.set_app_data_dir(dir.path().to_path_buf());
         state.set_incentive_limits(25 * COIN, 2 * COIN);
         state.set_torrent_encryption(vtorrent_torrent::mse::MseMode::Require);
+        state.set_torrent_port_mapping_enabled(false);
 
         let value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.path().join(DESKTOP_SETTINGS_FILE)).unwrap())
@@ -408,6 +437,7 @@ mod tests {
         assert_eq!(value["incentive_budget_sats"], 25 * COIN);
         assert_eq!(value["incentive_payment_cap_sats"], 2 * COIN);
         assert_eq!(value["torrent_encryption"], "require");
+        assert_eq!(value["torrent_port_mapping"], false);
         assert_eq!(
             value["custom_key"], true,
             "unrelated settings must survive a merge"
@@ -422,7 +452,7 @@ mod tests {
         std::fs::write(
             dir.path().join(DESKTOP_SETTINGS_FILE),
             format!(
-                r#"{{"incentive_budget_sats":{},"incentive_payment_cap_sats":{},"torrent_encryption":"require"}}"#,
+                r#"{{"incentive_budget_sats":{},"incentive_payment_cap_sats":{},"torrent_encryption":"require","torrent_port_mapping":false}}"#,
                 25 * COIN,
                 2 * COIN
             ),
@@ -437,6 +467,7 @@ mod tests {
         );
         assert_eq!(state.incentive_budget_sats(), 25 * COIN);
         assert_eq!(state.incentive_payment_cap_sats(), 2 * COIN);
+        assert_eq!(state.torrent_port_mapping_enabled(), Some(false));
 
         vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Off);
     }

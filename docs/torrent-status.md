@@ -113,7 +113,9 @@ claim more than the shipped code.
   mapping is active, its external endpoint, or the failure reason. Local
   testnet/regtest and `--torrent-port-mapping off` skip mapping; an
   `--torrent-announce-port` different from the bound port requires manual
-  forwarding. The desktop reads `VTR_TORRENT_PORT_MAPPING=off` to disable it.
+  forwarding. The desktop has a persisted toggle in the torrent settings
+  panel (and `VTR_TORRENT_PORT_MAPPING=off` as a fresh-profile fallback); the
+  toggle applies when inbound seeding next starts.
 - **IPv6 DHT nodes.** The DHT lookup uses a dual-stack UDP socket, parses
   `nodes6` routing entries and 18-byte IPv6 peer values, advertises `n4`/`n6`
   in `want`, and normalizes IPv4-mapped sources for the socket. Hosts without
@@ -311,9 +313,9 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **137 tests**, including the earnings summary/CSV helper, export
-  action, settlement-failure notice, port-mapping notices, sequential toggle,
-  move action, and the full desktop session shape.
+- Frontend: **138 tests**, including the earnings summary/CSV helper, export
+  action, settlement-failure notice, port-mapping notices and preference,
+  sequential toggle, move action, and the full desktop session shape.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`

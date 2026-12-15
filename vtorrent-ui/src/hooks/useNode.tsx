@@ -124,6 +124,8 @@ export interface TorrentSettingsUpdate {
   incentivePaymentCapSats: number
   /** Peer encryption policy. Applies immediately. */
   torrentEncryption: TorrentEncryption
+  /** Automatic UPnP/NAT-PMP mapping for the desktop seeder. */
+  portMappingEnabled?: boolean
 }
 
 export interface TorrentSettings extends TorrentSettingsUpdate {
@@ -139,6 +141,8 @@ export interface TorrentSettings extends TorrentSettingsUpdate {
   settlementLastError?: string | null
   settlementNextAttemptAt?: number
   settlementFailedDebts?: number
+  /** Persisted automatic port-mapping preference. */
+  portMappingEnabled?: boolean
   /** Automatic UPnP/PCP/NAT-PMP state for the inbound seeder. */
   portMapping?: {
     enabled: boolean
@@ -316,6 +320,7 @@ export async function setTorrentSettings(settings: TorrentSettingsUpdate): Promi
       incentiveBudgetSats: settings.incentiveBudgetSats,
       incentivePaymentCapSats: settings.incentivePaymentCapSats,
       torrentEncryption: settings.torrentEncryption,
+      portMappingEnabled: settings.portMappingEnabled,
     })) as TorrentSettings
   }
   return camel(await rpcPost<unknown>('/api/v1/torrent/settings', {
@@ -324,6 +329,7 @@ export async function setTorrentSettings(settings: TorrentSettingsUpdate): Promi
     upload_limit_bytes_per_sec: settings.uploadLimitBytesPerSec,
     seed_ratio_target: settings.seedRatioTarget,
     torrent_encryption: settings.torrentEncryption,
+    port_mapping_enabled: settings.portMappingEnabled,
   })) as TorrentSettings
 }
 

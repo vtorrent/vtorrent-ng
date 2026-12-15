@@ -82,7 +82,7 @@ remaining P1 work is per-session payment mapping and chat.
 | DHT peer discovery | Verified | `dht.rs`; engine fallback when trackers return no peers | Add private-torrent exclusion |
 | Peer exchange (PEX) | Verified | BEP-11 `ut_pex` negotiation, added/added6 parsing, bounded discovery queue; disabled for private torrents | Send dropped lists and surface PEX peers in diagnostics |
 | IPv6 | Verified | Compact tracker peers (`peers6`), dual-stack seeder accept, and IPv6 DHT `nodes6`/peer values | None |
-| UPnP and NAT-PMP | Partial | `portmapper` (UPnP/PCP/NAT-PMP), automatic renewal, and settings status; skipped on local testnet/regtest | Field-test a consumer router and expose a desktop toggle |
+| UPnP and NAT-PMP | Partial | `portmapper` (UPnP/PCP/NAT-PMP), automatic renewal, persisted desktop toggle, and settings status; skipped on local testnet/regtest | Field-test a consumer router |
 | Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; persisted desktop setting; `supportcrypto=1` announces; Transmission and qBittorrent showed `encrypted=true` in both directions | Per-peer encryption status in diagnostics |
 | Web seeds | Missing | `Metainfo` has no `url-list` or `httpseeds` field | Add BEP-17 and BEP-19 |
 | BitTorrent v2 and hybrid | Missing | `Metainfo` models v1 only | Add v2 after v1 interop is stable |

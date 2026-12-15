@@ -32,6 +32,8 @@ pub struct TorrentSettingsResult {
     pub settlement_failed_debts: usize,
     /// Automatic inbound-seeder port mapping state.
     pub port_mapping: vtorrent_torrent::portmap::PortMappingStatus,
+    /// Persisted preference for automatic port mapping.
+    pub port_mapping_enabled: bool,
 }
 
 const MAX_INCENTIVE_BUDGET_SATS: u64 = vtorrent_core::network::mainnet::MAX_SUPPLY;
@@ -82,6 +84,7 @@ pub async fn get_torrent_settings(
     let (settlement_last_error, settlement_next_attempt_at, settlement_failed_debts) =
         settlement_status(&state);
     let port_mapping = handle.rpc_state.torrent_port_mapping.read().await.clone();
+    let port_mapping_enabled = state.torrent_port_mapping_enabled().unwrap_or(true);
     Ok(TorrentSettingsResult {
         download_dir,
         download_limit_bytes_per_sec,
@@ -96,6 +99,7 @@ pub async fn get_torrent_settings(
         settlement_next_attempt_at,
         settlement_failed_debts,
         port_mapping,
+        port_mapping_enabled,
     })
 }
 
@@ -140,6 +144,7 @@ pub async fn set_torrent_settings(
     incentive_budget_sats: Option<u64>,
     incentive_payment_cap_sats: Option<u64>,
     torrent_encryption: Option<String>,
+    port_mapping_enabled: Option<bool>,
 ) -> Result<TorrentSettingsResult> {
     let encryption = match torrent_encryption.as_deref() {
         Some(value) => Some(vtorrent_torrent::mse::MseMode::parse(value).ok_or_else(|| {
@@ -172,6 +177,9 @@ pub async fn set_torrent_settings(
     state.set_incentive_limits(incentive_budget_sats, incentive_payment_cap_sats);
     if let Some(mode) = encryption {
         state.set_torrent_encryption(mode);
+    }
+    if let Some(enabled) = port_mapping_enabled {
+        state.set_torrent_port_mapping_enabled(enabled);
     }
     if let Err(error) = vtorrent_rpc::handlers::torrent::save_torrent_state(&handle.rpc_state).await
     {
@@ -234,10 +242,15 @@ pub(crate) async fn enable_desktop_seeder(
         .store(listen.port(), std::sync::atomic::Ordering::Relaxed);
     *rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
     let cancel = tokio_util::sync::CancellationToken::new();
-    let mapping_cancel = std::env::var("VTR_TORRENT_PORT_MAPPING")
-        .map(|value| !value.trim().eq_ignore_ascii_case("off"))
-        .unwrap_or(true)
-        .then(|| cancel.clone());
+    let mapping_enabled = state
+        .torrent_port_mapping_enabled()
+        .or_else(|| {
+            std::env::var("VTR_TORRENT_PORT_MAPPING")
+                .ok()
+                .map(|value| !value.trim().eq_ignore_ascii_case("off"))
+        })
+        .unwrap_or(true);
+    let mapping_cancel = mapping_enabled.then(|| cancel.clone());
     *state
         .torrent_seeder_cancel
         .lock()
@@ -913,6 +926,7 @@ mod tests {
             settings.port_mapping.external_address.as_deref(),
             Some("203.0.113.5")
         );
+        assert!(settings.port_mapping_enabled);
     }
 
     #[test]
@@ -968,12 +982,15 @@ mod tests {
             Some(25 * COIN),
             Some(2 * COIN),
             Some("require".into()),
+            Some(false),
         )
         .await
         .unwrap();
         assert_eq!(updated.incentive_budget_sats, 25 * COIN);
         assert_eq!(updated.incentive_payment_cap_sats, 2 * COIN);
         assert_eq!(updated.torrent_encryption, "require");
+        assert!(!updated.port_mapping_enabled);
+        assert_eq!(state.torrent_port_mapping_enabled(), Some(false));
         assert_eq!(state.incentive_budget_sats(), 25 * COIN);
         assert_eq!(state.incentive_payment_cap_sats(), 2 * COIN);
         assert_eq!(
@@ -989,6 +1006,7 @@ mod tests {
         assert_eq!(reread.incentive_budget_sats, 25 * COIN);
         assert_eq!(reread.incentive_payment_cap_sats, 2 * COIN);
         assert_eq!(reread.torrent_encryption, "require");
+        assert!(!reread.port_mapping_enabled);
 
         let error = set_torrent_settings(
             state.clone(),
@@ -998,6 +1016,7 @@ mod tests {
             0.0,
             Some(2 * COIN),
             Some(3 * COIN),
+            None,
             None,
         )
         .await
@@ -1023,6 +1042,7 @@ mod tests {
             Some(25 * COIN),
             Some(2 * COIN),
             Some("bogus".into()),
+            None,
         )
         .await
         .expect_err("an unknown encryption mode must be rejected");

@@ -17,6 +17,7 @@ vi.mock('../hooks/useNode', () => ({
       seedRatioTarget: 0,
       incentiveBudgetSats: 1_000_000_000,
       incentivePaymentCapSats: 100_000_000,
+      portMappingEnabled: true,
       seeding: false,
       seededTorrents: 0,
       vtrMinHoldingSats: 0,
@@ -68,6 +69,7 @@ describe('torrent settings panel', () => {
       incentiveBudgetSats: 2_500_000_000,
       incentivePaymentCapSats: 200_000_000,
       torrentEncryption: 'prefer',
+      portMappingEnabled: true,
     }))
     expect(await screen.findByText(/Settlement limits apply on the next node start/)).toBeInTheDocument()
   })
@@ -82,6 +84,19 @@ describe('torrent settings panel', () => {
     await waitFor(() => expect(backend.set).toHaveBeenCalledWith(
       expect.objectContaining({ torrentEncryption: 'require' }),
     ))
+  })
+
+  it('saves the automatic port-mapping preference', async () => {
+    ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    render(<TorrentSettingsPanel />)
+    fireEvent.click(screen.getByTestId('torrent-port-mapping-enabled'))
+    fireEvent.click(screen.getByTestId('torrent-settings-save'))
+    await waitFor(() =>
+      expect(backend.set).toHaveBeenCalledWith(
+        expect.objectContaining({ portMappingEnabled: false }),
+      ),
+    )
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
   })
 
   it('shows the active port mapping endpoint', () => {
