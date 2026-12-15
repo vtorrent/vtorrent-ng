@@ -437,6 +437,48 @@ pub async fn bind_seeder(addr: SocketAddr) -> Result<tokio::net::TcpListener> {
         .map_err(|error| TorrentError::Io(format!("torrent seed listener: {error}")))
 }
 
+/// Bind the seeder for both address families when the configured address is
+/// unspecified. An IPv4 wildcard becomes a dual-stack IPv6 listener, falling
+/// back to IPv4 if the host has IPv6 disabled. Specific addresses keep an
+/// exact bind.
+pub async fn bind_seeder_auto(addr: SocketAddr) -> Result<tokio::net::TcpListener> {
+    if addr.ip().is_unspecified() {
+        if let Some(listener) = bind_dual_stack(addr.port()) {
+            return Ok(listener);
+        }
+        if addr.is_ipv6() {
+            return bind_seeder(addr).await;
+        }
+    }
+    bind_seeder(addr).await
+}
+
+fn bind_dual_stack(port: u16) -> Option<tokio::net::TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).ok()?;
+    socket.set_only_v6(false).ok()?;
+    let bind: SocketAddr = (std::net::Ipv6Addr::UNSPECIFIED, port).into();
+    socket.bind(&bind.into()).ok()?;
+    socket.listen(1024).ok()?;
+    socket.set_nonblocking(true).ok()?;
+    let listener: std::net::TcpListener = socket.into();
+    tokio::net::TcpListener::from_std(listener).ok()
+}
+
+/// Fold IPv4-mapped IPv6 sources back to IPv4 so account keys, receipts, and
+/// diagnostics match the address the IPv4 peer actually uses.
+fn normalize_peer_addr(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V6(v6) => v6
+            .ip()
+            .to_ipv4_mapped()
+            .map(|v4| SocketAddr::from((v4, v6.port())))
+            .unwrap_or(addr),
+        _ => addr,
+    }
+}
+
 /// Run the inbound seeder until `cancel` fires.
 pub async fn run_seeder(
     listener: tokio::net::TcpListener,
@@ -480,7 +522,7 @@ pub async fn run_seeder(
             accepted = listener.accept() => accepted,
         };
         let (stream, addr) = match accepted {
-            Ok(pair) => pair,
+            Ok((stream, addr)) => (stream, normalize_peer_addr(addr)),
             Err(error) => {
                 tracing::debug!("Torrent seed accept failed: {}", error);
                 drop(permit);
@@ -1395,5 +1437,45 @@ mod tests {
             }
             other => panic!("expected a handshake, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn mapped_ipv4_peer_addresses_are_normalized() {
+        let mapped: SocketAddr = "[::ffff:127.0.0.1]:6881".parse().unwrap();
+        assert_eq!(normalize_peer_addr(mapped).to_string(), "127.0.0.1:6881");
+        let native: SocketAddr = "[2001:db8::1]:6881".parse().unwrap();
+        assert_eq!(normalize_peer_addr(native), native);
+    }
+
+    #[tokio::test]
+    async fn auto_bind_accepts_ipv4_and_ipv6_when_dual_stack_is_available() {
+        let listener = bind_seeder_auto("0.0.0.0:0".parse().unwrap())
+            .await
+            .unwrap();
+        let bound = listener.local_addr().unwrap();
+        let client = tokio::net::TcpStream::connect(("127.0.0.1", bound.port()))
+            .await
+            .unwrap();
+        let client_port = client.local_addr().unwrap().port();
+        let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            normalize_peer_addr(accepted.1).to_string(),
+            format!("127.0.0.1:{client_port}")
+        );
+
+        if bound.is_ipv6() {
+            if let Ok(client_v6) = tokio::net::TcpStream::connect(("::1", bound.port())).await {
+                let accepted_v6 = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(accepted_v6.1.is_ipv6());
+                drop(client_v6);
+            }
+        }
+        drop(client);
     }
 }

@@ -189,7 +189,7 @@ pub(crate) async fn enable_desktop_seeder(
         return Ok(());
     }
     let listen: std::net::SocketAddr = "0.0.0.0:22630".parse().unwrap();
-    let listener = vtorrent_torrent::seed::bind_seeder(listen)
+    let listener = vtorrent_torrent::seed::bind_seeder_auto(listen)
         .await
         .map_err(|error| TauriError::Torrent(error.to_string()))?;
     let registry = Arc::new(vtorrent_torrent::seed::SeederRegistry::new());

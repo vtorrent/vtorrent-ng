@@ -628,7 +628,7 @@ async fn main() -> anyhow::Result<()> {
         // seeder entry from the self-exclusion check.
         // Bind before publishing the registry: a bind failure must fail
         // startup, not report `seeding: true` while accepting nothing.
-        let listener = vtorrent_torrent::seed::bind_seeder(listen_addr).await?;
+        let listener = vtorrent_torrent::seed::bind_seeder_auto(listen_addr).await?;
         // With an ephemeral listen port (0), only the bound listener knows the
         // number that peers can use.
         let bound_port = listener.local_addr()?.port();

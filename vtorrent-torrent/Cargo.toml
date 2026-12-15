@@ -13,6 +13,7 @@ fs2 = { workspace = true }
 num-bigint = { workspace = true }
 rc4 = { workspace = true }
 portmapper = { workspace = true }
+socket2 = { workspace = true }
 zeroize = { workspace = true }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { workspace = true }

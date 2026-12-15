@@ -114,6 +114,11 @@ claim more than the shipped code.
   testnet/regtest and `--torrent-port-mapping off` skip mapping; an
   `--torrent-announce-port` different from the bound port requires manual
   forwarding. The desktop reads `VTR_TORRENT_PORT_MAPPING=off` to disable it.
+- **Dual-stack inbound seeding.** When the seeder is configured with an
+  unspecified address, it binds a dual-stack IPv6 listener and accepts both
+  native IPv6 and IPv4-mapped peers, falling back to IPv4 when the host has
+  IPv6 disabled. IPv4-mapped sources are normalized before policies, account
+  keys, and receipts, so they match the addresses the engine dials.
 - **Settlement failure visibility.** The desktop settlement worker records the
   last error, last attempt, and next retry on each ledger debt. The torrent
   settings panel shows the most recent failure, the failed-debt count, and the
@@ -260,8 +265,8 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
-  limit, MSE/PE, IPv6 peer, PEX, sequential, move, and port-mapping changes:
-  **208 library tests and 5 integration tests**, all passing.
+  limit, MSE/PE, IPv6 peer, PEX, sequential, move, port-mapping, and dual-stack
+  seeder changes: **210 library tests and 5 integration tests**, all passing.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
