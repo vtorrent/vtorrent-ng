@@ -136,7 +136,7 @@ export default function ChatPage() {
       setNotice('Contact code copied.')
     })
 
-  const orphaned = status?.message.toLowerCase().includes('chat data exists') ?? false
+  const orphaned = status?.restoreRequired ?? false
 
   return (
     <div className="p-6 space-y-6">

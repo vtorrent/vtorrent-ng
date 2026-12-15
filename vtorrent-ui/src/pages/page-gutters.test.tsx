@@ -54,6 +54,7 @@ vi.mock('../hooks/useChat', () => ({
     message: 'Chat is not enabled.',
     requiredSats: 0,
     balanceSats: 0,
+    restoreRequired: false,
   }),
   fetchChatProfile: vi.fn(),
   enableChat: vi.fn(),

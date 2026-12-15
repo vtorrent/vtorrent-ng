@@ -56,6 +56,7 @@ const enabledStatus = {
   message: 'Chat is enabled.',
   requiredSats: 0,
   balanceSats: 0,
+  restoreRequired: false,
 }
 
 describe('ChatPage', () => {
@@ -79,6 +80,7 @@ describe('ChatPage', () => {
       message: 'Unlock your wallet to use chat.',
       requiredSats: 0,
       balanceSats: 0,
+      restoreRequired: false,
     })
     render(<ChatPage />)
     expect(await screen.findByTestId('chat-notice')).toHaveTextContent('Unlock your wallet')
@@ -90,6 +92,7 @@ describe('ChatPage', () => {
       message: 'Using chat requires holding at least 100.00 VTR',
       requiredSats: 10_000_000_000,
       balanceSats: 0,
+      restoreRequired: false,
     })
     render(<ChatPage />)
     expect(await screen.findByTestId('chat-notice')).toHaveTextContent('100.00 VTR')
@@ -101,6 +104,7 @@ describe('ChatPage', () => {
       message: 'Chat is not enabled.',
       requiredSats: 0,
       balanceSats: 0,
+      restoreRequired: false,
     })
     chat.enable.mockResolvedValue(profile)
     render(<ChatPage />)
@@ -118,6 +122,19 @@ describe('ChatPage', () => {
     })
     fireEvent.click(screen.getByTestId('chat-import-submit'))
     expect(await screen.findByText('Bob')).toBeInTheDocument()
+  })
+
+  it('shows the restore notice without an enable button', async () => {
+    chat.status.mockResolvedValue({
+      state: 'disabled',
+      message: 'chat data exists but this wallet cannot open it',
+      requiredSats: 0,
+      balanceSats: 0,
+      restoreRequired: true,
+    })
+    render(<ChatPage />)
+    expect(await screen.findByTestId('chat-orphaned')).toHaveTextContent('chat data exists')
+    expect(screen.queryByTestId('chat-enable')).not.toBeInTheDocument()
   })
 
   it('requires the replace checkbox for a changed key', async () => {

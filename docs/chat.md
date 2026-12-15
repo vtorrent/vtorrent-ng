@@ -24,7 +24,7 @@ Status: Phase 1 local foundation. Chat does not send network messages yet.
 
 ## Access gate
 
-The desktop checks wallet unlock and `require_vtr_holding` before every chat read or mutation. The 100 VTR policy counts confirmed spendable, staking, and registered cold-stake VTR under the same age and pending-spend rules as downloads. The gate is local client policy. A modified client can skip it, and a chat recipient cannot verify the sender's balance.
+The desktop checks wallet unlock and `require_vtr_holding` before every chat read and non-disable mutation. Disabling chat requires an unlocked wallet and a running node, but not the holding threshold. The 100 VTR policy counts confirmed spendable, staking, and registered cold-stake VTR under the same age and pending-spend rules as downloads. The gate is local client policy. A modified client can skip it, and a chat recipient cannot verify the sender's balance.
 
 A zero threshold still requires an unlocked wallet. The node must be running, and the wallet must be unlocked, before status becomes `enabled`.
 
@@ -38,7 +38,7 @@ The encrypted state lives at:
 
 The profile ID and keys live in the encrypted wallet. Back up both the wallet file and the chat directory. Restoring a wallet seed or mnemonic alone does not restore chat keys. A 2.0.0 client cannot read a version 5 wallet after chat keys are added.
 
-If chat data exists but the current wallet has no matching chat keys, enabling chat fails closed with a `chat data exists` message. Restore the wallet backup that created the data, or move the chat directory aside before creating a new identity. The client never silently replaces missing keys or reads another profile's history.
+If chat data exists for a different profile, including when this wallet has its own chat keys but no store for them, the client fails closed with a `chat data exists` message. Restore the wallet backup that created the data, or move the chat directory aside before creating a new identity. The client never silently replaces missing keys, creates a second profile beside existing data, or reads another profile's history.
 
 ## Manual test
 

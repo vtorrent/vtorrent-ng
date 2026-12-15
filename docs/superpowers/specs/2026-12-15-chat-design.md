@@ -30,7 +30,9 @@ history, exporting a contact, accepting, sending, receiving, or acknowledging. R
 balance changes and periodically while active. On lock, wallet switch, disable, or loss
 of eligibility, invalidate the session generation, cancel retries, drop queued work,
 clear UI caches and notifications, and erase active secrets. Reject stale completions.
-Require a fresh check before resuming. Always allow disabling chat. An unavailable overlay
+Require a fresh check before resuming. Always allow disabling chat while the wallet is
+unlocked, even when the holding threshold is no longer met. A locked wallet already stops
+chat and cannot decrypt the store; unlock it to disable or rotate. An unavailable overlay
 disables network operations but eligible users can still read local history.
 
 ## Keys, contacts, and privacy

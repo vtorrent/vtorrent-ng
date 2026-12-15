@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -29,6 +30,7 @@ pub struct ChatStatusResult {
     pub message: String,
     pub required_sats: u64,
     pub balance_sats: u64,
+    pub restore_required: bool,
 }
 
 #[tauri::command]
@@ -43,7 +45,7 @@ pub async fn enable_chat(state: tauri::State<'_, AppState>) -> Result<ChatProfil
 
 #[tauri::command]
 pub async fn disable_chat(state: tauri::State<'_, AppState>) -> Result<()> {
-    disable_chat_impl(state.inner(), unix_now()).await
+    disable_chat_impl(state.inner()).await
 }
 
 #[tauri::command]
@@ -101,6 +103,7 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
                     message: "Start the node to use chat.".into(),
                     required_sats: 0,
                     balance_sats: 0,
+                    restore_required: false,
                 });
             }
         }
@@ -122,6 +125,7 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
             message: "Unlock your wallet to use chat.".into(),
             required_sats: required,
             balance_sats: 0,
+            restore_required: false,
         });
     }
     let balance = qualifying_vtr_balance(&rpc).await;
@@ -135,7 +139,98 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
             ),
             required_sats: required,
             balance_sats: balance,
+            restore_required: false,
         });
+    }
+    let network = chat_network(&rpc);
+    let app_data_dir = state
+        .app_data_dir
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| TauriError::Internal("app data directory is not set".into()))?;
+    let existing = existing_profiles(&app_data_dir, network)?;
+    let secrets = {
+        let wallet = state
+            .wallet
+            .lock()
+            .map_err(|_| TauriError::Internal("wallet lock poisoned".into()))?;
+        wallet
+            .as_ref()
+            .ok_or(TauriError::WalletLocked)?
+            .chat_secrets(network)
+            .cloned()
+    };
+    let Some(secrets) = secrets else {
+        if !existing.is_empty() {
+            return Ok(ChatStatusResult {
+                state: ChatAccessState::Disabled,
+                message: orphan_message(&app_data_dir, network),
+                required_sats: required,
+                balance_sats: balance,
+                restore_required: true,
+            });
+        }
+        return Ok(ChatStatusResult {
+            state: ChatAccessState::Disabled,
+            message: "Chat is not enabled.".into(),
+            required_sats: required,
+            balance_sats: balance,
+            restore_required: false,
+        });
+    };
+    if !profiles_match(&existing, Some(&secrets.profile_id)) {
+        return Ok(ChatStatusResult {
+            state: ChatAccessState::Disabled,
+            message: orphan_message(&app_data_dir, network),
+            required_sats: required,
+            balance_sats: balance,
+            restore_required: true,
+        });
+    }
+    let store = ChatStore::new(&app_data_dir, network, &secrets)?;
+    if !store.exists() {
+        return Ok(ChatStatusResult {
+            state: ChatAccessState::Disabled,
+            message: "Chat is not enabled.".into(),
+            required_sats: required,
+            balance_sats: balance,
+            restore_required: false,
+        });
+    }
+    let chat_state = store.load(unix_now())?;
+    let (state, message) = if chat_state.enabled {
+        (ChatAccessState::Enabled, "Chat is enabled.")
+    } else {
+        (ChatAccessState::Disabled, "Chat is not enabled.")
+    };
+    Ok(ChatStatusResult {
+        state,
+        message: message.into(),
+        required_sats: required,
+        balance_sats: balance,
+        restore_required: false,
+    })
+}
+
+async fn enable_chat_impl(state: &AppState, now: u64) -> Result<ChatProfile> {
+    let _guard = state.chat_lock.lock().await;
+    let service = chat_service(state, now, true).await?;
+    service.enable(now).map_err(TauriError::from)
+}
+
+async fn disable_chat_impl(state: &AppState) -> Result<()> {
+    let _guard = state.chat_lock.lock().await;
+    let rpc = {
+        let guard = state.node.lock().await;
+        guard
+            .as_ref()
+            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
+            .rpc_state
+            .clone()
+    };
+    if !rpc.is_wallet_unlocked().await {
+        return Err(TauriError::WalletLocked);
     }
     let network = chat_network(&rpc);
     let app_data_dir = state
@@ -156,51 +251,14 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
             .cloned()
     };
     let Some(secrets) = secrets else {
-        let profiles = existing_profiles(&app_data_dir, network)?;
-        let message = if profiles.is_empty() {
-            "Chat is not enabled.".to_string()
-        } else {
-            "Chat data exists but this wallet has no matching chat keys. Restore the matching wallet backup or move the chat directory aside.".to_string()
-        };
-        return Ok(ChatStatusResult {
-            state: ChatAccessState::Disabled,
-            message,
-            required_sats: required,
-            balance_sats: balance,
-        });
+        return Ok(());
     };
     let store = ChatStore::new(&app_data_dir, network, &secrets)?;
     if !store.exists() {
-        return Ok(ChatStatusResult {
-            state: ChatAccessState::Disabled,
-            message: "Chat is not enabled.".into(),
-            required_sats: required,
-            balance_sats: balance,
-        });
+        return Ok(());
     }
-    let chat_state = store.load(unix_now())?;
-    let (state, message) = if chat_state.enabled {
-        (ChatAccessState::Enabled, "Chat is enabled.")
-    } else {
-        (ChatAccessState::Disabled, "Chat is not enabled.")
-    };
-    Ok(ChatStatusResult {
-        state,
-        message: message.into(),
-        required_sats: required,
-        balance_sats: balance,
-    })
-}
-
-async fn enable_chat_impl(state: &AppState, now: u64) -> Result<ChatProfile> {
-    let _guard = state.chat_lock.lock().await;
-    let service = chat_service(state, now, true).await?;
-    service.enable(now).map_err(TauriError::from)
-}
-
-async fn disable_chat_impl(state: &AppState, _now: u64) -> Result<()> {
-    let _guard = state.chat_lock.lock().await;
-    let service = chat_service(state, unix_now(), false).await?;
+    let identity = ChatIdentity::from_secrets(&secrets)?;
+    let service = ChatService::new(identity, store);
     service.disable().map_err(TauriError::from)
 }
 
@@ -284,56 +342,102 @@ async fn chat_service(state: &AppState, now: u64, create: bool) -> Result<ChatSe
         .unwrap()
         .clone()
         .ok_or_else(|| TauriError::Internal("app data directory is not set".into()))?;
+    build_chat_service(state, network, &app_data_dir, now, create)
+}
+
+fn build_chat_service(
+    state: &AppState,
+    network: ChatNetwork,
+    app_data_dir: &Path,
+    now: u64,
+    create: bool,
+) -> Result<ChatService> {
+    let _selection = state.lock_wallet_selection()?;
     let wallet_path = state
         .wallet_path
         .lock()
-        .unwrap()
+        .map_err(|_| TauriError::Internal("wallet path lock poisoned".into()))?
         .clone()
         .ok_or(TauriError::WalletLocked)?;
-    let (secrets, created) = {
-        let mut wallet = state
-            .wallet
-            .lock()
-            .map_err(|_| TauriError::Internal("wallet lock poisoned".into()))?;
-        let wallet = wallet.as_mut().ok_or(TauriError::WalletLocked)?;
-        match wallet.chat_secrets(network) {
-            Some(secrets) => (secrets.clone(), false),
-            None if create => {
-                let profiles = existing_profiles(&app_data_dir, network)?;
-                if !profiles.is_empty() {
-                    return Err(TauriError::from(ChatError::OrphanedStore(format!(
-                        "chat data exists at {}",
-                        app_data_dir.join("chat").join(network.as_str()).display()
-                    ))));
-                }
-                wallet.ensure_chat_secrets(network, now)?
+    let mut wallet_guard = state
+        .wallet
+        .lock()
+        .map_err(|_| TauriError::Internal("wallet lock poisoned".into()))?;
+    let wallet = wallet_guard.as_mut().ok_or(TauriError::WalletLocked)?;
+    let existing = existing_profiles(app_data_dir, network)?;
+    let secrets = match wallet.chat_secrets(network) {
+        Some(current) => {
+            if !profiles_match(&existing, Some(&current.profile_id)) {
+                return Err(orphan_error(app_data_dir, network));
             }
-            None => return Err(TauriError::from(ChatError::Disabled)),
+            current.clone()
+        }
+        None if create => {
+            if !profiles_match(&existing, None) {
+                return Err(orphan_error(app_data_dir, network));
+            }
+            let (secrets, created) = wallet.ensure_chat_secrets(network, now)?;
+            if created {
+                #[cfg(test)]
+                if let Some(probe) = state.chat_secret_save_probe.lock().unwrap().take() {
+                    probe();
+                }
+                if let Err(error) = wallet.save(&wallet_path) {
+                    if wallet
+                        .chat_secrets(network)
+                        .is_some_and(|current| current.profile_id == secrets.profile_id)
+                    {
+                        wallet.remove_chat_secrets(network);
+                    }
+                    return Err(error.into());
+                }
+                if wallet
+                    .chat_secrets(network)
+                    .is_none_or(|current| current.profile_id != secrets.profile_id)
+                {
+                    return Err(TauriError::from(ChatError::Corrupt(
+                        "chat keys were not persisted in the wallet".into(),
+                    )));
+                }
+            }
+            secrets
+        }
+        None => {
+            if !profiles_match(&existing, None) {
+                return Err(orphan_error(app_data_dir, network));
+            }
+            return Err(TauriError::from(ChatError::Disabled));
         }
     };
-    if created {
-        let save_result = {
-            let wallet = state
-                .wallet
-                .lock()
-                .map_err(|_| TauriError::Internal("wallet lock poisoned".into()))?;
-            wallet
-                .as_ref()
-                .ok_or(TauriError::WalletLocked)?
-                .save(&wallet_path)
-        };
-        if let Err(error) = save_result {
-            if let Ok(mut wallet) = state.wallet.lock() {
-                if let Some(wallet) = wallet.as_mut() {
-                    wallet.remove_chat_secrets(network);
-                }
-            }
-            return Err(error.into());
-        }
-    }
     let identity = ChatIdentity::from_secrets(&secrets)?;
-    let store = ChatStore::new(&app_data_dir, network, &secrets)?;
+    let store = ChatStore::new(app_data_dir, network, &secrets)?;
     Ok(ChatService::new(identity, store))
+}
+
+fn profiles_match(existing: &[String], wallet_profile: Option<&str>) -> bool {
+    existing.is_empty()
+        || wallet_profile.is_some_and(|profile| existing.iter().all(|item| item == profile))
+}
+
+fn orphan_message(app_data_dir: &Path, network: ChatNetwork) -> String {
+    ChatError::OrphanedStore(
+        app_data_dir
+            .join("chat")
+            .join(network.as_str())
+            .display()
+            .to_string(),
+    )
+    .to_string()
+}
+
+fn orphan_error(app_data_dir: &Path, network: ChatNetwork) -> TauriError {
+    TauriError::from(ChatError::OrphanedStore(
+        app_data_dir
+            .join("chat")
+            .join(network.as_str())
+            .display()
+            .to_string(),
+    ))
 }
 
 fn chat_network(rpc: &RpcAppState) -> ChatNetwork {
@@ -586,20 +690,174 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_imports_are_serialized() {
+    async fn existing_profile_mismatch_fails_closed_even_with_wallet_keys() {
+        let (app, dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let network = vtorrent_chat::ChatNetwork::Testnet;
+        let wallet_path = state.wallet_path.lock().unwrap().clone().unwrap();
+        {
+            let mut wallet = state.wallet.lock().unwrap();
+            let wallet = wallet.as_mut().unwrap();
+            let (_, created) = wallet.ensure_chat_secrets(network, unix_now()).unwrap();
+            assert!(created);
+            wallet.save(&wallet_path).unwrap();
+        }
+        let other = vtorrent_chat::ChatSecrets::from_parts(
+            [0x99; 16], [0x91; 32], [0x92; 32], [0x93; 32], 1,
+        );
+        let other_store = vtorrent_chat::ChatStore::new(dir.path(), network, &other).unwrap();
+        other_store
+            .save(&vtorrent_chat::ChatState::new(&other.profile_id, 1))
+            .unwrap();
+
+        let status = get_chat_status(app.state::<AppState>()).await.unwrap();
+        assert!(matches!(status.state, ChatAccessState::Disabled));
+        assert!(status.restore_required);
+        assert!(status.message.contains("chat data exists"));
+
+        let error = enable_chat(app.state::<AppState>()).await.unwrap_err();
+        assert!(error.to_string().contains("chat data exists"));
+        assert_eq!(
+            vtorrent_chat::existing_profiles(dir.path(), network).unwrap(),
+            vec![other.profile_id]
+        );
+    }
+
+    #[tokio::test]
+    async fn ineligible_wallet_can_disable_chat() {
         let (app, _dir, _rpc) = unlocked_test_app(0).await;
-        enable_chat(app.state::<AppState>()).await.unwrap();
+        let state = app.state::<AppState>();
+        enable_chat(state.clone()).await.unwrap();
+        {
+            let mut guard = state.node.lock().await;
+            guard.as_mut().unwrap().rpc_state.vtr_min_holding_sats = 1;
+        }
+        let status = get_chat_status(state.clone()).await.unwrap();
+        assert!(matches!(status.state, ChatAccessState::Ineligible));
+        disable_chat(state.clone()).await.unwrap();
+        {
+            let mut guard = state.node.lock().await;
+            guard.as_mut().unwrap().rpc_state.vtr_min_holding_sats = 0;
+        }
+        let status = get_chat_status(state.clone()).await.unwrap();
+        assert!(matches!(status.state, ChatAccessState::Disabled));
+        assert!(!status.restore_required);
+        assert!(get_chat_profile(state).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn locked_wallet_cannot_disable_chat() {
+        let (app, _dir, rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        enable_chat(state.clone()).await.unwrap();
+        *rpc.wallet_unlock_expiry.write().await = None;
+        let error = disable_chat(state).await.unwrap_err();
+        assert!(error.to_string().contains("locked"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn wallet_switch_waits_for_chat_key_save() {
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let state = Arc::new(AppState::new());
+        let dir = tempfile::tempdir().unwrap();
+        state.set_app_data_dir(dir.path().to_path_buf());
+        install_wallet(state.as_ref(), dir.path());
+        let _rpc = install_node(state.as_ref(), 0, true).await;
+        let wallet_a_path = state.wallet_path.lock().unwrap().clone().unwrap();
+        let wallet_b_path = dir.path().join("wallet-b.json");
+        let wallet_b = vtorrent_wallet::wallet::Wallet::create("test-passphrase").unwrap();
+        wallet_b.save(&wallet_b_path).unwrap();
+        let wallet_b_address = wallet_b.default_address().unwrap().to_string();
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *state.chat_secret_save_probe.lock().unwrap() = Some(Box::new(move || {
+            let _ = entered_tx.send(());
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+
+        let enable_state = Arc::clone(&state);
+        let enable =
+            tokio::spawn(async move { enable_chat_impl(enable_state.as_ref(), unix_now()).await });
+        loop {
+            match entered_rx.try_recv() {
+                Ok(()) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    tokio::time::sleep(Duration::from_millis(5)).await
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    panic!("enable task exited before the wallet save")
+                }
+            }
+        }
+
+        let switch_state = Arc::clone(&state);
+        let switch = tokio::spawn(async move {
+            let _selection = switch_state.lock_wallet_selection().unwrap();
+            *switch_state.wallet.lock().unwrap() = Some(wallet_b);
+            *switch_state.wallet_path.lock().unwrap() = Some(wallet_b_path);
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !switch.is_finished(),
+            "wallet switch ran during the chat key save"
+        );
+
+        release_tx.send(()).unwrap();
+        let profile = enable.await.unwrap().unwrap();
+        assert!(profile.enabled);
+        switch.await.unwrap();
+        assert_eq!(
+            state
+                .wallet
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .default_address(),
+            Some(wallet_b_address.as_str())
+        );
+        let restored =
+            vtorrent_wallet::wallet::Wallet::load(&wallet_a_path, "test-passphrase", None).unwrap();
+        assert!(restored
+            .chat_secrets(vtorrent_chat::ChatNetwork::Testnet)
+            .is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_imports_are_serialized() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let state = Arc::new(AppState::new());
+        let dir = tempfile::tempdir().unwrap();
+        state.set_app_data_dir(dir.path().to_path_buf());
+        install_wallet(state.as_ref(), dir.path());
+        let _rpc = install_node(state.as_ref(), 0, true).await;
+        enable_chat_impl(state.as_ref(), unix_now()).await.unwrap();
         let first = valid_qr(0x55, vtorrent_chat::ChatNetwork::Testnet);
         let second = valid_qr(0x66, vtorrent_chat::ChatNetwork::Testnet);
-        let state = app.state::<AppState>();
         let now = unix_now();
-        let (left, right) = tokio::join!(
-            import_chat_contact_impl(state.inner(), &first, None, false, now),
-            import_chat_contact_impl(state.inner(), &second, None, false, now),
+
+        let held = state.chat_lock.lock().await;
+        let import_state = Arc::clone(&state);
+        let first_task = tokio::spawn(async move {
+            import_chat_contact_impl(import_state.as_ref(), &first, None, false, now).await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !first_task.is_finished(),
+            "import did not wait for the chat lock"
         );
-        left.unwrap();
-        right.unwrap();
-        let profile = get_chat_profile(app.state::<AppState>()).await.unwrap();
+        drop(held);
+        first_task.await.unwrap().unwrap();
+
+        import_chat_contact_impl(state.as_ref(), &second, None, false, now)
+            .await
+            .unwrap();
+        let profile = get_chat_profile_impl(state.as_ref(), now).await.unwrap();
         assert_eq!(profile.contacts.len(), 2);
     }
 
@@ -621,6 +879,32 @@ mod tests {
 
         *rpc.wallet_unlock_expiry.write().await = Some(0);
         let profile = get_chat_profile(app.state::<AppState>()).await.unwrap();
+        assert!(profile.contacts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mutation_rechecks_holding_after_a_status_change() {
+        let (app, _dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        enable_chat(state.clone()).await.unwrap();
+        let status = get_chat_status(state.clone()).await.unwrap();
+        assert!(matches!(status.state, ChatAccessState::Enabled));
+
+        {
+            let mut guard = state.node.lock().await;
+            guard.as_mut().unwrap().rpc_state.vtr_min_holding_sats = 1;
+        }
+        let qr = valid_qr(0x55, vtorrent_chat::ChatNetwork::Testnet);
+        let error = import_chat_contact_impl(state.inner(), &qr, None, false, unix_now())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("requires holding at least"));
+
+        {
+            let mut guard = state.node.lock().await;
+            guard.as_mut().unwrap().rpc_state.vtr_min_holding_sats = 0;
+        }
+        let profile = get_chat_profile(state).await.unwrap();
         assert!(profile.contacts.is_empty());
     }
 }

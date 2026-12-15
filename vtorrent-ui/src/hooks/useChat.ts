@@ -7,6 +7,7 @@ export interface ChatStatus {
   message: string
   requiredSats: number
   balanceSats: number
+  restoreRequired: boolean
 }
 
 export interface ChatContact {

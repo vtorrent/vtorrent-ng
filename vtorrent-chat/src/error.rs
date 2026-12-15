@@ -17,7 +17,7 @@ pub enum ChatError {
     Disabled,
     #[error("{0}")]
     Ineligible(String),
-    #[error("chat data exists but this wallet has no matching chat keys: {0}")]
+    #[error("chat data exists but this wallet cannot open it; restore the matching wallet backup or move the chat directory aside: {0}")]
     OrphanedStore(String),
     #[error("chat contact was not found")]
     ContactNotFound,

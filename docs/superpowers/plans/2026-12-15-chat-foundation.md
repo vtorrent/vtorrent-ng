@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - No consensus change and no on-chain chat data.
-- Chat is disabled by default. Every store read and mutation requires an unlocked wallet and the holding gate. Check wallet unlock separately even when the threshold is zero.
+- Chat is disabled by default. Every store read and non-disable mutation requires an unlocked wallet and the holding gate. Disabling chat requires an unlocked wallet and a running node, but not the holding threshold. Check wallet unlock separately even when the threshold is zero.
 - Reuse `vtorrent_rpc::handlers::wallet::require_vtr_holding` and `qualifying_vtr_balance`. Public testnet is 100 VTR with the 1-hour age; mainnet is 100 VTR with 24 hours; regtest is 0.
 - Chat identity keys are random and independent. Never derive them from a WIF, mnemonic, wallet seed, or overlay key. Never spend VTR.
 - Contact signing is secp256k1, not Ed25519. `scripts/audit-deps.sh` permits only `x25519-dalek` as a `curve25519-dalek` consumer; RUSTSEC-2026-0620 names `ed25519-dalek` as affected.
@@ -547,7 +547,7 @@ cp Cargo.lock release/Cargo.lock
 git diff --stat release/Cargo.lock
 ```
 
-Confirm the diff only adds the `vtorrent-chat` package and its path dependencies.
+Confirm the diff adds the `vtorrent-chat` package and its path dependencies. The base release lock was stale for `vtorrent-torrent`'s `portmapper` dependency, so the refresh also adds `portmapper` and its transitive crates. Confirm `x25519-dalek` remains the only direct `curve25519-dalek` consumer, and record this pre-existing sync in the ledger rather than treating the whole delta as chat-only.
 
 - [ ] **Step 4: Run the full Rust checks**
 

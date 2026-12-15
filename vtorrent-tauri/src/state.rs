@@ -147,6 +147,9 @@ pub struct AppState {
     torrent_port_mapping_enabled: Mutex<Option<bool>>,
     /// Serializes chat store read-modify-write operations.
     pub chat_lock: TokioMutex<()>,
+    /// Test-only hook between chat key generation and the wallet save.
+    #[cfg(test)]
+    pub(crate) chat_secret_save_probe: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl AppState {
@@ -269,6 +272,8 @@ impl AppState {
             torrent_encryption: Mutex::new(None),
             torrent_port_mapping_enabled: Mutex::new(None),
             chat_lock: TokioMutex::new(()),
+            #[cfg(test)]
+            chat_secret_save_probe: Mutex::new(None),
         }
     }
 
