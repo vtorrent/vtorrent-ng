@@ -1,0 +1,23 @@
+[package]
+name = "vtorrent-chat"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "vTorrent encrypted peer-to-peer chat identity, contacts, and storage"
+
+[dependencies]
+vtorrent-core = { path = "../vtorrent-core" }
+secp256k1 = { workspace = true }
+x25519-dalek = { workspace = true }
+rand = { workspace = true }
+zeroize = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

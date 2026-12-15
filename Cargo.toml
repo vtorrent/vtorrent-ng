@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "vtorrent-chat",
     "vtorrent-core",
     "vtorrent-wallet",
     "vtorrent-wallet-service",
