@@ -1,7 +1,7 @@
 # Encrypted P2P chat for public testnet
 
-Approved 2026-12-15. Phase 1 local foundation is being implemented from
-[the chat foundation plan](../plans/2026-12-15-chat-foundation.md); network messaging remains pending.
+Approved 2026-12-15. Phase 1 local foundation implemented; Phase 2 network messaging pending.
+See [chat status](../../chat.md) and [the foundation plan](../plans/2026-12-15-chat-foundation.md).
 This supersedes the wallet-address contact format in `d14e280d`. See [testnet vision, section 5](../../testnet-vision.md#5-encrypted-p2p-messaging).
 
 ## Scope and approaches
