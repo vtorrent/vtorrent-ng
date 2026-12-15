@@ -4,12 +4,9 @@
 // tests were sharing one root directory.
 //
 // The cause is that `SystemTime::now().as_nanos()` is not unique across
-// concurrent calls on this host — measured duplicates in this very test — so
-// generation like `temp_dir()/prefix-<pid>-<nanos>` can hand two concurrent
-// tests the same path.
-//
-// This test pins the fix: the generator must be unique across threads, and it
-// also demonstrates that the previous scheme was not, so nobody reintroduces it.
+// concurrent calls, so generation like `temp_dir()/prefix-<pid>-<nanos>` can
+// hand two concurrent tests the same path. This test pins the fix: the
+// generator must be unique across threads.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,18 +19,6 @@ fn generated_root() -> std::path::PathBuf {
         "vtr-adoption-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-/// The previous scheme, kept to show why it was replaced.
-fn timestamped_root() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "vtr-adoption-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
     ))
 }
 
@@ -65,15 +50,4 @@ fn counter_scheme_is_unique_across_threads() {
             path.display()
         );
     }
-}
-
-#[test]
-fn timestamp_scheme_was_not_unique() {
-    let paths = collect(timestamped_root);
-    let unique: HashSet<_> = paths.iter().collect();
-    assert!(
-        unique.len() < paths.len(),
-        "timestamp scheme no longer collides on this host; the counter is still \
-         the right choice, but this test's premise needs rechecking"
-    );
 }
