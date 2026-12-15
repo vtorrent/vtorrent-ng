@@ -130,6 +130,12 @@ describe('torrent controls', () => {
     expect(screen.getByText(/\[2001:db8::1\]:51413/)).toBeInTheDocument()
   })
 
+  it('shows the lifetime earnings summary and export control', () => {
+    renderPage()
+    expect(screen.getByText('Lifetime earned')).toBeInTheDocument()
+    expect(screen.getByTestId('torrent-export-earnings')).toBeInTheDocument()
+  })
+
   it('shows the ETA and opens per-torrent limits', () => {
     renderPage()
     expect(screen.getByText(/ETA 1m 30s/)).toBeInTheDocument()

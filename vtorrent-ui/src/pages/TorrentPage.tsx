@@ -10,6 +10,7 @@ import TorrentSettingsPanel from '../components/TorrentSettingsPanel'
 import TorrentFilesPanel from '../components/TorrentFilesPanel'
 import TorrentLimitsPanel from '../components/TorrentLimitsPanel'
 import { useTorrentSessions, useTorrentSettings, addTorrent, pauseTorrent, resumeTorrent, recheckTorrent, removeTorrent, forceRemoveTorrent, type TorrentSession } from '../hooks/useNode'
+import { downloadTorrentEarningsCsv, summarizeTorrentEarnings } from '../utils/torrentEarnings'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -88,14 +89,10 @@ export default function TorrentPage() {
   const [forcing, setForcing] = useState(false)
   const [forceError, setForceError] = useState<string | null>(null)
 
-  const totalEarned   = sessions.reduce((s, t) => s + t.vtrSettledEarnedSatoshis, 0)
+  const earnings = summarizeTorrentEarnings(sessions)
   const totalUpload   = sessions.reduce((s, t) => s + t.uploadSpeed, 0)
   const activeSeeders = sessions.filter(t => t.state === 'Seeding').length
   const totalPeers    = sessions.reduce((s, t) => s + t.peerCount, 0)
-  const totalPendingEarned = sessions.reduce((s, t) => s + t.vtrPendingEarnedSatoshis, 0)
-  const totalPendingOwed = sessions.reduce((s, t) => s + t.vtrPendingOwedSatoshis, 0)
-  const totalSettledEarned = sessions.reduce((s, t) => s + t.vtrSettledEarnedSatoshis, 0)
-  const totalSettledPaid = sessions.reduce((s, t) => s + t.vtrSettledPaidSatoshis, 0)
   const torrents = sessions
 
   const handleAdd = async () => {
@@ -204,6 +201,15 @@ export default function TorrentPage() {
           >
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
           </button>
+          <button
+            onClick={() => downloadTorrentEarningsCsv(sessions)}
+            className="btn-secondary flex items-center gap-2 text-xs"
+            data-testid="torrent-export-earnings"
+            title="Download a CSV of torrent earnings and failures"
+          >
+            <Download size={14} />
+            Export CSV
+          </button>
           <Link
             to="/torrents/tools"
             className="btn-secondary flex items-center gap-2 text-xs"
@@ -226,9 +232,15 @@ export default function TorrentPage() {
         <div className="card">
           <div className="flex items-center gap-2 mb-1">
             <Coins size={14} className="text-vtorrent-400" />
-            <p className="text-xs text-gray-400">Total Earned</p>
+            <p className="text-xs text-gray-400">Lifetime earned</p>
           </div>
-          <p className="font-mono font-bold text-vtorrent-300">{formatVTR(totalEarned)}</p>
+          <p className="font-mono font-bold text-vtorrent-300">{formatVTR(earnings.lifetimeEarnedSats)}</p>
+          <p className="text-[11px] text-gray-500 mt-1">
+            {earnings.yieldSatsPerGiB > 0
+              ? `≈ ${formatVTR(earnings.yieldSatsPerGiB)}/GiB`
+              : 'No uploads yet'}
+            {earnings.pendingEarnedSats > 0 && ` · pending +${formatVTR(earnings.pendingEarnedSats)}`}
+          </p>
         </div>
         <div className="card">
           <div className="flex items-center gap-2 mb-1">
@@ -252,6 +264,13 @@ export default function TorrentPage() {
           <p className="font-bold text-purple-300">{totalPeers}</p>
         </div>
       </div>
+
+      {earnings.errored > 0 && (
+        <p className="text-xs text-amber-300">
+          {earnings.errored} torrent{earnings.errored === 1 ? '' : 's'} need attention; open the
+          session for the failure reason.
+        </p>
+      )}
 
       <TorrentSettingsPanel />
 
@@ -388,10 +407,10 @@ export default function TorrentPage() {
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <RewardStat label="Pending earned" value={formatVTR(totalPendingEarned)} tone="amber" />
-        <RewardStat label="Pending owed" value={formatVTR(totalPendingOwed)} tone="red" />
-        <RewardStat label="Settled earned" value={formatVTR(totalSettledEarned)} tone="emerald" />
-        <RewardStat label="Settled paid" value={formatVTR(totalSettledPaid)} tone="gray" />
+        <RewardStat label="Pending earned" value={formatVTR(earnings.pendingEarnedSats)} tone="amber" />
+        <RewardStat label="Pending owed" value={formatVTR(earnings.pendingOwedSats)} tone="red" />
+        <RewardStat label="Settled earned" value={formatVTR(earnings.settledEarnedSats)} tone="emerald" />
+        <RewardStat label="Settled paid" value={formatVTR(earnings.settledPaidSats)} tone="gray" />
       </div>
 
       {/* Torrent list */}

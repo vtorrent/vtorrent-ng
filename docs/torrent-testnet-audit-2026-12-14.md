@@ -38,7 +38,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Core download and resume | Strong | Queue, limits, sequential order, and verified moves landed |
 | Peer discovery | Strong | Private isolation and PEX landed; add IPv6 DHT nodes and UPnP/NAT-PMP |
 | Client compatibility | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 verified in both directions with MSE/PE |
-| Earnings | Partial | Add lifetime totals, estimates, and export |
+| Earnings | Strong | Lifetime totals, average yield, and CSV export; add payment-failure explanations |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Partial | Provide a shared BTC test environment |
 | Messaging | Missing | New subsystem, start after torrent P0 |
@@ -96,15 +96,15 @@ run that matrix before choosing which item lands first.
 | Per-torrent pending and settled totals | Verified | `TorrentPage.tsx`; `EarningsPage.tsx` | None |
 | Lifetime totals | Verified | Earnings page supports 24 h, 7 d, 30 d, and all time | None |
 | Pending and confirmed payments | Verified | Session summary and ledger | None |
-| Earnings estimate | Missing | No rate projection | Show a range based on observed upload |
+| Earnings estimate | Partial | Torrent page shows average satoshis/GiB from uploaded bytes | Add a range based on observed upload |
 | Seeder reputation | Missing | No score or history beyond per-peer accounts | Design a non-transferable reputation signal |
 | Payment failure explanation | Partial | Backoff and session errors are logged and shown | Show a per-payment reason and next retry |
 | Spending budget and per-payment cap | Verified | Settings panel and persisted limits | None |
 | Automatic settlement | Verified | Daemon and desktop workers | None |
-| Reward export | Missing | No export command or button | Add CSV and JSON export |
+| Reward export | Verified | Torrent page CSV export includes status, transfer bytes, earnings, pending and settled amounts, and failure text | Add JSON export if requested |
 
-The accounting exists. The missing parts are the explanations and totals that
-make the reward system understandable without reading logs.
+The accounting exists. Average yield and CSV export now sit alongside the
+lifetime totals; per-payment failure reasons and next-retry hints remain.
 
 ## 4. Decentralized discovery
 
@@ -200,11 +200,12 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 ### P1: before the testnet is called complete
 
 The queue, per-torrent limits, ETA, peer/tracker diagnostics, sequential
-download, and verified file moves landed. The remaining items are still open.
+download, verified file moves, and earnings export landed. The remaining items
+are still open.
 
 | Item | Size | Why |
 |---|---|---|
-| Lifetime earnings, estimates, export, failure reasons | M | The reward loop must be understandable |
+| Payment failure reasons and next-retry hints | S | Remaining earnings explainability |
 | IPv6 DHT nodes | M | Peer discovery beyond IPv4 tracker peers |
 | Chat MVP: direct messages, contacts, blocking | XL | New product surface |
 | UPnP and NAT-PMP | M | Home-network seeding |

@@ -101,6 +101,11 @@ claim more than the shipped code.
   rarest-first to ascending piece order through
   `POST /api/v1/torrent/:id/sequential` or the desktop file panel. The engine
   snapshots the flag when it starts, so pause and resume to apply it.
+- **Earnings summary and export.** The torrent page sums lifetime earned,
+  pending, pending-owed, settled-earned, and settled-paid VTR across sessions,
+  shows an average satoshi-per-GiB yield from uploaded bytes, and counts
+  sessions that need attention. Export CSV includes per-session status,
+  transfer bytes, earnings, pending and settled amounts, and failure text.
 - **Move downloaded data.** A paused, stopped, or errored torrent can move to a
   per-session directory through `POST /api/v1/torrent/:id/move` or the desktop
   file panel. The disk helper checks the ownership marker, moves or copies the
@@ -280,6 +285,8 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **35 tests**.
+- Frontend: **134 tests**, including the earnings summary/CSV helper, export
+  action, sequential toggle, move action, and the full desktop session shape.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`
