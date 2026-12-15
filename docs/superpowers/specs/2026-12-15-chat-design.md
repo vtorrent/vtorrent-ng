@@ -1,7 +1,8 @@
 # Encrypted P2P chat for public testnet
 
-Revised design, pending approval. This describes planned behavior, not a shipped feature.
-It supersedes the wallet-address contact format in `d14e280d`. See [testnet vision, section 5](../../testnet-vision.md#5-encrypted-p2p-messaging).
+Approved 2026-12-15. Phase 1 local foundation is being implemented from
+[the chat foundation plan](../plans/2026-12-15-chat-foundation.md); network messaging remains pending.
+This supersedes the wallet-address contact format in `d14e280d`. See [testnet vision, section 5](../../testnet-vision.md#5-encrypted-p2p-messaging).
 
 ## Scope and approaches
 
@@ -34,10 +35,16 @@ disables network operations but eligible users can still read local history.
 
 ## Keys, contacts, and privacy
 
-Generate random, independent X25519 Noise, Ed25519 contact-signing, and 256-bit history
+Generate random, independent X25519 Noise, secp256k1 contact-signing, and 256-bit history
 keys in Rust. Store per-network secrets in an optional, defaulted field of encrypted
 `WalletData` in `vtorrent-wallet/src/wallet.rs`. Save the wallet before advertising an
 identity or writing history. Never derive chat keys from a WIF, mnemonic, or overlay key.
+
+Contact signing uses secp256k1 rather than Ed25519. The 2.0.1 audit gate permits only
+x25519-dalek as a curve25519-dalek consumer, and RUSTSEC-2026-0620 names ed25519-dalek
+as affected. A separate secp256k1 key keeps chat identity independent from the wallet
+without adding that dependency.
+
 Keep secret buffers zeroizing and out of debug output, RPC, and JavaScript. A new encrypted
 wallet backup and the encrypted chat store are both needed to restore chats. A seed alone
 cannot recover these keys. Never silently replace missing keys or unreadable history.
@@ -130,6 +137,9 @@ locked, ineligible, disabled, offline, or ready without exposing identifiers or 
 Provide enable, disable, profile, contact request, accept, block, unblock, mute, paginated
 history, send, and delivery updates. Keep message bodies and contact records out of URLs,
 logs, and analytics. Restrict plaintext API data to local trusted callers.
+
+Phase 1 implements the Tauri surface only. HTTP RPC needs a wallet-backed daemon chat
+session and lands with the messaging phase.
 
 The protected Chat page provides QR export and import, verification, requests, contacts,
 conversation history, delivery state, and safety controls. Treat all content as untrusted
