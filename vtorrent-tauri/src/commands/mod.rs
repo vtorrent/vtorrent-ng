@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod chat;
 pub mod desktop;
 pub mod dex;
 pub mod node;
@@ -12,6 +13,7 @@ pub mod torrent_tools;
 pub mod wallet;
 
 pub use backup::*;
+pub use chat::*;
 pub use desktop::*;
 pub use dex::*;
 pub use node::*;

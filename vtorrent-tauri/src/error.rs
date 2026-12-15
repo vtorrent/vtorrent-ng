@@ -48,6 +48,9 @@ pub enum TauriError {
 
     #[error("Internal error: {0}")]
     Internal(String),
+
+    #[error("Chat error: {0}")]
+    Chat(String),
 }
 
 impl From<vtorrent_migrate::error::MigrateError> for TauriError {
@@ -59,6 +62,12 @@ impl From<vtorrent_migrate::error::MigrateError> for TauriError {
 impl From<vtorrent_wallet::error::WalletError> for TauriError {
     fn from(e: vtorrent_wallet::error::WalletError) -> Self {
         TauriError::Wallet(e.to_string())
+    }
+}
+
+impl From<vtorrent_chat::ChatError> for TauriError {
+    fn from(error: vtorrent_chat::ChatError) -> Self {
+        TauriError::Chat(error.to_string())
     }
 }
 

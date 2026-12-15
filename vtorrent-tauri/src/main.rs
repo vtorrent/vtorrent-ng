@@ -126,6 +126,16 @@ fn main() {
             // Legacy claims
             commands::check_legacy_claim,
             commands::submit_legacy_claim,
+            // Chat
+            commands::get_chat_status,
+            commands::enable_chat,
+            commands::disable_chat,
+            commands::get_chat_profile,
+            commands::rotate_chat_invitation,
+            commands::import_chat_contact,
+            commands::remove_chat_contact,
+            commands::block_chat_identity,
+            commands::unblock_chat_identity,
             // Desktop parity: governance, earnings, payment requests, deadlines
             commands::get_governance_params,
             commands::get_governance_proposals,

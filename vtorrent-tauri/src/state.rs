@@ -145,6 +145,8 @@ pub struct AppState {
     torrent_encryption: Mutex<Option<vtorrent_torrent::mse::MseMode>>,
     /// Persisted automatic port-mapping preference for the desktop seeder.
     torrent_port_mapping_enabled: Mutex<Option<bool>>,
+    /// Serializes chat store read-modify-write operations.
+    pub chat_lock: TokioMutex<()>,
 }
 
 impl AppState {
@@ -266,6 +268,7 @@ impl AppState {
             ),
             torrent_encryption: Mutex::new(None),
             torrent_port_mapping_enabled: Mutex::new(None),
+            chat_lock: TokioMutex::new(()),
         }
     }
 
