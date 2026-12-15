@@ -11,6 +11,7 @@ description = "vTorrent encrypted peer-to-peer chat identity, contacts, and stor
 vtorrent-core = { path = "../vtorrent-core" }
 secp256k1 = { workspace = true }
 x25519-dalek = { workspace = true }
+chacha20poly1305 = { workspace = true }
 rand = { workspace = true }
 zeroize = { workspace = true }
 serde = { workspace = true }
