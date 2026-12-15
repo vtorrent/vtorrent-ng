@@ -1282,6 +1282,7 @@ async fn main() -> anyhow::Result<()> {
                         amount_satoshis: payment.amount_satoshis,
                         success: false,
                         txid: None,
+                        error: Some(error.to_string()),
                     });
                     continue;
                 }
@@ -1295,6 +1296,7 @@ async fn main() -> anyhow::Result<()> {
                     amount_satoshis: payment.amount_satoshis,
                     success: false,
                     txid: None,
+                    error: Some("payment transaction id was invalid".into()),
                 });
                 continue;
             };
@@ -1304,6 +1306,7 @@ async fn main() -> anyhow::Result<()> {
                     amount_satoshis: payment.amount_satoshis,
                     success: false,
                     txid: None,
+                    error: Some("payment transaction could not be serialized".into()),
                 });
                 continue;
             };
@@ -1327,6 +1330,7 @@ async fn main() -> anyhow::Result<()> {
                     amount_satoshis: payment.amount_satoshis,
                     success: false,
                     txid: None,
+                    error: Some(format!("could not persist the payment intent: {error}")),
                 });
                 continue;
             }
@@ -1350,6 +1354,7 @@ async fn main() -> anyhow::Result<()> {
                         amount_satoshis: payment.amount_satoshis,
                         success: true,
                         txid: Some(txid),
+                        error: None,
                     });
                 }
                 Err(error) => {
@@ -1360,6 +1365,7 @@ async fn main() -> anyhow::Result<()> {
                         amount_satoshis: payment.amount_satoshis,
                         success: false,
                         txid: None,
+                        error: Some(error.to_string()),
                     });
                 }
             }

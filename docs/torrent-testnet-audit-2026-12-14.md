@@ -98,13 +98,14 @@ run that matrix before choosing which item lands first.
 | Pending and confirmed payments | Verified | Session summary and ledger | None |
 | Earnings estimate | Partial | Torrent page shows average satoshis/GiB from uploaded bytes | Add a range based on observed upload |
 | Seeder reputation | Missing | No score or history beyond per-peer accounts | Design a non-transferable reputation signal |
-| Payment failure explanation | Partial | Backoff and session errors are logged and shown | Show a per-payment reason and next retry |
+| Payment failure explanation | Partial | Desktop settings shows the latest ledger error, failed-debt count, and next retry; backoff and session errors are logged | Map failures to individual sessions and add a retry action |
 | Spending budget and per-payment cap | Verified | Settings panel and persisted limits | None |
 | Automatic settlement | Verified | Daemon and desktop workers | None |
 | Reward export | Verified | Torrent page CSV export includes status, transfer bytes, earnings, pending and settled amounts, and failure text | Add JSON export if requested |
 
-The accounting exists. Average yield and CSV export now sit alongside the
-lifetime totals; per-payment failure reasons and next-retry hints remain.
+The accounting exists. Average yield, CSV export, and a desktop settlement
+failure/next-retry banner now sit alongside the lifetime totals; per-debt or
+per-session failure mapping remains.
 
 ## 4. Decentralized discovery
 
@@ -205,7 +206,7 @@ are still open.
 
 | Item | Size | Why |
 |---|---|---|
-| Payment failure reasons and next-retry hints | S | Remaining earnings explainability |
+| Per-session payment failure mapping | S | Remaining earnings explainability |
 | IPv6 DHT nodes | M | Peer discovery beyond IPv4 tracker peers |
 | Chat MVP: direct messages, contacts, blocking | XL | New product surface |
 | UPnP and NAT-PMP | M | Home-network seeding |

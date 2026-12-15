@@ -135,6 +135,10 @@ export interface TorrentSettings extends TorrentSettingsUpdate {
   vtrMinHoldingSats: number
   /** Minimum age in seconds for a confirmed output to count. Zero disables it. */
   vtrMinHoldingAgeSecs: number
+  /** Tauri-only settlement failure status; browser RPC leaves these unset. */
+  settlementLastError?: string | null
+  settlementNextAttemptAt?: number
+  settlementFailedDebts?: number
 }
 
 export interface CreateTorrentRequest {

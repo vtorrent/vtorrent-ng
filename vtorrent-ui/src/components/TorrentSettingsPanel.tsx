@@ -17,6 +17,33 @@ function parseVtrAmount(value: string): number | null {
   return Math.round(amount * COIN_SATS)
 }
 
+export function SettlementNotice({
+  error,
+  nextAttemptAt,
+  failedDebts,
+}: {
+  error?: string | null
+  nextAttemptAt?: number
+  failedDebts?: number
+}) {
+  if (!error) return null
+  const retry = nextAttemptAt ? new Date(nextAttemptAt * 1000).toLocaleString() : null
+  return (
+    <div
+      data-testid="settlement-failure"
+      className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+    >
+      <p className="font-medium">
+        {failedDebts && failedDebts > 1
+          ? `${failedDebts} incentive payments need attention`
+          : 'Incentive settlement failed'}
+      </p>
+      <p className="mt-0.5 break-words">{error}</p>
+      {retry && <p className="mt-0.5">Next retry around {retry}.</p>}
+    </div>
+  )
+}
+
 export default function TorrentSettingsPanel() {
   const { data: settings, loading, error, refresh } = useTorrentSettings(30_000)
   const [dirDraft, setDirDraft] = useState<string | null>(null)
@@ -118,6 +145,12 @@ export default function TorrentSettingsPanel() {
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
         </button>
       </div>
+
+      <SettlementNotice
+        error={settings?.settlementLastError}
+        nextAttemptAt={settings?.settlementNextAttemptAt}
+        failedDebts={settings?.settlementFailedDebts}
+      />
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">

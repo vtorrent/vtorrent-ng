@@ -27,6 +27,15 @@ pub struct IncentiveDebt {
     pub pending_satoshis: u64,
     #[serde(default)]
     pub payment_in_flight: bool,
+    /// Last payment failure reason, cleared on a successful broadcast.
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// Unix timestamp of the last payment attempt.
+    #[serde(default)]
+    pub last_attempt_at: u64,
+    /// Unix timestamp of the next settlement retry while an error is present.
+    #[serde(default)]
+    pub next_attempt_at: u64,
 }
 
 impl IncentiveDebt {
@@ -37,6 +46,8 @@ impl IncentiveDebt {
         self.pending_txid = None;
         self.pending_satoshis = 0;
         self.payment_in_flight = false;
+        self.last_error = None;
+        self.next_attempt_at = 0;
     }
 
     #[cfg(test)]
@@ -131,6 +142,9 @@ impl IncentiveLedger {
             pending_txid,
             pending_satoshis,
             payment_in_flight: account.payment_in_flight,
+            last_error: None,
+            last_attempt_at: 0,
+            next_attempt_at: 0,
         });
     }
 
@@ -265,6 +279,9 @@ mod tests {
             pending_txid: Some([9u8; 32]),
             pending_satoshis: 400,
             payment_in_flight: true,
+            last_error: None,
+            last_attempt_at: 0,
+            next_attempt_at: 0,
         };
         debt.confirm_payment(400);
         assert_eq!(debt.unpaid_satoshis, 600);
@@ -329,6 +346,9 @@ mod tests {
             pending_txid: None,
             pending_satoshis: 0,
             payment_in_flight: false,
+            last_error: None,
+            last_attempt_at: 0,
+            next_attempt_at: 0,
         };
         ledger.debts.push(old);
         let mut account = receipt_account();
@@ -359,6 +379,9 @@ mod tests {
             pending_txid: Some([9u8; 32]),
             pending_satoshis: 400,
             payment_in_flight: false,
+            last_error: None,
+            last_attempt_at: 0,
+            next_attempt_at: 0,
         });
         let journal = JournalAccount {
             info_hash: [1u8; 20],

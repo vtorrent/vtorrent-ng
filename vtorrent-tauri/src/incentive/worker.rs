@@ -294,6 +294,7 @@ pub async fn start(
                         amount_satoshis: payment.amount_satoshis,
                         success: false,
                         txid: None,
+                        error: Some(error.to_string()),
                     });
                     continue;
                 }
@@ -307,6 +308,7 @@ pub async fn start(
                     amount_satoshis: payment.amount_satoshis,
                     success: false,
                     txid: None,
+                    error: Some("payment transaction id was invalid".into()),
                 });
                 continue;
             };
@@ -316,6 +318,7 @@ pub async fn start(
                     amount_satoshis: payment.amount_satoshis,
                     success: false,
                     txid: None,
+                    error: Some("payment transaction could not be serialized".into()),
                 });
                 continue;
             };
@@ -339,6 +342,7 @@ pub async fn start(
                     amount_satoshis: payment.amount_satoshis,
                     success: false,
                     txid: None,
+                    error: Some(format!("could not persist the payment intent: {error}")),
                 });
                 continue;
             }
@@ -362,6 +366,7 @@ pub async fn start(
                         amount_satoshis: payment.amount_satoshis,
                         success: true,
                         txid: Some(txid),
+                        error: None,
                     });
                 }
                 Err(error) => {
@@ -372,6 +377,7 @@ pub async fn start(
                         amount_satoshis: payment.amount_satoshis,
                         success: false,
                         txid: None,
+                        error: Some(error.to_string()),
                     });
                 }
             }
@@ -406,10 +412,6 @@ pub async fn start(
                     break;
                 }
             }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
             let mut results = Vec::new();
             while let Ok(result) = payment_result_rx.try_recv() {
                 results.push(result);
@@ -417,6 +419,10 @@ pub async fn start(
 
             // Ledger results are keyed by a stable debt id, not a session.
             let mut ledger_changed = false;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
             let mut completed_ledger_intents = Vec::new();
             for result in &results {
                 let Some(id) = result
@@ -435,9 +441,17 @@ pub async fn start(
                         debt.pending_txid = Some(txid);
                         debt.pending_satoshis = result.amount_satoshis;
                     }
+                    debt.last_error = None;
+                    debt.next_attempt_at = 0;
                 } else {
                     emitted_total = emitted_total.saturating_sub(result.amount_satoshis);
+                    debt.last_error = result
+                        .error
+                        .clone()
+                        .or_else(|| Some("incentive payment failed".into()));
+                    debt.next_attempt_at = now.saturating_add(300);
                 }
+                debt.last_attempt_at = now;
                 debt.payment_in_flight = false;
                 ledger_changed = true;
             }

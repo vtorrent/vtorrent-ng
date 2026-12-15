@@ -27,6 +27,8 @@ pub struct PaymentResult {
     pub success: bool,
     /// The broadcast transaction, present only on success.
     pub txid: Option<[u8; 32]>,
+    /// Human-readable failure reason when `success` is false.
+    pub error: Option<String>,
 }
 
 /// Amount to put in one payment, bounded by the per-payment cap and the

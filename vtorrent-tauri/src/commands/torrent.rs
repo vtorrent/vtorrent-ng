@@ -24,6 +24,12 @@ pub struct TorrentSettingsResult {
     pub seeded_torrents: usize,
     /// Current peer encryption policy: `off`, `prefer`, or `require`.
     pub torrent_encryption: String,
+    /// Last incentive settlement failure across ledger debts.
+    pub settlement_last_error: Option<String>,
+    /// Unix seconds of the next settlement retry while a debt has an error.
+    pub settlement_next_attempt_at: u64,
+    /// Number of ledger debts carrying a settlement error.
+    pub settlement_failed_debts: usize,
 }
 
 const MAX_INCENTIVE_BUDGET_SATS: u64 = vtorrent_core::network::mainnet::MAX_SUPPLY;
@@ -71,6 +77,8 @@ pub async fn get_torrent_settings(
         Some(seeder) => (true, seeder.len().await),
         None => (false, 0),
     };
+    let (settlement_last_error, settlement_next_attempt_at, settlement_failed_debts) =
+        settlement_status(&state);
     Ok(TorrentSettingsResult {
         download_dir,
         download_limit_bytes_per_sec,
@@ -81,7 +89,40 @@ pub async fn get_torrent_settings(
         seeding,
         seeded_torrents,
         torrent_encryption: vtorrent_torrent::mse::mode().as_str().to_string(),
+        settlement_last_error,
+        settlement_next_attempt_at,
+        settlement_failed_debts,
     })
+}
+
+/// Read the desktop incentive ledger for the last failure and next retry.
+/// The ledger is written by the settlement worker; a missing or unreadable
+/// file simply means there is no known failure to show.
+fn settlement_status(state: &AppState) -> (Option<String>, u64, usize) {
+    let Some(dir) = state.app_data_dir.lock().ok().and_then(|dir| dir.clone()) else {
+        return (None, 0, 0);
+    };
+    let Ok(ledger) =
+        crate::incentive::ledger::IncentiveLedger::load(&dir.join("incentive-ledger.json"))
+    else {
+        return (None, 0, 0);
+    };
+    let failed: Vec<_> = ledger
+        .debts
+        .iter()
+        .filter(|debt| debt.last_error.is_some())
+        .collect();
+    let last_error = failed
+        .iter()
+        .max_by_key(|debt| debt.last_attempt_at)
+        .and_then(|debt| debt.last_error.clone());
+    let next_attempt_at = failed
+        .iter()
+        .map(|debt| debt.next_attempt_at)
+        .filter(|value| *value > 0)
+        .min()
+        .unwrap_or(0);
+    (last_error, next_attempt_at, failed.len())
 }
 
 #[allow(clippy::too_many_arguments)] // Tauri command; the UI passes named arguments.
@@ -794,6 +835,56 @@ mod tests {
         assert_eq!(sessions[0].peers[0].ip, "8.8.8.8");
         assert!(sessions[0].sequential);
         assert!(sessions[0].trackers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn settlement_status_reads_the_ledger_failure_and_retry() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let dir = tempfile::tempdir().unwrap();
+        state.set_app_data_dir(dir.path().to_path_buf());
+        std::fs::write(
+            dir.path().join("incentive-ledger.json"),
+            serde_json::json!({
+                "next_id": 2,
+                "emitted_total": 0,
+                "debts": [{
+                    "id": 1,
+                    "key": "aa:Vtest:1",
+                    "peer_address": "Vtest",
+                    "unpaid_satoshis": 10_000,
+                    "pending_txid": null,
+                    "pending_satoshis": 0,
+                    "payment_in_flight": false,
+                    "last_error": "insufficient funds",
+                    "last_attempt_at": 100,
+                    "next_attempt_at": 200
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: vtorrent_rpc::state::AppState::new(),
+            network: "vtorrent-mainnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
+        });
+
+        let settings = get_torrent_settings(state).await.unwrap();
+        assert_eq!(
+            settings.settlement_last_error.as_deref(),
+            Some("insufficient funds")
+        );
+        assert_eq!(settings.settlement_next_attempt_at, 200);
+        assert_eq!(settings.settlement_failed_debts, 1);
     }
 
     #[test]

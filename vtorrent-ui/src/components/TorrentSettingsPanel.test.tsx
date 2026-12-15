@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import TorrentSettingsPanel from './TorrentSettingsPanel'
+import TorrentSettingsPanel, { SettlementNotice } from './TorrentSettingsPanel'
 
 const backend = vi.hoisted(() => ({
   set: vi.fn(),
@@ -82,6 +82,21 @@ describe('torrent settings panel', () => {
     await waitFor(() => expect(backend.set).toHaveBeenCalledWith(
       expect.objectContaining({ torrentEncryption: 'require' }),
     ))
+  })
+
+  it('shows a settlement failure with the failed count and retry time', () => {
+    render(
+      <SettlementNotice
+        error="insufficient funds"
+        failedDebts={2}
+        nextAttemptAt={1_700_000_000}
+      />,
+    )
+    expect(screen.getByTestId('settlement-failure')).toHaveTextContent(
+      '2 incentive payments need attention',
+    )
+    expect(screen.getByText('insufficient funds')).toBeInTheDocument()
+    expect(screen.getByText(/Next retry around/)).toBeInTheDocument()
   })
 
   it('rejects a settlement cap above the budget without invoking the backend', async () => {
