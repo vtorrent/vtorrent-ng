@@ -21,6 +21,7 @@ vi.mock('../hooks/useNode', () => ({
       seededTorrents: 0,
       vtrMinHoldingSats: 0,
       vtrMinHoldingAgeSecs: 0,
+      torrentEncryption: 'prefer',
     },
     loading: false,
     error: null,
@@ -66,8 +67,21 @@ describe('torrent settings panel', () => {
       seedRatioTarget: 1.5,
       incentiveBudgetSats: 2_500_000_000,
       incentivePaymentCapSats: 200_000_000,
+      torrentEncryption: 'prefer',
     }))
     expect(await screen.findByText(/Settlement limits apply on the next node start/)).toBeInTheDocument()
+  })
+
+  it('saves the peer encryption mode', async () => {
+    render(<TorrentSettingsPanel />)
+    fireEvent.change(screen.getByTestId('torrent-encryption'), {
+      target: { value: 'require' },
+    })
+    fireEvent.click(screen.getByTestId('torrent-settings-save'))
+
+    await waitFor(() => expect(backend.set).toHaveBeenCalledWith(
+      expect.objectContaining({ torrentEncryption: 'require' }),
+    ))
   })
 
   it('rejects a settlement cap above the budget without invoking the backend', async () => {

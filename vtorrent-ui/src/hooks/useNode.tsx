@@ -109,6 +109,8 @@ export interface TorrentSession {
   vtrSettledPaidSatoshis: number
 }
 
+export type TorrentEncryption = 'off' | 'prefer' | 'require'
+
 export interface TorrentSettingsUpdate {
   downloadDir: string
   downloadLimitBytesPerSec: number
@@ -118,6 +120,8 @@ export interface TorrentSettingsUpdate {
   incentiveBudgetSats: number
   /** Per-payment settlement cap, applied on the next node start. */
   incentivePaymentCapSats: number
+  /** Peer encryption policy. Applies immediately. */
+  torrentEncryption: TorrentEncryption
 }
 
 export interface TorrentSettings extends TorrentSettingsUpdate {
@@ -296,6 +300,7 @@ export async function setTorrentSettings(settings: TorrentSettingsUpdate): Promi
       seedRatioTarget: settings.seedRatioTarget,
       incentiveBudgetSats: settings.incentiveBudgetSats,
       incentivePaymentCapSats: settings.incentivePaymentCapSats,
+      torrentEncryption: settings.torrentEncryption,
     })) as TorrentSettings
   }
   return camel(await rpcPost<unknown>('/api/v1/torrent/settings', {
@@ -303,6 +308,7 @@ export async function setTorrentSettings(settings: TorrentSettingsUpdate): Promi
     download_limit_bytes_per_sec: settings.downloadLimitBytesPerSec,
     upload_limit_bytes_per_sec: settings.uploadLimitBytesPerSec,
     seed_ratio_target: settings.seedRatioTarget,
+    torrent_encryption: settings.torrentEncryption,
   })) as TorrentSettings
 }
 

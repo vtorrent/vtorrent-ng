@@ -73,11 +73,12 @@ New `vtorrent-torrent/src/mse.rs`:
 - RC4 using the RustCrypto `rc4` crate, with a 20-byte key and the mandatory
   1024-byte discard. Unit-test the discard with a known RC4 vector.
 - `MseStream<S>` wraps an `AsyncRead + AsyncWrite` and applies two RC4 states.
-  It exposes `read`, `read_exact`, and `write_all`; the selected method can be
-  RC4 or plaintext after the obfuscated handshake.
-- `initiate(stream, info_hash, require_rc4)` and
-  `accept(stream, known_hashes)` perform the handshake and return the stream and
-  the matched info hash.
+  It exposes `read`, `read_exact`, and `write_all`. RC4 is the only method this
+  implementation selects after the obfuscated handshake.
+- `initiate(stream, info_hash)` and `accept(stream, known_hashes)` perform the
+  handshake and return the stream and, for the receiver, the matched info hash.
+  The whole handshake has a single deadline, so a byte-at-a-time peer cannot
+  hold a seeder slot indefinitely.
 - A process-wide mode (`Off`, `Prefer`, `Require`) with a setter used by the
   daemon and desktop startup.
 
@@ -91,9 +92,12 @@ Integrate:
 - Inbound `PeerConnection::accept` peeks 20 bytes, chooses plaintext or MSE, and
   receives the seeder's known info hashes.
 - The seeder calls `accept` with `registry.info_hashes()`.
-- Daemon flag `--torrent-encryption`; desktop env `VTR_TORRENT_ENCRYPTION`.
-- Tracker announces may add `supportcrypto=1`; this is optional for direct
-  interop and can follow.
+- Daemon flag `--torrent-encryption`.
+- Desktop: a persisted setting in `desktop-settings.json`, exposed in the
+  torrent settings panel. `VTR_TORRENT_ENCRYPTION` is the fallback for a fresh
+  profile. The RPC settings endpoint accepts the mode for the current process.
+- HTTP tracker announces add `supportcrypto=1` whenever encryption is enabled;
+  trackers that ignore it are unaffected.
 
 ## 4. Security position
 
@@ -114,6 +118,8 @@ mandatory; the req/VC construction must match the spec exactly.
   refuses it; `off` refuses an inbound MSE connection.
 - The two live-swarm integration tests run with `MseMode::Require`, so a
   successful download proves the live seeder and engine both completed MSE.
+- The tracker URL builder advertises `supportcrypto=1` only when encryption is
+  enabled.
 - Transmission reverse interop with its default `preferred` encryption seeds
   from vTorrent and matches the payload (`encrypted=true`).
 - Forward interop downloads from Transmission with MSE
@@ -145,7 +151,11 @@ mandatory; the req/VC construction must match the spec exactly.
   detection peeks 20 bytes; the seeder passes `SeederRegistry::info_hashes()`
   so the receiver can match `HASH("req2" + info_hash)`.
 - Daemon: `--torrent-encryption <off|prefer|require>`, default `prefer`.
-- Desktop: `VTR_TORRENT_ENCRYPTION`, default `prefer`.
+- Desktop: the torrent settings panel saves the mode in
+  `desktop-settings.json`; `VTR_TORRENT_ENCRYPTION` is the fallback for a fresh
+  profile, and the RPC endpoint can change it for the current process.
+- HTTP announces add `supportcrypto=1` when encryption is enabled. UDP
+  announces are unchanged.
 - Transmission 4.1.5 digest
   `sha256:5965c4fa29bdc5f2da0be179e12724c80c4afce1a839fcec265d534bd414c180`
   passed both directions. Evidence:
@@ -156,5 +166,5 @@ mandatory; the req/VC construction must match the spec exactly.
 - qBittorrent 5.3.1 (libtorrent 2.1.3), image digest
   `sha256:28815c59056685ecaa8a5daa56c632912093f834268f29763bb51c48600167fc`,
   passed both directions on 2026-12-15; its Require-encryption mode is the one
-  that initiates MSE, while Prefer accepts plaintext on outbound. uTP, PEX, and tracker `supportcrypto` remain
-  follow-ups.
+  that initiates MSE, while Prefer accepts plaintext on outbound. uTP and PEX
+  remain follow-ups.

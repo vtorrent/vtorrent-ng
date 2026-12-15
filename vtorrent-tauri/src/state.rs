@@ -140,6 +140,9 @@ pub struct AppState {
     incentive_budget_sats: AtomicU64,
     /// Per-payment settlement cap applied the next time the node starts.
     incentive_payment_cap_sats: AtomicU64,
+    /// Persisted peer encryption policy. `None` until a setting or the env is
+    /// read, so the startup path can distinguish "unset" from "prefer".
+    torrent_encryption: Mutex<Option<vtorrent_torrent::mse::MseMode>>,
 }
 
 impl AppState {
@@ -259,6 +262,7 @@ impl AppState {
             incentive_payment_cap_sats: AtomicU64::new(
                 crate::incentive::worker::DEFAULT_INCENTIVE_PAYMENT_CAP_SATS,
             ),
+            torrent_encryption: Mutex::new(None),
         }
     }
 
@@ -275,33 +279,69 @@ impl AppState {
             .store(budget_sats, Ordering::Relaxed);
         self.incentive_payment_cap_sats
             .store(payment_cap_sats, Ordering::Relaxed);
-        let dir = self.app_data_dir.lock().unwrap().clone();
-        if let Some(dir) = dir {
-            let body = serde_json::json!({
-                "incentive_budget_sats": budget_sats,
-                "incentive_payment_cap_sats": payment_cap_sats,
-            });
-            let path = dir.join(DESKTOP_SETTINGS_FILE);
-            let write = || -> std::io::Result<()> {
-                std::fs::create_dir_all(&dir)?;
-                let bytes = serde_json::to_vec_pretty(&body)
-                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-                std::fs::write(&path, bytes)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-                }
-                Ok(())
-            };
-            if let Err(error) = write() {
-                tracing::warn!("Could not persist desktop settlement limits: {error}");
+        self.persist_desktop_settings(&[
+            ("incentive_budget_sats", serde_json::json!(budget_sats)),
+            (
+                "incentive_payment_cap_sats",
+                serde_json::json!(payment_cap_sats),
+            ),
+        ]);
+    }
+
+    /// Current desktop peer encryption choice, if one has been loaded or set.
+    pub fn torrent_encryption(&self) -> Option<vtorrent_torrent::mse::MseMode> {
+        *self
+            .torrent_encryption
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Apply and persist the desktop peer encryption choice.
+    pub fn set_torrent_encryption(&self, mode: vtorrent_torrent::mse::MseMode) {
+        *self
+            .torrent_encryption
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(mode);
+        vtorrent_torrent::mse::set_mode(mode);
+        self.persist_desktop_settings(&[("torrent_encryption", serde_json::json!(mode.as_str()))]);
+    }
+
+    /// Merge settings into `desktop-settings.json` without dropping keys
+    /// written by another feature.
+    fn persist_desktop_settings(&self, updates: &[(&str, serde_json::Value)]) {
+        let Some(dir) = self.app_data_dir.lock().unwrap().clone() else {
+            return;
+        };
+        let path = dir.join(DESKTOP_SETTINGS_FILE);
+        let mut object = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| {
+                serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok()
+            })
+            .unwrap_or_default();
+        for (key, value) in updates {
+            object.insert((*key).to_string(), value.clone());
+        }
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&dir)?;
+            let bytes = serde_json::to_vec_pretty(&object)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+            std::fs::write(&path, bytes)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
             }
+            Ok(())
+        };
+        if let Err(error) = write() {
+            tracing::warn!("Could not persist desktop settings: {error}");
         }
     }
 
     /// Record the application data directory used to confine wallet paths.
-    /// Loading the persisted settlement limits here keeps them across restarts.
+    /// Loading the persisted settlement limits and peer encryption policy here
+    /// keeps them across restarts.
     pub fn set_app_data_dir(&self, dir: std::path::PathBuf) {
         *self.app_data_dir.lock().unwrap() = Some(dir.clone());
         let path = dir.join(DESKTOP_SETTINGS_FILE);
@@ -325,11 +365,79 @@ impl AppState {
                     .store(cap, Ordering::Relaxed);
             }
         }
+        if let Some(value) = value.get("torrent_encryption").and_then(|v| v.as_str()) {
+            if let Some(mode) = vtorrent_torrent::mse::MseMode::parse(value) {
+                *self
+                    .torrent_encryption
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(mode);
+                vtorrent_torrent::mse::set_mode(mode);
+            }
+        }
     }
 }
 
 impl Default for AppState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COIN: u64 = 100_000_000;
+
+    #[test]
+    fn desktop_settings_merge_encryption_without_dropping_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(DESKTOP_SETTINGS_FILE),
+            r#"{"custom_key":true}"#,
+        )
+        .unwrap();
+        let state = AppState::new();
+        state.set_app_data_dir(dir.path().to_path_buf());
+        state.set_incentive_limits(25 * COIN, 2 * COIN);
+        state.set_torrent_encryption(vtorrent_torrent::mse::MseMode::Require);
+
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join(DESKTOP_SETTINGS_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(value["incentive_budget_sats"], 25 * COIN);
+        assert_eq!(value["incentive_payment_cap_sats"], 2 * COIN);
+        assert_eq!(value["torrent_encryption"], "require");
+        assert_eq!(
+            value["custom_key"], true,
+            "unrelated settings must survive a merge"
+        );
+
+        vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Off);
+    }
+
+    #[test]
+    fn desktop_settings_load_encryption_and_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(DESKTOP_SETTINGS_FILE),
+            format!(
+                r#"{{"incentive_budget_sats":{},"incentive_payment_cap_sats":{},"torrent_encryption":"require"}}"#,
+                25 * COIN,
+                2 * COIN
+            ),
+        )
+        .unwrap();
+        let state = AppState::new();
+        state.set_app_data_dir(dir.path().to_path_buf());
+
+        assert_eq!(
+            state.torrent_encryption(),
+            Some(vtorrent_torrent::mse::MseMode::Require)
+        );
+        assert_eq!(state.incentive_budget_sats(), 25 * COIN);
+        assert_eq!(state.incentive_payment_cap_sats(), 2 * COIN);
+
+        vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Off);
     }
 }

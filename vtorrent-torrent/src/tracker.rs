@@ -262,6 +262,37 @@ fn is_non_public(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// Build the announce URL. `supportcrypto=1` is the de-facto BitComet flag
+/// that tells trackers this client can speak MSE; it is harmless for trackers
+/// that ignore it.
+fn announce_url(req: &AnnounceRequest, support_crypto: bool) -> String {
+    let info_hash_encoded = url_encode_bytes(&req.info_hash);
+    let peer_id_encoded = url_encode_bytes(&req.peer_id);
+    let base = if req.tracker_url.contains('?') {
+        format!("{}&", req.tracker_url)
+    } else {
+        format!("{}?", req.tracker_url)
+    };
+    let mut url = format!(
+        "{}info_hash={}&peer_id={}&port={}&uploaded={}&downloaded={}&left={}&compact=1&numwant={}",
+        base,
+        info_hash_encoded,
+        peer_id_encoded,
+        req.port,
+        req.uploaded,
+        req.downloaded,
+        req.left,
+        req.num_want,
+    );
+    if support_crypto {
+        url.push_str("&supportcrypto=1");
+    }
+    if let Some(event) = req.event.as_str() {
+        url.push_str(&format!("&event={}", event));
+    }
+    url
+}
+
 impl HttpTracker {
     pub fn new() -> crate::error::Result<Self> {
         Ok(HttpTracker {
@@ -296,33 +327,7 @@ impl HttpTracker {
                 .map_err(|e| TorrentError::TrackerError(e.to_string()))?
         };
 
-        // Build the URL with query parameters. The tracker URL may already
-        // carry a query string (e.g. passkey trackers: ".../a?passkey=X"),
-        // so join with '?' only when absent, otherwise '&'.
-        let info_hash_encoded = url_encode_bytes(&req.info_hash);
-        let peer_id_encoded = url_encode_bytes(&req.peer_id);
-
-        let base = if req.tracker_url.contains('?') {
-            format!("{}&", req.tracker_url)
-        } else {
-            format!("{}?", req.tracker_url)
-        };
-
-        let mut url = format!(
-            "{}info_hash={}&peer_id={}&port={}&uploaded={}&downloaded={}&left={}&compact=1&numwant={}",
-            base,
-            info_hash_encoded,
-            peer_id_encoded,
-            req.port,
-            req.uploaded,
-            req.downloaded,
-            req.left,
-            req.num_want,
-        );
-
-        if let Some(event) = req.event.as_str() {
-            url.push_str(&format!("&event={}", event));
-        }
+        let url = announce_url(req, crate::mse::mode() != crate::mse::MseMode::Off);
 
         let response = client
             .get(&url)
@@ -638,6 +643,26 @@ mod tests {
         assert_eq!(AnnounceEvent::Completed.as_str(), Some("completed"));
         assert_eq!(AnnounceEvent::Stopped.as_str(), Some("stopped"));
         assert_eq!(AnnounceEvent::None.as_str(), None);
+    }
+
+    #[test]
+    fn announce_url_advertises_crypto_only_when_enabled() {
+        let req = AnnounceRequest {
+            tracker_url: "http://tracker.example.com/announce".into(),
+            info_hash: [0x42; 20],
+            peer_id: [0x11; 20],
+            port: 6881,
+            uploaded: 0,
+            downloaded: 0,
+            left: 1000,
+            event: AnnounceEvent::Started,
+            num_want: 50,
+        };
+        let encrypted = announce_url(&req, true);
+        assert!(encrypted.contains("&supportcrypto=1"));
+        assert!(encrypted.contains("&event=started"));
+        let plaintext = announce_url(&req, false);
+        assert!(!plaintext.contains("supportcrypto"));
     }
 
     #[test]

@@ -340,6 +340,8 @@ pub struct TorrentSettingsResponse {
     pub vtr_min_holding_sats: u64,
     /// Minimum age in seconds for a confirmed output to count. Zero disables it.
     pub vtr_min_holding_age_secs: u64,
+    /// Current peer encryption policy: `off`, `prefer`, or `require`.
+    pub torrent_encryption: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -348,6 +350,10 @@ pub struct TorrentSettingsRequest {
     pub download_limit_bytes_per_sec: u64,
     pub upload_limit_bytes_per_sec: u64,
     pub seed_ratio_target: f64,
+    /// Optional because older clients do not send it. The RPC applies it for
+    /// the current process only; the desktop persists its own setting.
+    #[serde(default)]
+    pub torrent_encryption: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

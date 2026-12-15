@@ -112,6 +112,7 @@ pub async fn get_torrent_settings(
         seeded_torrents,
         vtr_min_holding_sats: state.vtr_min_holding_sats,
         vtr_min_holding_age_secs: state.vtr_min_holding_age_secs,
+        torrent_encryption: vtorrent_torrent::mse::mode().as_str().to_string(),
     }))
 }
 
@@ -119,6 +120,12 @@ pub async fn set_torrent_settings(
     State(state): State<Arc<AppState>>,
     Json(req): Json<TorrentSettingsRequest>,
 ) -> RpcResult<Json<TorrentSettingsResponse>> {
+    let encryption = match req.torrent_encryption.as_deref() {
+        Some(value) => Some(vtorrent_torrent::mse::MseMode::parse(value).ok_or_else(|| {
+            RpcError::BadRequest("torrent_encryption must be off, prefer, or require".into())
+        })?),
+        None => None,
+    };
     let download_dir = req.download_dir.trim();
     if download_dir.is_empty() {
         return Err(RpcError::BadRequest(
@@ -166,6 +173,12 @@ pub async fn set_torrent_settings(
         }
     }
     *state.seed_ratio_target.write().await = req.seed_ratio_target.clamp(0.0, 100.0);
+    if let Some(mode) = encryption {
+        // The RPC setting is process-wide and lasts until restart. The desktop
+        // persists its own copy; the daemon's CLI flag remains the startup
+        // default.
+        vtorrent_torrent::mse::set_mode(mode);
+    }
     if let Err(error) = save_torrent_state(&state).await {
         tracing::warn!("Could not persist torrent settings: {error}");
     }
@@ -2300,6 +2313,51 @@ mod tests {
             .await
             .get_session(&id)
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn torrent_settings_apply_and_validate_the_encryption_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new());
+        let request = |mode: Option<&str>| TorrentSettingsRequest {
+            download_dir: dir.path().to_string_lossy().into_owned(),
+            download_limit_bytes_per_sec: 0,
+            upload_limit_bytes_per_sec: 0,
+            seed_ratio_target: 0.0,
+            torrent_encryption: mode.map(str::to_string),
+        };
+
+        let response =
+            set_torrent_settings(State(Arc::clone(&state)), Json(request(Some("require"))))
+                .await
+                .unwrap();
+        assert_eq!(response.0.torrent_encryption, "require");
+        assert_eq!(
+            vtorrent_torrent::mse::mode(),
+            vtorrent_torrent::mse::MseMode::Require
+        );
+
+        let response = set_torrent_settings(State(Arc::clone(&state)), Json(request(None)))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.0.torrent_encryption, "require",
+            "an omitted mode must not reset the policy"
+        );
+
+        let error = set_torrent_settings(State(Arc::clone(&state)), Json(request(Some("bogus"))))
+            .await
+            .expect_err("an unknown mode must be rejected");
+        assert!(
+            error.to_string().contains("off, prefer, or require"),
+            "{error}"
+        );
+        assert_eq!(
+            vtorrent_torrent::mse::mode(),
+            vtorrent_torrent::mse::MseMode::Require
+        );
+
+        vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Off);
     }
 
     #[tokio::test]

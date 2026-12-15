@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { AlertCircle, CheckCircle, Gauge, RefreshCw } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
-import { setTorrentSeeding, setTorrentSettings, useTorrentSettings } from '../hooks/useNode'
+import { setTorrentSeeding, setTorrentSettings, useTorrentSettings, type TorrentEncryption } from '../hooks/useNode'
 
 const COIN_SATS = 100_000_000
 
@@ -25,6 +25,7 @@ export default function TorrentSettingsPanel() {
   const [ratioDraft, setRatioDraft] = useState<string | null>(null)
   const [budgetDraft, setBudgetDraft] = useState<string | null>(null)
   const [capDraft, setCapDraft] = useState<string | null>(null)
+  const [encryptionDraft, setEncryptionDraft] = useState<TorrentEncryption | null>(null)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [saveError, setSaveError] = useState('')
@@ -39,6 +40,7 @@ export default function TorrentSettingsPanel() {
   const ratioValue = ratioDraft ?? String(settings?.seedRatioTarget ?? 0)
   const budgetValue = budgetDraft ?? formatVtrAmount(settings?.incentiveBudgetSats ?? 10 * COIN_SATS)
   const capValue = capDraft ?? formatVtrAmount(settings?.incentivePaymentCapSats ?? COIN_SATS)
+  const encryptionValue = encryptionDraft ?? settings?.torrentEncryption ?? 'prefer'
 
   const toggleSeeding = async () => {
     setSeedingBusy(true)
@@ -82,14 +84,16 @@ export default function TorrentSettingsPanel() {
         seedRatioTarget: Math.max(0, Number(ratioValue) || 0),
         incentiveBudgetSats: budgetSats,
         incentivePaymentCapSats: capSats,
+        torrentEncryption: encryptionValue,
       })
-      setMessage('Torrent settings saved. Settlement limits apply on the next node start.')
+      setMessage('Torrent settings saved. Settlement limits apply on the next node start; encryption applies immediately.')
       setDirDraft(updated.downloadDir)
       setDownloadDraft(String(Math.round(updated.downloadLimitBytesPerSec / 1024)))
       setUploadDraft(String(Math.round(updated.uploadLimitBytesPerSec / 1024)))
       setRatioDraft(String(updated.seedRatioTarget))
       setBudgetDraft(formatVtrAmount(updated.incentiveBudgetSats))
       setCapDraft(formatVtrAmount(updated.incentivePaymentCapSats))
+      setEncryptionDraft(updated.torrentEncryption)
       refresh()
     } catch (err) {
       setSaveError(formatInvokeError(err, 'Could not save torrent settings'))
@@ -166,6 +170,21 @@ export default function TorrentSettingsPanel() {
           />
         </div>
         <div>
+          <label htmlFor="torrent-encryption" className="label">Peer encryption</label>
+          <select
+            id="torrent-encryption"
+            data-testid="torrent-encryption"
+            className="input-field text-xs"
+            value={encryptionValue}
+            onChange={event => setEncryptionDraft(event.target.value as TorrentEncryption)}
+            disabled={saving}
+          >
+            <option value="prefer">Prefer (try MSE, fall back)</option>
+            <option value="require">Require (refuse plaintext)</option>
+            <option value="off">Off (plaintext only)</option>
+          </select>
+        </div>
+        <div>
           <label htmlFor="torrent-incentive-budget" className="label">Settlement budget (VTR)</label>
           <input
             id="torrent-incentive-budget"
@@ -206,6 +225,10 @@ export default function TorrentSettingsPanel() {
       <p className="text-xs text-gray-400">
         0 means unlimited. The global seed ratio target stops uploads once a
         session reaches that upload/download ratio.
+      </p>
+      <p className="text-xs text-gray-400">
+        MSE/PE obfuscates the peer wire against DPI and throttling. It uses RC4
+        for client interoperability, so it is not strong confidentiality.
       </p>
       <p className="text-xs text-gray-400">
         Settlement budget and per-payment cap default to the daemon values

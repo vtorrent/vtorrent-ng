@@ -76,7 +76,7 @@ users who download multi-file content.
 | Peer exchange (PEX) | Missing | `PeerMessage` has no `ut_pex` message | Add BEP-11 after interop testing |
 | IPv6 | Partial | Seeder accepts IPv6, but compact tracker peers are parsed as 6-byte IPv4 only | Add IPv6 compact peers and DHT nodes |
 | UPnP and NAT-PMP | Missing | No port-mapping code | Add inbound reachability for home users |
-| Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; Transmission and qBittorrent showed `encrypted=true` in both directions | Add a desktop toggle and tracker `supportcrypto` if desired |
+| Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; persisted desktop setting; `supportcrypto=1` announces; Transmission and qBittorrent showed `encrypted=true` in both directions | Per-peer encryption status in diagnostics |
 | Web seeds | Missing | `Metainfo` has no `url-list` or `httpseeds` field | Add BEP-17 and BEP-19 |
 | BitTorrent v2 and hybrid | Missing | `Metainfo` models v1 only | Add v2 after v1 interop is stable |
 | Independent client interop | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 transfer torrents in both directions with MSE/PE and match the bytes | v2 and uTP clients |

@@ -66,6 +66,7 @@ vi.mock('../hooks/useNode', () => ({
       seededTorrents: 0,
       vtrMinHoldingSats: 10_000_000_000,
       vtrMinHoldingAgeSecs: 0,
+      torrentEncryption: 'prefer',
     },
     loading: false,
     error: null,

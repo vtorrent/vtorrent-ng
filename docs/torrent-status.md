@@ -94,10 +94,13 @@ claim more than the shipped code.
   exponent, SHA-1 `req1`/`req2`/`req3` and `VC` verification, RC4 in each
   direction with the mandatory 1024-byte keystream discard, and the
   `crypto_provide`/`crypto_select` exchange. `--torrent-encryption` accepts
-  `off`, `prefer` (default), or `require`; the desktop reads
-  `VTR_TORRENT_ENCRYPTION` and defaults to `prefer`. `prefer` retries
-  plaintext when an outbound MSE handshake fails; `require` refuses plaintext
-  peers in both directions. Successful handshakes log the encryption status.
+  `off`, `prefer` (default), or `require`; the desktop torrent settings panel
+  saves the mode in `desktop-settings.json`, with `VTR_TORRENT_ENCRYPTION` as
+  the fallback for a fresh profile. The RPC settings endpoint can change the
+  mode for the current process. HTTP tracker announces add
+  `supportcrypto=1` whenever encryption is enabled. `prefer` retries plaintext
+  when an outbound MSE handshake fails; `require` refuses plaintext peers in
+  both directions. Successful handshakes log the encryption status.
   RC4 is used for interoperability only; it is obfuscation against DPI and
   throttling, not strong confidentiality. The library default stays `off` so
   unit tests and callers that do not opt in are unchanged. qBittorrent 5.3.1
@@ -213,7 +216,7 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
-  limit, and MSE/PE changes: **189 library tests and 6 integration tests**, all
+  limit, and MSE/PE changes: **190 library tests and 6 integration tests**, all
   passing.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
@@ -227,9 +230,13 @@ claim more than the shipped code.
   directions. See `docs/interop-2026-12-15-qbittorrent.md`.
 - MSE/PE: DH agreement, RC4 discard, full initiator/receiver round-trip,
   encrypted `PeerConnection` round-trip, `prefer` plaintext fallback, and
-  `require`/`off` rejection are covered by unit tests.
-- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **40 tests**, including
-  the access gate, recheck, file-priority, queue, limit, and catalog paths.
+  `require`/`off` rejection are covered by unit tests. The tracker URL builder
+  advertises `supportcrypto=1` only when encryption is enabled. The desktop
+  settings panel persists the mode without dropping the settlement keys, and
+  the RPC setter rejects an unknown mode.
+- `cargo test -p vtorrent-rpc --lib handlers::torrent` — **41 tests**, including
+  the access gate, recheck, file-priority, queue, limit, catalog, and encryption
+  settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **34 tests**.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is

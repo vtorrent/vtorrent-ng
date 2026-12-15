@@ -44,6 +44,8 @@ pub struct TorrentSettingsResult {
     pub seeding: bool,
     /// Completed torrents currently served to inbound peers.
     pub seeded_torrents: usize,
+    /// Current peer encryption policy: `off`, `prefer`, or `require`.
+    pub torrent_encryption: String,
 }
 
 const MAX_INCENTIVE_BUDGET_SATS: u64 = vtorrent_core::network::mainnet::MAX_SUPPLY;
@@ -100,9 +102,11 @@ pub async fn get_torrent_settings(
         incentive_payment_cap_sats: state.incentive_payment_cap_sats(),
         seeding,
         seeded_torrents,
+        torrent_encryption: vtorrent_torrent::mse::mode().as_str().to_string(),
     })
 }
 
+#[allow(clippy::too_many_arguments)] // Tauri command; the UI passes named arguments.
 #[tauri::command]
 pub async fn set_torrent_settings(
     state: tauri::State<'_, AppState>,
@@ -112,7 +116,14 @@ pub async fn set_torrent_settings(
     seed_ratio_target: f64,
     incentive_budget_sats: Option<u64>,
     incentive_payment_cap_sats: Option<u64>,
+    torrent_encryption: Option<String>,
 ) -> Result<TorrentSettingsResult> {
+    let encryption = match torrent_encryption.as_deref() {
+        Some(value) => Some(vtorrent_torrent::mse::MseMode::parse(value).ok_or_else(|| {
+            TauriError::InvalidInput("Peer encryption must be one of: off, prefer, require".into())
+        })?),
+        None => None,
+    };
     let incentive_budget_sats =
         incentive_budget_sats.unwrap_or_else(|| state.incentive_budget_sats());
     let incentive_payment_cap_sats =
@@ -136,6 +147,9 @@ pub async fn set_torrent_settings(
         .set_rates(download_limit_bytes_per_sec, upload_limit_bytes_per_sec);
     *handle.rpc_state.seed_ratio_target.write().await = seed_ratio_target.clamp(0.0, 100.0);
     state.set_incentive_limits(incentive_budget_sats, incentive_payment_cap_sats);
+    if let Some(mode) = encryption {
+        state.set_torrent_encryption(mode);
+    }
     if let Err(error) = vtorrent_rpc::handlers::torrent::save_torrent_state(&handle.rpc_state).await
     {
         tracing::warn!("Could not persist desktop torrent settings: {error}");
@@ -809,17 +823,28 @@ mod tests {
             0.0,
             Some(25 * COIN),
             Some(2 * COIN),
+            Some("require".into()),
         )
         .await
         .unwrap();
         assert_eq!(updated.incentive_budget_sats, 25 * COIN);
         assert_eq!(updated.incentive_payment_cap_sats, 2 * COIN);
+        assert_eq!(updated.torrent_encryption, "require");
         assert_eq!(state.incentive_budget_sats(), 25 * COIN);
         assert_eq!(state.incentive_payment_cap_sats(), 2 * COIN);
+        assert_eq!(
+            state.torrent_encryption(),
+            Some(vtorrent_torrent::mse::MseMode::Require)
+        );
+        assert_eq!(
+            vtorrent_torrent::mse::mode(),
+            vtorrent_torrent::mse::MseMode::Require
+        );
 
         let reread = get_torrent_settings(state.clone()).await.unwrap();
         assert_eq!(reread.incentive_budget_sats, 25 * COIN);
         assert_eq!(reread.incentive_payment_cap_sats, 2 * COIN);
+        assert_eq!(reread.torrent_encryption, "require");
 
         let error = set_torrent_settings(
             state.clone(),
@@ -829,6 +854,7 @@ mod tests {
             0.0,
             Some(2 * COIN),
             Some(3 * COIN),
+            None,
         )
         .await
         .expect_err("a cap above the budget must be rejected");
@@ -838,5 +864,28 @@ mod tests {
             25 * COIN,
             "a rejected update must not change the persisted budget"
         );
+        assert_eq!(
+            vtorrent_torrent::mse::mode(),
+            vtorrent_torrent::mse::MseMode::Require,
+            "a rejected update must not change the encryption mode"
+        );
+
+        let error = set_torrent_settings(
+            state.clone(),
+            downloads.path().to_string_lossy().into_owned(),
+            0,
+            0,
+            0.0,
+            Some(25 * COIN),
+            Some(2 * COIN),
+            Some("bogus".into()),
+        )
+        .await
+        .expect_err("an unknown encryption mode must be rejected");
+        assert!(
+            error.to_string().contains("off, prefer, require"),
+            "{error}"
+        );
+        vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Off);
     }
 }

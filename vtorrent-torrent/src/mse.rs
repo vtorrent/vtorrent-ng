@@ -38,6 +38,14 @@ pub enum MseMode {
 }
 
 impl MseMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Prefer => "prefer",
+            Self::Require => "require",
+        }
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "off" | "disable" | "disabled" => Some(Self::Off),
