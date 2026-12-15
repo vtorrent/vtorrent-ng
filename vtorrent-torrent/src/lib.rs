@@ -20,6 +20,7 @@ pub mod mse;
 pub mod payment;
 pub mod peer_wire;
 pub mod pex;
+pub mod portmap;
 pub mod scheduler;
 pub mod seed;
 pub mod session;

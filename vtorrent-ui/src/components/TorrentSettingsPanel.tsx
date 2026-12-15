@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { AlertCircle, CheckCircle, Gauge, RefreshCw } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
-import { setTorrentSeeding, setTorrentSettings, useTorrentSettings, type TorrentEncryption } from '../hooks/useNode'
+import { setTorrentSeeding, setTorrentSettings, useTorrentSettings, type TorrentEncryption, type TorrentSettings } from '../hooks/useNode'
 
 const COIN_SATS = 100_000_000
 
@@ -15,6 +15,23 @@ function parseVtrAmount(value: string): number | null {
   const amount = Number(trimmed)
   if (!Number.isFinite(amount) || amount < 0) return null
   return Math.round(amount * COIN_SATS)
+}
+
+export function PortMappingNotice({ mapping }: { mapping?: TorrentSettings['portMapping'] }) {
+  if (!mapping?.enabled) return null
+  const endpoint = mapping.mapped && mapping.externalAddress
+    ? `${mapping.externalAddress}:${mapping.externalPort}`
+    : null
+  return (
+    <p
+      data-testid="port-mapping"
+      className={`text-xs ${mapping.mapped ? 'text-gray-400' : 'text-amber-300'}`}
+    >
+      {mapping.mapped
+        ? `Port mapping active at ${endpoint}.`
+        : mapping.error ?? 'Searching for a UPnP/NAT-PMP gateway…'}
+    </p>
+  )
 }
 
 export function SettlementNotice({
@@ -267,6 +284,7 @@ export default function TorrentSettingsPanel() {
         Settlement budget and per-payment cap default to the daemon values
         (10 VTR / 1 VTR). Changes take effect the next time the node starts.
       </p>
+      <PortMappingNotice mapping={settings?.portMapping} />
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs text-gray-400">
           Inbound seeding: {settings ? (settings.seeding ? `on (${settings.seededTorrents} served)` : 'off') : 'unknown'}

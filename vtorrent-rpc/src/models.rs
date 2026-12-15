@@ -344,6 +344,8 @@ pub struct TorrentSettingsResponse {
     pub vtr_min_holding_age_secs: u64,
     /// Current peer encryption policy: `off`, `prefer`, or `require`.
     pub torrent_encryption: String,
+    /// Automatic inbound-seeder port mapping state.
+    pub port_mapping: vtorrent_torrent::portmap::PortMappingStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

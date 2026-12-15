@@ -415,10 +415,13 @@ runbook for the stuck-payment procedure.
 
 ### GET /api/v1/torrent/settings
 
-Returns the download directory, rate limits, seed-ratio target, and whether
-this node accepts inbound connections (`seeding`) plus how many completed
-torrents it currently serves (`seeded_torrents`). Inbound seeding is opt-in
-(`--torrent-listen`) and off by default.
+Returns the download directory, rate limits, seed-ratio target, whether this
+node accepts inbound connections (`seeding`), how many completed torrents it
+serves (`seeded_torrents`), the peer encryption policy, and the automatic port
+mapping status (`port_mapping`: enabled, mapped, internal/external port,
+external address, and error). Inbound seeding is opt-in (`--torrent-listen`)
+and off by default; automatic mapping is skipped on regtest/local testnet and
+can be disabled with `--torrent-port-mapping off`.
 
 Sessions and settings are persisted in `<data-dir>/torrents.json`; `.torrent`
 sources are stored under `<data-dir>/torrents/`. Sessions restored while the

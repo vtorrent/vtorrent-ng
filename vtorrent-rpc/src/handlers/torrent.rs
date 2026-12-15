@@ -122,6 +122,7 @@ pub async fn get_torrent_settings(
         vtr_min_holding_sats: state.vtr_min_holding_sats,
         vtr_min_holding_age_secs: state.vtr_min_holding_age_secs,
         torrent_encryption: vtorrent_torrent::mse::mode().as_str().to_string(),
+        port_mapping: state.torrent_port_mapping.read().await.clone(),
     }))
 }
 

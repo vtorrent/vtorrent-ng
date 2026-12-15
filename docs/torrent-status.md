@@ -106,6 +106,14 @@ claim more than the shipped code.
   shows an average satoshi-per-GiB yield from uploaded bytes, and counts
   sessions that need attention. Export CSV includes per-session status,
   transfer bytes, earnings, pending and settled amounts, and failure text.
+- **Automatic inbound port mapping.** When the seeder is enabled on a public
+  network, the daemon or desktop asks the router for a TCP mapping with UPnP,
+  PCP, or NAT-PMP through the `portmapper` client, which renews the lease and
+  watches for external-address changes. The settings surface reports whether a
+  mapping is active, its external endpoint, or the failure reason. Local
+  testnet/regtest and `--torrent-port-mapping off` skip mapping; an
+  `--torrent-announce-port` different from the bound port requires manual
+  forwarding. The desktop reads `VTR_TORRENT_PORT_MAPPING=off` to disable it.
 - **Settlement failure visibility.** The desktop settlement worker records the
   last error, last attempt, and next retry on each ledger debt. The torrent
   settings panel shows the most recent failure, the failed-debt count, and the
@@ -252,8 +260,8 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-torrent` — the torrent suite, including disk/resume,
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
-  limit, MSE/PE, IPv6 peer, PEX, sequential, and move changes: **206 library
-  tests and 5 integration tests**, all passing.
+  limit, MSE/PE, IPv6 peer, PEX, sequential, move, and port-mapping changes:
+  **208 library tests and 5 integration tests**, all passing.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -281,6 +289,9 @@ claim more than the shipped code.
 - Move downloaded data: tests cover single-file and multi-file layouts, the
   forced copy path, ownership refusal, existing-destination refusal, SHA-1
   rollback on a corrupt payload, and the RPC source-map update.
+- Port mapping: unit tests cover external-address updates, mapping loss, and
+  the announce-port override. The UPnP/PCP/NAT-PMP client itself was not
+  exercised against a consumer router in this environment; a field test remains.
 - PEX: `ut_pex` negotiation with Transmission 4.1.5
   (`peer_pex_id=Some(1)`), inbound PEX parsing, and a two-seeder vTorrent
   swarm. Unit tests cover IPv4/IPv6 encode/decode, flags, zero ports, and
@@ -290,9 +301,9 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **135 tests**, including the earnings summary/CSV helper, export
-  action, settlement-failure notice, sequential toggle, move action, and the
-  full desktop session shape.
+- Frontend: **137 tests**, including the earnings summary/CSV helper, export
+  action, settlement-failure notice, port-mapping notices, sequential toggle,
+  move action, and the full desktop session shape.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`

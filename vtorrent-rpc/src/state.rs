@@ -221,6 +221,8 @@ pub struct AppState {
     /// Matches the inbound seeder's listen port so a node's own seeder entry
     /// is recognisable.
     pub torrent_announce_port: Arc<AtomicU16>,
+    /// Automatic UPnP/PCP/NAT-PMP status for the inbound seeder.
+    pub torrent_port_mapping: Arc<RwLock<vtorrent_torrent::portmap::PortMappingStatus>>,
     /// Minimum confirmed VTR holding for torrent downloads and chat. Zero
     /// disables the check. The daemon and desktop set the policy at startup;
     /// library and test constructors stay open.
@@ -411,6 +413,9 @@ impl AppState {
             torrent_resume_on_unlock: Arc::new(RwLock::new(std::collections::HashSet::new())),
             torrent_seeding_requested: Arc::new(RwLock::new(false)),
             torrent_announce_port: Arc::new(AtomicU16::new(0)),
+            torrent_port_mapping: Arc::new(RwLock::new(
+                vtorrent_torrent::portmap::PortMappingStatus::default(),
+            )),
             vtr_min_holding_sats: 0,
             vtr_min_holding_age_secs: 0,
             max_active_downloads: 3,
@@ -511,6 +516,9 @@ impl AppState {
             torrent_resume_on_unlock: Arc::new(RwLock::new(std::collections::HashSet::new())),
             torrent_seeding_requested: Arc::new(RwLock::new(false)),
             torrent_announce_port: Arc::new(AtomicU16::new(0)),
+            torrent_port_mapping: Arc::new(RwLock::new(
+                vtorrent_torrent::portmap::PortMappingStatus::default(),
+            )),
             vtr_min_holding_sats: 0,
             vtr_min_holding_age_secs: 0,
             max_active_downloads: 3,

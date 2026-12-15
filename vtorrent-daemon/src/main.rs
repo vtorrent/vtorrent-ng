@@ -178,6 +178,9 @@ async fn main() -> anyhow::Result<()> {
             anyhow::anyhow!("--torrent-encryption must be one of: off, prefer, require")
         })?;
     vtorrent_torrent::mse::set_mode(torrent_encryption);
+    if !matches!(cli.torrent_port_mapping.as_str(), "auto" | "off") {
+        anyhow::bail!("--torrent-port-mapping must be auto or off");
+    }
 
     #[cfg(feature = "heap-profile")]
     tokio::spawn(async move {
@@ -635,6 +638,7 @@ async fn main() -> anyhow::Result<()> {
         );
         let registry = std::sync::Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
         *rpc_state.torrent_seeder.write().await = Some(std::sync::Arc::clone(&registry));
+        let seeder_cancel = tokio_util::sync::CancellationToken::new();
         let seeder_state = vtorrent_torrent::seed::SeederState {
             registry,
             sessions: std::sync::Arc::clone(&rpc_state.torrent_sessions),
@@ -648,7 +652,7 @@ async fn main() -> anyhow::Result<()> {
             receipt_throttle: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
-            cancel: tokio_util::sync::CancellationToken::new(),
+            cancel: seeder_cancel.clone(),
         };
         let seeder_config = vtorrent_torrent::seed::SeederConfig {
             listen_addr,
@@ -662,6 +666,23 @@ async fn main() -> anyhow::Result<()> {
                 tracing::error!("Torrent seeder failed: {}", error);
             }
         });
+        if cli.torrent_port_mapping == "auto" && !cli.regtest && !cli.testnet {
+            let status = std::sync::Arc::clone(&rpc_state.torrent_port_mapping);
+            let mapping_cancel = seeder_cancel.clone();
+            let announce_port = cli.torrent_announce_port;
+            tokio::spawn(async move {
+                vtorrent_torrent::portmap::run_port_mapping(
+                    bound_port,
+                    announce_port,
+                    status,
+                    mapping_cancel,
+                )
+                .await;
+            });
+        }
+        if cli.torrent_port_mapping == "auto" && (cli.regtest || cli.testnet) {
+            tracing::info!("Automatic torrent port mapping is off in local testnet/regtest mode");
+        }
         tracing::info!(
             "Torrent seeder signs receipts with the hot wallet once it is unlocked; \
              without an unlocked wallet it uploads but peers cannot verify payment"

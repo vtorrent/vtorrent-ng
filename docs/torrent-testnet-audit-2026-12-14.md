@@ -15,12 +15,14 @@ interoperability testing, a security review, or a soak on the final image.
 ## Evidence
 
 - `cargo test -p vtorrent-torrent` passed on 2026-12-15 after the MSE/PE, PEX,
-  IPv6, sequential, and move changes: 206 library tests, 2 live-swarm tests, 1
-  metadata-serving test, 1 temporary-root uniqueness test, and 1 two-peer split
-  test. All 211 passed.
+  IPv6, sequential, move, and port-mapping changes: 208 library tests, 2
+  live-swarm tests, 1 metadata-serving test, 1 temporary-root uniqueness test,
+  and 1 two-peer split test. All 213 passed.
 - `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 43 tests,
   including the access gate, recheck, file-priority, queue, limit, catalog,
-  encryption-setting, sequential, and move paths. The seven holding tests cover the funded balance, age, staking-pool
+  encryption-setting, sequential, and move paths.
+- Port-mapping status/override tests pass. The UPnP/PCP/NAT-PMP client was not
+  exercised against a consumer router in this environment. The seven holding tests cover the funded balance, age, staking-pool
   ownership, shortfall, add, resume, and continuous check.
 - The Discover page tests cover listing, availability, duplicate warnings,
   search, and category filters. The UI suite passes 125 tests.
@@ -36,7 +38,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Area | State | Testnet decision |
 |---|---|---|
 | Core download and resume | Strong | Queue, limits, sequential order, and verified moves landed |
-| Peer discovery | Strong | Private isolation and PEX landed; add IPv6 DHT nodes and UPnP/NAT-PMP |
+| Peer discovery | Strong | Private isolation, PEX, and automatic port mapping landed; add IPv6 DHT nodes |
 | Client compatibility | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 verified in both directions with MSE/PE |
 | Earnings | Strong | Lifetime totals, average yield, and CSV export; add payment-failure explanations |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
@@ -65,8 +67,8 @@ interoperability testing, a security review, or a soak on the final image.
 
 The core download path and per-file controls are in place. File selection,
 priorities, sequential order, and verified moves cover the everyday
-client-parity gaps; the remaining P1 work is earnings UX, IPv6 DHT, chat, and
-UPnP/NAT-PMP.
+client-parity gaps. Automatic port mapping now covers home seeding; the
+remaining P1 work is per-session payment mapping, IPv6 DHT, and chat.
 
 ## 2. Connectivity and compatibility
 
@@ -77,7 +79,7 @@ UPnP/NAT-PMP.
 | DHT peer discovery | Verified | `dht.rs`; engine fallback when trackers return no peers | Add private-torrent exclusion |
 | Peer exchange (PEX) | Verified | BEP-11 `ut_pex` negotiation, added/added6 parsing, bounded discovery queue; disabled for private torrents | Send dropped lists and surface PEX peers in diagnostics |
 | IPv6 | Partial | Compact tracker peers (`peers6`) parse and connect; DHT nodes remain IPv4-only | Add IPv6 DHT nodes |
-| UPnP and NAT-PMP | Missing | No port-mapping code | Add inbound reachability for home users |
+| UPnP and NAT-PMP | Partial | `portmapper` (UPnP/PCP/NAT-PMP), automatic renewal, and settings status; skipped on local testnet/regtest | Field-test a consumer router and expose a desktop toggle |
 | Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; persisted desktop setting; `supportcrypto=1` announces; Transmission and qBittorrent showed `encrypted=true` in both directions | Per-peer encryption status in diagnostics |
 | Web seeds | Missing | `Metainfo` has no `url-list` or `httpseeds` field | Add BEP-17 and BEP-19 |
 | BitTorrent v2 and hybrid | Missing | `Metainfo` models v1 only | Add v2 after v1 interop is stable |
@@ -209,7 +211,6 @@ are still open.
 | Per-session payment failure mapping | S | Remaining earnings explainability |
 | IPv6 DHT nodes | M | Peer discovery beyond IPv4 tracker peers |
 | Chat MVP: direct messages, contacts, blocking | XL | New product surface |
-| UPnP and NAT-PMP | M | Home-network seeding |
 
 ### P2: after testnet feedback
 

@@ -30,6 +30,8 @@ pub struct TorrentSettingsResult {
     pub settlement_next_attempt_at: u64,
     /// Number of ledger debts carrying a settlement error.
     pub settlement_failed_debts: usize,
+    /// Automatic inbound-seeder port mapping state.
+    pub port_mapping: vtorrent_torrent::portmap::PortMappingStatus,
 }
 
 const MAX_INCENTIVE_BUDGET_SATS: u64 = vtorrent_core::network::mainnet::MAX_SUPPLY;
@@ -79,6 +81,7 @@ pub async fn get_torrent_settings(
     };
     let (settlement_last_error, settlement_next_attempt_at, settlement_failed_debts) =
         settlement_status(&state);
+    let port_mapping = handle.rpc_state.torrent_port_mapping.read().await.clone();
     Ok(TorrentSettingsResult {
         download_dir,
         download_limit_bytes_per_sec,
@@ -92,6 +95,7 @@ pub async fn get_torrent_settings(
         settlement_last_error,
         settlement_next_attempt_at,
         settlement_failed_debts,
+        port_mapping,
     })
 }
 
@@ -230,6 +234,10 @@ pub(crate) async fn enable_desktop_seeder(
         .store(listen.port(), std::sync::atomic::Ordering::Relaxed);
     *rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
     let cancel = tokio_util::sync::CancellationToken::new();
+    let mapping_cancel = std::env::var("VTR_TORRENT_PORT_MAPPING")
+        .map(|value| !value.trim().eq_ignore_ascii_case("off"))
+        .unwrap_or(true)
+        .then(|| cancel.clone());
     *state
         .torrent_seeder_cancel
         .lock()
@@ -256,6 +264,13 @@ pub(crate) async fn enable_desktop_seeder(
             tracing::warn!("Desktop torrent seeder stopped: {error}");
         }
     });
+    if let Some(mapping_cancel) = mapping_cancel {
+        let status = Arc::clone(&rpc_state.torrent_port_mapping);
+        let port = listen.port();
+        tokio::spawn(async move {
+            vtorrent_torrent::portmap::run_port_mapping(port, None, status, mapping_cancel).await;
+        });
+    }
     *rpc_state.torrent_seeding_requested.write().await = true;
     if let Err(error) = vtorrent_rpc::handlers::torrent::save_torrent_state(rpc_state).await {
         tracing::warn!("Could not persist desktop seeding intent: {error}");
@@ -869,8 +884,17 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        let rpc = vtorrent_rpc::state::AppState::new();
+        *rpc.torrent_port_mapping.write().await = vtorrent_torrent::portmap::PortMappingStatus {
+            enabled: true,
+            mapped: true,
+            internal_port: 22630,
+            external_port: 22630,
+            external_address: Some("203.0.113.5".into()),
+            error: None,
+        };
         *state.node.lock().await = Some(crate::state::NodeHandle {
-            rpc_state: vtorrent_rpc::state::AppState::new(),
+            rpc_state: rpc,
             network: "vtorrent-mainnet".into(),
             start_time: std::time::Instant::now(),
             mempool_path: None,
@@ -885,6 +909,10 @@ mod tests {
         );
         assert_eq!(settings.settlement_next_attempt_at, 200);
         assert_eq!(settings.settlement_failed_debts, 1);
+        assert_eq!(
+            settings.port_mapping.external_address.as_deref(),
+            Some("203.0.113.5")
+        );
     }
 
     #[test]

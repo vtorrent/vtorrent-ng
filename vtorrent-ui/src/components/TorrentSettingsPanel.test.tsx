@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import TorrentSettingsPanel, { SettlementNotice } from './TorrentSettingsPanel'
+import TorrentSettingsPanel, { PortMappingNotice, SettlementNotice } from './TorrentSettingsPanel'
 
 const backend = vi.hoisted(() => ({
   set: vi.fn(),
@@ -82,6 +82,42 @@ describe('torrent settings panel', () => {
     await waitFor(() => expect(backend.set).toHaveBeenCalledWith(
       expect.objectContaining({ torrentEncryption: 'require' }),
     ))
+  })
+
+  it('shows the active port mapping endpoint', () => {
+    render(
+      <PortMappingNotice
+        mapping={{
+          enabled: true,
+          mapped: true,
+          internalPort: 22630,
+          externalPort: 22630,
+          externalAddress: '203.0.113.5',
+          error: null,
+        }}
+      />,
+    )
+    expect(screen.getByTestId('port-mapping')).toHaveTextContent(
+      'Port mapping active at 203.0.113.5:22630.',
+    )
+  })
+
+  it('shows the port mapping failure when no gateway responds', () => {
+    render(
+      <PortMappingNotice
+        mapping={{
+          enabled: true,
+          mapped: false,
+          internalPort: 22630,
+          externalPort: 22630,
+          externalAddress: null,
+          error: 'no UPnP/NAT-PMP gateway responded',
+        }}
+      />,
+    )
+    expect(screen.getByTestId('port-mapping')).toHaveTextContent(
+      'no UPnP/NAT-PMP gateway responded',
+    )
   })
 
   it('shows a settlement failure with the failed count and retry time', () => {

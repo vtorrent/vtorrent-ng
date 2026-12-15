@@ -193,6 +193,12 @@ pub struct Cli {
     #[arg(long, value_name = "PORT")]
     pub torrent_announce_port: Option<u16>,
 
+    /// Automatic UPnP/PCP/NAT-PMP mapping for the inbound torrent seeder.
+    ///
+    /// `auto` maps the bound listen port; `off` leaves forwarding manual.
+    #[arg(long, default_value = "auto", value_name = "MODE")]
+    pub torrent_port_mapping: String,
+
     /// Maximum simultaneous inbound torrent connections.
     #[arg(long, default_value_t = 32)]
     pub torrent_max_connections: usize,

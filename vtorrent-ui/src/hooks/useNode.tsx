@@ -139,6 +139,15 @@ export interface TorrentSettings extends TorrentSettingsUpdate {
   settlementLastError?: string | null
   settlementNextAttemptAt?: number
   settlementFailedDebts?: number
+  /** Automatic UPnP/PCP/NAT-PMP state for the inbound seeder. */
+  portMapping?: {
+    enabled: boolean
+    mapped: boolean
+    internalPort: number
+    externalPort: number
+    externalAddress: string | null
+    error: string | null
+  }
 }
 
 export interface CreateTorrentRequest {
