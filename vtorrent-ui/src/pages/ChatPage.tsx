@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { QRCodeSVG } from 'qrcode.react'
 import { Ban, Copy, RefreshCw, Send, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { describeError } from '../api'
@@ -13,6 +14,7 @@ import {
   fetchChatStatus,
   importChatContact,
   listChatMessages,
+  listChatThreads,
   muteChatContact,
   prepareChatAddressProof,
   removeChatContact,
@@ -29,7 +31,11 @@ import {
   type ChatMessageState,
   type ChatProfile,
   type ChatStatus,
+  type ChatThreadFilter,
+  type ChatThreadRef,
+  type ChatThreadSummary,
 } from '../hooks/useChat'
+import { parseChatNavigation, shortThreadLabel, threadKey } from '../utils/chatThreads'
 
 const DELIVERY_LABELS: Record<ChatMessageState, string> = {
   pending: 'Pending',
@@ -74,7 +80,45 @@ function isOnline(contact: ChatContact, nowSec: number): boolean {
   return contact.lastSeenAt !== null && Math.abs(nowSec - contact.lastSeenAt) <= ONLINE_WINDOW_SECS
 }
 
+function threadHasLabel(thread: ChatThreadRef): boolean {
+  if (thread.kind === 'torrent') {
+    return typeof thread.name === 'string' && thread.name.trim().length > 0
+  }
+  return typeof thread.label === 'string' && thread.label.trim().length > 0
+}
+
+interface ThreadChip {
+  key: string
+  thread: ChatThreadRef
+}
+
+function mergeThreadChips(
+  stored: ChatThreadSummary[],
+  pending: ChatThreadRef | null,
+): ThreadChip[] {
+  const byKey = new Map<string, ChatThreadRef>()
+  const order: string[] = []
+  const add = (thread: ChatThreadRef, prepend = false) => {
+    const key = threadKey(thread)
+    const existing = byKey.get(key)
+    if (!existing) {
+      byKey.set(key, thread)
+      if (prepend) order.unshift(key)
+      else order.push(key)
+      return
+    }
+    if (!threadHasLabel(existing) && threadHasLabel(thread)) {
+      byKey.set(key, thread)
+    }
+  }
+  for (const summary of stored) add(summary.thread)
+  if (pending) add(pending, true)
+  return order.map(key => ({ key, thread: byKey.get(key) as ChatThreadRef }))
+}
+
 export default function ChatPage() {
+  const location = useLocation()
+  const [navigation] = useState(() => parseChatNavigation(location.state))
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [profile, setProfile] = useState<ChatProfile | null>(null)
   const [loading, setLoading] = useState(true)
@@ -88,14 +132,22 @@ export default function ChatPage() {
   const [alias, setAlias] = useState('')
   const [replace, setReplace] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [selectedThread, setSelectedThread] = useState<ChatThreadRef | null>(
+    navigation?.thread ?? null,
+  )
+  const [pendingThread, setPendingThread] = useState<ChatThreadRef | null>(
+    navigation?.thread ?? null,
+  )
+  const [threads, setThreads] = useState<ChatThreadSummary[]>([])
   const [draftState, setDraftState] = useState<{
     signingKey: string | null
     value: string
   }>({ signingKey: null, value: '' })
   const [messageState, setMessageState] = useState<{
     signingKey: string | null
+    threadKey: string
     items: ChatMessage[]
-  }>({ signingKey: null, items: [] })
+  }>({ signingKey: null, threadKey: 'main', items: [] })
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
   const [unreadByContact, setUnreadByContact] = useState<Record<string, number>>({})
   const [unreadNotice, setUnreadNotice] = useState<{
@@ -116,8 +168,11 @@ export default function ChatPage() {
 
   const clearChatContent = useCallback(() => {
     setProfile(null)
-    setMessageState({ signingKey: null, items: [] })
+    setMessageState({ signingKey: null, threadKey: 'main', items: [] })
     setSelectedKey(null)
+    setSelectedThread(null)
+    setPendingThread(null)
+    setThreads([])
     setDraftState({ signingKey: null, value: '' })
     setProofPreview(null)
     setUnreadByContact({})
@@ -202,13 +257,30 @@ export default function ChatPage() {
 
   const selectedContact =
     profile?.contacts.find(contact => contact.signingKey === selectedKey) ??
-    profile?.contacts[0] ??
+    (navigation ? null : profile?.contacts[0]) ??
     null
   const selectedSigningKey = selectedContact?.signingKey ?? null
   const chatReady = chatEnabled && profile !== null
-  const messages = messageState.signingKey === selectedSigningKey ? messageState.items : []
+  const activeThreadKey = selectedThread ? threadKey(selectedThread) : 'main'
+  const messages =
+    messageState.signingKey === selectedSigningKey &&
+    messageState.threadKey === activeThreadKey
+      ? messageState.items
+      : []
   const draft = draftState.signingKey === selectedSigningKey ? draftState.value : ''
+  const threadChips = mergeThreadChips(threads, pendingThread)
+  const selectionRef = useRef({
+    signingKey: selectedSigningKey,
+    threadKey: activeThreadKey,
+  })
   const clearDraft = () => setDraftState({ signingKey: null, value: '' })
+
+  useEffect(() => {
+    selectionRef.current = {
+      signingKey: selectedSigningKey,
+      threadKey: activeThreadKey,
+    }
+  }, [selectedSigningKey, activeThreadKey])
 
   useEffect(() => {
     if (!chatEnabled) return
@@ -248,21 +320,41 @@ export default function ChatPage() {
     if (!chatReady || !selectedSigningKey) return
     let cancelled = false
     let inFlight = false
+    const targetSigningKey = selectedSigningKey
+    const targetThread = selectedThread
+    const targetThreadKey = targetThread ? threadKey(targetThread) : 'main'
+    const threadFilter: ChatThreadFilter = targetThread
+      ? { scope: 'thread', thread: targetThread }
+      : { scope: 'main' }
+    const matchesTarget = () =>
+      selectionRef.current.signingKey === targetSigningKey &&
+      selectionRef.current.threadKey === targetThreadKey
     const loadMessages = async () => {
       if (cancelled || inFlight) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       inFlight = true
       try {
-        const next = await listChatMessages(selectedSigningKey, 50, null)
-        if (!cancelled) {
-          setMessageState({ signingKey: selectedSigningKey, items: next })
-          setPollError(null)
-        }
+        const [next, nextThreads] = await Promise.all([
+          listChatMessages(targetSigningKey, 50, null, threadFilter),
+          listChatThreads(targetSigningKey),
+        ])
+        if (cancelled || !matchesTarget()) return
+        setMessageState({
+          signingKey: targetSigningKey,
+          threadKey: targetThreadKey,
+          items: next,
+        })
+        setThreads(nextThreads)
+        setPollError(null)
       } catch (event) {
-        if (!cancelled) {
-          setMessageState({ signingKey: selectedSigningKey, items: [] })
-          setPollError(describeError(event, 'Could not load messages'))
-        }
+        if (cancelled || !matchesTarget()) return
+        setMessageState({
+          signingKey: targetSigningKey,
+          threadKey: targetThreadKey,
+          items: [],
+        })
+        setThreads([])
+        setPollError(describeError(event, 'Could not load messages'))
       } finally {
         inFlight = false
       }
@@ -285,7 +377,7 @@ export default function ChatPage() {
       window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [chatReady, selectedSigningKey])
+  }, [chatReady, selectedSigningKey, selectedThread])
 
   const handleRetry = () => {
     setLoading(true)
@@ -357,14 +449,20 @@ export default function ChatPage() {
   const handleRemove = (signingKey: string) =>
     run(async () => {
       const next = await removeChatContact(signingKey)
-      if (signingKey === selectedSigningKey) clearDraft()
+      if (signingKey === selectedSigningKey) {
+        clearDraft()
+        setThreads([])
+      }
       setProfile(next)
     })
 
   const handleBlock = (signingKey: string) =>
     run(async () => {
       const next = await blockChatIdentity(signingKey)
-      if (signingKey === selectedSigningKey) clearDraft()
+      if (signingKey === selectedSigningKey) {
+        clearDraft()
+        setThreads([])
+      }
       setProfile(next)
     })
 
@@ -432,6 +530,7 @@ export default function ChatPage() {
   }
 
   const handleSelectContact = (signingKey: string) => {
+    if (signingKey !== selectedSigningKey) setThreads([])
     setSelectedKey(signingKey)
     clearDraft()
     setProofPreview(null)
@@ -450,17 +549,33 @@ export default function ChatPage() {
       const signingKey = selectedContact.signingKey
       const body = draft.trim()
       if (!body) return
-      const sent = await sendChatMessage(signingKey, body)
+      const targetThread = selectedThread
+      const targetThreadKey = targetThread ? threadKey(targetThread) : 'main'
+      const sent = targetThread
+        ? await sendChatMessage(signingKey, body, { thread: targetThread })
+        : await sendChatMessage(signingKey, body)
       clearDraft()
-      setMessageState(current => ({
-        signingKey,
-        items: [
-          sent,
-          ...(current.signingKey === signingKey
-            ? current.items.filter(message => message.messageId !== sent.messageId)
-            : []),
-        ],
-      }))
+      if (
+        selectionRef.current.signingKey === signingKey &&
+        selectionRef.current.threadKey === targetThreadKey
+      ) {
+        setMessageState(current => ({
+          signingKey,
+          threadKey: targetThreadKey,
+          items: [
+            sent,
+            ...(current.signingKey === signingKey && current.threadKey === targetThreadKey
+              ? current.items.filter(message => message.messageId !== sent.messageId)
+              : []),
+          ],
+        }))
+      }
+      try {
+        const nextThreads = await listChatThreads(signingKey)
+        if (selectionRef.current.signingKey === signingKey) setThreads(nextThreads)
+      } catch {
+        // Thread refresh is best effort; the message poll also refreshes summaries.
+      }
     })
 
   const handleCopy = () =>
@@ -883,6 +998,51 @@ export default function ChatPage() {
                       </p>
                     )}
                   </header>
+
+                  <div
+                    data-testid="chat-thread-bar"
+                    className="flex flex-wrap items-center gap-2 border-b border-navy-800 pb-3"
+                  >
+                    <button
+                      type="button"
+                      data-testid="chat-thread-main"
+                      aria-pressed={selectedThread === null}
+                      onClick={() => setSelectedThread(null)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                        selectedThread === null
+                          ? 'border-vtorrent-500 bg-vtorrent-500/20 text-white'
+                          : 'border-navy-700 text-gray-300'
+                      }`}
+                    >
+                      Main
+                    </button>
+                    {threadChips.map(chip => {
+                      const selected =
+                        selectedThread !== null && threadKey(selectedThread) === chip.key
+                      const kindLabel = chip.thread.kind === 'torrent' ? 'Torrent' : 'Trade'
+                      return (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          data-testid={`chat-thread-${chip.key}`}
+                          data-thread-kind={chip.thread.kind}
+                          aria-pressed={selected}
+                          title={`${kindLabel} thread`}
+                          onClick={() => setSelectedThread(chip.thread)}
+                          className={`inline-flex max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs ${
+                            selected
+                              ? 'border-vtorrent-500 bg-vtorrent-500/20 text-white'
+                              : 'border-navy-700 text-gray-300'
+                          }`}
+                        >
+                          <span className="truncate">{shortThreadLabel(chip.thread)}</span>
+                          <span className="rounded border border-navy-700 px-1 py-0.5 text-[10px] uppercase tracking-wide text-gray-400">
+                            {kindLabel}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
 
                   {contactCanSend(selectedContact) && (
                     <section

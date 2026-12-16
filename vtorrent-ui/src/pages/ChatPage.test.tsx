@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatPage from './ChatPage'
-import type { ChatContact, ChatMessage, ChatProfile } from '../hooks/useChat'
+import type {
+  ChatContact,
+  ChatMessage,
+  ChatProfile,
+  ChatThreadRef,
+  ChatThreadSummary,
+} from '../hooks/useChat'
 
 const chat = vi.hoisted(() => ({
   status: vi.fn(),
@@ -21,6 +28,7 @@ const chat = vi.hoisted(() => ({
   decline: vi.fn(),
   send: vi.fn(),
   listMessages: vi.fn(),
+  listThreads: vi.fn(),
   mute: vi.fn(),
   setPresence: vi.fn(),
   prepareProof: vi.fn(),
@@ -47,6 +55,7 @@ vi.mock('../hooks/useChat', () => ({
   declineChatRequest: chat.decline,
   sendChatMessage: chat.send,
   listChatMessages: chat.listMessages,
+  listChatThreads: chat.listThreads,
   muteChatContact: chat.mute,
   setChatPresenceEnabled: chat.setPresence,
   prepareChatAddressProof: chat.prepareProof,
@@ -103,6 +112,43 @@ const enabledStatus = {
   restoreRequired: false,
 }
 
+function renderChatPage(state?: unknown) {
+  return render(
+    <MemoryRouter initialEntries={[{ pathname: '/chat', state }]}>
+      <ChatPage />
+    </MemoryRouter>,
+  )
+}
+
+function acceptedContact(overrides: Partial<ChatContact> = {}): ChatContact {
+  return makeContact({
+    outgoingRequest: true,
+    acceptedOutgoing: true,
+    requestId: '20'.repeat(16),
+    ...overrides,
+  })
+}
+
+function makeMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
+  return {
+    messageId: '30'.repeat(16),
+    contactSigningKey: contact.signingKey,
+    direction: 'incoming',
+    body: 'message',
+    timestamp: 1_700_000_000,
+    state: 'delivered',
+    attempts: 0,
+    ...overrides,
+  }
+}
+
+const TORRENT_HASH = 'ab'.repeat(20)
+const torrentThread: ChatThreadRef = {
+  kind: 'torrent',
+  infoHash: TORRENT_HASH,
+  name: 'Movie',
+}
+
 describe('ChatPage', () => {
   beforeEach(() => {
     chat.status.mockReset()
@@ -120,12 +166,14 @@ describe('ChatPage', () => {
     chat.decline.mockReset()
     chat.send.mockReset()
     chat.listMessages.mockReset()
+    chat.listThreads.mockReset()
     chat.mute.mockReset()
     chat.setPresence.mockReset()
     chat.prepareProof.mockReset()
     chat.sendProof.mockReset()
     chat.events = null
     chat.listMessages.mockResolvedValue([])
+    chat.listThreads.mockResolvedValue([])
   })
 
   afterEach(() => {
@@ -142,7 +190,7 @@ describe('ChatPage', () => {
       balanceSats: 0,
       restoreRequired: false,
     })
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId('chat-notice')).toHaveTextContent('Unlock your wallet')
   })
 
@@ -154,7 +202,7 @@ describe('ChatPage', () => {
       balanceSats: 0,
       restoreRequired: false,
     })
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId('chat-notice')).toHaveTextContent('100.00 VTR')
   })
 
@@ -167,7 +215,7 @@ describe('ChatPage', () => {
       restoreRequired: false,
     })
     chat.enable.mockResolvedValue(profile)
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.click(await screen.findByTestId('chat-enable'))
     expect(await screen.findByTestId('chat-qr-value')).toHaveTextContent('vtrchat1:')
   })
@@ -176,7 +224,7 @@ describe('ChatPage', () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue(profile)
     chat.importContact.mockResolvedValue({ ...profile, contacts: [contact] })
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.change(await screen.findByTestId('chat-import-qr'), {
       target: { value: 'vtrchat1:abc' },
     })
@@ -192,7 +240,7 @@ describe('ChatPage', () => {
       balanceSats: 0,
       restoreRequired: true,
     })
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId('chat-orphaned')).toHaveTextContent('chat data exists')
     expect(screen.queryByTestId('chat-enable')).not.toBeInTheDocument()
   })
@@ -203,7 +251,7 @@ describe('ChatPage', () => {
     chat.importContact
       .mockRejectedValueOnce('identity changed: saved contact has a different chat key')
       .mockResolvedValueOnce({ ...profile, contacts: [contact] })
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.change(await screen.findByTestId('chat-import-qr'), {
       target: { value: 'vtrchat1:abc' },
     })
@@ -225,7 +273,7 @@ describe('ChatPage', () => {
       blocks: [{ signingKey: contact.signingKey, blockedAt: 2 }],
     })
     chat.unblock.mockResolvedValue(profile)
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.click(await screen.findByTestId(`chat-block-${contact.signingKey}`))
     expect(await screen.findByTestId(`chat-unblock-${contact.signingKey}`)).toBeInTheDocument()
     fireEvent.click(screen.getByTestId(`chat-unblock-${contact.signingKey}`))
@@ -237,7 +285,7 @@ describe('ChatPage', () => {
     chat.profile
       .mockRejectedValueOnce('profile unavailable')
       .mockResolvedValueOnce(profile)
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByText('profile unavailable')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('chat-retry'))
     expect(await screen.findByTestId('chat-qr-value')).toHaveTextContent('vtrchat1:')
@@ -247,7 +295,7 @@ describe('ChatPage', () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue(profile)
     chat.disable.mockResolvedValue(undefined)
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.click(await screen.findByTestId('chat-disable'))
     expect(await screen.findByTestId('chat-enable')).toBeInTheDocument()
     expect(screen.queryByTestId('chat-qr-value')).not.toBeInTheDocument()
@@ -263,7 +311,7 @@ describe('ChatPage', () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [incoming] })
     chat.accept.mockResolvedValue({ ...profile, contacts: [accepted] })
-    render(<ChatPage />)
+    renderChatPage()
     const acceptButton = await screen.findByTestId(`chat-accept-${key}`)
     expect(screen.getByTestId('chat-request-status')).toHaveTextContent('Incoming request')
     fireEvent.click(acceptButton)
@@ -285,7 +333,7 @@ describe('ChatPage', () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [preview] })
     chat.request.mockResolvedValue({ ...profile, contacts: [waiting] })
-    render(<ChatPage />)
+    renderChatPage()
     const requestButton = await screen.findByTestId(`chat-send-request-${key}`)
     expect(screen.getByTestId('chat-request-status')).toHaveTextContent('New contact')
     fireEvent.click(requestButton)
@@ -321,7 +369,7 @@ describe('ChatPage', () => {
       stored = [pending]
       return pending
     })
-    render(<ChatPage />)
+    renderChatPage()
     const input = await screen.findByTestId('chat-message-input')
     fireEvent.change(input, { target: { value: 'hello there' } })
     fireEvent.click(screen.getByTestId('chat-send'))
@@ -355,7 +403,7 @@ describe('ChatPage', () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [crossed] })
     chat.accept.mockResolvedValue({ ...profile, contacts: [bothAccepted] })
-    render(<ChatPage />)
+    renderChatPage()
     const input = await screen.findByTestId('chat-message-input')
     expect(input).toBeDisabled()
     expect(screen.getByTestId('chat-send')).toBeDisabled()
@@ -384,7 +432,7 @@ describe('ChatPage', () => {
       contacts: [],
       blocks: [{ signingKey: key, blockedAt: 5 }],
     })
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.click(await screen.findByTestId(`chat-mute-${key}`))
     await waitFor(() => expect(chat.mute).toHaveBeenCalledWith(key, true))
     await waitFor(() => expect(screen.getByTestId(`chat-mute-${key}`)).toHaveTextContent('Unmute'))
@@ -409,7 +457,7 @@ describe('ChatPage', () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue(offlineProfile)
     chat.listMessages.mockRejectedValue('chat is offline/unavailable')
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId('chat-offline')).toHaveTextContent(/offline/i)
     expect(await screen.findByTestId('chat-error')).toHaveTextContent('chat is offline/unavailable')
     expect(screen.getByTestId('chat-send')).toBeDisabled()
@@ -440,7 +488,7 @@ describe('ChatPage', () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
     chat.listMessages.mockResolvedValue([incomingMessage])
-    const { container } = render(<ChatPage />)
+    const { container } = renderChatPage()
     const bodyNode = await screen.findByTestId(`chat-message-body-${incomingMessage.messageId}`)
     expect(bodyNode.textContent).toBe(body)
     expect(bodyNode.querySelector('img')).toBeNull()
@@ -454,7 +502,7 @@ describe('ChatPage', () => {
     const legacy = makeContact({ overlayNodeId: null, endpoint: null })
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [legacy] })
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId('chat-reimport')).toHaveTextContent('Re-import contact code')
     expect(screen.queryByTestId('chat-message-input')).not.toBeInTheDocument()
     expect(screen.queryByTestId(`chat-send-request-${key}`)).not.toBeInTheDocument()
@@ -476,7 +524,7 @@ describe('ChatPage', () => {
     })
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [first, second] })
-    render(<ChatPage />)
+    renderChatPage()
     const input = await screen.findByTestId('chat-message-input')
     fireEvent.change(input, { target: { value: 'draft for Alice' } })
     expect(input).toHaveValue('draft for Alice')
@@ -494,7 +542,7 @@ describe('ChatPage', () => {
     chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
     chat.disable.mockResolvedValue(undefined)
     chat.enable.mockResolvedValue({ ...profile, contacts: [accepted] })
-    render(<ChatPage />)
+    renderChatPage()
     const input = await screen.findByTestId('chat-message-input')
     fireEvent.change(input, { target: { value: 'draft before disable' } })
     fireEvent.click(screen.getByTestId('chat-disable'))
@@ -514,7 +562,7 @@ describe('ChatPage', () => {
       ...profile,
       contacts: [{ ...accepted, presenceEnabled: true }],
     })
-    render(<ChatPage />)
+    renderChatPage()
     const toggle = await screen.findByTestId(`chat-presence-${accepted.signingKey}`)
     expect(toggle).not.toBeChecked()
     fireEvent.click(toggle)
@@ -537,7 +585,7 @@ describe('ChatPage', () => {
     })
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId(`chat-online-${accepted.signingKey}`)).toBeInTheDocument()
     expect(screen.queryByTestId('chat-last-seen')).not.toBeInTheDocument()
     expect(screen.queryByText(/last seen/i)).not.toBeInTheDocument()
@@ -554,7 +602,7 @@ describe('ChatPage', () => {
     })
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId(`chat-select-${accepted.signingKey}`)).toBeInTheDocument()
     expect(screen.queryByTestId(`chat-online-${accepted.signingKey}`)).not.toBeInTheDocument()
   })
@@ -574,7 +622,7 @@ describe('ChatPage', () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
     chat.prepareProof.mockResolvedValue(preview)
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.change(await screen.findByTestId('chat-proof-address'), {
       target: { value: 'VwalletAddress' },
     })
@@ -602,7 +650,7 @@ describe('ChatPage', () => {
       expiresAt: 1_700_003_600,
       message: 'preview message',
     })
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.change(await screen.findByTestId('chat-proof-address'), {
       target: { value: 'VwalletAddress' },
     })
@@ -639,7 +687,7 @@ describe('ChatPage', () => {
       address: 'VwalletAddress',
       message: preview.message,
     })
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.change(await screen.findByTestId('chat-proof-address'), {
       target: { value: 'VwalletAddress' },
     })
@@ -669,7 +717,7 @@ describe('ChatPage', () => {
     })
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
-    render(<ChatPage />)
+    renderChatPage()
     await screen.findByTestId(`chat-select-${accepted.signingKey}`)
     act(() => {
       chat.events?.onUnread?.({
@@ -707,7 +755,7 @@ describe('ChatPage', () => {
     })
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [muted] })
-    render(<ChatPage />)
+    renderChatPage()
     await screen.findByTestId(`chat-select-${muted.signingKey}`)
     act(() => {
       chat.events?.onUnread?.({
@@ -728,7 +776,7 @@ describe('ChatPage', () => {
     })
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
-    render(<ChatPage />)
+    renderChatPage()
     await screen.findByTestId(`chat-select-${accepted.signingKey}`)
     act(() => {
       chat.events?.onAddressProof?.({
@@ -768,7 +816,7 @@ describe('ChatPage', () => {
     chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
     chat.listMessages.mockResolvedValue([message])
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId('chat-qr-value')).toBeInTheDocument()
     expect(await screen.findByTestId(`chat-message-body-${message.messageId}`)).toBeInTheDocument()
     expect(screen.getByTestId(`chat-contact-endpoint-${accepted.signingKey}`)).toBeInTheDocument()
@@ -798,7 +846,7 @@ describe('ChatPage', () => {
       .mockResolvedValueOnce({ ...profile, contacts: [accepted] })
       .mockRejectedValue('profile unavailable')
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId('chat-qr-value')).toBeInTheDocument()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000)
@@ -817,7 +865,7 @@ describe('ChatPage', () => {
       restoreRequired: false,
     })
     chat.disable.mockResolvedValue(undefined)
-    render(<ChatPage />)
+    renderChatPage()
     fireEvent.click(await screen.findByTestId('chat-disable-ineligible'))
     await waitFor(() => expect(chat.disable).toHaveBeenCalled())
     expect(await screen.findByTestId('chat-enable')).toBeInTheDocument()
@@ -838,7 +886,7 @@ describe('ChatPage', () => {
       ...profile,
       contacts: [{ ...confirmed, outgoingRequest: true, requestId: '55'.repeat(16) }],
     })
-    render(<ChatPage />)
+    renderChatPage()
     expect(await screen.findByTestId('chat-local-endpoint-notice')).toHaveTextContent(
       'Local network endpoint',
     )
@@ -865,7 +913,7 @@ describe('ChatPage', () => {
       balanceSats: 0,
       restoreRequired: false,
     })
-    render(<ChatPage />)
+    renderChatPage()
     await screen.findByTestId('chat-notice')
     act(() => {
       chat.events?.onUnread?.({
@@ -894,7 +942,7 @@ describe('ChatPage', () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue({ ...profile, contacts: [first, second] })
     chat.removeContact.mockResolvedValue({ ...profile, contacts: [second] })
-    render(<ChatPage />)
+    renderChatPage()
     const input = await screen.findByTestId('chat-message-input')
     fireEvent.change(input, { target: { value: 'draft for Alice' } })
     fireEvent.click(screen.getByTestId(`chat-remove-${first.signingKey}`))
@@ -903,5 +951,268 @@ describe('ChatPage', () => {
     )
     expect(screen.getByTestId(`chat-remove-${second.signingKey}`)).toBeInTheDocument()
     expect(screen.getByTestId('chat-message-input')).toHaveValue('')
+  })
+
+  it('navigation thread preselects thread but requires explicit contact', async () => {
+    const first = acceptedContact({ alias: 'Alice' })
+    const second = acceptedContact({
+      signingKey: 'ef'.repeat(33),
+      alias: 'Cara',
+      requestId: '21'.repeat(16),
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [first, second] })
+    renderChatPage({ thread: torrentThread })
+
+    await screen.findByTestId(`chat-select-${first.signingKey}`)
+    expect(screen.queryByTestId('chat-send-form')).not.toBeInTheDocument()
+    expect(screen.getByText('Select a contact to view the conversation.')).toBeInTheDocument()
+    expect(chat.listMessages).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId(`chat-select-${first.signingKey}`))
+    await waitFor(() =>
+      expect(chat.listMessages).toHaveBeenCalledWith(first.signingKey, 50, null, {
+        scope: 'thread',
+        thread: torrentThread,
+      }),
+    )
+    const chip = await screen.findByTestId(`chat-thread-torrent:${TORRENT_HASH}`)
+    expect(chip).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('chat-thread-main')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByTestId('chat-send-form')).toBeInTheDocument()
+  })
+
+  it('pending_thread_stays_available_after_main_and_filtering', async () => {
+    const accepted = acceptedContact()
+    const threadMessage = makeMessage({
+      messageId: '31'.repeat(16),
+      body: 'thread history',
+      thread: torrentThread,
+    })
+    const mainMessage = makeMessage({
+      messageId: '32'.repeat(16),
+      body: 'main history',
+    })
+    let resolveMain: ((items: ChatMessage[]) => void) | null = null
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockImplementation(
+      async (
+        _signingKey: string,
+        _limit: number | null,
+        _before: number | null,
+        filter?: { scope: string },
+      ): Promise<ChatMessage[]> => {
+        if (filter?.scope === 'thread') return [threadMessage]
+        return new Promise<ChatMessage[]>(resolve => {
+          resolveMain = resolve
+        })
+      },
+    )
+    renderChatPage({ thread: torrentThread })
+
+    await screen.findByTestId(`chat-select-${accepted.signingKey}`)
+    fireEvent.click(screen.getByTestId(`chat-select-${accepted.signingKey}`))
+    expect(
+      await screen.findByTestId(`chat-message-body-${threadMessage.messageId}`),
+    ).toHaveTextContent('thread history')
+    const pendingChip = await screen.findByTestId(`chat-thread-torrent:${TORRENT_HASH}`)
+    expect(pendingChip).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByTestId('chat-thread-main'))
+    expect(screen.getByTestId('chat-thread-main')).toHaveAttribute('aria-pressed', 'true')
+    expect(pendingChip).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId(`chat-message-body-${threadMessage.messageId}`),
+      ).not.toBeInTheDocument(),
+    )
+    await waitFor(() =>
+      expect(chat.listMessages).toHaveBeenCalledWith(accepted.signingKey, 50, null, {
+        scope: 'main',
+      }),
+    )
+    expect(resolveMain).not.toBeNull()
+    const finishMain = resolveMain as ((items: ChatMessage[]) => void) | null
+    await act(async () => {
+      finishMain?.([mainMessage])
+    })
+    expect(
+      await screen.findByTestId(`chat-message-body-${mainMessage.messageId}`),
+    ).toHaveTextContent('main history')
+
+    chat.listMessages.mockClear()
+    fireEvent.click(pendingChip)
+    expect(pendingChip).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() =>
+      expect(chat.listMessages).toHaveBeenCalledWith(accepted.signingKey, 50, null, {
+        scope: 'thread',
+        thread: torrentThread,
+      }),
+    )
+    expect(
+      await screen.findByTestId(`chat-message-body-${threadMessage.messageId}`),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByTestId(`chat-message-body-${mainMessage.messageId}`),
+    ).not.toBeInTheDocument()
+  })
+
+  it('stored_thread_chips_merge_pending_and_use_summaries', async () => {
+    const accepted = acceptedContact()
+    const storedTorrent: ChatThreadRef = {
+      kind: 'torrent',
+      infoHash: TORRENT_HASH,
+      name: 'Stored Movie',
+    }
+    const pendingTorrent: ChatThreadRef = {
+      kind: 'torrent',
+      infoHash: TORRENT_HASH,
+      name: 'Pending Movie',
+    }
+    const tradeThread: ChatThreadRef = {
+      kind: 'trade',
+      reference: 'order-7',
+      label: 'VTR/BTC',
+    }
+    const summaries: ChatThreadSummary[] = [
+      { thread: storedTorrent, lastMessageAt: 200 },
+      { thread: tradeThread, lastMessageAt: 100 },
+    ]
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listThreads.mockResolvedValue(summaries)
+    renderChatPage({ thread: pendingTorrent })
+
+    await screen.findByTestId(`chat-select-${accepted.signingKey}`)
+    fireEvent.click(screen.getByTestId(`chat-select-${accepted.signingKey}`))
+    const torrentChip = await screen.findByTestId(`chat-thread-torrent:${TORRENT_HASH}`)
+    expect(screen.getAllByTestId(`chat-thread-torrent:${TORRENT_HASH}`)).toHaveLength(1)
+    expect(torrentChip).toHaveTextContent('Stored Movie')
+    expect(torrentChip).toHaveTextContent('Torrent')
+    expect(torrentChip).not.toHaveTextContent('Pending Movie')
+    const tradeChip = await screen.findByTestId('chat-thread-trade:order-7')
+    expect(tradeChip).toHaveTextContent('VTR/BTC')
+    expect(tradeChip).toHaveTextContent('Trade')
+
+    fireEvent.click(tradeChip)
+    expect(tradeChip).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() =>
+      expect(chat.listMessages).toHaveBeenCalledWith(accepted.signingKey, 50, null, {
+        scope: 'thread',
+        thread: tradeThread,
+      }),
+    )
+  })
+
+  it('threaded_send_uses_structured_options_and_refreshes_threads', async () => {
+    const accepted = acceptedContact()
+    const sentThreaded = makeMessage({
+      messageId: '33'.repeat(16),
+      direction: 'outgoing',
+      body: 'threaded text',
+      state: 'pending',
+      thread: torrentThread,
+    })
+    const sentMain = makeMessage({
+      messageId: '34'.repeat(16),
+      direction: 'outgoing',
+      body: 'main text',
+      state: 'pending',
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockResolvedValue([])
+    chat.listThreads.mockResolvedValue([])
+    chat.send.mockResolvedValue(sentThreaded)
+    renderChatPage({ thread: torrentThread })
+
+    await screen.findByTestId(`chat-select-${accepted.signingKey}`)
+    fireEvent.click(screen.getByTestId(`chat-select-${accepted.signingKey}`))
+    const input = await screen.findByTestId('chat-message-input')
+    await waitFor(() => expect(chat.listThreads).toHaveBeenCalledWith(accepted.signingKey))
+    chat.listThreads.mockClear()
+
+    fireEvent.change(input, { target: { value: 'threaded text' } })
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() =>
+      expect(chat.send).toHaveBeenCalledWith(accepted.signingKey, 'threaded text', {
+        thread: torrentThread,
+      }),
+    )
+    await waitFor(() => expect(chat.listThreads).toHaveBeenCalledWith(accepted.signingKey))
+    expect(
+      await screen.findByTestId(`chat-message-body-${sentThreaded.messageId}`),
+    ).toHaveTextContent('threaded text')
+
+    fireEvent.click(screen.getByTestId('chat-thread-main'))
+    chat.send.mockClear()
+    chat.send.mockResolvedValue(sentMain)
+    fireEvent.change(screen.getByTestId('chat-message-input'), {
+      target: { value: 'main text' },
+    })
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() =>
+      expect(chat.send).toHaveBeenCalledWith(accepted.signingKey, 'main text'),
+    )
+    expect(chat.send.mock.calls[0]).toHaveLength(2)
+  })
+
+  it('clears_thread_chips_and_pending_thread_on_access_loss', async () => {
+    const accepted = acceptedContact()
+    const tradeThread: ChatThreadRef = {
+      kind: 'trade',
+      reference: 'order-9',
+      label: 'VTR/USDT',
+    }
+    const message = makeMessage({
+      messageId: '35'.repeat(16),
+      body: 'thread message',
+      thread: torrentThread,
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockResolvedValue([message])
+    chat.listThreads.mockResolvedValue([{ thread: tradeThread, lastMessageAt: 50 }])
+    chat.disable.mockResolvedValue(undefined)
+    chat.enable.mockResolvedValue({ ...profile, contacts: [accepted] })
+    renderChatPage({ thread: torrentThread })
+
+    await screen.findByTestId(`chat-select-${accepted.signingKey}`)
+    fireEvent.click(screen.getByTestId(`chat-select-${accepted.signingKey}`))
+    const pendingChip = await screen.findByTestId(`chat-thread-torrent:${TORRENT_HASH}`)
+    expect(pendingChip).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByTestId('chat-thread-trade:order-9')).toBeInTheDocument()
+    expect(
+      await screen.findByTestId(`chat-message-body-${message.messageId}`),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('chat-disable'))
+    expect(await screen.findByTestId('chat-enable')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-thread-bar')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId(`chat-thread-torrent:${TORRENT_HASH}`),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-thread-trade:order-9')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId(`chat-message-body-${message.messageId}`),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-send-form')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('chat-enable'))
+    await screen.findByTestId(`chat-select-${accepted.signingKey}`)
+    fireEvent.click(screen.getByTestId(`chat-select-${accepted.signingKey}`))
+    await waitFor(() =>
+      expect(chat.listMessages).toHaveBeenCalledWith(accepted.signingKey, 50, null, {
+        scope: 'main',
+      }),
+    )
+    expect(await screen.findByTestId('chat-thread-main')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(
+      screen.queryByTestId(`chat-thread-torrent:${TORRENT_HASH}`),
+    ).not.toBeInTheDocument()
   })
 })
