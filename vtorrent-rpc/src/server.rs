@@ -155,6 +155,62 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/wallet/sign-message", post(sign_message))
         .route("/api/v1/wallet/verify-message", post(verify_message))
         .route("/api/v1/wallet/cold-stake", post(create_cold_stake))
+        .route("/api/v1/chat/status", get(chat::get_chat_status))
+        .route("/api/v1/chat/profile", get(chat::get_chat_profile))
+        .route("/api/v1/chat/enable", post(chat::enable_chat))
+        .route("/api/v1/chat/disable", post(chat::disable_chat))
+        .route(
+            "/api/v1/chat/invitation/rotate",
+            post(chat::rotate_chat_invitation),
+        )
+        .route(
+            "/api/v1/chat/contacts/import",
+            post(chat::import_chat_contact),
+        )
+        .route(
+            "/api/v1/chat/contacts/confirm-endpoint",
+            post(chat::confirm_chat_contact_endpoint),
+        )
+        .route(
+            "/api/v1/chat/contacts/remove",
+            post(chat::remove_chat_contact),
+        )
+        .route(
+            "/api/v1/chat/contacts/block",
+            post(chat::block_chat_identity),
+        )
+        .route(
+            "/api/v1/chat/contacts/unblock",
+            post(chat::unblock_chat_identity),
+        )
+        .route(
+            "/api/v1/chat/contacts/request",
+            post(chat::request_chat_contact),
+        )
+        .route(
+            "/api/v1/chat/contacts/accept",
+            post(chat::accept_chat_request),
+        )
+        .route(
+            "/api/v1/chat/contacts/decline",
+            post(chat::decline_chat_request),
+        )
+        .route("/api/v1/chat/contacts/mute", post(chat::mute_chat_contact))
+        .route(
+            "/api/v1/chat/contacts/presence",
+            post(chat::set_chat_presence_enabled),
+        )
+        .route("/api/v1/chat/messages/send", post(chat::send_chat_message))
+        .route("/api/v1/chat/messages/list", post(chat::list_chat_messages))
+        .route("/api/v1/chat/threads/list", post(chat::list_chat_threads))
+        .route(
+            "/api/v1/chat/proofs/prepare",
+            post(chat::prepare_chat_address_proof),
+        )
+        .route(
+            "/api/v1/chat/proofs/send",
+            post(chat::send_chat_address_proof),
+        )
         .route("/api/v1/torrent/add", post(add_torrent))
         .route("/api/v1/torrent/adopt", post(adopt_torrent))
         .route("/api/v1/torrent/:id", delete(remove_torrent))

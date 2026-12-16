@@ -22,6 +22,7 @@ vtorrent-torrent = { path = "../vtorrent-torrent" }
 vtorrent-spv     = { path = "../vtorrent-spv" }
 vtorrent-btc     = { path = "../vtorrent-btc" }
 vtorrent-chat    = { path = "../vtorrent-chat" }
+vtorrent-chat-runtime = { path = "../vtorrent-chat-runtime" }
 
 # HTTP server
 axum = { version = "0.7", features = ["json", "macros", "ws"] }

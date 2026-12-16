@@ -28,6 +28,7 @@ mod btc_claim_lineage;
 mod btc_peers;
 pub mod btc_reconciliation;
 pub mod btc_sync;
+pub mod chat_host;
 pub mod chat_wallet;
 pub mod cold_stake_attestation;
 pub mod cold_stake_attestor;

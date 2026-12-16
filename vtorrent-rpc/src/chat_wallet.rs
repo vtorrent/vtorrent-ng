@@ -3,7 +3,6 @@ use crate::handlers::HotWalletData;
 use crate::state::AppState;
 use vtorrent_chat::{ChatNetwork, ChatSecrets};
 
-#[allow(dead_code)]
 pub(crate) async fn ensure_chat_secrets(
     state: &AppState,
     network: ChatNetwork,
