@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatPage from './ChatPage'
 import type { ChatContact, ChatMessage, ChatProfile } from '../hooks/useChat'
@@ -22,6 +22,12 @@ const chat = vi.hoisted(() => ({
   listMessages: vi.fn(),
   mute: vi.fn(),
   setPresence: vi.fn(),
+  prepareProof: vi.fn(),
+  sendProof: vi.fn(),
+  events: null as null | {
+    onUnread?: (event: unknown) => void
+    onAddressProof?: (event: unknown) => void
+  },
 }))
 
 vi.mock('../hooks/useChat', () => ({
@@ -41,6 +47,11 @@ vi.mock('../hooks/useChat', () => ({
   listChatMessages: chat.listMessages,
   muteChatContact: chat.mute,
   setChatPresenceEnabled: chat.setPresence,
+  prepareChatAddressProof: chat.prepareProof,
+  sendChatAddressProof: chat.sendProof,
+  useChatEvents: (handlers: typeof chat.events) => {
+    chat.events = handlers
+  },
 }))
 
 function makeContact(overrides: Partial<ChatContact> = {}): ChatContact {
@@ -107,10 +118,16 @@ describe('ChatPage', () => {
     chat.listMessages.mockReset()
     chat.mute.mockReset()
     chat.setPresence.mockReset()
+    chat.prepareProof.mockReset()
+    chat.sendProof.mockReset()
+    chat.events = null
     chat.listMessages.mockResolvedValue([])
   })
 
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
 
   it('shows the locked notice', async () => {
     chat.status.mockResolvedValue({
@@ -478,6 +495,244 @@ describe('ChatPage', () => {
     fireEvent.click(screen.getByTestId('chat-disable'))
     fireEvent.click(await screen.findByTestId('chat-enable'))
     expect(await screen.findByTestId('chat-message-input')).toHaveValue('')
+  })
+
+  it('toggles sharing online status for an accepted contact', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '01'.repeat(16),
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.setPresence.mockResolvedValue({
+      ...profile,
+      contacts: [{ ...accepted, presenceEnabled: true }],
+    })
+    render(<ChatPage />)
+    const toggle = await screen.findByTestId(`chat-presence-${accepted.signingKey}`)
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(chat.setPresence).toHaveBeenCalledWith(accepted.signingKey, true),
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId(`chat-presence-${accepted.signingKey}`)).toBeChecked(),
+    )
+  })
+
+  it('shows an online dot within ninety seconds and no last-seen timestamp', async () => {
+    const now = 1_700_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '02'.repeat(16),
+      lastSeenAt: now - 10,
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    render(<ChatPage />)
+    expect(await screen.findByTestId(`chat-online-${accepted.signingKey}`)).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-last-seen')).not.toBeInTheDocument()
+    expect(screen.queryByText(/last seen/i)).not.toBeInTheDocument()
+  })
+
+  it('hides the online dot after ninety seconds', async () => {
+    const now = 1_700_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '03'.repeat(16),
+      lastSeenAt: now - 100,
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    render(<ChatPage />)
+    expect(await screen.findByTestId(`chat-select-${accepted.signingKey}`)).toBeInTheDocument()
+    expect(screen.queryByTestId(`chat-online-${accepted.signingKey}`)).not.toBeInTheDocument()
+  })
+
+  it('prepares an address proof preview without sending', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '04'.repeat(16),
+    })
+    const preview = {
+      challengeHex: 'ab'.repeat(16),
+      issuedAt: 1_700_000_000,
+      expiresAt: 1_700_003_600,
+      message: 'vtorrent-chat-address-proof-v1\nvtorrent-testnet\nexact message',
+    }
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.prepareProof.mockResolvedValue(preview)
+    render(<ChatPage />)
+    fireEvent.change(await screen.findByTestId('chat-proof-address'), {
+      target: { value: 'VwalletAddress' },
+    })
+    fireEvent.click(screen.getByTestId('chat-proof-prepare'))
+    await waitFor(() =>
+      expect(chat.prepareProof).toHaveBeenCalledWith(accepted.signingKey, 'VwalletAddress'),
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-proof-message').textContent).toBe(preview.message),
+    )
+    expect(chat.sendProof).not.toHaveBeenCalled()
+  })
+
+  it('cancels an address proof preview without sending', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '05'.repeat(16),
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.prepareProof.mockResolvedValue({
+      challengeHex: 'cd'.repeat(16),
+      issuedAt: 1_700_000_000,
+      expiresAt: 1_700_003_600,
+      message: 'preview message',
+    })
+    render(<ChatPage />)
+    fireEvent.change(await screen.findByTestId('chat-proof-address'), {
+      target: { value: 'VwalletAddress' },
+    })
+    fireEvent.click(screen.getByTestId('chat-proof-prepare'))
+    await screen.findByTestId('chat-proof-message')
+    fireEvent.click(screen.getByTestId('chat-proof-cancel'))
+    expect(screen.queryByTestId('chat-proof-preview')).not.toBeInTheDocument()
+    expect(chat.sendProof).not.toHaveBeenCalled()
+  })
+
+  it('sends the exact preview parameters on confirm and refreshes the profile', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '06'.repeat(16),
+    })
+    const verified = {
+      ...accepted,
+      verifiedAddress: 'VwalletAddress',
+      verifiedAt: 1_700_000_050,
+    }
+    const preview = {
+      challengeHex: 'ef'.repeat(16),
+      issuedAt: 1_700_000_000,
+      expiresAt: 1_700_003_600,
+      message: 'vtorrent-chat-address-proof-v1\nvtorrent-testnet\nexact preview',
+    }
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile
+      .mockResolvedValueOnce({ ...profile, contacts: [accepted] })
+      .mockResolvedValueOnce({ ...profile, contacts: [verified] })
+    chat.prepareProof.mockResolvedValue(preview)
+    chat.sendProof.mockResolvedValue({
+      address: 'VwalletAddress',
+      message: preview.message,
+    })
+    render(<ChatPage />)
+    fireEvent.change(await screen.findByTestId('chat-proof-address'), {
+      target: { value: 'VwalletAddress' },
+    })
+    fireEvent.click(screen.getByTestId('chat-proof-prepare'))
+    await screen.findByTestId('chat-proof-message')
+    fireEvent.click(screen.getByTestId('chat-proof-confirm'))
+    await waitFor(() =>
+      expect(chat.sendProof).toHaveBeenCalledWith(
+        accepted.signingKey,
+        'VwalletAddress',
+        preview.challengeHex,
+        preview.issuedAt,
+        preview.expiresAt,
+      ),
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-verified-address')).toHaveTextContent('VwalletAddress'),
+    )
+    expect(screen.queryByTestId('chat-proof-preview')).not.toBeInTheDocument()
+  })
+
+  it('increments and clears unread badges from generic unread events', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '07'.repeat(16),
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    render(<ChatPage />)
+    await screen.findByTestId(`chat-select-${accepted.signingKey}`)
+    act(() => {
+      chat.events?.onUnread?.({
+        contactSigningKey: accepted.signingKey,
+        alias: 'Bob',
+        count: 1,
+        body: 'secret body text',
+      })
+    })
+    expect(await screen.findByTestId(`chat-unread-${accepted.signingKey}`)).toHaveTextContent('1')
+    expect(screen.getByTestId('chat-unread-notice')).toHaveTextContent('New message from Bob')
+    expect(screen.getByTestId('chat-unread-notice').textContent).not.toContain('secret body text')
+    act(() => {
+      chat.events?.onUnread?.({
+        contactSigningKey: accepted.signingKey,
+        alias: 'Bob',
+        count: 1,
+      })
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId(`chat-unread-${accepted.signingKey}`)).toHaveTextContent('2'),
+    )
+    fireEvent.click(screen.getByTestId(`chat-select-${accepted.signingKey}`))
+    await waitFor(() =>
+      expect(screen.queryByTestId(`chat-unread-${accepted.signingKey}`)).not.toBeInTheDocument(),
+    )
+  })
+
+  it('ignores unread events for muted contacts', async () => {
+    const muted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '08'.repeat(16),
+      muted: true,
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [muted] })
+    render(<ChatPage />)
+    await screen.findByTestId(`chat-select-${muted.signingKey}`)
+    act(() => {
+      chat.events?.onUnread?.({
+        contactSigningKey: muted.signingKey,
+        alias: 'Bob',
+        count: 1,
+      })
+    })
+    expect(screen.queryByTestId(`chat-unread-${muted.signingKey}`)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-unread-notice')).not.toBeInTheDocument()
+  })
+
+  it('updates the verified address on address proof events', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '09'.repeat(16),
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    render(<ChatPage />)
+    await screen.findByTestId(`chat-select-${accepted.signingKey}`)
+    act(() => {
+      chat.events?.onAddressProof?.({
+        contactSigningKey: accepted.signingKey,
+        address: 'VverifiedAddress',
+        verifiedAt: 1_700_000_077,
+      })
+    })
+    expect(await screen.findByTestId('chat-verified-address')).toHaveTextContent('VverifiedAddress')
   })
 
   it('clears the composer draft when a removed contact falls back', async () => {

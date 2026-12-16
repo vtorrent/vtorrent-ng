@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Ban, Copy, RefreshCw, Send, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { describeError } from '../api'
@@ -13,11 +13,16 @@ import {
   importChatContact,
   listChatMessages,
   muteChatContact,
+  prepareChatAddressProof,
   removeChatContact,
   requestChatContact,
   rotateChatInvitation,
+  sendChatAddressProof,
   sendChatMessage,
+  setChatPresenceEnabled,
   unblockChatIdentity,
+  useChatEvents,
+  type AddressProofPreview,
   type ChatContact,
   type ChatMessage,
   type ChatMessageState,
@@ -60,6 +65,13 @@ function contactStatusLabel(contact: ChatContact): string {
   return 'New contact'
 }
 
+const ONLINE_WINDOW_SECS = 90
+const PROFILE_POLL_MS = 5_000
+
+function isOnline(contact: ChatContact, nowSec: number): boolean {
+  return contact.lastSeenAt !== null && Math.abs(nowSec - contact.lastSeenAt) <= ONLINE_WINDOW_SECS
+}
+
 export default function ChatPage() {
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [profile, setProfile] = useState<ChatProfile | null>(null)
@@ -81,6 +93,57 @@ export default function ChatPage() {
     signingKey: string | null
     items: ChatMessage[]
   }>({ signingKey: null, items: [] })
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
+  const [unreadByContact, setUnreadByContact] = useState<Record<string, number>>({})
+  const [unreadNotice, setUnreadNotice] = useState<{
+    signingKey: string
+    text: string
+  } | null>(null)
+  const [proofAddress, setProofAddress] = useState('')
+  const [proofPreview, setProofPreview] = useState<{
+    contactSigningKey: string
+    address: string
+    preview: AddressProofPreview
+  } | null>(null)
+  const profileRef = useRef<ChatProfile | null>(null)
+  useEffect(() => {
+    profileRef.current = profile
+  }, [profile])
+
+  useChatEvents({
+    onUnread: event => {
+      const contact = profileRef.current?.contacts.find(
+        item => item.signingKey === event.contactSigningKey,
+      )
+      if (!contact || contact.muted) return
+      setUnreadByContact(current => ({
+        ...current,
+        [event.contactSigningKey]: (current[event.contactSigningKey] ?? 0) + event.count,
+      }))
+      setUnreadNotice({
+        signingKey: event.contactSigningKey,
+        text: `New message from ${contact.alias || shortKey(contact.signingKey)}`,
+      })
+    },
+    onAddressProof: event => {
+      setProfile(current =>
+        current
+          ? {
+              ...current,
+              contacts: current.contacts.map(contact =>
+                contact.signingKey === event.contactSigningKey
+                  ? {
+                      ...contact,
+                      verifiedAddress: event.address,
+                      verifiedAt: event.verifiedAt,
+                    }
+                  : contact,
+              ),
+            }
+          : current,
+      )
+    },
+  })
 
   useEffect(() => {
     let cancelled = false
@@ -116,6 +179,28 @@ export default function ChatPage() {
   const messages = messageState.signingKey === selectedSigningKey ? messageState.items : []
   const draft = draftState.signingKey === selectedSigningKey ? draftState.value : ''
   const clearDraft = () => setDraftState({ signingKey: null, value: '' })
+
+  useEffect(() => {
+    if (!chatReady) return
+    let cancelled = false
+    const refreshProfile = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      try {
+        const next = await fetchChatProfile()
+        if (!cancelled) setProfile(next)
+      } catch {
+        // Keep the last profile while presence polling retries.
+      }
+    }
+    const interval = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000))
+      void refreshProfile()
+    }, PROFILE_POLL_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+    }
+  }, [chatReady])
 
   useEffect(() => {
     if (!chatReady || !selectedSigningKey) return
@@ -249,6 +334,57 @@ export default function ChatPage() {
       setProfile(await muteChatContact(contact.signingKey, !contact.muted))
     })
 
+  const handlePresence = (contact: ChatContact) =>
+    run(async () => {
+      setProfile(await setChatPresenceEnabled(contact.signingKey, !contact.presenceEnabled))
+    })
+
+  const handlePrepareProof = () =>
+    run(async () => {
+      if (!selectedContact) return
+      const address = proofAddress.trim()
+      if (!address) return
+      const preview = await prepareChatAddressProof(selectedContact.signingKey, address)
+      setProofPreview({
+        contactSigningKey: selectedContact.signingKey,
+        address,
+        preview,
+      })
+    })
+
+  const handleConfirmProof = () =>
+    run(async () => {
+      if (!proofPreview) return
+      const { contactSigningKey, address, preview } = proofPreview
+      await sendChatAddressProof(
+        contactSigningKey,
+        address,
+        preview.challengeHex,
+        preview.issuedAt,
+        preview.expiresAt,
+      )
+      setProofPreview(null)
+      setProfile(await fetchChatProfile())
+      setNotice('Wallet address verified.')
+    })
+
+  const handleCancelProof = () => {
+    setProofPreview(null)
+  }
+
+  const handleSelectContact = (signingKey: string) => {
+    setSelectedKey(signingKey)
+    clearDraft()
+    setProofPreview(null)
+    setUnreadByContact(current => {
+      if (!(signingKey in current)) return current
+      const next = { ...current }
+      delete next[signingKey]
+      return next
+    })
+    setUnreadNotice(current => (current?.signingKey === signingKey ? null : current))
+  }
+
   const handleSend = () =>
     run(async () => {
       if (!selectedContact) return
@@ -317,6 +453,14 @@ export default function ChatPage() {
       {notice && (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300">
           {notice}
+        </div>
+      )}
+      {unreadNotice && (
+        <div
+          data-testid="chat-unread-notice"
+          className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-200"
+        >
+          {unreadNotice.text}
         </div>
       )}
 
@@ -514,6 +658,7 @@ export default function ChatPage() {
                 <ul className="divide-y divide-navy-800">
                   {profile.contacts.map(contact => {
                     const selected = contact.signingKey === selectedContact?.signingKey
+                    const unreadCount = unreadByContact[contact.signingKey] ?? 0
                     return (
                       <li
                         key={contact.signingKey}
@@ -526,14 +671,26 @@ export default function ChatPage() {
                           type="button"
                           data-testid={`chat-select-${contact.signingKey}`}
                           aria-pressed={selected}
-                          onClick={() => {
-                            setSelectedKey(contact.signingKey)
-                            clearDraft()
-                          }}
+                          onClick={() => handleSelectContact(contact.signingKey)}
                           className="min-w-0 flex-1 text-left"
                         >
-                          <p className="text-sm text-gray-200">
-                            {contact.alias || shortKey(contact.signingKey)}
+                          <p className="flex items-center gap-2 text-sm text-gray-200">
+                            {isOnline(contact, nowSec) && (
+                              <span
+                                data-testid={`chat-online-${contact.signingKey}`}
+                                title="Online"
+                                className="inline-block h-2 w-2 rounded-full bg-emerald-400"
+                              />
+                            )}
+                            <span>{contact.alias || shortKey(contact.signingKey)}</span>
+                            {unreadCount > 0 && (
+                              <span
+                                data-testid={`chat-unread-${contact.signingKey}`}
+                                className="rounded-full bg-vtorrent-500 px-1.5 py-0.5 text-[10px] font-medium text-white"
+                              >
+                                {unreadCount}
+                              </span>
+                            )}
                           </p>
                           <p className="font-mono text-xs text-gray-500">
                             {shortKey(contact.signingKey)}
@@ -583,6 +740,18 @@ export default function ChatPage() {
                             <Ban size={12} /> Block
                           </button>
                         </div>
+                        {contactCanSend(contact) && (
+                          <label className="flex w-full items-center gap-1.5 text-xs text-gray-400">
+                            <input
+                              data-testid={`chat-presence-${contact.signingKey}`}
+                              type="checkbox"
+                              checked={contact.presenceEnabled}
+                              disabled={busy}
+                              onChange={() => void handlePresence(contact)}
+                            />
+                            Share online status
+                          </label>
+                        )}
                       </li>
                     )
                   })}
@@ -597,19 +766,23 @@ export default function ChatPage() {
               {selectedContact ? (
                 <>
                   <header className="space-y-1 border-b border-navy-800 pb-3">
-                    <h2 className="text-lg font-medium text-white">
-                      {`${
-                        selectedContact.alias || shortKey(selectedContact.signingKey)
-                      } · ${shortKey(selectedContact.signingKey)}`}
+                    <h2 className="flex items-center gap-2 text-lg font-medium text-white">
+                      {isOnline(selectedContact, nowSec) && (
+                        <span
+                          data-testid="chat-contact-online"
+                          title="Online"
+                          className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400"
+                        />
+                      )}
+                      <span>
+                        {`${
+                          selectedContact.alias || shortKey(selectedContact.signingKey)
+                        } · ${shortKey(selectedContact.signingKey)}`}
+                      </span>
                     </h2>
                     <p data-testid="chat-request-status" className="text-xs text-gray-400">
                       {contactStatusLabel(selectedContact)}
                     </p>
-                    {selectedContact.lastSeenAt !== null && (
-                      <p data-testid="chat-last-seen" className="text-xs text-gray-500">
-                        Last seen {formatTimestamp(selectedContact.lastSeenAt)}
-                      </p>
-                    )}
                     {selectedContact.verifiedAddress && (
                       <p data-testid="chat-verified-address" className="text-xs text-emerald-300">
                         Verified address{' '}
@@ -617,6 +790,76 @@ export default function ChatPage() {
                       </p>
                     )}
                   </header>
+
+                  {contactCanSend(selectedContact) && (
+                    <section
+                      data-testid="chat-proof"
+                      className="space-y-3 rounded-lg border border-navy-700 bg-navy-950/60 p-3"
+                    >
+                      <div>
+                        <h3 className="text-xs font-medium text-gray-200">Verify wallet address</h3>
+                        <p className="text-[11px] text-gray-500">
+                          Show that a VTR address belongs to your chat identity. Nothing is signed
+                          or sent until you confirm the exact message.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          data-testid="chat-proof-address"
+                          value={proofAddress}
+                          onChange={event => setProofAddress(event.target.value)}
+                          placeholder="Your VTR address"
+                          className="min-w-0 flex-1 rounded-lg border border-navy-700 bg-navy-950 px-3 py-1.5 font-mono text-xs text-gray-200"
+                        />
+                        <button
+                          data-testid="chat-proof-prepare"
+                          type="button"
+                          disabled={busy || !proofAddress.trim()}
+                          onClick={() => void handlePrepareProof()}
+                          className="rounded-lg border border-navy-700 px-3 py-1.5 text-xs text-gray-200 disabled:opacity-50"
+                        >
+                          Verify wallet address
+                        </button>
+                      </div>
+                      {proofPreview &&
+                        proofPreview.contactSigningKey === selectedContact.signingKey && (
+                          <div
+                            data-testid="chat-proof-preview"
+                            className="space-y-2 rounded-lg border border-navy-800 bg-navy-900/60 p-3"
+                          >
+                            <p className="text-xs text-gray-400">
+                              Confirm the exact message your wallet will sign:
+                            </p>
+                            <pre
+                              data-testid="chat-proof-message"
+                              className="whitespace-pre-wrap break-all rounded bg-navy-950 p-2 font-mono text-[11px] text-gray-300"
+                            >
+                              {proofPreview.preview.message}
+                            </pre>
+                            <div className="flex gap-2">
+                              <button
+                                data-testid="chat-proof-confirm"
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleConfirmProof()}
+                                className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                data-testid="chat-proof-cancel"
+                                type="button"
+                                disabled={busy}
+                                onClick={handleCancelProof}
+                                className="rounded-lg border border-navy-700 px-3 py-1.5 text-xs text-gray-300 disabled:opacity-50"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                    </section>
+                  )}
 
                   {!selectedContact.overlayNodeId && (
                     <p

@@ -71,6 +71,9 @@ vi.mock('../hooks/useChat', () => ({
   listChatMessages: vi.fn().mockResolvedValue([]),
   muteChatContact: vi.fn(),
   setChatPresenceEnabled: vi.fn(),
+  prepareChatAddressProof: vi.fn(),
+  sendChatAddressProof: vi.fn(),
+  useChatEvents: vi.fn(),
 }))
 
 /**

@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { camel, isTauri, tauriInvoke } from '../api'
 
 export type ChatAccessState = 'locked' | 'offline' | 'ineligible' | 'disabled' | 'enabled'
@@ -59,6 +61,103 @@ export interface ChatMessage {
   timestamp: number
   state: ChatMessageState
   attempts: number
+}
+
+export interface AddressProofPreview {
+  challengeHex: string
+  issuedAt: number
+  expiresAt: number
+  message: string
+}
+
+export interface AddressProofSent {
+  address: string
+  message: string
+}
+
+export interface ChatUnreadEvent {
+  contactSigningKey: string
+  alias: string | null
+  count: number
+}
+
+export interface ChatAddressProofEvent {
+  contactSigningKey: string
+  address: string
+  verifiedAt: number
+}
+
+export interface ChatEventHandlers {
+  onUnread?: (event: ChatUnreadEvent) => void
+  onAddressProof?: (event: ChatAddressProofEvent) => void
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object') return null
+  return value as Record<string, unknown>
+}
+
+export function useChatEvents(handlers: ChatEventHandlers): void {
+  const handlersRef = useRef(handlers)
+  useEffect(() => {
+    handlersRef.current = handlers
+  })
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let disposed = false
+    let unlisteners: UnlistenFn[] = []
+    void (async () => {
+      try {
+        const [unread, chat] = await Promise.all([
+          listen<unknown>('chat-unread', event => {
+            const payload = asRecord(event.payload)
+            if (!payload) return
+            const contactSigningKey = payload.contact_signing_key
+            if (typeof contactSigningKey !== 'string') return
+            const alias = typeof payload.alias === 'string' ? payload.alias : null
+            const rawCount = payload.count
+            const count =
+              typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount > 0
+                ? Math.floor(rawCount)
+                : 1
+            handlersRef.current.onUnread?.({ contactSigningKey, alias, count })
+          }),
+          listen<unknown>('chat-event', event => {
+            const payload = asRecord(event.payload)
+            if (!payload || payload.kind !== 'address_proof') return
+            const contactSigningKey = payload.contact_signing_key
+            const address = payload.address
+            const verifiedAt = payload.verified_at
+            if (
+              typeof contactSigningKey !== 'string' ||
+              typeof address !== 'string' ||
+              typeof verifiedAt !== 'number'
+            ) {
+              return
+            }
+            handlersRef.current.onAddressProof?.({
+              contactSigningKey,
+              address,
+              verifiedAt,
+            })
+          }),
+        ])
+        if (disposed) {
+          unread()
+          chat()
+          return
+        }
+        unlisteners = [unread, chat]
+      } catch {
+        // Tauri event bridge unavailable; keep the page usable without live events.
+      }
+    })()
+    return () => {
+      disposed = true
+      for (const unlisten of unlisteners) unlisten()
+    }
+  }, [])
 }
 
 function requireDesktop(): void {
@@ -151,4 +250,30 @@ export async function setChatPresenceEnabled(
   enabled: boolean,
 ): Promise<ChatProfile> {
   return invokeChat<ChatProfile>('set_chat_presence_enabled', { signingKey, enabled })
+}
+
+export async function prepareChatAddressProof(
+  contactSigningKey: string,
+  address: string,
+): Promise<AddressProofPreview> {
+  return invokeChat<AddressProofPreview>('prepare_chat_address_proof', {
+    contactSigningKey,
+    address,
+  })
+}
+
+export async function sendChatAddressProof(
+  contactSigningKey: string,
+  address: string,
+  challengeHex: string,
+  issuedAt: number,
+  expiresAt: number,
+): Promise<AddressProofSent> {
+  return invokeChat<AddressProofSent>('send_chat_address_proof', {
+    contactSigningKey,
+    address,
+    challenge: challengeHex,
+    issuedAt,
+    expiresAt,
+  })
 }

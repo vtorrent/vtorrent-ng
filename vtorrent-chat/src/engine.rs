@@ -7,6 +7,7 @@ use crate::error::{ChatError, Result};
 use crate::identity::ChatIdentity;
 use crate::model::{DeliveryState, Direction, StoredMessage, MAX_MESSAGES_PER_CONTACT};
 use crate::noise::Handshake;
+use crate::proof::ChatProofPayload;
 use crate::reassembly::{Reassembler, ReassemblyOutcome};
 use crate::service::{
     ChatPeer, ChatProfile, ChatRoute, ChatService, IncomingMessageOutcome, IncomingRequestOutcome,
@@ -45,6 +46,9 @@ const MAX_CACHED_RESPONSES_PER_PEER: usize = 32;
 const MAX_CACHED_RESPONSES: usize = 512;
 const MAX_PENDING_HANDSHAKES_PER_PEER: usize = 32;
 const MAX_PENDING_HANDSHAKES: usize = 512;
+const PRESENCE_HEARTBEAT_INTERVAL_SECS: u64 = 30;
+const PENDING_PROOF_TTL_SECS: u64 = 60;
+const MAX_PENDING_PROOFS: usize = 64;
 
 /// Outbound chat payload addressed to one overlay node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +136,14 @@ struct PendingControl {
     sent: bool,
     retries: u32,
     next_retry_at: Option<u64>,
+}
+
+struct PendingProof {
+    peer_overlay_id: [u8; 32],
+    peer_signing_key: String,
+    message_id: [u8; 16],
+    body: Vec<u8>,
+    expires_at: u64,
 }
 
 struct PeerSession {
@@ -276,6 +288,8 @@ pub struct ChatEngine {
     pending_handshakes: HashMap<([u8; 32], [u8; 16]), PendingHandshake>,
     cached_responses: HashMap<([u8; 32], [u8; 16]), CachedResponse>,
     pending_controls: HashMap<([u8; 32], ControlKind), PendingControl>,
+    pending_proofs: VecDeque<PendingProof>,
+    presence_heartbeats: HashMap<[u8; 32], u64>,
     reassembly: Reassembler,
     rate: RateLimiter,
     resumed: bool,
@@ -297,6 +311,8 @@ impl ChatEngine {
             pending_handshakes: HashMap::new(),
             cached_responses: HashMap::new(),
             pending_controls: HashMap::new(),
+            pending_proofs: VecDeque::new(),
+            presence_heartbeats: HashMap::new(),
             reassembly: Reassembler::new(0),
             rate: RateLimiter::default(),
             resumed: false,
@@ -536,6 +552,56 @@ impl ChatEngine {
         Ok((stored, datagrams))
     }
 
+    /// Seal and send an address proof body without storing a message or touching
+    /// the message rate budget. Starts a session handshake when needed.
+    pub fn send_proof(
+        &mut self,
+        signing_key: &str,
+        payload: Vec<u8>,
+        now: u64,
+    ) -> Result<Vec<ChatDatagram>> {
+        if payload.len() > MAX_FRAGMENT_BODY {
+            return Err(ChatError::Serialization(format!(
+                "chat proof exceeds {MAX_FRAGMENT_BODY} bytes"
+            )));
+        }
+        if !self.service.is_enabled()? {
+            return Err(ChatError::Disabled);
+        }
+        if !self.service.can_send(signing_key)? {
+            return Err(ChatError::Ineligible(
+                "contact is not accepted for messaging".into(),
+            ));
+        }
+        let peer = self.require_peer(signing_key)?;
+        if let Some(session_id) = self.select_outbound_session_id(peer.overlay_node_id, now) {
+            let datagram = self.seal_transport_parts(
+                session_id,
+                TransportKind::Proof,
+                random_id::<16>(),
+                (0, 1),
+                payload,
+                now,
+            )?;
+            return Ok(datagram.into_iter().collect());
+        }
+        if self.pending_proofs.len() >= MAX_PENDING_PROOFS {
+            return Err(ChatError::LimitReached);
+        }
+        let mut datagrams = Vec::new();
+        if let Some(datagram) = self.ensure_session_handshake(&peer, now)? {
+            datagrams.push(datagram);
+        }
+        self.pending_proofs.push_back(PendingProof {
+            peer_overlay_id: peer.overlay_node_id,
+            peer_signing_key: peer.signing_key,
+            message_id: random_id::<16>(),
+            body: payload,
+            expires_at: now.saturating_add(PENDING_PROOF_TTL_SECS),
+        });
+        Ok(datagrams)
+    }
+
     /// List stored messages for a contact newest first.
     pub fn list_messages(
         &self,
@@ -592,6 +658,7 @@ impl ChatEngine {
         self.purge_expired_handshakes(now);
         self.purge_expired_cached(now);
         self.purge_expired_controls(now);
+        self.pending_proofs.retain(|proof| now < proof.expires_at);
 
         let mut datagrams = Vec::new();
         if !self.resumed {
@@ -654,10 +721,50 @@ impl ChatEngine {
             }
         }
 
+        datagrams.extend(self.tick_presence(now)?);
+
         Ok(ChatEngineOutput {
             datagrams,
             events: Vec::new(),
         })
+    }
+
+    fn tick_presence(&mut self, now: u64) -> Result<Vec<ChatDatagram>> {
+        if !self.service.is_enabled()? {
+            self.presence_heartbeats.clear();
+            return Ok(Vec::new());
+        }
+        let peers = self.service.all_peers()?;
+        let mut datagrams = Vec::new();
+        for peer in peers {
+            if !peer.presence_enabled || !self.service.can_send(&peer.signing_key)? {
+                self.presence_heartbeats.remove(&peer.overlay_node_id);
+                continue;
+            }
+            let Some(session_id) = self.select_outbound_session_id(peer.overlay_node_id, now)
+            else {
+                continue;
+            };
+            let due = self
+                .presence_heartbeats
+                .get(&peer.overlay_node_id)
+                .is_none_or(|last| now.saturating_sub(*last) >= PRESENCE_HEARTBEAT_INTERVAL_SECS);
+            if !due {
+                continue;
+            }
+            if let Some(datagram) = self.seal_transport_parts(
+                session_id,
+                TransportKind::Presence,
+                random_id::<16>(),
+                (0, 1),
+                Vec::new(),
+                now,
+            )? {
+                datagrams.push(datagram);
+                self.presence_heartbeats.insert(peer.overlay_node_id, now);
+            }
+        }
+        Ok(datagrams)
     }
 
     fn require_peer(&self, signing_key: &str) -> Result<ChatPeer> {
@@ -672,6 +779,8 @@ impl ChatEngine {
         self.pending_handshakes.clear();
         self.cached_responses.clear();
         self.pending_controls.clear();
+        self.pending_proofs.clear();
+        self.presence_heartbeats.clear();
         self.reassembly = Reassembler::new(now);
         self.rate = RateLimiter::default();
         self.resumed = false;
@@ -701,6 +810,13 @@ impl ChatEngine {
             control.peer_signing_key != signing_key
                 && peer_overlay.is_none_or(|overlay| overlay != control.peer_overlay_id)
         });
+        self.pending_proofs.retain(|proof| {
+            proof.peer_signing_key != signing_key
+                && peer_overlay.is_none_or(|overlay| overlay != proof.peer_overlay_id)
+        });
+        if let Some(overlay) = peer_overlay {
+            self.presence_heartbeats.remove(&overlay);
+        }
     }
 
     fn insert_pending_handshake(&mut self, pending: PendingHandshake) -> Result<()> {
@@ -1362,6 +1478,7 @@ impl ChatEngine {
             now,
         );
         let mut datagrams = self.flush_control_frames(&peer_signing_key, peer_overlay_id, now)?;
+        datagrams.extend(self.flush_pending_proofs(&peer_signing_key, peer_overlay_id, now)?);
         if purpose == HandshakePurpose::Session {
             datagrams.extend(self.flush_due_messages(&peer_signing_key, peer_overlay_id, now)?);
         }
@@ -1497,6 +1614,7 @@ impl ChatEngine {
             payload: outer,
         }];
         datagrams.extend(self.flush_control_frames(&signing_key, from_overlay, now)?);
+        datagrams.extend(self.flush_pending_proofs(&signing_key, from_overlay, now)?);
         datagrams.extend(self.flush_due_messages(&signing_key, from_overlay, now)?);
         Ok(ChatEngineOutput {
             datagrams,
@@ -1680,15 +1798,95 @@ impl ChatEngine {
                 }
                 Err(error) => Err(error),
             },
-            TransportKind::Presence => match self.service.record_presence(&peer_signing_key, now) {
-                Ok(()) => Ok(ChatEngineOutput::default()),
-                Err(ChatError::Blocked | ChatError::ContactNotFound) => {
-                    Ok(ChatEngineOutput::default())
+            TransportKind::Presence => {
+                if !self.service.can_receive(&peer_signing_key)? {
+                    return Ok(ChatEngineOutput::default());
                 }
-                Err(error) => Err(error),
-            },
-            TransportKind::Proof => Ok(ChatEngineOutput::default()),
+                match self.service.record_presence(&peer_signing_key, now) {
+                    Ok(()) => Ok(ChatEngineOutput::default()),
+                    Err(ChatError::Blocked | ChatError::ContactNotFound) => {
+                        Ok(ChatEngineOutput::default())
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            TransportKind::Proof => {
+                if !self.service.can_receive(&peer_signing_key)? {
+                    return Ok(ChatEngineOutput::default());
+                }
+                let Ok(payload) = ChatProofPayload::decode(&frame.body) else {
+                    return Ok(ChatEngineOutput::default());
+                };
+                let Some(expected_from) = parse_hex_fixed::<33>(&peer_signing_key) else {
+                    return Ok(ChatEngineOutput::default());
+                };
+                let expected_to = self.service.identity().signing_public();
+                let Ok(verified) =
+                    payload.verify(now, self.service.network(), expected_from, expected_to)
+                else {
+                    return Ok(ChatEngineOutput::default());
+                };
+                match self
+                    .service
+                    .record_address_proof(&peer_signing_key, &verified.address, now)
+                {
+                    Ok(()) => Ok(ChatEngineOutput {
+                        datagrams: Vec::new(),
+                        events: vec![ChatEvent::AddressProof {
+                            contact_signing_key: peer_signing_key,
+                            address: verified.address,
+                            verified_at: now,
+                        }],
+                    }),
+                    Err(
+                        ChatError::Blocked
+                        | ChatError::ContactNotFound
+                        | ChatError::Ineligible(_)
+                        | ChatError::Serialization(_),
+                    ) => Ok(ChatEngineOutput::default()),
+                    Err(error) => Err(error),
+                }
+            }
         }
+    }
+
+    fn flush_pending_proofs(
+        &mut self,
+        signing_key: &str,
+        peer_overlay_id: [u8; 32],
+        now: u64,
+    ) -> Result<Vec<ChatDatagram>> {
+        if !self.service.can_send(signing_key)? {
+            self.pending_proofs
+                .retain(|proof| proof.peer_signing_key != signing_key);
+            return Ok(Vec::new());
+        }
+        let Some(session_id) = self.select_outbound_session_id(peer_overlay_id, now) else {
+            return Ok(Vec::new());
+        };
+        let pending: Vec<PendingProof> = self.pending_proofs.drain(..).collect();
+        let mut datagrams = Vec::new();
+        for proof in pending {
+            if proof.peer_overlay_id != peer_overlay_id || proof.peer_signing_key != signing_key {
+                self.pending_proofs.push_back(proof);
+                continue;
+            }
+            if now >= proof.expires_at {
+                continue;
+            }
+            match self.seal_transport_parts(
+                session_id,
+                TransportKind::Proof,
+                proof.message_id,
+                (0, 1),
+                proof.body.clone(),
+                now,
+            )? {
+                Some(datagram) => datagrams.push(datagram),
+                None => self.pending_proofs.push_back(proof),
+            }
+        }
+        Ok(datagrams)
     }
 
     fn send_ack(
@@ -2816,6 +3014,364 @@ mod tests {
         let peer = a.engine.service.contact_peer(&b.key).unwrap().unwrap();
         assert!(peer.outgoing_request);
         assert!(peer.request_id.is_some());
+    }
+
+    #[test]
+    fn presence_heartbeat_requires_opt_in_and_active_session() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 10;
+        assert!(a.engine.tick(start).unwrap().datagrams.is_empty());
+
+        a.engine
+            .set_presence_enabled(&b.key, true, start + 1)
+            .unwrap();
+        let sent = a.engine.tick(start + 2).unwrap();
+        assert_eq!(sent.datagrams.len(), 1);
+        assert_eq!(sent.datagrams[0].to_node_id, b.overlay_hex);
+        let (replies, events) = b.recv(&a.overlay_hex, sent.datagrams, start + 2);
+        assert!(replies.is_empty());
+        assert!(events.is_empty());
+        let b_view = b.engine.profile(start + 2).unwrap();
+        let a_contact = b_view
+            .contacts
+            .iter()
+            .find(|contact| contact.signing_key == a.key)
+            .unwrap();
+        assert_eq!(a_contact.last_seen_at, Some(start + 2));
+
+        assert!(a.engine.tick(start + 31).unwrap().datagrams.is_empty());
+        let next = a.engine.tick(start + 32).unwrap();
+        assert_eq!(next.datagrams.len(), 1);
+        let (replies, events) = b.recv(&a.overlay_hex, next.datagrams, start + 32);
+        assert!(replies.is_empty());
+        assert!(events.is_empty());
+        let b_view = b.engine.profile(start + 32).unwrap();
+        let a_contact = b_view
+            .contacts
+            .iter()
+            .find(|contact| contact.signing_key == a.key)
+            .unwrap();
+        assert_eq!(a_contact.last_seen_at, Some(start + 32));
+
+        a.engine
+            .set_presence_enabled(&b.key, false, start + 33)
+            .unwrap();
+        assert!(a.engine.tick(start + 70).unwrap().datagrams.is_empty());
+    }
+
+    #[test]
+    fn presence_never_probes_without_an_accepted_session() {
+        let mut a = Node::new(0x11, [0xa1; 32], NOW);
+        let b = Node::new(0x55, [0xb2; 32], NOW);
+        a.engine
+            .import_contact(&b.qr, Some("Bob"), false, NOW + 1)
+            .unwrap();
+        a.engine
+            .set_presence_enabled(&b.key, true, NOW + 2)
+            .unwrap();
+        let out = a.engine.tick(NOW + 3).unwrap();
+        assert!(out.datagrams.is_empty());
+        assert_eq!(a.engine.stats().pending_handshakes, 0);
+
+        let (mut a, b) = establish_pair(NOW);
+        a.engine
+            .set_presence_enabled(&b.key, true, NOW + 4)
+            .unwrap();
+        a.engine.disable(NOW + 5).unwrap();
+        assert!(a.engine.tick(NOW + 6).unwrap().datagrams.is_empty());
+        assert_eq!(a.engine.stats().sessions, 0);
+    }
+
+    #[test]
+    fn incoming_presence_from_unaccepted_contact_is_ignored() {
+        let mut a = Node::new(0x11, [0xa1; 32], NOW);
+        let mut b = Node::new(0x55, [0xb2; 32], NOW);
+        a.engine
+            .import_contact(&b.qr, Some("Bob"), false, NOW + 1)
+            .unwrap();
+        let request = a.engine.request_contact(&b.key, NOW + 2).unwrap();
+        let (reply, _) = b.recv(&a.overlay_hex, request, NOW + 2);
+        let (_, _) = a.recv(&b.overlay_hex, reply, NOW + 2);
+
+        let a_overlay = a.overlay;
+        let b_overlay = b.overlay;
+        let sid = session_id_for(&mut a, b_overlay, NOW + 3);
+        let presence = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Presence,
+            [0x55; 16],
+            NOW + 3,
+            a_overlay,
+            b_overlay,
+            sid,
+            Vec::new(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &presence, NOW + 3);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        let profile = b.engine.profile(NOW + 3).unwrap();
+        assert_eq!(profile.contacts[0].last_seen_at, None);
+    }
+
+    fn proof_payload(
+        from_key: &str,
+        to_key: &str,
+        address: &str,
+        challenge: [u8; 16],
+        issued_at: u64,
+        expires_at: u64,
+        signer: &vtorrent_core::keys::PrivateKey,
+    ) -> Vec<u8> {
+        let from: [u8; 33] = hex::decode(from_key).unwrap().try_into().unwrap();
+        let to: [u8; 33] = hex::decode(to_key).unwrap().try_into().unwrap();
+        let mut payload = crate::proof::ChatProofPayload {
+            version: crate::proof::CHAT_PROOF_VERSION,
+            network: ChatNetwork::Testnet,
+            from_signing_key: from,
+            to_signing_key: to,
+            address: address.to_string(),
+            challenge,
+            issued_at,
+            expires_at,
+            signature_b64: String::new(),
+        };
+        let message = payload.domain_message();
+        payload.signature_b64 = vtorrent_core::message::sign_message(signer, &message)
+            .unwrap()
+            .signature;
+        payload.encode().unwrap()
+    }
+
+    fn proof_wallet(byte: u8) -> (vtorrent_core::keys::PrivateKey, String) {
+        let key = vtorrent_core::keys::PrivateKey::from_bytes([byte; 32], true).unwrap();
+        let address = vtorrent_core::message::sign_message(&key, "address")
+            .unwrap()
+            .address;
+        (key, address)
+    }
+
+    #[test]
+    fn address_proof_round_trip_records_contact_without_message() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let (wallet, address) = proof_wallet(0x31);
+        let now = NOW + 10;
+        let body = proof_payload(
+            &a.key,
+            &b.key,
+            &address,
+            [0x44; 16],
+            now,
+            now + 3_600,
+            &wallet,
+        );
+        let sent = a.engine.send_proof(&b.key, body, now).unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].to_node_id, b.overlay_hex);
+        let (replies, events) = b.recv(&a.overlay_hex, sent, now);
+        assert!(replies.is_empty());
+        assert_eq!(
+            events,
+            vec![ChatEvent::AddressProof {
+                contact_signing_key: a.key.clone(),
+                address: address.clone(),
+                verified_at: now,
+            }]
+        );
+        assert!(messages(&a, &b.key).is_empty());
+        assert!(messages(&b, &a.key).is_empty());
+        let view = b
+            .engine
+            .profile(now)
+            .unwrap()
+            .contacts
+            .into_iter()
+            .find(|contact| contact.signing_key == a.key)
+            .unwrap();
+        assert_eq!(view.verified_address.as_deref(), Some(address.as_str()));
+        assert_eq!(view.verified_at, Some(now));
+    }
+
+    #[test]
+    fn invalid_and_unaccepted_address_proofs_are_dropped_silently() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let (wallet, address) = proof_wallet(0x32);
+        let now = NOW + 10;
+        let body = proof_payload(
+            &a.key,
+            &b.key,
+            &address,
+            [0x55; 16],
+            now,
+            now + 3_600,
+            &wallet,
+        );
+
+        let mut tampered_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let signature = tampered_json["signature_b64"].as_str().unwrap();
+        let mut chars: Vec<char> = signature.chars().collect();
+        chars[0] = if chars[0] == 'A' { 'B' } else { 'A' };
+        tampered_json["signature_b64"] = serde_json::Value::String(chars.into_iter().collect());
+        let tampered = serde_json::to_vec(&tampered_json).unwrap();
+        let sent = a.engine.send_proof(&b.key, tampered, now).unwrap();
+        let (_, events) = b.recv(&a.overlay_hex, sent, now);
+        assert!(events.is_empty());
+
+        let expired = proof_payload(&a.key, &b.key, &address, [0x56; 16], now, now + 20, &wallet);
+        let sent = a.engine.send_proof(&b.key, expired, now + 30).unwrap();
+        let (_, events) = b.recv(&a.overlay_hex, sent, now + 30);
+        assert!(events.is_empty());
+
+        let wrong_recipient = proof_payload(
+            &a.key,
+            &Node::new(0x77, [0x77; 32], NOW).key,
+            &address,
+            [0x57; 16],
+            now,
+            now + 3_600,
+            &wallet,
+        );
+        let sent = a.engine.send_proof(&b.key, wrong_recipient, now).unwrap();
+        let (_, events) = b.recv(&a.overlay_hex, sent, now);
+        assert!(events.is_empty());
+
+        let view = b
+            .engine
+            .profile(now)
+            .unwrap()
+            .contacts
+            .into_iter()
+            .find(|contact| contact.signing_key == a.key)
+            .unwrap();
+        assert_eq!(view.verified_address, None);
+        assert_eq!(view.verified_at, None);
+
+        let mut x = Node::new(0x11, [0xa1; 32], NOW + 40);
+        let mut y = Node::new(0x55, [0xb2; 32], NOW + 40);
+        x.engine
+            .import_contact(&y.qr, Some("Bob"), false, NOW + 41)
+            .unwrap();
+        let request = x.engine.request_contact(&y.key, NOW + 42).unwrap();
+        let (reply, _) = y.recv(&x.overlay_hex, request, NOW + 42);
+        let (_, _) = x.recv(&y.overlay_hex, reply, NOW + 42);
+        let unaccepted = proof_payload(
+            &x.key,
+            &y.key,
+            &address,
+            [0x58; 16],
+            NOW + 43,
+            NOW + 3_643,
+            &wallet,
+        );
+        assert!(x
+            .engine
+            .send_proof(&y.key, unaccepted.clone(), NOW + 43)
+            .is_err());
+        let x_overlay = x.overlay;
+        let y_overlay = y.overlay;
+        let sid = session_id_for(&mut x, y_overlay, NOW + 43);
+        let raw = seal_raw(
+            &mut x,
+            sid,
+            TransportKind::Proof,
+            [0x66; 16],
+            NOW + 43,
+            x_overlay,
+            y_overlay,
+            sid,
+            unaccepted,
+            0,
+            1,
+        );
+        let out = y.recv_raw(&x.overlay_hex, &raw, NOW + 43);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        let view = y
+            .engine
+            .profile(NOW + 43)
+            .unwrap()
+            .contacts
+            .into_iter()
+            .find(|contact| contact.signing_key == x.key)
+            .unwrap();
+        assert_eq!(view.verified_address, None);
+    }
+
+    #[test]
+    fn send_proof_without_session_starts_handshake_and_flushes() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let (wallet, address) = proof_wallet(0x33);
+        let start = NOW + 10;
+        let body = proof_payload(
+            &a.key,
+            &b.key,
+            &address,
+            [0x45; 16],
+            start,
+            start + 3_600,
+            &wallet,
+        );
+        a.restart();
+        let handshake = a.engine.send_proof(&b.key, body, start).unwrap();
+        assert_eq!(handshake.len(), 1);
+        assert_eq!(a.engine.stats().pending_handshakes, 1);
+        assert!(messages(&a, &b.key).is_empty());
+        let (reply, _) = b.recv(&a.overlay_hex, handshake, start);
+        assert_eq!(reply.len(), 1);
+        let (flushed, events) = a.recv(&b.overlay_hex, reply, start);
+        assert!(events.is_empty());
+        assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0].to_node_id, b.overlay_hex);
+        let (b_replies, b_events) = b.recv(&a.overlay_hex, flushed, start);
+        assert!(b_replies.is_empty());
+        assert_eq!(
+            b_events,
+            vec![ChatEvent::AddressProof {
+                contact_signing_key: a.key.clone(),
+                address: address.clone(),
+                verified_at: start,
+            }]
+        );
+    }
+
+    #[test]
+    fn send_proof_does_not_consume_message_rate_budget() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 10;
+        for index in 0..MAX_MESSAGES_PER_MINUTE_PER_CONTACT {
+            let (_stored, sent) = a
+                .engine
+                .queue_message(&b.key, &format!("m{index}"), start)
+                .unwrap();
+            assert_eq!(sent.len(), 1);
+        }
+        assert!(matches!(
+            a.engine.queue_message(&b.key, "over budget", start),
+            Err(ChatError::RateLimited)
+        ));
+        let (wallet, address) = proof_wallet(0x34);
+        let body = proof_payload(
+            &a.key,
+            &b.key,
+            &address,
+            [0x46; 16],
+            start,
+            start + 3_600,
+            &wallet,
+        );
+        let sent = a.engine.send_proof(&b.key, body, start).unwrap();
+        assert_eq!(sent.len(), 1);
+        let (_, events) = b.recv(&a.overlay_hex, sent, start);
+        assert_eq!(
+            events,
+            vec![ChatEvent::AddressProof {
+                contact_signing_key: a.key.clone(),
+                address,
+                verified_at: start,
+            }]
+        );
     }
 
     #[test]

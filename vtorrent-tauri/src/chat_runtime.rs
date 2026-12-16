@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{interval, timeout, MissedTickBehavior};
 
 use vtorrent_chat::{
-    ChatDatagram, ChatEngine, ChatError, ChatEvent, ChatNetwork, ChatProfile, ChatRoute,
-    StoredMessage,
+    ChatContactView, ChatDatagram, ChatEngine, ChatError, ChatEvent, ChatNetwork, ChatProfile,
+    ChatRoute, StoredMessage,
 };
 use vtorrent_node::node::{ChatOverlay, OverlayChatDatagram};
 
@@ -122,6 +123,30 @@ impl ChatTransport for OverlayTransport {
     }
 }
 
+/// Exact address-proof message awaiting explicit user confirmation.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AddressProofPreview {
+    pub challenge_hex: String,
+    pub issued_at: u64,
+    pub expires_at: u64,
+    pub message: String,
+}
+
+/// Result of sending a confirmed address proof.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AddressProofSent {
+    pub address: String,
+    pub message: String,
+}
+
+/// Worker-recomputed address-proof message and its signing identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressProofMessage {
+    pub message: String,
+    pub sender_signing_key: [u8; 33],
+    pub network: ChatNetwork,
+}
+
 /// Command sent to the running chat worker.
 pub enum ChatCommand {
     Enable {
@@ -187,8 +212,21 @@ pub enum ChatCommand {
         enabled: bool,
         reply: oneshot::Sender<Result<ChatProfile>>,
     },
+    PrepareProof {
+        contact_signing_key: String,
+        address: String,
+        reply: oneshot::Sender<Result<AddressProofPreview>>,
+    },
+    ProofMessage {
+        contact_signing_key: String,
+        address: String,
+        challenge_hex: String,
+        issued_at: u64,
+        expires_at: u64,
+        reply: oneshot::Sender<Result<AddressProofMessage>>,
+    },
     SendProof {
-        signing_key: String,
+        contact_signing_key: String,
         payload: Vec<u8>,
         reply: oneshot::Sender<Result<()>>,
     },
@@ -307,6 +345,46 @@ fn current_wallet_snapshot(state: &AppState, network: ChatNetwork) -> WalletSnap
 
 fn offline_error() -> TauriError {
     TauriError::Chat("chat is offline/unavailable".into())
+}
+
+fn contact_can_exchange(contact: &ChatContactView) -> bool {
+    match (contact.outgoing_request, contact.incoming_request) {
+        (true, true) => contact.accepted_incoming && contact.accepted_outgoing,
+        (true, false) => contact.accepted_outgoing,
+        (false, true) => contact.accepted_incoming,
+        (false, false) => false,
+    }
+}
+
+fn validate_proof_address(address: &str) -> Result<()> {
+    if address.is_empty()
+        || address.len() > 128
+        || address.chars().any(char::is_control)
+        || vtorrent_core::address::Address::parse(address).is_err()
+    {
+        return Err(TauriError::from(ChatError::Serialization(
+            "invalid chat proof address".into(),
+        )));
+    }
+    Ok(())
+}
+
+fn decode_proof_challenge(challenge_hex: &str) -> Result<[u8; 16]> {
+    if challenge_hex.len() != 32 {
+        return Err(TauriError::from(ChatError::Serialization(
+            "address proof challenge must be 32 hex characters".into(),
+        )));
+    }
+    let bytes = hex::decode(challenge_hex).map_err(|_| {
+        TauriError::from(ChatError::Serialization(
+            "address proof challenge must be 32 hex characters".into(),
+        ))
+    })?;
+    bytes.try_into().map_err(|_| {
+        TauriError::from(ChatError::Serialization(
+            "address proof challenge must be 32 hex characters".into(),
+        ))
+    })
 }
 
 fn unix_now() -> u64 {
@@ -567,27 +645,49 @@ impl<R: Runtime + 'static> Worker<R> {
         }
     }
 
-    fn emit_events(&self, events: Vec<ChatEvent>) {
+    fn emit_events(&self, events: Vec<ChatEvent>, now: u64) {
         for event in events {
-            let payload = match event {
+            match event {
                 ChatEvent::Unread {
                     contact_signing_key,
-                } => serde_json::json!({
-                    "kind": "unread",
-                    "contact_signing_key": contact_signing_key,
-                }),
+                } => {
+                    let Some(contact) = self
+                        .engine
+                        .as_ref()
+                        .and_then(|engine| engine.profile(now).ok())
+                        .and_then(|profile| {
+                            profile
+                                .contacts
+                                .into_iter()
+                                .find(|contact| contact.signing_key == contact_signing_key)
+                        })
+                    else {
+                        continue;
+                    };
+                    if contact.muted {
+                        continue;
+                    }
+                    let payload = serde_json::json!({
+                        "contact_signing_key": contact_signing_key,
+                        "alias": contact.alias,
+                        "count": 1,
+                    });
+                    let _ = self.app.emit("chat-unread", payload);
+                }
                 ChatEvent::AddressProof {
                     contact_signing_key,
                     address,
                     verified_at,
-                } => serde_json::json!({
-                    "kind": "address_proof",
-                    "contact_signing_key": contact_signing_key,
-                    "address": address,
-                    "verified_at": verified_at,
-                }),
-            };
-            let _ = self.app.emit("chat-event", payload);
+                } => {
+                    let payload = serde_json::json!({
+                        "kind": "address_proof",
+                        "contact_signing_key": contact_signing_key,
+                        "address": address,
+                        "verified_at": verified_at,
+                    });
+                    let _ = self.app.emit("chat-event", payload);
+                }
+            }
         }
     }
 
@@ -777,32 +877,67 @@ impl<R: Runtime + 'static> Worker<R> {
                     .await;
                 let _ = reply.send(result);
             }
-            ChatCommand::SendProof {
-                signing_key: _,
-                payload: _,
+            ChatCommand::PrepareProof {
+                contact_signing_key,
+                address,
                 reply,
             } => {
-                let result = match self
-                    .prepare(state.inner(), now, &mut outbox, &mut events)
-                    .await
-                {
-                    Ok(access) => match self.require_route() {
-                        Ok(_) => match self.require_engine(state.inner(), &access, now).await {
-                            Ok(_) => Err(TauriError::Chat(
-                                "address proof is not available yet".into(),
-                            )),
-                            Err(error) => Err(error),
-                        },
-                        Err(error) => Err(error),
-                    },
-                    Err(error) => Err(error),
-                };
+                let result = self
+                    .cmd_prepare_proof(
+                        state.inner(),
+                        &contact_signing_key,
+                        &address,
+                        now,
+                        &mut outbox,
+                        &mut events,
+                    )
+                    .await;
+                let _ = reply.send(result);
+            }
+            ChatCommand::ProofMessage {
+                contact_signing_key,
+                address,
+                challenge_hex,
+                issued_at,
+                expires_at,
+                reply,
+            } => {
+                let result = self
+                    .cmd_proof_message(
+                        state.inner(),
+                        &contact_signing_key,
+                        &address,
+                        &challenge_hex,
+                        issued_at,
+                        expires_at,
+                        now,
+                        &mut outbox,
+                        &mut events,
+                    )
+                    .await;
+                let _ = reply.send(result);
+            }
+            ChatCommand::SendProof {
+                contact_signing_key,
+                payload,
+                reply,
+            } => {
+                let result = self
+                    .cmd_send_proof(
+                        state.inner(),
+                        &contact_signing_key,
+                        payload,
+                        now,
+                        &mut outbox,
+                        &mut events,
+                    )
+                    .await;
                 let _ = reply.send(result);
             }
         }
         drop(guard);
         self.dispatch(outbox);
-        self.emit_events(events);
+        self.emit_events(events, now);
     }
 
     async fn cmd_enable(
@@ -1134,6 +1269,122 @@ impl<R: Runtime + 'static> Worker<R> {
         service.profile(now).map_err(TauriError::from)
     }
 
+    async fn proof_parties(
+        &mut self,
+        state: &AppState,
+        contact_signing_key: &str,
+        now: u64,
+        outbox: &mut Vec<Outbound>,
+        events: &mut Vec<ChatEvent>,
+    ) -> Result<(ChatNetwork, [u8; 33], [u8; 33])> {
+        let access = self.prepare(state, now, outbox, events).await?;
+        self.require_route()?;
+        let profile = {
+            let engine = self.require_engine(state, &access, now).await?;
+            engine.profile(now)?
+        };
+        let contact_bytes: [u8; 33] = hex::decode(contact_signing_key)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| {
+                TauriError::from(ChatError::Ineligible("invalid contact signing key".into()))
+            })?;
+        let normalized_contact = hex::encode(contact_bytes);
+        let accepted = profile.contacts.iter().any(|contact| {
+            contact.signing_key == normalized_contact && contact_can_exchange(contact)
+        });
+        if !accepted {
+            return Err(TauriError::from(ChatError::Ineligible(
+                "contact is not accepted for messaging".into(),
+            )));
+        }
+        let sender_bytes: [u8; 33] = hex::decode(&profile.signing_key)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| {
+                TauriError::from(ChatError::Corrupt("invalid chat signing key".into()))
+            })?;
+        Ok((access.network, sender_bytes, contact_bytes))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn cmd_prepare_proof(
+        &mut self,
+        state: &AppState,
+        contact_signing_key: &str,
+        address: &str,
+        now: u64,
+        outbox: &mut Vec<Outbound>,
+        events: &mut Vec<ChatEvent>,
+    ) -> Result<AddressProofPreview> {
+        let (network, from, to) = self
+            .proof_parties(state, contact_signing_key, now, outbox, events)
+            .await?;
+        validate_proof_address(address)?;
+        let challenge: [u8; 16] = rand::random();
+        let issued_at = now;
+        let expires_at = now.saturating_add(3_600);
+        let message = vtorrent_chat::address_proof_message(
+            network, &from, &to, address, &challenge, issued_at, expires_at,
+        );
+        Ok(AddressProofPreview {
+            challenge_hex: hex::encode(challenge),
+            issued_at,
+            expires_at,
+            message,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn cmd_proof_message(
+        &mut self,
+        state: &AppState,
+        contact_signing_key: &str,
+        address: &str,
+        challenge_hex: &str,
+        issued_at: u64,
+        expires_at: u64,
+        now: u64,
+        outbox: &mut Vec<Outbound>,
+        events: &mut Vec<ChatEvent>,
+    ) -> Result<AddressProofMessage> {
+        let (network, from, to) = self
+            .proof_parties(state, contact_signing_key, now, outbox, events)
+            .await?;
+        validate_proof_address(address)?;
+        let challenge = decode_proof_challenge(challenge_hex)?;
+        vtorrent_chat::validate_address_proof_window(issued_at, expires_at, now)?;
+        let message = vtorrent_chat::address_proof_message(
+            network, &from, &to, address, &challenge, issued_at, expires_at,
+        );
+        Ok(AddressProofMessage {
+            message,
+            sender_signing_key: from,
+            network,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn cmd_send_proof(
+        &mut self,
+        state: &AppState,
+        contact_signing_key: &str,
+        payload: Vec<u8>,
+        now: u64,
+        outbox: &mut Vec<Outbound>,
+        events: &mut Vec<ChatEvent>,
+    ) -> Result<()> {
+        let access = self.prepare(state, now, outbox, events).await?;
+        self.require_route()?;
+        let datagrams = {
+            let engine = self.require_engine(state, &access, now).await?;
+            engine.send_proof(contact_signing_key, payload, now)?
+        };
+        self.enqueue_engine_datagrams(datagrams, outbox);
+        self.refresh_probe();
+        Ok(())
+    }
+
     async fn handle_ingress(&mut self, datagram: OverlayChatDatagram, now: u64) {
         let app = self.app.clone();
         let state = app.state::<AppState>();
@@ -1169,7 +1420,7 @@ impl<R: Runtime + 'static> Worker<R> {
         self.refresh_probe();
         drop(guard);
         self.dispatch(outbox);
-        self.emit_events(events);
+        self.emit_events(events, now);
     }
 
     async fn tick_engine(&mut self, now: u64) {
@@ -1181,6 +1432,14 @@ impl<R: Runtime + 'static> Worker<R> {
         let mut outbox = Vec::new();
         let mut events = Vec::new();
         let guard = state.chat_lock.lock().await;
+        if let Err(error) = chat_access(state.inner()).await {
+            tracing::debug!("chat tick access check failed: {}", error);
+            self.drop_engine();
+            self.refresh_probe();
+            drop(guard);
+            self.emit_events(events, now);
+            return;
+        }
         let result = match self.engine.as_mut() {
             Some(engine) => engine.tick(now),
             None => Ok(Default::default()),
@@ -1200,7 +1459,7 @@ impl<R: Runtime + 'static> Worker<R> {
         self.refresh_probe();
         drop(guard);
         self.dispatch(outbox);
-        self.emit_events(events);
+        self.emit_events(events, now);
     }
 
     async fn revalidate(&mut self, now: u64) {
@@ -1218,7 +1477,7 @@ impl<R: Runtime + 'static> Worker<R> {
         self.refresh_probe();
         drop(guard);
         self.dispatch(outbox);
-        self.emit_events(events);
+        self.emit_events(events, now);
     }
 }
 
@@ -1320,10 +1579,12 @@ mod tests {
     use super::*;
     use crate::commands::chat::{
         block_chat_identity, disable_chat, enable_chat, get_chat_profile, import_chat_contact,
-        list_chat_messages, mute_chat_contact, request_chat_contact, rotate_chat_invitation,
-        send_chat_message, set_chat_presence_enabled,
+        list_chat_messages, mute_chat_contact, prepare_chat_address_proof, request_chat_contact,
+        rotate_chat_invitation, send_chat_address_proof, send_chat_message,
+        set_chat_presence_enabled,
     };
     use crate::state::{AppState, NodeHandle};
+    use tauri::Listener;
 
     fn unix_now() -> u64 {
         SystemTime::now()
@@ -1477,6 +1738,385 @@ mod tests {
         rx.await.unwrap()
     }
 
+    struct AcceptedWorker {
+        app: tauri::App<tauri::test::MockRuntime>,
+        _dir: tempfile::TempDir,
+        _b_dir: tempfile::TempDir,
+        _rpc: vtorrent_rpc::state::AppState,
+        _handle: ChatWorkerHandle,
+        chat_tx: mpsc::Sender<vtorrent_node::node::OverlayChatDatagram>,
+        _transport_tx: watch::Sender<Option<Arc<dyn ChatTransport>>>,
+        sent_rx: mpsc::UnboundedReceiver<(String, Vec<u8>)>,
+        b_engine: vtorrent_chat::ChatEngine,
+        b_overlay_hex: String,
+        worker_overlay_hex: String,
+        worker_key: String,
+        b_key: String,
+        address: String,
+    }
+
+    async fn accepted_worker_fixture(
+        overlay: [u8; 32],
+        b_seed: u8,
+        b_overlay: [u8; 32],
+    ) -> AcceptedWorker {
+        let (app, dir, rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let address = state
+            .wallet
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .default_address()
+            .unwrap()
+            .to_string();
+        let worker_overlay_hex = hex::encode(overlay);
+        let endpoint: SocketAddr = "127.0.0.1:22540".parse().unwrap();
+        let (transport, mut sent_rx) =
+            ChannelTransport::new(worker_overlay_hex.clone(), Some(endpoint));
+        let transport = Arc::new(transport) as Arc<dyn ChatTransport>;
+        let (handle, chat_tx, transport_tx) = spawn_test_worker(&app, Some(transport)).await;
+        let now = unix_now();
+        let profile = enable_chat(state.clone()).await.unwrap();
+        let worker_key = profile.signing_key.clone();
+        let (mut b_engine, b_overlay_hex, b_dir) = second_engine(b_seed, b_overlay, now);
+        let b_profile = b_engine.profile(now).unwrap();
+        let b_qr = b_profile.qr.unwrap();
+        let b_key = b_profile.signing_key;
+        import_chat_contact(state.clone(), b_qr, Some("Bob".into()), false)
+            .await
+            .unwrap();
+        request_chat_contact(state.clone(), b_key.clone())
+            .await
+            .unwrap();
+        let (to_request, request_frame) = recv_frame(&mut sent_rx).await;
+        assert_eq!(to_request, b_overlay_hex);
+        let b_out = b_engine
+            .handle_datagram(&worker_overlay_hex, &request_frame, now + 2)
+            .unwrap();
+        assert_eq!(b_out.datagrams.len(), 1);
+        chat_tx
+            .send(vtorrent_node::node::OverlayChatDatagram {
+                from_node_id: b_overlay_hex.clone(),
+                payload: b_out.datagrams[0].payload.clone(),
+            })
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while handle.engine_sessions_for_test() == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "worker did not establish a chat session"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let accept = b_engine.accept_contact(&worker_key, now + 3).unwrap();
+        assert_eq!(accept.len(), 1);
+        chat_tx
+            .send(vtorrent_node::node::OverlayChatDatagram {
+                from_node_id: b_overlay_hex.clone(),
+                payload: accept[0].payload.clone(),
+            })
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let profile = get_chat_profile(state.clone()).await.unwrap();
+            if profile
+                .contacts
+                .iter()
+                .any(|contact| contact.signing_key == b_key && contact.accepted_outgoing)
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "worker contact was not marked accepted"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        AcceptedWorker {
+            app,
+            _dir: dir,
+            _b_dir: b_dir,
+            _rpc: rpc,
+            _handle: handle,
+            chat_tx,
+            _transport_tx: transport_tx,
+            sent_rx,
+            b_engine,
+            b_overlay_hex,
+            worker_overlay_hex,
+            worker_key,
+            b_key,
+            address,
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_prepares_and_sends_address_proof_only_after_confirmation() {
+        let mut fixture = accepted_worker_fixture([0xB5; 32], 0x77, [0xC5; 32]).await;
+        let preview = prepare_chat_address_proof(
+            fixture.app.state::<AppState>(),
+            fixture.b_key.clone(),
+            fixture.address.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview.challenge_hex.len(), 32);
+        assert_eq!(preview.expires_at, preview.issued_at + 3_600);
+        let expected = format!(
+            "vtorrent-chat-address-proof-v1\nvtorrent-testnet\n{}\n{}\n{}\n{}\n{}\n{}",
+            fixture.worker_key,
+            fixture.b_key,
+            fixture.address,
+            preview.challenge_hex,
+            preview.issued_at,
+            preview.expires_at,
+        );
+        assert_eq!(preview.message, expected);
+        assert!(
+            fixture.sent_rx.try_recv().is_err(),
+            "prepare must not send or sign"
+        );
+
+        let foreign_address = vtorrent_wallet::wallet::Wallet::create("other-passphrase")
+            .unwrap()
+            .default_address()
+            .unwrap()
+            .to_string();
+        let error = send_chat_address_proof(
+            fixture.app.state::<AppState>(),
+            fixture.b_key.clone(),
+            foreign_address,
+            preview.challenge_hex.clone(),
+            preview.issued_at,
+            preview.expires_at,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("owned") || error.to_string().contains("wallet"),
+            "{error}"
+        );
+        assert!(fixture.sent_rx.try_recv().is_err());
+
+        let error = send_chat_address_proof(
+            fixture.app.state::<AppState>(),
+            fixture.b_key.clone(),
+            fixture.address.clone(),
+            "not-a-challenge".into(),
+            preview.issued_at,
+            preview.expires_at,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("challenge"), "{error}");
+        assert!(fixture.sent_rx.try_recv().is_err());
+
+        let sent = send_chat_address_proof(
+            fixture.app.state::<AppState>(),
+            fixture.b_key.clone(),
+            fixture.address.clone(),
+            preview.challenge_hex.clone(),
+            preview.issued_at,
+            preview.expires_at,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.address, fixture.address);
+        assert_eq!(sent.message, expected);
+        let (to_proof, proof_frame) = recv_frame(&mut fixture.sent_rx).await;
+        assert_eq!(to_proof, fixture.b_overlay_hex);
+        let handled_at = unix_now();
+        let output = fixture
+            .b_engine
+            .handle_datagram(&fixture.worker_overlay_hex, &proof_frame, handled_at)
+            .unwrap();
+        assert!(output.datagrams.is_empty());
+        let verified_at = match output.events.as_slice() {
+            [ChatEvent::AddressProof {
+                contact_signing_key,
+                address,
+                verified_at,
+            }] => {
+                assert_eq!(contact_signing_key, &fixture.worker_key);
+                assert_eq!(address, &fixture.address);
+                *verified_at
+            }
+            other => panic!("expected address proof event, got {other:?}"),
+        };
+        assert_eq!(verified_at, handled_at);
+        let profile = fixture.b_engine.profile(handled_at).unwrap();
+        let contact = profile
+            .contacts
+            .iter()
+            .find(|contact| contact.signing_key == fixture.worker_key)
+            .unwrap();
+        assert_eq!(
+            contact.verified_address.as_deref(),
+            Some(fixture.address.as_str())
+        );
+        assert_eq!(contact.verified_at, Some(handled_at));
+        assert!(fixture
+            .b_engine
+            .list_messages(&fixture.worker_key, 50, None)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn worker_emits_generic_unread_events_and_suppresses_muted_contacts() {
+        let mut fixture = accepted_worker_fixture([0xB6; 32], 0x78, [0xC6; 32]).await;
+        let (unread_tx, mut unread_rx) = mpsc::unbounded_channel();
+        let _listener_id = fixture.app.listen_any("chat-unread", move |event| {
+            let _ = unread_tx.send(event.payload().to_string());
+        });
+        let now = unix_now();
+        let (_, frames) = fixture
+            .b_engine
+            .queue_message(&fixture.worker_key, "super secret body", now + 5)
+            .unwrap();
+        for datagram in frames {
+            fixture
+                .chat_tx
+                .send(vtorrent_node::node::OverlayChatDatagram {
+                    from_node_id: fixture.b_overlay_hex.clone(),
+                    payload: datagram.payload,
+                })
+                .await
+                .unwrap();
+        }
+        let payload = tokio::time::timeout(Duration::from_secs(2), unread_rx.recv())
+            .await
+            .expect("timed out waiting for chat-unread")
+            .expect("unread channel closed");
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["contact_signing_key"], fixture.b_key);
+        assert_eq!(value["alias"], "Bob");
+        assert_eq!(value["count"], 1);
+        assert!(value.get("body").is_none());
+        assert!(!payload.contains("super secret body"));
+
+        mute_chat_contact(fixture.app.state::<AppState>(), fixture.b_key.clone(), true)
+            .await
+            .unwrap();
+        let (_, muted_frames) = fixture
+            .b_engine
+            .queue_message(&fixture.worker_key, "muted secret body", now + 6)
+            .unwrap();
+        for datagram in muted_frames {
+            fixture
+                .chat_tx
+                .send(vtorrent_node::node::OverlayChatDatagram {
+                    from_node_id: fixture.b_overlay_hex.clone(),
+                    payload: datagram.payload,
+                })
+                .await
+                .unwrap();
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let messages = list_chat_messages(
+                fixture.app.state::<AppState>(),
+                fixture.b_key.clone(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            if messages.len() >= 2 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "muted message was not stored"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(unread_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn worker_emits_address_proof_events_and_stores_verified_address() {
+        let mut fixture = accepted_worker_fixture([0xB7; 32], 0x79, [0xC7; 32]).await;
+        let (proof_tx, mut proof_rx) = mpsc::unbounded_channel();
+        let _listener_id = fixture.app.listen_any("chat-event", move |event| {
+            let _ = proof_tx.send(event.payload().to_string());
+        });
+        let wallet_key = vtorrent_core::keys::PrivateKey::from_bytes([0x61; 32], true).unwrap();
+        let address = vtorrent_core::message::sign_message(&wallet_key, "address")
+            .unwrap()
+            .address;
+        let now = unix_now();
+        let from: [u8; 33] = hex::decode(&fixture.b_key).unwrap().try_into().unwrap();
+        let to: [u8; 33] = hex::decode(&fixture.worker_key)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let mut payload = vtorrent_chat::ChatProofPayload {
+            version: vtorrent_chat::CHAT_PROOF_VERSION,
+            network: vtorrent_chat::ChatNetwork::Testnet,
+            from_signing_key: from,
+            to_signing_key: to,
+            address: address.clone(),
+            challenge: [0x47; 16],
+            issued_at: now,
+            expires_at: now + 3_600,
+            signature_b64: String::new(),
+        };
+        let message = payload.domain_message();
+        payload.signature_b64 = vtorrent_core::message::sign_message(&wallet_key, &message)
+            .unwrap()
+            .signature;
+        let encoded = payload.encode().unwrap();
+        let frames = fixture
+            .b_engine
+            .send_proof(&fixture.worker_key, encoded, now)
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        fixture
+            .chat_tx
+            .send(vtorrent_node::node::OverlayChatDatagram {
+                from_node_id: fixture.b_overlay_hex.clone(),
+                payload: frames[0].payload.clone(),
+            })
+            .await
+            .unwrap();
+        let payload_text = tokio::time::timeout(Duration::from_secs(2), proof_rx.recv())
+            .await
+            .expect("timed out waiting for chat-event")
+            .expect("chat-event channel closed");
+        let value: serde_json::Value = serde_json::from_str(&payload_text).unwrap();
+        assert_eq!(value["kind"], "address_proof");
+        assert_eq!(value["contact_signing_key"], fixture.b_key);
+        assert_eq!(value["address"], address);
+        assert!(value["verified_at"].is_u64());
+        assert!(value.get("body").is_none());
+        assert!(value.get("message").is_none());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let profile = get_chat_profile(fixture.app.state::<AppState>())
+                .await
+                .unwrap();
+            let contact = profile
+                .contacts
+                .iter()
+                .find(|contact| contact.signing_key == fixture.b_key)
+                .unwrap();
+            if contact.verified_address.as_deref() == Some(address.as_str()) {
+                assert!(contact.verified_at.is_some());
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "worker did not store the verified address"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     #[tokio::test]
     async fn worker_drops_engine_on_lock_and_returns_locked() {
         let (app, _dir, rpc) = unlocked_test_app(0).await;
@@ -1514,6 +2154,26 @@ mod tests {
         assert!(error.to_string().contains("locked"), "{error}");
         assert!(!handle.engine_active_for_test());
         assert_eq!(handle.engine_sessions_for_test(), 0);
+        let locked_prepare =
+            prepare_chat_address_proof(state.clone(), "00".repeat(33), "not-an-address".into())
+                .await
+                .unwrap_err();
+        assert!(
+            locked_prepare.to_string().contains("locked"),
+            "{locked_prepare}"
+        );
+        let now = unix_now();
+        let locked_send = send_chat_address_proof(
+            state.clone(),
+            "00".repeat(33),
+            "not-an-address".into(),
+            "00".repeat(16),
+            now,
+            now + 3_600,
+        )
+        .await
+        .unwrap_err();
+        assert!(locked_send.to_string().contains("locked"), "{locked_send}");
     }
 
     #[tokio::test]
@@ -1760,6 +2420,23 @@ mod tests {
             send_chat_message(state.clone(), own_key.clone(), "hello".into())
                 .await
                 .unwrap_err(),
+        );
+        offline(
+            prepare_chat_address_proof(state.clone(), own_key.clone(), "not-an-address".into())
+                .await
+                .unwrap_err(),
+        );
+        offline(
+            send_chat_address_proof(
+                state.clone(),
+                own_key.clone(),
+                "not-an-address".into(),
+                "00".repeat(16),
+                unix_now(),
+                unix_now() + 3_600,
+            )
+            .await
+            .unwrap_err(),
         );
 
         let messages = list_chat_messages(state.clone(), own_key.clone(), None, None)

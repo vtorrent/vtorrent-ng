@@ -66,6 +66,24 @@ impl ChatNetwork {
     }
 }
 
+impl Serialize for ChatNetwork {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ChatNetwork {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        ChatNetwork::parse(&value).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Random per-network chat secrets stored in the encrypted wallet.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

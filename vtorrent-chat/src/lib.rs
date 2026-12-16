@@ -6,6 +6,7 @@ pub mod error;
 pub mod identity;
 pub mod model;
 pub mod noise;
+pub mod proof;
 pub mod reassembly;
 pub mod service;
 pub mod session;
@@ -31,6 +32,10 @@ pub use model::{
     SEEN_RETENTION_SECS,
 };
 pub use noise::{validate_x25519_public, Handshake};
+pub use proof::{
+    address_proof_message, validate_address_proof_window, ChatProofPayload, VerifiedAddressProof,
+    ADDRESS_PROOF_MAX_TTL_SECS, CHAT_PROOF_VERSION,
+};
 pub use reassembly::{Reassembler, ReassemblyOutcome};
 pub use service::{
     ChatContactView, ChatPeer, ChatProfile, ChatRoute, ChatService, IncomingMessageOutcome,

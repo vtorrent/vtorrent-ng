@@ -5,13 +5,15 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 
 use vtorrent_chat::{
-    existing_profiles, ChatError, ChatIdentity, ChatNetwork, ChatProfile, ChatRoute, ChatService,
-    ChatStore, StoredMessage,
+    existing_profiles, ChatError, ChatIdentity, ChatNetwork, ChatProfile, ChatProofPayload,
+    ChatRoute, ChatService, ChatStore, StoredMessage, CHAT_PROOF_VERSION,
 };
+use vtorrent_core::keys::PrivateKey;
 use vtorrent_rpc::handlers::wallet::{qualifying_vtr_balance, require_vtr_holding};
 use vtorrent_rpc::state::AppState as RpcAppState;
+use zeroize::Zeroizing;
 
-use crate::chat_runtime::ChatCommand;
+use crate::chat_runtime::{AddressProofPreview, AddressProofSent, ChatCommand};
 use crate::error::{Result, TauriError};
 use crate::state::AppState;
 
@@ -154,6 +156,35 @@ pub async fn set_chat_presence_enabled(
     enabled: bool,
 ) -> Result<ChatProfile> {
     set_chat_presence_enabled_impl(state.inner(), &signing_key, enabled, unix_now()).await
+}
+
+#[tauri::command]
+pub async fn prepare_chat_address_proof(
+    state: tauri::State<'_, AppState>,
+    contact_signing_key: String,
+    address: String,
+) -> Result<AddressProofPreview> {
+    prepare_chat_address_proof_impl(state.inner(), contact_signing_key, address).await
+}
+
+#[tauri::command]
+pub async fn send_chat_address_proof(
+    state: tauri::State<'_, AppState>,
+    contact_signing_key: String,
+    address: String,
+    challenge: String,
+    issued_at: u64,
+    expires_at: u64,
+) -> Result<AddressProofSent> {
+    send_chat_address_proof_impl(
+        state.inner(),
+        contact_signing_key,
+        address,
+        challenge,
+        issued_at,
+        expires_at,
+    )
+    .await
 }
 
 async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
@@ -678,6 +709,112 @@ async fn set_chat_presence_enabled_impl(
         .set_presence_enabled(signing_key, enabled, now)
         .map_err(TauriError::from)?;
     service.profile(now).map_err(TauriError::from)
+}
+
+async fn prepare_chat_address_proof_impl(
+    state: &AppState,
+    contact_signing_key: String,
+    address: String,
+) -> Result<AddressProofPreview> {
+    let Some(sender) = worker_sender(state).await else {
+        return Err(chat_offline());
+    };
+    let (reply, rx) = oneshot::channel();
+    sender
+        .send(ChatCommand::PrepareProof {
+            contact_signing_key,
+            address,
+            reply,
+        })
+        .await
+        .map_err(|_| worker_stopped())?;
+    await_worker(rx).await
+}
+
+async fn send_chat_address_proof_impl(
+    state: &AppState,
+    contact_signing_key: String,
+    address: String,
+    challenge: String,
+    issued_at: u64,
+    expires_at: u64,
+) -> Result<AddressProofSent> {
+    let Some(sender) = worker_sender(state).await else {
+        return Err(chat_offline());
+    };
+    let (reply, rx) = oneshot::channel();
+    sender
+        .send(ChatCommand::ProofMessage {
+            contact_signing_key: contact_signing_key.clone(),
+            address: address.clone(),
+            challenge_hex: challenge.clone(),
+            issued_at,
+            expires_at,
+            reply,
+        })
+        .await
+        .map_err(|_| worker_stopped())?;
+    let proof = await_worker(rx).await?;
+
+    let signed = {
+        let _selection = state.lock_wallet_selection()?;
+        let wallet_guard = state
+            .wallet
+            .lock()
+            .map_err(|_| TauriError::Internal("wallet lock poisoned".into()))?;
+        let wallet = wallet_guard.as_ref().ok_or(TauriError::WalletLocked)?;
+        let wif = wallet.wif_for_address(&address).ok_or_else(|| {
+            TauriError::Chat("address is not owned by the unlocked wallet".into())
+        })?;
+        let wif = Zeroizing::new(wif.to_string());
+        let key = PrivateKey::from_wif(wif.as_str())
+            .map_err(|error| TauriError::Chat(format!("invalid wallet key: {error}")))?;
+        vtorrent_core::message::sign_message(&key, &proof.message)
+            .map_err(|error| TauriError::Chat(format!("could not sign address proof: {error}")))?
+    };
+
+    let to_signing_key: [u8; 33] = hex::decode(&contact_signing_key)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| {
+            TauriError::from(ChatError::Serialization(
+                "invalid contact signing key".into(),
+            ))
+        })?;
+    let challenge_bytes: [u8; 16] = hex::decode(&challenge)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| {
+            TauriError::from(ChatError::Serialization(
+                "address proof challenge must be 32 hex characters".into(),
+            ))
+        })?;
+    let payload = ChatProofPayload {
+        version: CHAT_PROOF_VERSION,
+        network: proof.network,
+        from_signing_key: proof.sender_signing_key,
+        to_signing_key,
+        address: address.clone(),
+        challenge: challenge_bytes,
+        issued_at,
+        expires_at,
+        signature_b64: signed.signature,
+    };
+    let encoded = payload.encode()?;
+    let (reply, rx) = oneshot::channel();
+    sender
+        .send(ChatCommand::SendProof {
+            contact_signing_key,
+            payload: encoded,
+            reply,
+        })
+        .await
+        .map_err(|_| worker_stopped())?;
+    await_worker(rx).await?;
+    Ok(AddressProofSent {
+        address,
+        message: proof.message,
+    })
 }
 
 async fn chat_service(state: &AppState, now: u64, create: bool) -> Result<ChatService> {
@@ -1317,6 +1454,35 @@ mod tests {
             .unwrap();
         assert!(profile.blocks.is_empty());
         drop(chat_tx);
+    }
+
+    #[tokio::test]
+    async fn address_proof_commands_require_a_running_worker() {
+        let (app, _dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let now = unix_now();
+        let error =
+            prepare_chat_address_proof(state.clone(), "00".repeat(33), "not-an-address".into())
+                .await
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("offline") || error.to_string().contains("unavailable"),
+            "{error}"
+        );
+        let error = send_chat_address_proof(
+            state.clone(),
+            "00".repeat(33),
+            "not-an-address".into(),
+            "00".repeat(16),
+            now,
+            now + 3_600,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("offline") || error.to_string().contains("unavailable"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

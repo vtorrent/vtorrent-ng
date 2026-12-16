@@ -143,6 +143,8 @@ fn main() {
             commands::list_chat_messages,
             commands::mute_chat_contact,
             commands::set_chat_presence_enabled,
+            commands::prepare_chat_address_proof,
+            commands::send_chat_address_proof,
             // Desktop parity: governance, earnings, payment requests, deadlines
             commands::get_governance_params,
             commands::get_governance_proposals,

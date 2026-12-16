@@ -194,6 +194,12 @@ impl ChatService {
         self.store.network()
     }
 
+    /// Whether the chat profile is currently enabled.
+    pub fn is_enabled(&self) -> Result<bool> {
+        let state = self.store.load(0)?;
+        Ok(state.enabled)
+    }
+
     pub(crate) fn identity(&self) -> &ChatIdentity {
         &self.identity
     }
