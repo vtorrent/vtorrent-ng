@@ -142,6 +142,7 @@ fn main() {
             commands::decline_chat_request,
             commands::send_chat_message,
             commands::list_chat_messages,
+            commands::list_chat_threads,
             commands::mute_chat_contact,
             commands::set_chat_presence_enabled,
             commands::prepare_chat_address_proof,

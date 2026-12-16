@@ -14,7 +14,8 @@ use tokio::time::{interval, timeout, MissedTickBehavior};
 
 use vtorrent_chat::{
     is_global_endpoint, ChatContactView, ChatDatagram, ChatEngine, ChatError, ChatEvent,
-    ChatNetwork, ChatProfile, ChatRoute, StoredMessage, ThreadFilter,
+    ChatNetwork, ChatProfile, ChatRoute, MagnetCard, StoredMessage, ThreadFilter, ThreadRef,
+    ThreadSummary,
 };
 use vtorrent_node::node::{ChatOverlay, OverlayChatDatagram};
 
@@ -210,13 +211,20 @@ pub enum ChatCommand {
     Send {
         signing_key: String,
         body: String,
+        thread: Option<ThreadRef>,
+        magnet: Option<MagnetCard>,
         reply: oneshot::Sender<Result<StoredMessage>>,
     },
     List {
         signing_key: String,
         limit: usize,
         before: Option<u64>,
+        filter: ThreadFilter,
         reply: oneshot::Sender<Result<Vec<StoredMessage>>>,
+    },
+    ListThreads {
+        signing_key: String,
+        reply: oneshot::Sender<Result<Vec<ThreadSummary>>>,
     },
     SetMuted {
         signing_key: String,
@@ -863,6 +871,8 @@ impl<R: Runtime + 'static> Worker<R> {
             ChatCommand::Send {
                 signing_key,
                 body,
+                thread,
+                magnet,
                 reply,
             } => {
                 let result = self
@@ -870,6 +880,8 @@ impl<R: Runtime + 'static> Worker<R> {
                         state.inner(),
                         &signing_key,
                         &body,
+                        thread,
+                        magnet,
                         now,
                         &mut outbox,
                         &mut events,
@@ -881,6 +893,7 @@ impl<R: Runtime + 'static> Worker<R> {
                 signing_key,
                 limit,
                 before,
+                filter,
                 reply,
             } => {
                 let result = self
@@ -889,10 +902,17 @@ impl<R: Runtime + 'static> Worker<R> {
                         &signing_key,
                         limit,
                         before,
+                        filter,
                         now,
                         &mut outbox,
                         &mut events,
                     )
+                    .await;
+                let _ = reply.send(result);
+            }
+            ChatCommand::ListThreads { signing_key, reply } => {
+                let result = self
+                    .cmd_list_threads(state.inner(), &signing_key, now, &mut outbox, &mut events)
                     .await;
                 let _ = reply.send(result);
             }
@@ -1250,6 +1270,8 @@ impl<R: Runtime + 'static> Worker<R> {
         state: &AppState,
         signing_key: &str,
         body: &str,
+        thread: Option<ThreadRef>,
+        magnet: Option<MagnetCard>,
         now: u64,
         outbox: &mut Vec<Outbound>,
         events: &mut Vec<ChatEvent>,
@@ -1258,7 +1280,11 @@ impl<R: Runtime + 'static> Worker<R> {
         self.require_route()?;
         let (stored, datagrams) = {
             let engine = self.require_engine(state, &access, now).await?;
-            let (stored, datagrams) = engine.queue_message(signing_key, body, now)?;
+            let (stored, datagrams) = if thread.is_some() || magnet.is_some() {
+                engine.queue_structured_message(signing_key, body, thread, magnet, now)?
+            } else {
+                engine.queue_message(signing_key, body, now)?
+            };
             (stored, datagrams)
         };
         self.enqueue_engine_datagrams(datagrams, outbox);
@@ -1273,6 +1299,7 @@ impl<R: Runtime + 'static> Worker<R> {
         signing_key: &str,
         limit: usize,
         before: Option<u64>,
+        filter: ThreadFilter,
         now: u64,
         outbox: &mut Vec<Outbound>,
         events: &mut Vec<ChatEvent>,
@@ -1281,7 +1308,7 @@ impl<R: Runtime + 'static> Worker<R> {
         let access = self.prepare(state, now, outbox, events).await?;
         if let Some(engine) = self.engine.as_ref() {
             let messages = engine
-                .list_messages(signing_key, limit, before, ThreadFilter::All)
+                .list_messages(signing_key, limit, before, filter)
                 .map_err(TauriError::from)?;
             self.refresh_probe();
             return Ok(messages);
@@ -1289,8 +1316,28 @@ impl<R: Runtime + 'static> Worker<R> {
         let service = build_chat_service_for_access(state, &access, now, false, None)?;
         service.profile(now).map_err(TauriError::from)?;
         service
-            .list_messages(signing_key, limit, before, ThreadFilter::All)
+            .list_messages(signing_key, limit, before, filter)
             .map_err(TauriError::from)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn cmd_list_threads(
+        &mut self,
+        state: &AppState,
+        signing_key: &str,
+        now: u64,
+        outbox: &mut Vec<Outbound>,
+        events: &mut Vec<ChatEvent>,
+    ) -> Result<Vec<ThreadSummary>> {
+        let access = self.prepare(state, now, outbox, events).await?;
+        if let Some(engine) = self.engine.as_ref() {
+            let threads = engine.list_threads(signing_key).map_err(TauriError::from)?;
+            self.refresh_probe();
+            return Ok(threads);
+        }
+        let service = build_chat_service_for_access(state, &access, now, false, None)?;
+        service.profile(now).map_err(TauriError::from)?;
+        service.list_threads(signing_key).map_err(TauriError::from)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1667,9 +1714,10 @@ mod tests {
     use super::*;
     use crate::commands::chat::{
         block_chat_identity, confirm_chat_contact_endpoint, disable_chat, enable_chat,
-        get_chat_profile, import_chat_contact, list_chat_messages, mute_chat_contact,
-        prepare_chat_address_proof, request_chat_contact, rotate_chat_invitation,
-        send_chat_address_proof, send_chat_message, set_chat_presence_enabled,
+        get_chat_profile, import_chat_contact, list_chat_messages, list_chat_threads,
+        mute_chat_contact, prepare_chat_address_proof, request_chat_contact,
+        rotate_chat_invitation, send_chat_address_proof, send_chat_message,
+        set_chat_presence_enabled,
     };
     use crate::state::{AppState, NodeHandle};
     use tauri::Listener;
@@ -1803,6 +1851,8 @@ mod tests {
             .send(ChatCommand::Send {
                 signing_key: signing_key.to_string(),
                 body: body.to_string(),
+                thread: None,
+                magnet: None,
                 reply,
             })
             .await
@@ -2112,6 +2162,7 @@ mod tests {
             let messages = list_chat_messages(
                 fixture.app.state::<AppState>(),
                 fixture.b_key.clone(),
+                None,
                 None,
                 None,
             )
@@ -2639,7 +2690,7 @@ mod tests {
                 .unwrap_err(),
         );
         offline(
-            send_chat_message(state.clone(), own_key.clone(), "hello".into())
+            send_chat_message(state.clone(), own_key.clone(), "hello".into(), None, None)
                 .await
                 .unwrap_err(),
         );
@@ -2661,16 +2712,171 @@ mod tests {
             .unwrap_err(),
         );
 
-        let messages = list_chat_messages(state.clone(), own_key.clone(), None, None)
+        let messages = list_chat_messages(state.clone(), own_key.clone(), None, None, None)
             .await
             .unwrap();
         assert!(messages.is_empty());
 
         disable_chat(state.clone()).await.unwrap();
         offline(get_chat_profile(state.clone()).await.unwrap_err());
-        let error = list_chat_messages(state.clone(), own_key, None, None)
+        let error = list_chat_messages(state.clone(), own_key, None, None, None)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("disabled"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn worker_sends_structured_thread_and_magnet_and_lists_filtered() {
+        let mut fixture = accepted_worker_fixture([0xBA; 32], 0x7C, [0xCA; 32]).await;
+        let info_hash = "ab".repeat(20);
+        let thread = ThreadRef::Torrent {
+            info_hash: info_hash.clone(),
+            name: Some("Linux ISO".into()),
+        };
+        let card = MagnetCard {
+            info_hash: info_hash.clone(),
+            name: "Linux ISO".into(),
+            total_size: Some(4096),
+            magnet: format!("magnet:?xt=urn:btih:{info_hash}&dn=Linux%20ISO"),
+        };
+        let state = fixture.app.state::<AppState>();
+        let stored = send_chat_message(
+            state.clone(),
+            fixture.b_key.clone(),
+            "check this".into(),
+            Some(thread.clone()),
+            Some(card.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored.body, "check this");
+        assert_eq!(stored.thread.as_ref(), Some(&thread));
+        assert_eq!(
+            stored.thread.as_ref().and_then(ThreadRef::label),
+            Some("Linux ISO")
+        );
+        assert_eq!(stored.magnet.as_ref(), Some(&card));
+
+        let (to, frame) = recv_frame(&mut fixture.sent_rx).await;
+        assert_eq!(to, fixture.b_overlay_hex);
+        let now = unix_now();
+        fixture
+            .b_engine
+            .handle_datagram(&fixture.worker_overlay_hex, &frame, now)
+            .unwrap();
+        let received = fixture
+            .b_engine
+            .list_messages(&fixture.worker_key, 50, None, ThreadFilter::All)
+            .unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].body, "check this");
+        assert_eq!(received[0].thread.as_ref(), Some(&thread));
+        assert_eq!(received[0].magnet.as_ref(), Some(&card));
+
+        let filtered = list_chat_messages(
+            state.clone(),
+            fixture.b_key.clone(),
+            None,
+            None,
+            Some(ThreadFilter::Thread {
+                thread: thread.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].message_id, stored.message_id);
+        let main = list_chat_messages(
+            state.clone(),
+            fixture.b_key.clone(),
+            None,
+            None,
+            Some(ThreadFilter::Main),
+        )
+        .await
+        .unwrap();
+        assert!(main.is_empty());
+
+        let summaries = list_chat_threads(state, fixture.b_key.clone())
+            .await
+            .unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].thread, thread);
+        assert_eq!(summaries[0].last_message_at, stored.timestamp);
+    }
+
+    #[tokio::test]
+    async fn plain_send_without_optional_args_still_sends_plain_text() {
+        let mut fixture = accepted_worker_fixture([0xBB; 32], 0x7D, [0xCB; 32]).await;
+        let state = fixture.app.state::<AppState>();
+        let stored = send_chat_message(
+            state.clone(),
+            fixture.b_key.clone(),
+            "plain".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored.body, "plain");
+        assert!(stored.thread.is_none());
+        assert!(stored.magnet.is_none());
+
+        let (to, frame) = recv_frame(&mut fixture.sent_rx).await;
+        assert_eq!(to, fixture.b_overlay_hex);
+        let now = unix_now();
+        fixture
+            .b_engine
+            .handle_datagram(&fixture.worker_overlay_hex, &frame, now)
+            .unwrap();
+        let received = fixture
+            .b_engine
+            .list_messages(&fixture.worker_key, 50, None, ThreadFilter::All)
+            .unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].body, "plain");
+        assert!(received[0].thread.is_none());
+        assert!(received[0].magnet.is_none());
+    }
+
+    #[tokio::test]
+    async fn structured_command_errors_do_not_echo_payload() {
+        let fixture = accepted_worker_fixture([0xBC; 32], 0x7E, [0xCC; 32]).await;
+        let state = fixture.app.state::<AppState>();
+        let marker = "SECRET_MARKER";
+        let bad_magnet = MagnetCard {
+            info_hash: "cd".repeat(20),
+            name: "Bad".into(),
+            total_size: None,
+            magnet: format!("magnet://{marker}"),
+        };
+        let error = send_chat_message(
+            state.clone(),
+            fixture.b_key.clone(),
+            "hello".into(),
+            None,
+            Some(bad_magnet),
+        )
+        .await
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(!message.contains(marker), "{message}");
+        assert!(!message.contains("magnet://"), "{message}");
+
+        let bad_thread = ThreadRef::Torrent {
+            info_hash: "cd".repeat(20),
+            name: Some(format!("{marker}\u{0007}")),
+        };
+        let error = send_chat_message(
+            state.clone(),
+            fixture.b_key.clone(),
+            "hello".into(),
+            Some(bad_thread),
+            None,
+        )
+        .await
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(!message.contains(marker), "{message}");
     }
 }

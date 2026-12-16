@@ -6,7 +6,8 @@ use tokio::sync::oneshot;
 
 use vtorrent_chat::{
     existing_profiles, ChatError, ChatIdentity, ChatNetwork, ChatProfile, ChatProofPayload,
-    ChatRoute, ChatService, ChatStore, StoredMessage, ThreadFilter, CHAT_PROOF_VERSION,
+    ChatRoute, ChatService, ChatStore, MagnetCard, StoredMessage, ThreadFilter, ThreadRef,
+    ThreadSummary, CHAT_PROOF_VERSION,
 };
 use vtorrent_core::keys::PrivateKey;
 use vtorrent_rpc::handlers::wallet::{qualifying_vtr_balance, require_vtr_holding};
@@ -134,8 +135,10 @@ pub async fn send_chat_message(
     state: tauri::State<'_, AppState>,
     signing_key: String,
     body: String,
+    thread: Option<ThreadRef>,
+    magnet: Option<MagnetCard>,
 ) -> Result<StoredMessage> {
-    send_chat_message_impl(state.inner(), signing_key, body).await
+    send_chat_message_impl(state.inner(), signing_key, body, thread, magnet).await
 }
 
 #[tauri::command]
@@ -144,8 +147,25 @@ pub async fn list_chat_messages(
     signing_key: String,
     limit: Option<usize>,
     before: Option<u64>,
+    filter: Option<ThreadFilter>,
 ) -> Result<Vec<StoredMessage>> {
-    list_chat_messages_impl(state.inner(), &signing_key, limit, before, unix_now()).await
+    list_chat_messages_impl(
+        state.inner(),
+        &signing_key,
+        limit,
+        before,
+        filter,
+        unix_now(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_chat_threads(
+    state: tauri::State<'_, AppState>,
+    signing_key: String,
+) -> Result<Vec<ThreadSummary>> {
+    list_chat_threads_impl(state.inner(), &signing_key, unix_now()).await
 }
 
 #[tauri::command]
@@ -639,6 +659,8 @@ async fn send_chat_message_impl(
     state: &AppState,
     signing_key: String,
     body: String,
+    thread: Option<ThreadRef>,
+    magnet: Option<MagnetCard>,
 ) -> Result<StoredMessage> {
     let Some(sender) = worker_sender(state).await else {
         return Err(chat_offline());
@@ -648,6 +670,8 @@ async fn send_chat_message_impl(
         .send(ChatCommand::Send {
             signing_key,
             body,
+            thread,
+            magnet,
             reply,
         })
         .await
@@ -660,11 +684,13 @@ async fn list_chat_messages_impl(
     signing_key: &str,
     limit: Option<usize>,
     before: Option<u64>,
+    filter: Option<ThreadFilter>,
     now: u64,
 ) -> Result<Vec<StoredMessage>> {
     let limit = limit
         .unwrap_or(50)
         .clamp(1, vtorrent_chat::MAX_MESSAGES_PER_CONTACT);
+    let filter = filter.unwrap_or(ThreadFilter::All);
     if let Some(sender) = worker_sender(state).await {
         let (reply, rx) = oneshot::channel();
         sender
@@ -672,6 +698,7 @@ async fn list_chat_messages_impl(
                 signing_key: signing_key.to_string(),
                 limit,
                 before,
+                filter,
                 reply,
             })
             .await
@@ -682,8 +709,30 @@ async fn list_chat_messages_impl(
     let service = chat_service(state, now, false).await?;
     service.profile(now).map_err(TauriError::from)?;
     service
-        .list_messages(signing_key, limit, before, ThreadFilter::All)
+        .list_messages(signing_key, limit, before, filter)
         .map_err(TauriError::from)
+}
+
+async fn list_chat_threads_impl(
+    state: &AppState,
+    signing_key: &str,
+    now: u64,
+) -> Result<Vec<ThreadSummary>> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::ListThreads {
+                signing_key: signing_key.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
+    let _guard = state.chat_lock.lock().await;
+    let service = chat_service(state, now, false).await?;
+    service.profile(now).map_err(TauriError::from)?;
+    service.list_threads(signing_key).map_err(TauriError::from)
 }
 
 async fn mute_chat_contact_impl(
@@ -1571,22 +1620,57 @@ mod tests {
                 .record
                 .signing_key,
         );
-        let messages = list_chat_messages(state.clone(), key.clone(), None, None)
+        let messages = list_chat_messages(state.clone(), key.clone(), None, None, None)
             .await
             .unwrap();
         assert!(messages.is_empty());
+        let summaries = list_chat_threads(state.clone(), key.clone()).await.unwrap();
+        assert!(summaries.is_empty());
 
         *rpc.wallet_unlock_expiry.write().await = None;
-        let error = list_chat_messages(state.clone(), key.clone(), None, None)
+        let error = list_chat_messages(state.clone(), key.clone(), None, None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("locked"), "{error}");
+        let error = list_chat_threads(state.clone(), key.clone())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("locked"), "{error}");
         *rpc.wallet_unlock_expiry.write().await = Some(0);
 
         disable_chat(state.clone()).await.unwrap();
-        let error = list_chat_messages(state, key, None, None)
+        let error = list_chat_messages(state.clone(), key.clone(), None, None, None)
             .await
             .unwrap_err();
+        assert!(error.to_string().contains("disabled"), "{error}");
+        let error = list_chat_threads(state, key).await.unwrap_err();
+        assert!(error.to_string().contains("disabled"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn list_chat_threads_direct_fallback_returns_empty_for_new_contact() {
+        let (app, _dir, rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        enable_chat(state.clone()).await.unwrap();
+        let qr = valid_qr(0x55, vtorrent_chat::ChatNetwork::Testnet);
+        let key = hex::encode(
+            vtorrent_chat::parse_contact_qr(&qr, unix_now(), vtorrent_chat::ChatNetwork::Testnet)
+                .unwrap()
+                .record
+                .signing_key,
+        );
+        let summaries = list_chat_threads(state.clone(), key.clone()).await.unwrap();
+        assert!(summaries.is_empty());
+
+        *rpc.wallet_unlock_expiry.write().await = None;
+        let error = list_chat_threads(state.clone(), key.clone())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("locked"), "{error}");
+        *rpc.wallet_unlock_expiry.write().await = Some(0);
+
+        disable_chat(state.clone()).await.unwrap();
+        let error = list_chat_threads(state, key).await.unwrap_err();
         assert!(error.to_string().contains("disabled"), "{error}");
     }
 }
