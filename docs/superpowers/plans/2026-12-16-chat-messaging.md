@@ -233,8 +233,8 @@ git commit -m "feat(chat): add encrypted message and request store v2"
   - `accept_incoming(signing_key, now) -> Result<()>`, `decline_incoming(signing_key, now) -> Result<()>`, `record_accept(signing_key, now) -> Result<()>`, `record_decline(signing_key, now) -> Result<()>`, `can_send(signing_key) -> Result<bool>`, `can_receive(signing_key) -> Result<bool>`.
   - `queue_outgoing_message(signing_key, message_id: [u8; 16], body: &str, timestamp: u64, now) -> Result<StoredMessage>`.
   - `store_incoming_message(signing_key, message_id, body, timestamp, now) -> Result<IncomingMessageOutcome>` with `Stored` and `Duplicate`.
-  - `mark_delivered(message_id)`, `mark_retry(message_id, attempts, next_retry_at, now)`, `mark_unconfirmed(message_id, now)`, `due_retries(now) -> Result<Vec<StoredMessage>>`, `list_messages(signing_key, limit, before_timestamp) -> Result<Vec<StoredMessage>>`.
-  - `set_muted(signing_key, muted)`, `set_presence_enabled(signing_key, enabled)`, `record_presence(signing_key, now)`, `record_address_proof(signing_key, address, now)`.
+  - `mark_delivered(message_id, now)`, `mark_retry(message_id, attempts, next_retry_at, now)`, `mark_unconfirmed(message_id, now)`, `due_retries(now) -> Result<Vec<StoredMessage>>`, `list_messages(signing_key, limit, before_timestamp) -> Result<Vec<StoredMessage>>`.
+  - `set_muted(signing_key, muted, now)`, `set_presence_enabled(signing_key, enabled, now)`, `record_presence(signing_key, now)`, `record_address_proof(signing_key, address, now)`.
   - `contact_route(signing_key) -> Result<Option<(String, [u8; 32], Option<SocketAddr>, Option<[u8; 32]>)>>` (signing key, overlay ID, endpoint, pending token) for the engine.
 
 - [ ] **Step 1: Write the failing service tests**
