@@ -224,6 +224,7 @@ git commit -m "feat(chat): add encrypted message and request store v2"
 - Consumes: `ChatState` v2, `ChatStore`, `parse_contact_qr`.
 - Produces:
   - `VerifiedContact.invitation: [u8; 32]`; remove `Debug` from `VerifiedContact` or redact the token so it cannot be logged.
+  - `pub struct ChatContactView { signing_key, noise_key, overlay_node_id, endpoint, alias, added_at, outgoing_request, incoming_request, accepted_incoming, accepted_outgoing, request_id, muted, presence_enabled, last_seen_at, verified_address, verified_at }` with no `invitation_token` and no `invitation_digest`. `ChatProfile.contacts` becomes `Vec<ChatContactView>`. `ChatContact` remains the encrypted store record.
   - `pub struct ChatRoute { pub overlay_node_id: [u8; 32], pub endpoint: Option<SocketAddr> }`.
   - `ChatService::with_route(identity, store, route)`; `ChatService::new` remains route-less for tests. `profile`, `enable`, and `rotate_invitation` put the route overlay ID and endpoint into the QR. `ChatProfile` adds `overlay_node_id: Option<String>` and `endpoint: Option<String>` from the active route.
   - `import_contact` stores the scanned token encrypted in `invitation_token` and leaves request flags false (preview). Re-import with the same key updates route/token; a changed key still requires `replace`.
