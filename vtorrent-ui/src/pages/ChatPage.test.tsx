@@ -437,4 +437,74 @@ describe('ChatPage', () => {
     expect(screen.queryByTestId('chat-message-input')).not.toBeInTheDocument()
     expect(screen.queryByTestId(`chat-send-request-${key}`)).not.toBeInTheDocument()
   })
+
+  it('clears the composer draft when switching contacts', async () => {
+    const first = makeContact({
+      alias: 'Alice',
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '12'.repeat(16),
+    })
+    const second = makeContact({
+      signingKey: 'ef'.repeat(33),
+      alias: 'Cara',
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '34'.repeat(16),
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [first, second] })
+    render(<ChatPage />)
+    const input = await screen.findByTestId('chat-message-input')
+    fireEvent.change(input, { target: { value: 'draft for Alice' } })
+    expect(input).toHaveValue('draft for Alice')
+    fireEvent.click(screen.getByTestId(`chat-select-${second.signingKey}`))
+    expect(screen.getByTestId('chat-message-input')).toHaveValue('')
+  })
+
+  it('clears the composer draft on disable and re-enable', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '56'.repeat(16),
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.disable.mockResolvedValue(undefined)
+    chat.enable.mockResolvedValue({ ...profile, contacts: [accepted] })
+    render(<ChatPage />)
+    const input = await screen.findByTestId('chat-message-input')
+    fireEvent.change(input, { target: { value: 'draft before disable' } })
+    fireEvent.click(screen.getByTestId('chat-disable'))
+    fireEvent.click(await screen.findByTestId('chat-enable'))
+    expect(await screen.findByTestId('chat-message-input')).toHaveValue('')
+  })
+
+  it('clears the composer draft when a removed contact falls back', async () => {
+    const first = makeContact({
+      alias: 'Alice',
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '78'.repeat(16),
+    })
+    const second = makeContact({
+      signingKey: 'ef'.repeat(33),
+      alias: 'Cara',
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '90'.repeat(16),
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [first, second] })
+    chat.removeContact.mockResolvedValue({ ...profile, contacts: [second] })
+    render(<ChatPage />)
+    const input = await screen.findByTestId('chat-message-input')
+    fireEvent.change(input, { target: { value: 'draft for Alice' } })
+    fireEvent.click(screen.getByTestId(`chat-remove-${first.signingKey}`))
+    await waitFor(() =>
+      expect(screen.queryByTestId(`chat-remove-${first.signingKey}`)).not.toBeInTheDocument(),
+    )
+    expect(screen.getByTestId(`chat-remove-${second.signingKey}`)).toBeInTheDocument()
+    expect(screen.getByTestId('chat-message-input')).toHaveValue('')
+  })
 })

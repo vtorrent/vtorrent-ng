@@ -73,7 +73,10 @@ export default function ChatPage() {
   const [alias, setAlias] = useState('')
   const [replace, setReplace] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const [draft, setDraft] = useState('')
+  const [draftState, setDraftState] = useState<{
+    signingKey: string | null
+    value: string
+  }>({ signingKey: null, value: '' })
   const [messageState, setMessageState] = useState<{
     signingKey: string | null
     items: ChatMessage[]
@@ -111,6 +114,8 @@ export default function ChatPage() {
   const selectedSigningKey = selectedContact?.signingKey ?? null
   const chatReady = status?.state === 'enabled' && profile !== null
   const messages = messageState.signingKey === selectedSigningKey ? messageState.items : []
+  const draft = draftState.signingKey === selectedSigningKey ? draftState.value : ''
+  const clearDraft = () => setDraftState({ signingKey: null, value: '' })
 
   useEffect(() => {
     if (!chatReady || !selectedSigningKey) return
@@ -184,6 +189,7 @@ export default function ChatPage() {
   const handleDisable = () =>
     run(async () => {
       await disableChat()
+      clearDraft()
       setProfile(null)
       setStatus(current =>
         current ? { ...current, state: 'disabled', message: 'Chat is not enabled.' } : current,
@@ -206,12 +212,16 @@ export default function ChatPage() {
 
   const handleRemove = (signingKey: string) =>
     run(async () => {
-      setProfile(await removeChatContact(signingKey))
+      const next = await removeChatContact(signingKey)
+      if (signingKey === selectedSigningKey) clearDraft()
+      setProfile(next)
     })
 
   const handleBlock = (signingKey: string) =>
     run(async () => {
-      setProfile(await blockChatIdentity(signingKey))
+      const next = await blockChatIdentity(signingKey)
+      if (signingKey === selectedSigningKey) clearDraft()
+      setProfile(next)
     })
 
   const handleUnblock = (signingKey: string) =>
@@ -246,7 +256,7 @@ export default function ChatPage() {
       const body = draft.trim()
       if (!body) return
       const sent = await sendChatMessage(signingKey, body)
-      setDraft('')
+      clearDraft()
       setMessageState(current => ({
         signingKey,
         items: [
@@ -516,7 +526,10 @@ export default function ChatPage() {
                           type="button"
                           data-testid={`chat-select-${contact.signingKey}`}
                           aria-pressed={selected}
-                          onClick={() => setSelectedKey(contact.signingKey)}
+                          onClick={() => {
+                            setSelectedKey(contact.signingKey)
+                            clearDraft()
+                          }}
                           className="min-w-0 flex-1 text-left"
                         >
                           <p className="text-sm text-gray-200">
@@ -729,7 +742,12 @@ export default function ChatPage() {
                       <textarea
                         data-testid="chat-message-input"
                         value={draft}
-                        onChange={event => setDraft(event.target.value)}
+                        onChange={event =>
+                          setDraftState({
+                            signingKey: selectedSigningKey,
+                            value: event.target.value,
+                          })
+                        }
                         rows={2}
                         maxLength={8192}
                         disabled={busy || !messagingAllowed}
