@@ -682,6 +682,8 @@ impl ChatService {
             next_retry_at: None,
             created_at: now,
             updated_at: now,
+            thread: None,
+            magnet: None,
         };
         state.messages.push(message.clone());
         state.touch(now);
@@ -742,6 +744,8 @@ impl ChatService {
             next_retry_at: None,
             created_at: now,
             updated_at: now,
+            thread: None,
+            magnet: None,
         });
         state.seen.push(SeenMessageId {
             message_id: message_id_hex,

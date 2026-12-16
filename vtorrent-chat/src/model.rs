@@ -7,10 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::contact::INVITATION_TTL_SECS;
 use crate::error::{ChatError, Result};
 use crate::identity::MAX_ALIAS_BYTES;
+use crate::structured::{MagnetCard, StructuredMessage, ThreadRef};
 use crate::wire::MAX_MESSAGE_BODY;
 
 /// Current on-disk chat state version.
-pub const CHAT_STATE_VERSION: u32 = 2;
+pub const CHAT_STATE_VERSION: u32 = 3;
 /// Maximum saved contacts per profile.
 pub const MAX_CONTACTS: usize = 500;
 /// Maximum blocked identities per profile.
@@ -174,6 +175,26 @@ pub struct StoredMessage {
     pub next_retry_at: Option<u64>,
     pub created_at: u64,
     pub updated_at: u64,
+    /// Structured thread this message belongs to, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadRef>,
+    /// Structured magnet card shared by this message, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magnet: Option<MagnetCard>,
+}
+
+impl StoredMessage {
+    /// Bytes this message accounts against the stored-body byte cap.
+    pub fn storage_size(&self) -> usize {
+        if self.thread.is_none() && self.magnet.is_none() {
+            return self.body.len();
+        }
+        let structured =
+            StructuredMessage::new(self.body.clone(), self.thread.clone(), self.magnet.clone());
+        serde_json::to_vec(&structured)
+            .map(|bytes| bytes.len())
+            .unwrap_or(self.body.len())
+    }
 }
 
 impl fmt::Debug for StoredMessage {
@@ -189,6 +210,8 @@ impl fmt::Debug for StoredMessage {
             .field("next_retry_at", &self.next_retry_at)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
+            .field("thread", &self.thread.as_ref().map(|_| "[REDACTED]"))
+            .field("magnet", &self.magnet.as_ref().map(|_| "[REDACTED]"))
             .finish()
     }
 }
@@ -290,7 +313,7 @@ impl ChatState {
         self.updated_at = now;
     }
 
-    /// Upgrade a version 1 state to version 2, marking contacts unready.
+    /// Upgrade a version 1 state to the current version, marking contacts unready.
     pub fn migrate_v1(&mut self) {
         if self.version != 1 {
             return;
@@ -318,6 +341,14 @@ impl ChatState {
         self.messages.clear();
         self.seen.clear();
         self.seen_proofs.clear();
+    }
+
+    /// Upgrade a version 2 state to version 3, preserving every field.
+    pub fn migrate_v2(&mut self) {
+        if self.version != 2 {
+            return;
+        }
+        self.version = CHAT_STATE_VERSION;
     }
 
     /// Prune stale seen IDs and evict the oldest messages to enforce caps.
@@ -427,7 +458,7 @@ impl ChatState {
         }
 
         let mut total_body_bytes = self.messages.iter().fold(0usize, |total, message| {
-            total.saturating_add(message.body.len())
+            total.saturating_add(message.storage_size())
         });
         if total_body_bytes > MAX_STORED_BODY_BYTES {
             let mut indices: Vec<usize> = (0..self.messages.len()).collect();
@@ -441,7 +472,8 @@ impl ChatState {
                     break;
                 }
                 evict_messages[index] = true;
-                total_body_bytes = total_body_bytes.saturating_sub(self.messages[index].body.len());
+                total_body_bytes =
+                    total_body_bytes.saturating_sub(self.messages[index].storage_size());
             }
             retain_without_drops(&mut self.messages, &evict_messages);
         }
@@ -587,13 +619,27 @@ fn validate_messages(messages: &[StoredMessage]) -> Result<()> {
         )) {
             return Err(ChatError::Corrupt("duplicate chat message id".into()));
         }
-        if message.body.is_empty() {
-            return Err(ChatError::Corrupt("message body is empty".into()));
+        if message.thread.is_none() && message.magnet.is_none() {
+            if message.body.is_empty() {
+                return Err(ChatError::Corrupt("message body is empty".into()));
+            }
+            if message.body.len() > MAX_MESSAGE_BODY {
+                return Err(ChatError::Corrupt("message body is too large".into()));
+            }
+        } else {
+            let structured = StructuredMessage::new(
+                message.body.clone(),
+                message.thread.clone(),
+                message.magnet.clone(),
+            );
+            structured
+                .validate()
+                .map_err(|error| ChatError::Corrupt(error.to_string()))?;
+            structured
+                .encode()
+                .map_err(|error| ChatError::Corrupt(error.to_string()))?;
         }
-        if message.body.len() > MAX_MESSAGE_BODY {
-            return Err(ChatError::Corrupt("message body is too large".into()));
-        }
-        total_body_bytes = total_body_bytes.saturating_add(message.body.len());
+        total_body_bytes = total_body_bytes.saturating_add(message.storage_size());
         let count = counts
             .entry(message.contact_signing_key.as_str())
             .or_default();
@@ -762,6 +808,8 @@ mod tests {
             next_retry_at: None,
             created_at: timestamp,
             updated_at: timestamp,
+            thread: None,
+            magnet: None,
         }
     }
 
@@ -778,7 +826,7 @@ mod tests {
         let secrets = test_secrets();
         let state = ChatState::new(&secrets.profile_id, 42);
         assert_eq!(state.version, CHAT_STATE_VERSION);
-        assert_eq!(state.version, 2);
+        assert_eq!(state.version, 3);
         assert!(!state.enabled);
         assert!(state.invitation.is_none());
         assert!(state.contacts.is_empty());
@@ -1275,5 +1323,159 @@ mod tests {
         assert!(!state_debug.contains(&token));
         assert!(!state_debug.contains(body));
         assert!(state_debug.contains("\"[REDACTED]\""));
+    }
+
+    #[test]
+    fn stored_message_thread_and_magnet_round_trip() {
+        let key = hex::encode([0x55u8; 33]);
+        let hash = "ab".repeat(20);
+        let body = "secret body text";
+        let thread_name = "Secret Thread Name";
+        let magnet_name = "Secret Magnet Name";
+        let uri = format!("magnet:?xt=urn:btih:{hash}&dn=Secret%20URI");
+
+        let mut stored = message(&key, 1, body, 1);
+        stored.thread = Some(ThreadRef::Torrent {
+            info_hash: hash.clone(),
+            name: Some(thread_name.to_string()),
+        });
+        stored.magnet = Some(MagnetCard {
+            info_hash: hash.clone(),
+            name: magnet_name.to_string(),
+            total_size: Some(1234),
+            magnet: uri.clone(),
+        });
+
+        let encoded = serde_json::to_vec(&stored).unwrap();
+        let decoded: StoredMessage = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, stored);
+        assert_eq!(decoded.thread, stored.thread);
+        assert_eq!(decoded.magnet, stored.magnet);
+
+        let debug = format!("{stored:?}");
+        assert!(!debug.contains(body));
+        assert!(!debug.contains(thread_name));
+        assert!(!debug.contains(magnet_name));
+        assert!(!debug.contains(&uri));
+        assert!(!debug.contains("magnet:?"));
+        assert!(debug.contains("REDACTED"));
+    }
+
+    #[test]
+    fn validate_messages_checks_structured_bounds() {
+        let secrets = test_secrets();
+        let key = hex::encode([0x55u8; 33]);
+        let hash = "ab".repeat(20);
+
+        let magnet = || MagnetCard {
+            info_hash: hash.clone(),
+            name: "x".to_string(),
+            total_size: None,
+            magnet: format!("magnet:?xt=urn:btih:{hash}&dn=x"),
+        };
+
+        // Magnet-only with an empty body validates.
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        let mut stored = message(&key, 1, "", 1);
+        stored.magnet = Some(magnet());
+        state.messages.push(stored);
+        state.validate().unwrap();
+
+        // Empty body with no magnet fails.
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        state.messages.push(message(&key, 1, "", 1));
+        assert!(state.validate().is_err());
+
+        // Empty body with only a thread fails.
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        let mut stored = message(&key, 1, "", 1);
+        stored.thread = Some(ThreadRef::Torrent {
+            info_hash: hash.clone(),
+            name: None,
+        });
+        state.messages.push(stored);
+        assert!(state.validate().is_err());
+
+        // Mismatched torrent thread and magnet info hash fails.
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        let mut stored = message(&key, 1, "hi", 1);
+        stored.thread = Some(ThreadRef::Torrent {
+            info_hash: hash.clone(),
+            name: None,
+        });
+        stored.magnet = Some(MagnetCard {
+            info_hash: "cd".repeat(20),
+            name: "x".to_string(),
+            total_size: None,
+            magnet: format!("magnet:?xt=urn:btih:{}&dn=x", "cd".repeat(20)),
+        });
+        state.messages.push(stored);
+        assert!(state.validate().is_err());
+
+        // Unsafe thread label fails.
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        let mut stored = message(&key, 1, "hi", 1);
+        stored.thread = Some(ThreadRef::Trade {
+            reference: "ref-1".to_string(),
+            label: Some("spoof\u{202E}txt".to_string()),
+        });
+        state.messages.push(stored);
+        assert!(state.validate().is_err());
+
+        // Encoded structured payload larger than MAX_MESSAGE_BODY fails.
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        let mut stored = message(&key, 1, "hi", 1);
+        stored.body = "x".repeat(MAX_MESSAGE_BODY);
+        stored.magnet = Some(magnet());
+        state.messages.push(stored);
+        assert!(state.validate().is_err());
+    }
+
+    #[test]
+    fn migrate_v2_only_bumps_version() {
+        let secrets = test_secrets();
+        let key = hex::encode([0x55u8; 33]);
+        let block_key = hex::encode([0x66u8; 33]);
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        state.version = 2;
+        state.enabled = true;
+        state.contacts.push(contact([0x55; 33]));
+        state.blocks.push(BlockedIdentity {
+            signing_key: block_key,
+            blocked_at: 2,
+        });
+        state.messages.push(message(&key, 1, "hello", 1));
+        state.seen.push(seen(&key, 1, 1));
+        state.seen_proofs.push(SeenProof {
+            contact_signing_key: key.clone(),
+            challenge: hex::encode([0x77u8; 16]),
+            issued_at: 1,
+            expires_at: 2,
+            seen_at: 1,
+        });
+        state.invitation = Some(Invitation {
+            token: "ab".repeat(32),
+            issued_at: 1,
+            expires_at: 2,
+            redeemed_by: None,
+            redeemed_at: None,
+        });
+
+        let before = state.clone();
+        state.migrate_v2();
+
+        assert_eq!(state.version, CHAT_STATE_VERSION);
+        assert_eq!(state.version, 3);
+        assert_eq!(state.enabled, before.enabled);
+        assert_eq!(state.profile_id, before.profile_id);
+        assert_eq!(state.contacts, before.contacts);
+        assert_eq!(state.blocks, before.blocks);
+        assert_eq!(state.messages, before.messages);
+        assert_eq!(state.seen, before.seen);
+        assert_eq!(state.seen_proofs, before.seen_proofs);
+        assert_eq!(state.invitation, before.invitation);
+        assert_eq!(state.created_at, before.created_at);
+        assert_eq!(state.updated_at, before.updated_at);
+        state.validate().unwrap();
     }
 }

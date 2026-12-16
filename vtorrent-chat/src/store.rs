@@ -98,6 +98,8 @@ impl ChatStore {
         let mut state: ChatState = serde_json::from_slice(&plaintext)?;
         if state.version == 1 {
             state.migrate_v1();
+        } else if state.version == 2 {
+            state.migrate_v2();
         }
         state.validate()?;
         if state.profile_id != self.profile_id {
@@ -273,8 +275,9 @@ mod tests {
     use crate::identity::tests::test_secrets;
     use crate::model::{
         ChatContact, ChatState, DeliveryState, Direction, StoredMessage, CHAT_STATE_VERSION,
-        MAX_MESSAGES_PER_CONTACT,
+        MAX_MESSAGES_PER_CONTACT, MAX_STORED_BODY_BYTES,
     };
+    use crate::structured::MagnetCard;
 
     fn stored_contact(signing_key_byte: u8) -> ChatContact {
         ChatContact {
@@ -315,6 +318,8 @@ mod tests {
             next_retry_at: None,
             created_at: timestamp,
             updated_at: timestamp,
+            thread: None,
+            magnet: None,
         }
     }
 
@@ -486,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_state_migrates_to_v2_preserving_contacts_blocks_and_invitation() {
+    fn v1_state_migrates_to_v3_preserving_contacts_blocks_and_invitation() {
         let dir = tempfile::tempdir().unwrap();
         let secrets = test_secrets();
         let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
@@ -528,7 +533,7 @@ mod tests {
         let state = store.load(2_000).unwrap();
         assert_eq!(fs::read(store.path()).unwrap(), before);
         assert_eq!(state.version, CHAT_STATE_VERSION);
-        assert_eq!(state.version, 2);
+        assert_eq!(state.version, 3);
         assert!(state.enabled);
         assert_eq!(state.profile_id, secrets.profile_id);
         let invitation = state.invitation.as_ref().unwrap();
@@ -568,9 +573,9 @@ mod tests {
 
         store.save(&state).unwrap();
         let persisted = decrypt_state_json(&store, &secrets);
-        assert_eq!(persisted["version"].as_u64(), Some(2));
+        assert_eq!(persisted["version"].as_u64(), Some(3));
         let reloaded = store.load(2_001).unwrap();
-        assert_eq!(reloaded.version, 2);
+        assert_eq!(reloaded.version, 3);
         assert_eq!(reloaded.contacts[0].signing_key, contact_key);
         assert_eq!(reloaded.blocks[0].signing_key, block_key);
         assert_eq!(reloaded.invitation.as_ref().unwrap().token, token);
@@ -615,14 +620,14 @@ mod tests {
     }
 
     #[test]
-    fn save_requires_version_two_and_applies_retention() {
+    fn save_requires_version_three_and_applies_retention() {
         let dir = tempfile::tempdir().unwrap();
         let secrets = test_secrets();
         let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
 
-        let mut v1 = ChatState::new(&secrets.profile_id, 100);
-        v1.version = 1;
-        assert!(store.save(&v1).is_err());
+        let mut v2 = ChatState::new(&secrets.profile_id, 100);
+        v2.version = 2;
+        assert!(store.save(&v2).is_err());
         assert!(!store.exists());
 
         let mut state = ChatState::new(&secrets.profile_id, 100);
@@ -649,9 +654,150 @@ mod tests {
         let secrets = test_secrets();
         let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
         let mut state = ChatState::new(&secrets.profile_id, 1_000);
-        state.version = 3;
+        state.version = 4;
         let plaintext = serde_json::to_vec(&state).unwrap();
         write_v1_state_file(&store, &secrets, &plaintext);
         assert!(store.load(1_001).is_err());
+    }
+
+    #[test]
+    fn v2_state_migrates_to_v3_preserving_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = test_secrets();
+        let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
+        let contact_key = hex::encode([0x55u8; 33]);
+        let noise_key = hex::encode([0x33u8; 32]);
+        let invitation_digest = hex::encode([0x44u8; 32]);
+        let message_id = hex::encode([0x01u8; 16]);
+        let body = "hello v2";
+
+        let v2 = serde_json::json!({
+            "version": 2,
+            "enabled": true,
+            "profile_id": secrets.profile_id.clone(),
+            "contacts": [{
+                "signing_key": contact_key.clone(),
+                "noise_key": noise_key.clone(),
+                "overlay_node_id": null,
+                "endpoint": null,
+                "endpoint_confirmed": true,
+                "alias": "Alice",
+                "invitation_digest": invitation_digest.clone(),
+                "added_at": 1,
+                "invitation_token": null,
+                "outgoing_request": false,
+                "incoming_request": false,
+                "accepted_incoming": false,
+                "accepted_outgoing": false,
+                "request_id": null,
+                "outgoing_request_id": null,
+                "muted": false,
+                "presence_enabled": false,
+                "last_seen_at": null,
+                "verified_address": null,
+                "verified_at": null,
+            }],
+            "blocks": [],
+            "messages": [{
+                "message_id": message_id.clone(),
+                "contact_signing_key": contact_key.clone(),
+                "direction": "incoming",
+                "body": body,
+                "timestamp": 1_000,
+                "state": "delivered",
+                "attempts": 0,
+                "next_retry_at": null,
+                "created_at": 1_000,
+                "updated_at": 1_000,
+            }],
+            "seen": [{
+                "message_id": message_id.clone(),
+                "contact_signing_key": contact_key.clone(),
+                "seen_at": 1_000,
+            }],
+            "seen_proofs": [],
+            "invitation": {
+                "token": "ab".repeat(32),
+                "issued_at": 1,
+                "expires_at": 2,
+                "redeemed_by": null,
+                "redeemed_at": null,
+            },
+            "created_at": 900,
+            "updated_at": 1_000,
+        });
+        let plaintext = serde_json::to_vec(&v2).unwrap();
+        write_v1_state_file(&store, &secrets, &plaintext);
+
+        let state = store.load(2_000).unwrap();
+        assert_eq!(state.version, CHAT_STATE_VERSION);
+        assert_eq!(state.version, 3);
+        assert_eq!(state.contacts.len(), 1);
+        assert_eq!(state.contacts[0].signing_key, contact_key);
+        assert_eq!(state.messages.len(), 1);
+        let message = &state.messages[0];
+        assert_eq!(message.message_id, message_id);
+        assert_eq!(message.body, body);
+        assert!(message.thread.is_none());
+        assert!(message.magnet.is_none());
+        assert_eq!(state.seen.len(), 1);
+        assert_eq!(state.seen[0].message_id, message_id);
+
+        store.save(&state).unwrap();
+        let persisted = decrypt_state_json(&store, &secrets);
+        assert_eq!(persisted["version"].as_u64(), Some(3));
+    }
+
+    #[test]
+    fn structured_payload_bytes_count_toward_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = test_secrets();
+        let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
+        let hash = "ab".repeat(20);
+        let magnet = MagnetCard {
+            info_hash: hash.clone(),
+            name: "x".to_string(),
+            total_size: None,
+            magnet: format!("magnet:?xt=urn:btih:{hash}&dn=x"),
+        };
+
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        state.updated_at = 1_000_000;
+
+        // Large text keeps each structured message near MAX_MESSAGE_BODY so the
+        // byte cap, not the count cap, is the binding constraint.
+        let text = "x".repeat(7_000);
+        let mut index = 0u64;
+        let mut timestamp = 0u64;
+        for contact_byte in 0..3u8 {
+            let contact_key = hex::encode([0x40 + contact_byte; 33]);
+            for _ in 0..MAX_MESSAGES_PER_CONTACT {
+                let mut message = stored_message(&contact_key, index, "", timestamp);
+                message.body = text.clone();
+                message.magnet = Some(magnet.clone());
+                state.messages.push(message);
+                index += 1;
+                timestamp += 1;
+            }
+        }
+        assert_eq!(state.messages.len(), MAX_MESSAGES_PER_CONTACT * 3);
+        let total: usize = state
+            .messages
+            .iter()
+            .map(|message| message.storage_size())
+            .sum();
+        assert!(total > MAX_STORED_BODY_BYTES);
+
+        store.save(&state).unwrap();
+        let loaded = store.load(1_000_001).unwrap();
+        let total: usize = loaded
+            .messages
+            .iter()
+            .map(|message| message.storage_size())
+            .sum();
+        assert!(total <= MAX_STORED_BODY_BYTES);
+        assert!(loaded.messages.len() < MAX_MESSAGES_PER_CONTACT * 3);
+        assert_eq!(loaded.messages.last().unwrap().timestamp, timestamp - 1);
+        assert!(loaded.messages.first().unwrap().timestamp > 0);
     }
 }
