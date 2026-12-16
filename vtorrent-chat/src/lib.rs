@@ -11,6 +11,7 @@ pub mod reassembly;
 pub mod service;
 pub mod session;
 pub mod store;
+pub mod structured;
 pub mod wire;
 
 pub use contact::{
@@ -45,8 +46,12 @@ pub use service::{
 };
 pub use session::{ReplayWindow, Session};
 pub use store::{existing_profiles, ChatStore};
+pub use structured::{
+    MagnetCard, StructuredMessage, ThreadFilter, ThreadRef, ThreadSummary, CHAT_STRUCTURED_VERSION,
+    MAX_MAGNET_NAME_BYTES, MAX_MAGNET_URI_BYTES, MAX_THREAD_LABEL_BYTES, MAX_TRADE_REFERENCE_BYTES,
+};
 pub use wire::{
     ChatIdentityAssertion, HandshakePayload, OuterFrame, TransportFrame, TransportKind,
-    CHAT_WIRE_VERSION, MAX_CHAT_DATAGRAM, MAX_CHAT_FRAME, MAX_CLOCK_SKEW_SECS, MAX_FRAGMENTS,
-    MAX_FRAGMENT_BODY, MAX_IDENTITY_TTL_SECS, MAX_MESSAGE_BODY,
+    CHAT_WIRE_VERSION, FLAG_STRUCTURED, MAX_CHAT_DATAGRAM, MAX_CHAT_FRAME, MAX_CLOCK_SKEW_SECS,
+    MAX_FRAGMENTS, MAX_FRAGMENT_BODY, MAX_IDENTITY_TTL_SECS, MAX_MESSAGE_BODY,
 };

@@ -1716,7 +1716,11 @@ impl ChatEngine {
                         })
                     }
                     ReassemblyOutcome::Conflict => Ok(ChatEngineOutput::default()),
-                    ReassemblyOutcome::Complete { message_id, body } => {
+                    ReassemblyOutcome::Complete {
+                        message_id,
+                        body,
+                        flags: _,
+                    } => {
                         let Ok(text) = String::from_utf8(body) else {
                             return Ok(ChatEngineOutput::default());
                         };

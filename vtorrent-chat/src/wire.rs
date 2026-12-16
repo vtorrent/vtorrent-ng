@@ -21,6 +21,8 @@ pub const MAX_CHAT_DATAGRAM: usize = 1_200;
 pub const MAX_CLOCK_SKEW_SECS: u64 = 300;
 /// Maximum identity assertion lifetime.
 pub const MAX_IDENTITY_TTL_SECS: u64 = 86_400;
+/// Flag marking a `Message` frame as carrying a structured JSON payload.
+pub const FLAG_STRUCTURED: u8 = 0x01;
 
 const IDENTITY_DOMAIN: &[u8] = b"vtorrent-chat-identity-v1";
 const ASSERTION_LEN: usize = 179;
@@ -406,6 +408,19 @@ pub enum TransportKind {
     Proof = 6,
 }
 
+fn validate_flags(kind: TransportKind, flags: u8) -> Result<()> {
+    let allowed = match kind {
+        TransportKind::Message => flags == 0 || flags == FLAG_STRUCTURED,
+        _ => flags == 0,
+    };
+    if !allowed {
+        return Err(ChatError::Serialization(format!(
+            "invalid chat transport frame flags {flags:#04x}"
+        )));
+    }
+    Ok(())
+}
+
 impl TransportKind {
     /// Wire byte for this frame kind.
     pub const fn byte(self) -> u8 {
@@ -453,12 +468,7 @@ impl TransportFrame {
                 self.version
             )));
         }
-        if self.flags != 0 {
-            return Err(ChatError::Serialization(format!(
-                "nonzero chat transport frame flags {}",
-                self.flags
-            )));
-        }
+        validate_flags(self.kind, self.flags)?;
         if self.fragment_count == 0 || self.fragment_count as usize > MAX_FRAGMENTS {
             return Err(ChatError::Serialization(format!(
                 "invalid chat fragment count {}",
@@ -515,11 +525,7 @@ impl TransportFrame {
         let flags = bytes[2];
         let fragment_index = bytes[3];
         let fragment_count = bytes[4];
-        if flags != 0 {
-            return Err(ChatError::Serialization(format!(
-                "nonzero chat transport frame flags {flags}"
-            )));
-        }
+        validate_flags(kind, flags)?;
         if fragment_count == 0 || fragment_count as usize > MAX_FRAGMENTS {
             return Err(ChatError::Serialization(format!(
                 "invalid chat fragment count {fragment_count}"
@@ -853,11 +859,11 @@ mod tests {
         assert!(TransportFrame::decode(&bad_version).is_err());
 
         let mut bad_flags = encoded.clone();
-        bad_flags[2] = 1;
+        bad_flags[2] = 0x02;
         assert!(TransportFrame::decode(&bad_flags).is_err());
 
         let mut bad = base.clone();
-        bad.flags = 1;
+        bad.flags = 0x02;
         assert!(TransportFrame::decode(&bad.encode()).is_err());
 
         let mut bad = base.clone();
@@ -900,6 +906,41 @@ mod tests {
         let mut bad_len = encoded.clone();
         bad_len[109..111].copy_from_slice(&((base.body.len() as u16) + 1).to_le_bytes());
         assert!(TransportFrame::decode(&bad_len).is_err());
+    }
+
+    #[test]
+    fn message_structured_flag_is_only_valid_on_message() {
+        let mut structured = sample_transport(TransportKind::Message);
+        structured.flags = FLAG_STRUCTURED;
+        structured.validate().unwrap();
+        assert_eq!(
+            TransportFrame::decode(&structured.encode()).unwrap(),
+            structured
+        );
+
+        for kind in [
+            TransportKind::Ack,
+            TransportKind::Accept,
+            TransportKind::Decline,
+            TransportKind::Presence,
+            TransportKind::Proof,
+        ] {
+            let mut frame = sample_transport(kind);
+            frame.flags = FLAG_STRUCTURED;
+            assert!(frame.validate().is_err());
+            assert!(TransportFrame::decode(&frame.encode()).is_err());
+        }
+
+        for flags in [0x02u8, 0x03u8] {
+            let mut frame = sample_transport(TransportKind::Message);
+            frame.flags = flags;
+            assert!(frame.validate().is_err());
+            assert!(TransportFrame::decode(&frame.encode()).is_err());
+        }
+
+        let plain = sample_transport(TransportKind::Message);
+        assert_eq!(plain.flags, 0);
+        assert_eq!(plain.encode()[2], 0);
     }
 
     #[test]

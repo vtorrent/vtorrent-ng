@@ -690,7 +690,7 @@ pub fn validate_alias(alias: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn is_unsafe_alias_char(value: char) -> bool {
+pub(crate) fn is_unsafe_alias_char(value: char) -> bool {
     value.is_control()
         || matches!(
             value,

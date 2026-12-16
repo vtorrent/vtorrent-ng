@@ -13,7 +13,11 @@ const PARTIAL_TTL_SECS: u64 = 30;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReassemblyOutcome {
     Partial,
-    Complete { message_id: [u8; 16], body: Vec<u8> },
+    Complete {
+        message_id: [u8; 16],
+        body: Vec<u8>,
+        flags: u8,
+    },
     Duplicate,
     Conflict,
 }
@@ -21,6 +25,7 @@ pub enum ReassemblyOutcome {
 struct PartialMessage {
     session_id: [u8; 16],
     fragment_count: u8,
+    flags: u8,
     created_at: u64,
     fragments: Vec<Option<Vec<u8>>>,
     received: usize,
@@ -123,6 +128,7 @@ impl Reassembler {
             return Ok(ReassemblyOutcome::Complete {
                 message_id,
                 body: frame.body.clone(),
+                flags: frame.flags,
             });
         }
 
@@ -135,6 +141,7 @@ impl Reassembler {
             Some(partial) => {
                 if partial.fragment_count != frame.fragment_count
                     || partial.session_id != frame.session_id
+                    || partial.flags != frame.flags
                 {
                     Some(ExistingFragment::Conflict)
                 } else if let Some(existing_body) = partial
@@ -196,7 +203,11 @@ impl Reassembler {
                         ChatError::Serialization("missing chat partial message".into())
                     })?;
                     let body = assemble_body(partial)?;
-                    Ok(ReassemblyOutcome::Complete { message_id, body })
+                    Ok(ReassemblyOutcome::Complete {
+                        message_id,
+                        body,
+                        flags: frame.flags,
+                    })
                 } else {
                     Ok(ReassemblyOutcome::Partial)
                 }
@@ -226,6 +237,7 @@ impl Reassembler {
                 let partial = PartialMessage {
                     session_id: frame.session_id,
                     fragment_count: frame.fragment_count,
+                    flags: frame.flags,
                     created_at: now,
                     fragments,
                     received: 1,
@@ -269,9 +281,22 @@ fn assemble_body(partial: PartialMessage) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::wire::{
-        TransportFrame, TransportKind, CHAT_WIRE_VERSION, MAX_FRAGMENTS, MAX_FRAGMENT_BODY,
-        MAX_MESSAGE_BODY,
+        TransportFrame, TransportKind, CHAT_WIRE_VERSION, FLAG_STRUCTURED, MAX_FRAGMENTS,
+        MAX_FRAGMENT_BODY, MAX_MESSAGE_BODY,
     };
+
+    fn message_frame_flags(
+        from: [u8; 32],
+        message_id: [u8; 16],
+        fragment_index: u8,
+        fragment_count: u8,
+        body: &[u8],
+        flags: u8,
+    ) -> TransportFrame {
+        let mut frame = message_frame(from, message_id, fragment_index, fragment_count, body);
+        frame.flags = flags;
+        frame
+    }
 
     fn message_frame(
         from: [u8; 32],
@@ -323,6 +348,7 @@ mod tests {
                     ReassemblyOutcome::Complete {
                         message_id: completed_id,
                         body: completed,
+                        ..
                     } => {
                         assert_eq!(completed_id, message_id);
                         assert_eq!(completed, body);
@@ -357,6 +383,7 @@ mod tests {
             ReassemblyOutcome::Complete {
                 message_id: completed_id,
                 body,
+                ..
             } => {
                 assert_eq!(completed_id, message_id);
                 assert_eq!(body, b"hello world");
@@ -528,5 +555,57 @@ mod tests {
         let mut ack = message_frame(peer, [8; 16], 0, 1, b"");
         ack.kind = TransportKind::Ack;
         assert!(reassembler.push(&ack, 0).is_err());
+    }
+
+    #[test]
+    fn reassembler_preserves_structured_flags() {
+        let peer = [0xaa; 32];
+
+        let single = message_frame_flags(peer, [0x01; 16], 0, 1, b"{}", FLAG_STRUCTURED);
+        match Reassembler::new(0).push(&single, 0).unwrap() {
+            ReassemblyOutcome::Complete { flags, .. } => assert_eq!(flags, FLAG_STRUCTURED),
+            other => panic!("expected Complete, got {other:?}"),
+        }
+
+        let body = "a".repeat(MAX_FRAGMENT_BODY * 2 + 7).into_bytes();
+        let fragments: Vec<Vec<u8>> = body
+            .chunks(MAX_FRAGMENT_BODY)
+            .map(|chunk| chunk.to_vec())
+            .collect();
+        assert!(fragments.len() > 1 && fragments.len() <= MAX_FRAGMENTS);
+        let mut reassembler = Reassembler::new(0);
+        let message_id = [0x02; 16];
+        for (index, fragment) in fragments.iter().enumerate() {
+            let frame = message_frame_flags(
+                peer,
+                message_id,
+                index as u8,
+                fragments.len() as u8,
+                fragment,
+                FLAG_STRUCTURED,
+            );
+            let outcome = reassembler.push(&frame, 0).unwrap();
+            if index + 1 == fragments.len() {
+                match outcome {
+                    ReassemblyOutcome::Complete { flags, body: b, .. } => {
+                        assert_eq!(flags, FLAG_STRUCTURED);
+                        assert_eq!(b, body);
+                    }
+                    other => panic!("expected Complete, got {other:?}"),
+                }
+            } else {
+                assert_eq!(outcome, ReassemblyOutcome::Partial);
+            }
+        }
+
+        let mut mixed = Reassembler::new(0);
+        let message_id = [0x03; 16];
+        let plain = message_frame_flags(peer, message_id, 0, 2, b"aa", 0);
+        let structured = message_frame_flags(peer, message_id, 1, 2, b"bb", FLAG_STRUCTURED);
+        assert_eq!(mixed.push(&plain, 0).unwrap(), ReassemblyOutcome::Partial);
+        assert_eq!(
+            mixed.push(&structured, 0).unwrap(),
+            ReassemblyOutcome::Conflict
+        );
     }
 }
