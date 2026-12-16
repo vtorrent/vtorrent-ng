@@ -6,11 +6,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatPage from './ChatPage'
 import type {
   ChatContact,
+  ChatMagnetCard as ChatMagnetCardData,
   ChatMessage,
   ChatProfile,
   ChatThreadRef,
   ChatThreadSummary,
 } from '../hooks/useChat'
+
+const wallet = vi.hoisted(() => ({
+  defaultAddress: null as string | null,
+}))
+
+const node = vi.hoisted(() => ({
+  addTorrent: vi.fn(),
+}))
+
+vi.mock('../hooks/useWallet', () => ({
+  useWallet: () => ({ defaultAddress: wallet.defaultAddress }),
+}))
+
+vi.mock('../hooks/useNode', () => ({
+  addTorrent: node.addTorrent,
+}))
 
 const chat = vi.hoisted(() => ({
   status: vi.fn(),
@@ -148,6 +165,14 @@ const torrentThread: ChatThreadRef = {
   infoHash: TORRENT_HASH,
   name: 'Movie',
 }
+const MAGNET_DRAFT: ChatMagnetCardData = {
+  infoHash: TORRENT_HASH,
+  name: 'Movie',
+  totalSize: 2048,
+  magnet: `magnet:?xt=urn:btih:${TORRENT_HASH}&dn=Movie&tr=${encodeURIComponent(
+    'udp://tracker.example:80',
+  )}`,
+}
 
 describe('ChatPage', () => {
   beforeEach(() => {
@@ -174,6 +199,8 @@ describe('ChatPage', () => {
     chat.events = null
     chat.listMessages.mockResolvedValue([])
     chat.listThreads.mockResolvedValue([])
+    wallet.defaultAddress = null
+    node.addTorrent.mockReset()
   })
 
   afterEach(() => {
@@ -1213,6 +1240,156 @@ describe('ChatPage', () => {
     )
     expect(
       screen.queryByTestId(`chat-thread-torrent:${TORRENT_HASH}`),
+    ).not.toBeInTheDocument()
+  })
+
+  it('navigation_magnet_draft_preview_removal_and_empty_text_send', async () => {
+    const accepted = acceptedContact()
+    const sent = makeMessage({
+      messageId: '36'.repeat(16),
+      direction: 'outgoing',
+      body: '',
+      state: 'pending',
+      thread: torrentThread,
+      magnet: MAGNET_DRAFT,
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockResolvedValue([])
+    chat.listThreads.mockResolvedValue([])
+    chat.send.mockResolvedValue(sent)
+    const { container } = renderChatPage({ thread: torrentThread, magnetDraft: MAGNET_DRAFT })
+
+    const preview = await screen.findByTestId('chat-magnet-draft')
+    expect(preview).toHaveTextContent('Movie')
+    expect(preview).toHaveTextContent(/claimed/i)
+    expect(preview).toHaveTextContent('2.0 KiB')
+    expect(preview).toHaveTextContent(`${TORRENT_HASH.slice(0, 8)}…${TORRENT_HASH.slice(-8)}`)
+    expect(container.textContent).not.toContain('magnet:?')
+    expect(container.querySelector('a[href^="magnet:"]')).toBeNull()
+
+    fireEvent.click(await screen.findByTestId(`chat-select-${accepted.signingKey}`))
+    const input = await screen.findByTestId('chat-message-input')
+    expect(input).toHaveValue('')
+    expect(screen.getByTestId('chat-send')).toBeEnabled()
+
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() =>
+      expect(chat.send).toHaveBeenCalledWith(accepted.signingKey, '', {
+        thread: torrentThread,
+        magnet: MAGNET_DRAFT,
+      }),
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('chat-magnet-draft')).not.toBeInTheDocument(),
+    )
+    await waitFor(() => expect(screen.getByTestId('chat-send')).toBeDisabled())
+
+    cleanup()
+    chat.send.mockClear()
+    renderChatPage({ thread: torrentThread, magnetDraft: MAGNET_DRAFT })
+    await screen.findByTestId('chat-magnet-draft')
+    fireEvent.click(await screen.findByTestId(`chat-select-${accepted.signingKey}`))
+    expect(await screen.findByTestId('chat-send')).toBeEnabled()
+    fireEvent.click(screen.getByTestId('chat-magnet-draft-remove'))
+    expect(screen.queryByTestId('chat-magnet-draft')).not.toBeInTheDocument()
+    expect(screen.getByTestId('chat-send')).toBeDisabled()
+    expect(chat.send).not.toHaveBeenCalled()
+  })
+
+  it('received_magnet_card_renders_and_download_uses_wallet', async () => {
+    const accepted = acceptedContact()
+    const incoming = makeMessage({
+      messageId: '37'.repeat(16),
+      direction: 'incoming',
+      body: '',
+      magnet: MAGNET_DRAFT,
+    })
+    wallet.defaultAddress = 'Vdefaultwallet'
+    node.addTorrent.mockRejectedValueOnce(new Error('requires holding at least 100 VTR'))
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockResolvedValue([incoming])
+    chat.listThreads.mockResolvedValue([])
+    const { container } = renderChatPage({ thread: torrentThread })
+
+    fireEvent.click(await screen.findByTestId(`chat-select-${accepted.signingKey}`))
+    const card = await screen.findByTestId(`chat-magnet-card-${incoming.messageId}`)
+    expect(card).toHaveTextContent('Movie')
+    expect(card).toHaveTextContent(/claimed/i)
+    expect(
+      screen.queryByTestId(`chat-message-body-${incoming.messageId}`),
+    ).not.toBeInTheDocument()
+    expect(container.textContent).not.toContain('magnet:?')
+    expect(node.addTorrent).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /download/i }))
+    await waitFor(() =>
+      expect(node.addTorrent).toHaveBeenCalledWith(
+        MAGNET_DRAFT.magnet,
+        'magnet',
+        'Vdefaultwallet',
+      ),
+    )
+    expect(node.addTorrent).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('requires holding at least 100 VTR')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /download/i })).toBeEnabled()
+  })
+
+  it('clears_magnet_draft_and_thread_state_on_access_loss', async () => {
+    const accepted = acceptedContact()
+    const tradeThread: ChatThreadRef = {
+      kind: 'trade',
+      reference: 'order-9',
+      label: 'VTR/USDT',
+    }
+    const message = makeMessage({
+      messageId: '38'.repeat(16),
+      body: '',
+      thread: torrentThread,
+      magnet: MAGNET_DRAFT,
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockResolvedValue([message])
+    chat.listThreads.mockResolvedValue([{ thread: tradeThread, lastMessageAt: 50 }])
+    chat.disable.mockResolvedValue(undefined)
+    chat.enable.mockResolvedValue({ ...profile, contacts: [accepted] })
+    renderChatPage({ thread: torrentThread, magnetDraft: MAGNET_DRAFT })
+
+    await screen.findByTestId('chat-magnet-draft')
+    fireEvent.click(await screen.findByTestId(`chat-select-${accepted.signingKey}`))
+    expect(await screen.findByTestId(`chat-magnet-card-${message.messageId}`)).toBeInTheDocument()
+    expect(await screen.findByTestId('chat-thread-trade:order-9')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('chat-disable'))
+    expect(await screen.findByTestId('chat-enable')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-magnet-draft')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-thread-bar')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId(`chat-thread-torrent:${TORRENT_HASH}`),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId(`chat-thread-trade:order-9`)).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId(`chat-magnet-card-${message.messageId}`),
+    ).not.toBeInTheDocument()
+
+    chat.listMessages.mockResolvedValue([])
+    chat.listThreads.mockResolvedValue([])
+    fireEvent.click(screen.getByTestId('chat-enable'))
+    await screen.findByTestId(`chat-select-${accepted.signingKey}`)
+    fireEvent.click(screen.getByTestId(`chat-select-${accepted.signingKey}`))
+    await waitFor(() =>
+      expect(chat.listMessages).toHaveBeenCalledWith(accepted.signingKey, 50, null, {
+        scope: 'main',
+      }),
+    )
+    expect(screen.queryByTestId('chat-magnet-draft')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId(`chat-thread-torrent:${TORRENT_HASH}`),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId(`chat-magnet-card-${message.messageId}`),
     ).not.toBeInTheDocument()
   })
 })

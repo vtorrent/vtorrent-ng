@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom'
 import { QRCodeSVG } from 'qrcode.react'
 import { Ban, Copy, RefreshCw, Send, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { describeError } from '../api'
+import ChatMagnetCard, { formatMagnetSize, shortMagnetHash } from '../components/ChatMagnetCard'
 import {
   acceptChatRequest,
   blockChatIdentity,
@@ -27,6 +28,7 @@ import {
   useChatEvents,
   type AddressProofPreview,
   type ChatContact,
+  type ChatMagnetCard as ChatMagnetCardType,
   type ChatMessage,
   type ChatMessageState,
   type ChatProfile,
@@ -35,6 +37,7 @@ import {
   type ChatThreadRef,
   type ChatThreadSummary,
 } from '../hooks/useChat'
+import { useWallet } from '../hooks/useWallet'
 import { parseChatNavigation, shortThreadLabel, threadKey } from '../utils/chatThreads'
 
 const DELIVERY_LABELS: Record<ChatMessageState, string> = {
@@ -118,6 +121,7 @@ function mergeThreadChips(
 
 export default function ChatPage() {
   const location = useLocation()
+  const { defaultAddress } = useWallet()
   const [navigation] = useState(() => parseChatNavigation(location.state))
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [profile, setProfile] = useState<ChatProfile | null>(null)
@@ -137,6 +141,9 @@ export default function ChatPage() {
   )
   const [pendingThread, setPendingThread] = useState<ChatThreadRef | null>(
     navigation?.thread ?? null,
+  )
+  const [magnetDraft, setMagnetDraft] = useState<ChatMagnetCardType | null>(
+    navigation?.magnetDraft ?? null,
   )
   const [threads, setThreads] = useState<ChatThreadSummary[]>([])
   const [draftState, setDraftState] = useState<{
@@ -172,6 +179,7 @@ export default function ChatPage() {
     setSelectedKey(null)
     setSelectedThread(null)
     setPendingThread(null)
+    setMagnetDraft(null)
     setThreads([])
     setDraftState({ signingKey: null, value: '' })
     setProofPreview(null)
@@ -548,13 +556,21 @@ export default function ChatPage() {
       if (!selectedContact) return
       const signingKey = selectedContact.signingKey
       const body = draft.trim()
-      if (!body) return
+      const targetMagnet = magnetDraft
+      if (!body && !targetMagnet) return
       const targetThread = selectedThread
       const targetThreadKey = targetThread ? threadKey(targetThread) : 'main'
-      const sent = targetThread
-        ? await sendChatMessage(signingKey, body, { thread: targetThread })
-        : await sendChatMessage(signingKey, body)
+      const sent =
+        targetMagnet !== null
+          ? await sendChatMessage(signingKey, body, {
+              thread: targetThread,
+              magnet: targetMagnet,
+            })
+          : targetThread
+            ? await sendChatMessage(signingKey, body, { thread: targetThread })
+            : await sendChatMessage(signingKey, body)
       clearDraft()
+      setMagnetDraft(null)
       if (
         selectionRef.current.signingKey === signingKey &&
         selectionRef.current.threadKey === targetThreadKey
@@ -963,6 +979,44 @@ export default function ChatPage() {
               data-testid="chat-conversation"
               className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-4"
             >
+              {magnetDraft && (
+                <section
+                  data-testid="chat-magnet-draft"
+                  className="space-y-2 rounded-lg border border-navy-700 bg-navy-950/60 p-3 text-xs text-gray-300"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-[10px] uppercase tracking-wide text-gray-500">
+                        Claimed torrent draft
+                      </p>
+                      <p className="break-words">
+                        <span className="text-gray-400">Claimed name: </span>
+                        <span className="text-gray-200">{magnetDraft.name}</span>
+                      </p>
+                      {magnetDraft.totalSize != null && (
+                        <p>
+                          <span className="text-gray-400">Claimed size: </span>
+                          <span>{formatMagnetSize(magnetDraft.totalSize)}</span>
+                        </p>
+                      )}
+                      <p>
+                        <span className="text-gray-400">Info hash: </span>
+                        <code className="font-mono text-gray-400">
+                          {shortMagnetHash(magnetDraft.infoHash)}
+                        </code>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="chat-magnet-draft-remove"
+                      onClick={() => setMagnetDraft(null)}
+                      className="shrink-0 rounded-lg border border-navy-700 px-2.5 py-1.5 text-xs text-gray-300"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </section>
+              )}
               {selectedContact ? (
                 <>
                   <header className="space-y-1 border-b border-navy-800 pb-3">
@@ -1221,12 +1275,21 @@ export default function ChatPage() {
                                   : 'bg-navy-800 text-gray-200'
                               }`}
                             >
-                              <p
-                                data-testid={`chat-message-body-${message.messageId}`}
-                                className="whitespace-pre-wrap break-words"
-                              >
-                                {message.body}
-                              </p>
+                              {message.body.length > 0 && (
+                                <p
+                                  data-testid={`chat-message-body-${message.messageId}`}
+                                  className="whitespace-pre-wrap break-words"
+                                >
+                                  {message.body}
+                                </p>
+                              )}
+                              {message.magnet && (
+                                <ChatMagnetCard
+                                  messageId={message.messageId}
+                                  card={message.magnet}
+                                  walletAddress={defaultAddress}
+                                />
+                              )}
                               <div className="mt-1 flex items-center gap-2 text-[10px] text-gray-400">
                                 <time
                                   dateTime={new Date(message.timestamp * 1000).toISOString()}
@@ -1254,7 +1317,9 @@ export default function ChatPage() {
                       className="space-y-2"
                       onSubmit={event => {
                         event.preventDefault()
-                        if (messagingAllowed && !busy && draft.trim()) void handleSend()
+                        if (messagingAllowed && !busy && (draft.trim() || magnetDraft)) {
+                          void handleSend()
+                        }
                       }}
                     >
                       <textarea
@@ -1279,7 +1344,7 @@ export default function ChatPage() {
                       <button
                         data-testid="chat-send"
                         type="submit"
-                        disabled={busy || !messagingAllowed || !draft.trim()}
+                        disabled={busy || !messagingAllowed || (!draft.trim() && !magnetDraft)}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-vtorrent-500 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
                       >
                         <Send size={13} /> Send
