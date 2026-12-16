@@ -35,6 +35,14 @@ pub enum ChatError {
     Io(String),
     #[error("chat serialization error: {0}")]
     Serialization(String),
+    #[error("chat Noise protocol error: {0}")]
+    Noise(String),
+    #[error("chat message authentication failed")]
+    Decrypt,
+    #[error("chat message replay detected")]
+    Replay,
+    #[error("chat session nonce exhausted")]
+    SessionExhausted,
 }
 
 impl From<std::io::Error> for ChatError {

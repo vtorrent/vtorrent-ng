@@ -176,6 +176,7 @@ impl ChatSecrets {
 pub struct ChatIdentity {
     signing_seed: Zeroizing<[u8; 32]>,
     signing_public: [u8; 33],
+    noise_secret: Zeroizing<[u8; 32]>,
     noise_public: [u8; 32],
 }
 
@@ -197,12 +198,13 @@ impl ChatIdentity {
             ChatError::Serialization("signing seed is not a valid secp256k1 key".into())
         })?;
         let signing_public = secret.public_key(SECP256K1).serialize();
-        let noise_seed = secrets.noise_seed_bytes()?;
-        let noise_secret = StaticSecret::from(*noise_seed);
-        let noise_public = X25519PublicKey::from(&noise_secret).to_bytes();
+        let noise_secret = secrets.noise_seed_bytes()?;
+        let noise_key = StaticSecret::from(*noise_secret);
+        let noise_public = X25519PublicKey::from(&noise_key).to_bytes();
         Ok(Self {
             signing_seed,
             signing_public,
+            noise_secret,
             noise_public,
         })
     }
@@ -215,6 +217,14 @@ impl ChatIdentity {
     /// X25519 Noise public key.
     pub fn noise_public(&self) -> [u8; 32] {
         self.noise_public
+    }
+
+    pub(crate) fn signing_seed(&self) -> &[u8; 32] {
+        &self.signing_seed
+    }
+
+    pub(crate) fn noise_secret(&self) -> &[u8; 32] {
+        &self.noise_secret
     }
 
     /// Human-checkable fingerprint of the network and both public keys.
@@ -275,7 +285,7 @@ impl ChatIdentity {
             expires_at,
             endpoint,
         };
-        record.sign(&self.signing_seed)
+        record.sign(self.signing_seed())
     }
 }
 
