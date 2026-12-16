@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -32,6 +33,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait ChatTransport: Send + Sync {
     fn node_id(&self) -> String;
     fn endpoint(&self) -> Option<SocketAddr>;
+    fn is_connected<'a>(
+        &'a self,
+        node_id: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<bool, String>>;
     fn send<'a>(
         &'a self,
         node_id: &'a str,
@@ -68,6 +73,13 @@ impl ChatTransport for OverlayTransport {
 
     fn endpoint(&self) -> Option<SocketAddr> {
         self.overlay.endpoint()
+    }
+
+    fn is_connected<'a>(
+        &'a self,
+        node_id: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+        Box::pin(async move { Ok(self.overlay.is_connected(node_id).await) })
     }
 
     fn send<'a>(
@@ -254,6 +266,7 @@ pub fn spawn_chat_worker<R: Runtime + 'static>(
         engine_snapshot: None,
         transport: None,
         generation: Arc::new(AtomicU64::new(0)),
+        connect_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
         #[cfg(test)]
         probe: Arc::clone(&probe),
     };
@@ -310,6 +323,7 @@ struct Worker<R: Runtime + 'static> {
     engine_snapshot: Option<WalletSnapshot>,
     transport: Option<Arc<dyn ChatTransport>>,
     generation: Arc<AtomicU64>,
+    connect_guards: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     #[cfg(test)]
     probe: Arc<WorkerProbe>,
 }
@@ -476,6 +490,21 @@ impl<R: Runtime + 'static> Worker<R> {
         }
     }
 
+    fn require_route(&self) -> Result<ChatRoute> {
+        self.current_route().ok_or_else(offline_error)
+    }
+
+    fn connect_guard(&self, node_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guards = self
+            .connect_guards
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        guards
+            .entry(node_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
     fn dispatch(&self, outbox: Vec<Outbound>) {
         if outbox.is_empty() {
             return;
@@ -488,25 +517,45 @@ impl<R: Runtime + 'static> Worker<R> {
         for outbound in outbox {
             let transport = Arc::clone(&transport);
             let generation = Arc::clone(&generation);
+            let connect_guard = self.connect_guard(&outbound.to_node_id);
             tokio::spawn(async move {
                 if generation.load(Ordering::SeqCst) != current_generation {
                     return;
                 }
-                let connected = match outbound.endpoint {
-                    Some(endpoint) => timeout(
-                        CONNECT_TIMEOUT,
-                        transport.connect(&outbound.to_node_id, endpoint),
-                    )
-                    .await
-                    .is_ok_and(|result| result.is_ok()),
-                    None => timeout(
-                        CONNECT_TIMEOUT,
-                        transport.connect_known(&outbound.to_node_id),
-                    )
-                    .await
-                    .is_ok_and(|result| matches!(result, Ok(true))),
-                };
-                if !connected || generation.load(Ordering::SeqCst) != current_generation {
+                let connect_lock = connect_guard.lock().await;
+                if generation.load(Ordering::SeqCst) != current_generation {
+                    return;
+                }
+                let already_connected = timeout(
+                    CONNECT_TIMEOUT,
+                    transport.is_connected(&outbound.to_node_id),
+                )
+                .await
+                .is_ok_and(|result| matches!(result, Ok(true)));
+                if !already_connected {
+                    let mut connected = false;
+                    if let Some(endpoint) = outbound.endpoint {
+                        connected = timeout(
+                            CONNECT_TIMEOUT,
+                            transport.connect(&outbound.to_node_id, endpoint),
+                        )
+                        .await
+                        .is_ok_and(|result| result.is_ok());
+                    }
+                    if !connected {
+                        connected = timeout(
+                            CONNECT_TIMEOUT,
+                            transport.connect_known(&outbound.to_node_id),
+                        )
+                        .await
+                        .is_ok_and(|result| matches!(result, Ok(true)));
+                    }
+                    if !connected || generation.load(Ordering::SeqCst) != current_generation {
+                        return;
+                    }
+                }
+                drop(connect_lock);
+                if generation.load(Ordering::SeqCst) != current_generation {
                     return;
                 }
                 let _ = timeout(
@@ -737,10 +786,13 @@ impl<R: Runtime + 'static> Worker<R> {
                     .prepare(state.inner(), now, &mut outbox, &mut events)
                     .await
                 {
-                    Ok(access) => match self.require_engine(state.inner(), &access, now).await {
-                        Ok(_) => Err(TauriError::Chat(
-                            "address proof is not available yet".into(),
-                        )),
+                    Ok(access) => match self.require_route() {
+                        Ok(_) => match self.require_engine(state.inner(), &access, now).await {
+                            Ok(_) => Err(TauriError::Chat(
+                                "address proof is not available yet".into(),
+                            )),
+                            Err(error) => Err(error),
+                        },
                         Err(error) => Err(error),
                     },
                     Err(error) => Err(error),
@@ -761,6 +813,7 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
         if self.engine.is_some() {
             let (profile, datagrams) = {
                 let engine = self.engine.as_mut().expect("engine is present");
@@ -770,18 +823,15 @@ impl<R: Runtime + 'static> Worker<R> {
             self.refresh_probe();
             return Ok(profile);
         }
-        let route = self.current_route();
-        let service = build_chat_service_for_access(state, &access, now, true, route)?;
+        let service = build_chat_service_for_access(state, &access, now, true, Some(route))?;
         let profile = service.enable(now).map_err(TauriError::from)?;
-        if let Some(route) = route {
-            let mut engine = ChatEngine::from_service(service, route);
-            let output = engine.tick(now).map_err(TauriError::from)?;
-            self.engine_route = Some(route);
-            self.engine_snapshot = Some(current_wallet_snapshot(state, access.network));
-            self.engine = Some(engine);
-            self.enqueue_engine_datagrams(output.datagrams, outbox);
-            events.extend(output.events);
-        }
+        let mut engine = ChatEngine::from_service(service, route);
+        let output = engine.tick(now).map_err(TauriError::from)?;
+        self.engine_route = Some(route);
+        self.engine_snapshot = Some(current_wallet_snapshot(state, access.network));
+        self.engine = Some(engine);
+        self.enqueue_engine_datagrams(output.datagrams, outbox);
+        events.extend(output.events);
         self.refresh_probe();
         Ok(profile)
     }
@@ -794,12 +844,13 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
         if let Some(engine) = self.engine.as_ref() {
             let profile = engine.profile(now)?;
             self.refresh_probe();
             return Ok(profile);
         }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
+        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
         let profile = service.profile(now).map_err(TauriError::from)?;
         Ok(profile)
     }
@@ -812,12 +863,13 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
         if let Some(engine) = self.engine.as_ref() {
             let profile = engine.rotate_invitation(now)?;
             self.refresh_probe();
             return Ok(profile);
         }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
+        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
         service.profile(now).map_err(TauriError::from)?;
         service.rotate_invitation(now).map_err(TauriError::from)
     }
@@ -834,12 +886,13 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
         if let Some(engine) = self.engine.as_ref() {
             let profile = engine.import_contact(qr, alias, replace, now)?;
             self.refresh_probe();
             return Ok(profile);
         }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
+        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
         service.profile(now).map_err(TauriError::from)?;
         service
             .import_contact(qr, alias, replace, now)
@@ -855,6 +908,7 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
         if self.engine.is_some() {
             let profile = {
                 let engine = self.engine.as_mut().expect("engine is present");
@@ -863,7 +917,7 @@ impl<R: Runtime + 'static> Worker<R> {
             self.refresh_probe();
             return Ok(profile);
         }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
+        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
         service.profile(now).map_err(TauriError::from)?;
         service
             .remove_contact(signing_key, now)
@@ -879,6 +933,7 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
         if self.engine.is_some() {
             let profile = {
                 let engine = self.engine.as_mut().expect("engine is present");
@@ -887,7 +942,7 @@ impl<R: Runtime + 'static> Worker<R> {
             self.refresh_probe();
             return Ok(profile);
         }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
+        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
         service.profile(now).map_err(TauriError::from)?;
         service.block(signing_key, now).map_err(TauriError::from)
     }
@@ -901,6 +956,7 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
         if self.engine.is_some() {
             let profile = {
                 let engine = self.engine.as_mut().expect("engine is present");
@@ -909,7 +965,7 @@ impl<R: Runtime + 'static> Worker<R> {
             self.refresh_probe();
             return Ok(profile);
         }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
+        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
         service.profile(now).map_err(TauriError::from)?;
         service.unblock(signing_key, now).map_err(TauriError::from)
     }
@@ -923,6 +979,7 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        self.require_route()?;
         let (profile, datagrams) = {
             let engine = self.require_engine(state, &access, now).await?;
             let datagrams = engine.request_contact(signing_key, now)?;
@@ -943,6 +1000,7 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        self.require_route()?;
         let (profile, datagrams) = {
             let engine = self.require_engine(state, &access, now).await?;
             let datagrams = engine.accept_contact(signing_key, now)?;
@@ -963,6 +1021,7 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        self.require_route()?;
         let (profile, datagrams) = {
             let engine = self.require_engine(state, &access, now).await?;
             let datagrams = engine.decline_contact(signing_key, now)?;
@@ -985,6 +1044,7 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<StoredMessage> {
         let access = self.prepare(state, now, outbox, events).await?;
+        self.require_route()?;
         let (stored, datagrams) = {
             let engine = self.require_engine(state, &access, now).await?;
             let (stored, datagrams) = engine.queue_message(signing_key, body, now)?;
@@ -1033,13 +1093,14 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
         if let Some(engine) = self.engine.as_ref() {
             engine.set_muted(signing_key, muted, now)?;
             let profile = engine.profile(now)?;
             self.refresh_probe();
             return Ok(profile);
         }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
+        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
         service.profile(now).map_err(TauriError::from)?;
         service
             .set_muted(signing_key, muted, now)
@@ -1058,13 +1119,14 @@ impl<R: Runtime + 'static> Worker<R> {
         events: &mut Vec<ChatEvent>,
     ) -> Result<ChatProfile> {
         let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
         if let Some(engine) = self.engine.as_ref() {
             engine.set_presence_enabled(signing_key, enabled, now)?;
             let profile = engine.profile(now)?;
             self.refresh_probe();
             return Ok(profile);
         }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
+        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
         service.profile(now).map_err(TauriError::from)?;
         service
             .set_presence_enabled(signing_key, enabled, now)
@@ -1166,6 +1228,7 @@ pub struct ChannelTransport {
     endpoint: Option<SocketAddr>,
     sent: mpsc::UnboundedSender<(String, Vec<u8>)>,
     connects: std::sync::Mutex<Vec<(String, Option<SocketAddr>)>>,
+    connected: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 #[cfg(test)]
@@ -1181,6 +1244,7 @@ impl ChannelTransport {
                 endpoint,
                 sent,
                 connects: std::sync::Mutex::new(Vec::new()),
+                connected: std::sync::Mutex::new(std::collections::HashSet::new()),
             },
             sent_rx,
         )
@@ -1195,6 +1259,14 @@ impl ChatTransport for ChannelTransport {
 
     fn endpoint(&self) -> Option<SocketAddr> {
         self.endpoint
+    }
+
+    fn is_connected<'a>(
+        &'a self,
+        node_id: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+        let connected = self.connected.lock().unwrap().contains(node_id);
+        Box::pin(async move { Ok(connected) })
     }
 
     fn send<'a>(
@@ -1219,6 +1291,7 @@ impl ChatTransport for ChannelTransport {
             .lock()
             .unwrap()
             .push((node_id.to_string(), Some(endpoint)));
+        self.connected.lock().unwrap().insert(node_id.to_string());
         Box::pin(async { Ok(()) })
     }
 
@@ -1230,6 +1303,7 @@ impl ChatTransport for ChannelTransport {
             .lock()
             .unwrap()
             .push((node_id.to_string(), None));
+        self.connected.lock().unwrap().insert(node_id.to_string());
         Box::pin(async { Ok(true) })
     }
 }
@@ -1244,7 +1318,11 @@ mod tests {
     use tokio::sync::{mpsc, oneshot, watch};
 
     use super::*;
-    use crate::commands::chat::{enable_chat, get_chat_profile, import_chat_contact};
+    use crate::commands::chat::{
+        block_chat_identity, disable_chat, enable_chat, get_chat_profile, import_chat_contact,
+        list_chat_messages, mute_chat_contact, request_chat_contact, rotate_chat_invitation,
+        send_chat_message, set_chat_presence_enabled,
+    };
     use crate::state::{AppState, NodeHandle};
 
     fn unix_now() -> u64 {
@@ -1507,21 +1585,22 @@ mod tests {
     async fn send_message_requires_enabled_chat_and_route() {
         let (app, _dir, _rpc) = unlocked_test_app(0).await;
         let state = app.state::<AppState>();
+        enable_chat(state.clone()).await.unwrap();
         let (handle, _chat_tx, _transport_tx) = spawn_test_worker(&app, None).await;
 
-        let error = worker_send(&handle, &"00".repeat(33), "hello")
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("disabled"), "{error}");
-        enable_chat(state.clone()).await.unwrap();
-        let error = worker_send(&handle, &"00".repeat(33), "hello")
-            .await
-            .unwrap_err();
-        let message = error.to_string();
-        assert!(
-            message.contains("offline") || message.contains("unavailable"),
-            "{message}"
-        );
+        for error in [
+            enable_chat(state.clone()).await.unwrap_err(),
+            get_chat_profile(state.clone()).await.unwrap_err(),
+            worker_send(&handle, &"00".repeat(33), "hello")
+                .await
+                .unwrap_err(),
+        ] {
+            let message = error.to_string();
+            assert!(
+                message.contains("offline") || message.contains("unavailable"),
+                "{message}"
+            );
+        }
 
         let (app, _dir, _rpc) = unlocked_test_app(0).await;
         let state = app.state::<AppState>();
@@ -1533,6 +1612,11 @@ mod tests {
         let transport = channel.clone() as Arc<dyn ChatTransport>;
         let (handle, chat_tx, _transport_tx) = spawn_test_worker(&app, Some(transport)).await;
         let now = unix_now();
+
+        let error = worker_send(&handle, &"00".repeat(33), "hello")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("disabled"), "{error}");
 
         let profile = enable_chat(state.clone()).await.unwrap();
         let qr = profile.qr.clone().unwrap();
@@ -1594,5 +1678,100 @@ mod tests {
             .iter()
             .any(|(node_id, target)| node_id == &b_overlay_hex
                 && *target == Some("127.0.0.1:22529".parse().unwrap())));
+
+        let second = worker_send(&handle, &b_key, "second").await.unwrap();
+        assert_eq!(second.body, "second");
+        let (to_second, _) = recv_frame(&mut sent_rx).await;
+        assert_eq!(to_second, b_overlay_hex);
+        let connect_count = channel
+            .connects
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(node_id, _)| node_id == &b_overlay_hex)
+            .count();
+        assert_eq!(
+            connect_count, 1,
+            "already-connected peer must not be re-punched for a second send"
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_returns_offline_when_overlay_is_lost() {
+        let (app, _dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let overlay = [0xB4u8; 32];
+        let overlay_hex = hex::encode(overlay);
+        let endpoint: SocketAddr = "127.0.0.1:22531".parse().unwrap();
+        let (transport, _sent_rx) = ChannelTransport::new(overlay_hex.clone(), Some(endpoint));
+        let transport = Arc::new(transport) as Arc<dyn ChatTransport>;
+        let (handle, _chat_tx, transport_tx) = spawn_test_worker(&app, Some(transport)).await;
+
+        let profile = enable_chat(state.clone()).await.unwrap();
+        assert_eq!(
+            profile.overlay_node_id.as_deref(),
+            Some(overlay_hex.as_str())
+        );
+        let own_key = profile.signing_key.clone();
+        assert!(handle.engine_active_for_test());
+        assert!(get_chat_profile(state.clone()).await.is_ok());
+
+        transport_tx.send(None).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while handle.engine_active_for_test() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "worker did not drop its engine when the overlay disappeared"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let offline = |error: crate::error::TauriError| {
+            let message = error.to_string();
+            assert!(
+                message.contains("offline") || message.contains("unavailable"),
+                "{message}"
+            );
+        };
+        offline(get_chat_profile(state.clone()).await.unwrap_err());
+        offline(enable_chat(state.clone()).await.unwrap_err());
+        offline(rotate_chat_invitation(state.clone()).await.unwrap_err());
+        offline(
+            request_chat_contact(state.clone(), own_key.clone())
+                .await
+                .unwrap_err(),
+        );
+        offline(
+            mute_chat_contact(state.clone(), own_key.clone(), true)
+                .await
+                .unwrap_err(),
+        );
+        offline(
+            set_chat_presence_enabled(state.clone(), own_key.clone(), true)
+                .await
+                .unwrap_err(),
+        );
+        offline(
+            block_chat_identity(state.clone(), own_key.clone())
+                .await
+                .unwrap_err(),
+        );
+        offline(
+            send_chat_message(state.clone(), own_key.clone(), "hello".into())
+                .await
+                .unwrap_err(),
+        );
+
+        let messages = list_chat_messages(state.clone(), own_key.clone(), None, None)
+            .await
+            .unwrap();
+        assert!(messages.is_empty());
+
+        disable_chat(state.clone()).await.unwrap();
+        offline(get_chat_profile(state.clone()).await.unwrap_err());
+        let error = list_chat_messages(state.clone(), own_key, None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("disabled"), "{error}");
     }
 }
