@@ -12,8 +12,8 @@ pub mod store;
 pub mod wire;
 
 pub use contact::{
-    parse_contact_qr, ContactRecord, VerifiedContact, CLOCK_SKEW_SECS, CONTACT_DOMAIN,
-    CONTACT_QR_PREFIX, INVITATION_TTL_SECS, MAX_QR_LEN,
+    invitation_digest, parse_contact_qr, ContactRecord, VerifiedContact, CLOCK_SKEW_SECS,
+    CONTACT_DOMAIN, CONTACT_QR_PREFIX, INVITATION_TTL_SECS, MAX_QR_LEN,
 };
 pub use error::{ChatError, Result};
 pub use identity::{ChatIdentity, ChatNetwork, ChatSecrets, MAX_ALIAS_BYTES};
@@ -25,7 +25,10 @@ pub use model::{
 };
 pub use noise::{validate_x25519_public, Handshake};
 pub use reassembly::{Reassembler, ReassemblyOutcome};
-pub use service::{ChatProfile, ChatService};
+pub use service::{
+    ChatContactView, ChatProfile, ChatRoute, ChatService, IncomingMessageOutcome,
+    IncomingRequestOutcome,
+};
 pub use session::{ReplayWindow, Session};
 pub use store::{existing_profiles, ChatStore};
 pub use wire::{

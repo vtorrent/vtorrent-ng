@@ -25,7 +25,7 @@ const SIGNATURE_LEN: usize = 64;
 const FIXED_LEN: usize = 1 + 1 + 33 + 32 + 1 + 8 + 8 + 32;
 
 /// A signed chat contact record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ContactRecord {
     pub version: u8,
     pub network: ChatNetwork,
@@ -38,11 +38,38 @@ pub struct ContactRecord {
     pub endpoint: Option<SocketAddr>,
 }
 
+impl std::fmt::Debug for ContactRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContactRecord")
+            .field("version", &self.version)
+            .field("network", &self.network)
+            .field("signing_key", &self.signing_key)
+            .field("noise_key", &self.noise_key)
+            .field("overlay_node_id", &self.overlay_node_id)
+            .field("invitation", &"[REDACTED]")
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("endpoint", &self.endpoint)
+            .finish()
+    }
+}
+
 /// A contact record whose signature and lifetime have been verified.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VerifiedContact {
     pub record: ContactRecord,
+    pub invitation: [u8; 32],
     pub invitation_digest: [u8; 32],
+}
+
+impl std::fmt::Debug for VerifiedContact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifiedContact")
+            .field("record", &self.record)
+            .field("invitation", &"[REDACTED]")
+            .field("invitation_digest", &self.invitation_digest)
+            .finish()
+    }
 }
 
 impl ContactRecord {
@@ -200,13 +227,20 @@ pub fn parse_contact_qr(qr: &str, now: u64, expected: ChatNetwork) -> Result<Ver
     if record.expires_at <= now {
         return Err(ChatError::Expired);
     }
-    let mut digest_input = Vec::with_capacity(32 + 32);
-    digest_input.extend_from_slice(b"vtorrent-chat-invitation-v1");
-    digest_input.extend_from_slice(&record.invitation);
+    let invitation = record.invitation;
     Ok(VerifiedContact {
-        invitation_digest: sha256d(&digest_input),
+        invitation,
+        invitation_digest: invitation_digest(&invitation),
         record,
     })
+}
+
+/// Compute the digest of a contact invitation token.
+pub fn invitation_digest(invitation: &[u8; 32]) -> [u8; 32] {
+    let mut digest_input = Vec::with_capacity(32 + 32);
+    digest_input.extend_from_slice(b"vtorrent-chat-invitation-v1");
+    digest_input.extend_from_slice(invitation);
+    sha256d(&digest_input)
 }
 
 fn contact_digest(record: &[u8]) -> [u8; 32] {
