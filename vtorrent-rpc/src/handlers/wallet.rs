@@ -359,6 +359,7 @@ pub async fn import_wallet(
     vtorrent_wallet::wallet::validate_new_passphrase(&req.passphrase)
         .map_err(|error| RpcError::BadRequest(error.to_string()))?;
 
+    let _wallet_operation_guard = state.wallet_operation_lock.lock().await;
     let _wallet_chat_guard = state.wallet_chat_lock.lock().await;
 
     // Refuse to silently replace an existing wallet: the previous encrypted key
@@ -858,7 +859,8 @@ pub async fn unlock_with_passphrase(
     otp_code: Option<&str>,
     timeout_secs: u64,
 ) -> RpcResult<Option<u64>> {
-    let _wallet_chat_guard = state.wallet_chat_lock.lock().await;
+    let _wallet_operation_guard = state.wallet_operation_lock.lock().await;
+    let mut wallet_chat_guard = Some(state.wallet_chat_lock.lock().await);
     // Verify the passphrase (and TOTP if 2FA is enabled) and decrypt the WIF
     // into memory. The wallet stays locked unless the credentials are correct.
     let (wif, chat_secrets) =
@@ -869,11 +871,11 @@ pub async fn unlock_with_passphrase(
                 return Err(error);
             }
         };
-    if let Err(error) = crate::swap_recovery::restore_with_wif(state, &wif).await {
-        state.clear_unlocked_wallet_state().await;
-        return Err(error);
-    }
-    *state.wallet_wif.write().await = Some(wif.clone());
+    // Capture the PQ key installed/preserved by verification, then clear the
+    // previous unlocked state before any swap-recovery locks are taken.
+    let pq_key = state.wallet_pq_key.read().await.clone();
+    let pq_address = state.wallet_pq_address.read().await.clone();
+    state.clear_unlocked_wallet_state().await;
 
     // Re-derive the change address from the decrypted key. After a daemon
     // restart the wallet is restored from disk (locked); unlock must restore
@@ -894,7 +896,6 @@ pub async fn unlock_with_passphrase(
             return Err(error);
         }
     };
-    *state.wallet_change_address.write().await = Some(address);
 
     let expires_at = if timeout_secs == 0 {
         Some(0u64)
@@ -902,10 +903,34 @@ pub async fn unlock_with_passphrase(
         Some(now_secs().saturating_add(timeout_secs))
     };
 
+    if state.swap_recovery_dir.is_some() {
+        // `restore_with_wif` takes order-book and swap locks. Release the chat
+        // lock first: swap paths call `is_wallet_unlocked()` while holding the
+        // swaps lock, so holding `wallet_chat_lock` across restore would invert
+        // the lock order and deadlock. `wallet_operation_lock` keeps lock/import
+        // and chat-secret writes serialized across this gap, and the unlocked
+        // state was cleared above so expiry checks observe a locked wallet.
+        wallet_chat_guard.take();
+        if let Err(error) = crate::swap_recovery::restore_with_wif(state, &wif).await {
+            let _guard = state.wallet_chat_lock.lock().await;
+            state.clear_unlocked_wallet_state().await;
+            return Err(error);
+        }
+        wallet_chat_guard = Some(state.wallet_chat_lock.lock().await);
+    } else if let Err(error) = crate::swap_recovery::restore_with_wif(state, &wif).await {
+        state.clear_unlocked_wallet_state().await;
+        return Err(error);
+    }
+
+    *state.wallet_pq_key.write().await = pq_key;
+    *state.wallet_pq_address.write().await = pq_address;
+    *state.wallet_wif.write().await = Some(wif);
+    *state.wallet_change_address.write().await = Some(address);
     *state.hot_wallet_passphrase.write().await =
         Some(zeroize::Zeroizing::new(passphrase.to_string()));
     *state.chat_secrets.write().await = chat_secrets;
     *state.wallet_unlock_expiry.write().await = expires_at;
+    wallet_chat_guard.take();
 
     resume_staking_if_requested(state).await;
     crate::handlers::torrent::resume_torrents_after_unlock(state).await;
@@ -2073,6 +2098,74 @@ mod chat_wallet_lifecycle_tests {
         let ensured = ensure.await.unwrap().unwrap();
         assert_eq!(ensured.profile_id, secrets.profile_id);
         assert!(check.await.unwrap());
+        assert!(state.is_wallet_unlocked().await);
+        assert_eq!(
+            state
+                .chat_secrets
+                .read()
+                .await
+                .get(ChatNetwork::Testnet.as_str())
+                .map(|secret| secret.profile_id.as_str()),
+            Some(secrets.profile_id.as_str())
+        );
+        assert!(state.hot_wallet_passphrase.read().await.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unlock_with_swap_recovery_does_not_deadlock_with_swap_lock_holder() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = AppState::new();
+        config.swap_recovery_dir = Some(dir.path().join("swaps"));
+        config.wallet_path = Some(dir.path().join("wallet.json"));
+        let state = Arc::new(config);
+        let wif = test_wif(9);
+        let secrets = test_secrets(3);
+        install_v3_wallet(&state, &wif, Some(secrets.clone()), "pass").await;
+
+        let held_chat = state.wallet_chat_lock.lock().await;
+        let swaps_guard = state.swaps.write().await;
+        let unlock_state = Arc::clone(&state);
+        let unlock =
+            tokio::spawn(
+                async move { unlock_with_passphrase(&unlock_state, "pass", None, 60).await },
+            );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while state.wallet_operation_lock.try_lock().is_ok() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "unlock did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(held_chat);
+
+        let released =
+            tokio::time::timeout(Duration::from_secs(5), state.wallet_chat_lock.lock()).await;
+        assert!(
+            released.is_ok(),
+            "unlock held wallet_chat_lock while waiting on swap recovery locks"
+        );
+        drop(released.unwrap());
+
+        let check_state = Arc::clone(&state);
+        let check = tokio::spawn(async move { check_state.is_wallet_unlocked().await });
+        let checked = tokio::time::timeout(Duration::from_secs(2), check).await;
+        assert!(
+            checked.is_ok(),
+            "is_wallet_unlocked deadlocked against an in-flight unlock"
+        );
+        assert!(!checked.unwrap().unwrap());
+
+        drop(swaps_guard);
+        let expires = tokio::time::timeout(Duration::from_secs(10), unlock)
+            .await
+            .expect("unlock timed out behind swap lock")
+            .unwrap()
+            .unwrap();
+        assert!(expires.is_some());
         assert!(state.is_wallet_unlocked().await);
         assert_eq!(
             state

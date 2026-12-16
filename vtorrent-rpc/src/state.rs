@@ -330,7 +330,14 @@ pub struct AppState {
     pub hot_wallet_passphrase: Arc<RwLock<Option<zeroize::Zeroizing<String>>>>,
     /// Chat secrets decrypted from the hot wallet while unlocked, keyed by network.
     pub chat_secrets: Arc<RwLock<std::collections::BTreeMap<String, vtorrent_chat::ChatSecrets>>>,
-    /// Serializes unlock, lock, and import against chat-secret wallet writes.
+    /// Serializes unlock, lock, import, and chat-secret writes end-to-end.
+    /// Always acquired before `wallet_chat_lock`; no path holds swap/order-book
+    /// locks while acquiring it.
+    pub wallet_operation_lock: Arc<Mutex<()>>,
+    /// Protects in-memory unlocked wallet state and expiry clearing. May be
+    /// acquired by `is_wallet_unlocked()` from swap paths that hold
+    /// `swaps`/`order_book` locks, so callers must never acquire swap/order
+    /// locks while holding this lock.
     pub wallet_chat_lock: Arc<Mutex<()>>,
     /// Shared chat runtime handle installed by the daemon. `None` while the
     /// runtime is not running (standalone mode / startup).
@@ -468,6 +475,7 @@ impl AppState {
             chat_network: None,
             hot_wallet_passphrase: Arc::new(RwLock::new(None)),
             chat_secrets: Arc::new(RwLock::new(std::collections::BTreeMap::new())),
+            wallet_operation_lock: Arc::new(Mutex::new(())),
             wallet_chat_lock: Arc::new(Mutex::new(())),
             chat_runtime: Arc::new(RwLock::new(None)),
             cold_stake_scripts: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -577,6 +585,7 @@ impl AppState {
             chat_network: None,
             hot_wallet_passphrase: Arc::new(RwLock::new(None)),
             chat_secrets: Arc::new(RwLock::new(std::collections::BTreeMap::new())),
+            wallet_operation_lock: Arc::new(Mutex::new(())),
             wallet_chat_lock: Arc::new(Mutex::new(())),
             chat_runtime: Arc::new(RwLock::new(None)),
             cold_stake_scripts: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -656,6 +665,7 @@ impl AppState {
 
     /// Lock the wallet, clearing the hot key and change address from memory.
     pub async fn lock_wallet(&self) {
+        let _operation_guard = self.wallet_operation_lock.lock().await;
         let _guard = self.wallet_chat_lock.lock().await;
         self.clear_unlocked_wallet_state().await;
     }

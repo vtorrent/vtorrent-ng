@@ -8,6 +8,7 @@ pub(crate) async fn ensure_chat_secrets(
     network: ChatNetwork,
     now: u64,
 ) -> RpcResult<ChatSecrets> {
+    let _wallet_operation_guard = state.wallet_operation_lock.lock().await;
     let _wallet_chat_guard = state.wallet_chat_lock.lock().await;
     if !state.wallet_unlocked_under_lock().await {
         return Err(RpcError::WalletLocked);
