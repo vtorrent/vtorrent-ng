@@ -21,7 +21,7 @@ pub(crate) mod proof_service;
 pub(crate) mod staking_loop;
 
 pub use chain::handle_block;
-pub use chat::{ChatOverlay, OverlayChatDatagram};
+pub use chat::{encode_chat_netmessage, ChatOverlay, OverlayChatDatagram};
 pub use p2p::handle_peer_event;
 
 use std::{
@@ -1591,6 +1591,16 @@ mod tests {
         let decoded = decode_overlay_message(&encoded).expect("valid overlay envelope");
         assert_eq!(decoded.command_str(), "ping");
         assert_eq!(decoded.payload, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn chat_netmessage_envelope_roundtrips_through_overlay_decode() {
+        let frame = vec![0x01, 0x02, 0x03, 0x04, 0x05];
+        let encoded = encode_chat_netmessage(&frame);
+        assert_eq!(encoded.len(), 16 + frame.len());
+        let decoded = decode_overlay_message(&encoded).expect("valid chat envelope");
+        assert_eq!(decoded.command_str(), "chat");
+        assert_eq!(decoded.payload, frame);
     }
 
     #[tokio::test]

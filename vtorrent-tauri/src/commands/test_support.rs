@@ -79,6 +79,7 @@ pub fn test_create_wallet(
 /// Unlock the existing test wallet and start the node.
 #[tauri::command]
 pub async fn test_unlock_and_start(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     passphrase: String,
 ) -> Result<String> {
@@ -91,7 +92,7 @@ pub async fn test_unlock_and_start(
     )
     .await?;
     let _ = info;
-    crate::commands::node::start_node(state, Some("mainnet".into()), Some(Vec::new()), None)
+    crate::commands::node::start_node(app, state, Some("mainnet".into()), Some(Vec::new()), None)
         .await?;
     Ok("unlocked and node started".into())
 }

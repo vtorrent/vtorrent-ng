@@ -1,14 +1,17 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use tokio::sync::oneshot;
 
 use vtorrent_chat::{
-    existing_profiles, ChatError, ChatIdentity, ChatNetwork, ChatProfile, ChatService, ChatStore,
+    existing_profiles, ChatError, ChatIdentity, ChatNetwork, ChatProfile, ChatRoute, ChatService,
+    ChatStore, StoredMessage,
 };
 use vtorrent_rpc::handlers::wallet::{qualifying_vtr_balance, require_vtr_holding};
 use vtorrent_rpc::state::AppState as RpcAppState;
 
+use crate::chat_runtime::ChatCommand;
 use crate::error::{Result, TauriError};
 use crate::state::AppState;
 
@@ -90,6 +93,67 @@ pub async fn unblock_chat_identity(
     signing_key: String,
 ) -> Result<ChatProfile> {
     unblock_chat_identity_impl(state.inner(), &signing_key, unix_now()).await
+}
+
+#[tauri::command]
+pub async fn request_chat_contact(
+    state: tauri::State<'_, AppState>,
+    signing_key: String,
+) -> Result<ChatProfile> {
+    request_chat_contact_impl(state.inner(), signing_key).await
+}
+
+#[tauri::command]
+pub async fn accept_chat_request(
+    state: tauri::State<'_, AppState>,
+    signing_key: String,
+) -> Result<ChatProfile> {
+    accept_chat_request_impl(state.inner(), signing_key).await
+}
+
+#[tauri::command]
+pub async fn decline_chat_request(
+    state: tauri::State<'_, AppState>,
+    signing_key: String,
+) -> Result<ChatProfile> {
+    decline_chat_request_impl(state.inner(), signing_key).await
+}
+
+#[tauri::command]
+pub async fn send_chat_message(
+    state: tauri::State<'_, AppState>,
+    signing_key: String,
+    body: String,
+) -> Result<StoredMessage> {
+    send_chat_message_impl(state.inner(), signing_key, body).await
+}
+
+#[tauri::command]
+pub async fn list_chat_messages(
+    state: tauri::State<'_, AppState>,
+    signing_key: String,
+    limit: Option<usize>,
+    before: Option<u64>,
+) -> Result<Vec<StoredMessage>> {
+    list_chat_messages_impl(state.inner(), &signing_key, limit, before, unix_now()).await
+}
+
+#[tauri::command]
+pub async fn mute_chat_contact(
+    state: tauri::State<'_, AppState>,
+    signing_key: String,
+    muted: bool,
+) -> Result<ChatProfile> {
+    mute_chat_contact_impl(state.inner(), &signing_key, muted, unix_now()).await
+}
+
+#[tauri::command]
+pub async fn set_chat_presence_enabled(
+    state: tauri::State<'_, AppState>,
+    signing_key: String,
+    enabled: bool,
+) -> Result<ChatProfile> {
+    set_chat_presence_enabled_impl(state.inner(), &signing_key, enabled, unix_now()).await
 }
 
 async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
@@ -213,14 +277,107 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
     })
 }
 
+pub(crate) struct ChatAccess {
+    pub(crate) network: ChatNetwork,
+    pub(crate) app_data_dir: PathBuf,
+}
+
+pub(crate) async fn chat_access(state: &AppState) -> Result<ChatAccess> {
+    let rpc = {
+        let guard = state.node.lock().await;
+        guard
+            .as_ref()
+            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
+            .rpc_state
+            .clone()
+    };
+    if !rpc.is_wallet_unlocked().await {
+        return Err(TauriError::WalletLocked);
+    }
+    require_vtr_holding(&rpc, "Using chat")
+        .await
+        .map_err(TauriError::Chat)?;
+    let network = chat_network(&rpc);
+    let app_data_dir = state
+        .app_data_dir
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| TauriError::Internal("app data directory is not set".into()))?;
+    Ok(ChatAccess {
+        network,
+        app_data_dir,
+    })
+}
+
+pub(crate) fn build_chat_service_for_access(
+    state: &AppState,
+    access: &ChatAccess,
+    now: u64,
+    create: bool,
+    route: Option<ChatRoute>,
+) -> Result<ChatService> {
+    build_chat_service(
+        state,
+        access.network,
+        &access.app_data_dir,
+        now,
+        create,
+        route,
+    )
+}
+
+async fn worker_sender(state: &AppState) -> Option<tokio::sync::mpsc::Sender<ChatCommand>> {
+    state
+        .chat_worker
+        .lock()
+        .await
+        .as_ref()
+        .map(|handle| handle.sender())
+}
+
+fn worker_stopped() -> TauriError {
+    TauriError::Chat("chat worker is not running".into())
+}
+
+async fn await_worker<T>(reply: oneshot::Receiver<Result<T>>) -> Result<T> {
+    reply
+        .await
+        .map_err(|_| TauriError::Chat("chat worker stopped".into()))?
+}
+
+fn chat_offline() -> TauriError {
+    TauriError::Chat("chat is offline/unavailable".into())
+}
+
 async fn enable_chat_impl(state: &AppState, now: u64) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::Enable { reply })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
     let _guard = state.chat_lock.lock().await;
     let service = chat_service(state, now, true).await?;
     service.enable(now).map_err(TauriError::from)
 }
 
 async fn disable_chat_impl(state: &AppState, now: u64) -> Result<()> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::Disable { reply })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
     let _guard = state.chat_lock.lock().await;
+    disable_chat_locked(state, now).await
+}
+
+pub(crate) async fn disable_chat_locked(state: &AppState, now: u64) -> Result<()> {
     let rpc = {
         let guard = state.node.lock().await;
         guard
@@ -263,12 +420,28 @@ async fn disable_chat_impl(state: &AppState, now: u64) -> Result<()> {
 }
 
 async fn get_chat_profile_impl(state: &AppState, now: u64) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::Profile { reply })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
     let _guard = state.chat_lock.lock().await;
     let service = chat_service(state, now, false).await?;
     service.profile(now).map_err(TauriError::from)
 }
 
 async fn rotate_chat_invitation_impl(state: &AppState, now: u64) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::RotateInvitation { reply })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
     let _guard = state.chat_lock.lock().await;
     let service = chat_service(state, now, false).await?;
     service.rotate_invitation(now).map_err(TauriError::from)
@@ -281,6 +454,19 @@ async fn import_chat_contact_impl(
     replace: bool,
     now: u64,
 ) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::ImportContact {
+                qr: qr.to_string(),
+                alias: alias.map(str::to_string),
+                replace,
+                reply,
+            })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
     let _guard = state.chat_lock.lock().await;
     let service = chat_service(state, now, false).await?;
     service
@@ -293,6 +479,17 @@ async fn remove_chat_contact_impl(
     signing_key: &str,
     now: u64,
 ) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::RemoveContact {
+                signing_key: signing_key.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
     let _guard = state.chat_lock.lock().await;
     let service = chat_service(state, now, false).await?;
     service
@@ -305,6 +502,17 @@ async fn block_chat_identity_impl(
     signing_key: &str,
     now: u64,
 ) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::Block {
+                signing_key: signing_key.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
     let _guard = state.chat_lock.lock().await;
     let service = chat_service(state, now, false).await?;
     service.block(signing_key, now).map_err(TauriError::from)
@@ -315,34 +523,175 @@ async fn unblock_chat_identity_impl(
     signing_key: &str,
     now: u64,
 ) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::Unblock {
+                signing_key: signing_key.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
     let _guard = state.chat_lock.lock().await;
     let service = chat_service(state, now, false).await?;
     service.unblock(signing_key, now).map_err(TauriError::from)
 }
 
-async fn chat_service(state: &AppState, now: u64, create: bool) -> Result<ChatService> {
-    let rpc = {
-        let guard = state.node.lock().await;
-        guard
-            .as_ref()
-            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
-            .rpc_state
-            .clone()
+async fn request_chat_contact_impl(state: &AppState, signing_key: String) -> Result<ChatProfile> {
+    let Some(sender) = worker_sender(state).await else {
+        return Err(chat_offline());
     };
-    if !rpc.is_wallet_unlocked().await {
-        return Err(TauriError::WalletLocked);
-    }
-    require_vtr_holding(&rpc, "Using chat")
+    let (reply, rx) = oneshot::channel();
+    sender
+        .send(ChatCommand::Request { signing_key, reply })
         .await
-        .map_err(TauriError::Chat)?;
-    let network = chat_network(&rpc);
-    let app_data_dir = state
-        .app_data_dir
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or_else(|| TauriError::Internal("app data directory is not set".into()))?;
-    build_chat_service(state, network, &app_data_dir, now, create)
+        .map_err(|_| worker_stopped())?;
+    await_worker(rx).await
+}
+
+async fn accept_chat_request_impl(state: &AppState, signing_key: String) -> Result<ChatProfile> {
+    let Some(sender) = worker_sender(state).await else {
+        return Err(chat_offline());
+    };
+    let (reply, rx) = oneshot::channel();
+    sender
+        .send(ChatCommand::Accept { signing_key, reply })
+        .await
+        .map_err(|_| worker_stopped())?;
+    await_worker(rx).await
+}
+
+async fn decline_chat_request_impl(state: &AppState, signing_key: String) -> Result<ChatProfile> {
+    let Some(sender) = worker_sender(state).await else {
+        return Err(chat_offline());
+    };
+    let (reply, rx) = oneshot::channel();
+    sender
+        .send(ChatCommand::Decline { signing_key, reply })
+        .await
+        .map_err(|_| worker_stopped())?;
+    await_worker(rx).await
+}
+
+async fn send_chat_message_impl(
+    state: &AppState,
+    signing_key: String,
+    body: String,
+) -> Result<StoredMessage> {
+    let Some(sender) = worker_sender(state).await else {
+        return Err(chat_offline());
+    };
+    let (reply, rx) = oneshot::channel();
+    sender
+        .send(ChatCommand::Send {
+            signing_key,
+            body,
+            reply,
+        })
+        .await
+        .map_err(|_| worker_stopped())?;
+    await_worker(rx).await
+}
+
+async fn list_chat_messages_impl(
+    state: &AppState,
+    signing_key: &str,
+    limit: Option<usize>,
+    before: Option<u64>,
+    now: u64,
+) -> Result<Vec<StoredMessage>> {
+    let limit = limit
+        .unwrap_or(50)
+        .clamp(1, vtorrent_chat::MAX_MESSAGES_PER_CONTACT);
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::List {
+                signing_key: signing_key.to_string(),
+                limit,
+                before,
+                reply,
+            })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
+    let _guard = state.chat_lock.lock().await;
+    let service = chat_service(state, now, false).await?;
+    service.profile(now).map_err(TauriError::from)?;
+    service
+        .list_messages(signing_key, limit, before)
+        .map_err(TauriError::from)
+}
+
+async fn mute_chat_contact_impl(
+    state: &AppState,
+    signing_key: &str,
+    muted: bool,
+    now: u64,
+) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::SetMuted {
+                signing_key: signing_key.to_string(),
+                muted,
+                reply,
+            })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
+    let _guard = state.chat_lock.lock().await;
+    let service = chat_service(state, now, false).await?;
+    service.profile(now).map_err(TauriError::from)?;
+    service
+        .set_muted(signing_key, muted, now)
+        .map_err(TauriError::from)?;
+    service.profile(now).map_err(TauriError::from)
+}
+
+async fn set_chat_presence_enabled_impl(
+    state: &AppState,
+    signing_key: &str,
+    enabled: bool,
+    now: u64,
+) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::SetPresence {
+                signing_key: signing_key.to_string(),
+                enabled,
+                reply,
+            })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
+    let _guard = state.chat_lock.lock().await;
+    let service = chat_service(state, now, false).await?;
+    service.profile(now).map_err(TauriError::from)?;
+    service
+        .set_presence_enabled(signing_key, enabled, now)
+        .map_err(TauriError::from)?;
+    service.profile(now).map_err(TauriError::from)
+}
+
+async fn chat_service(state: &AppState, now: u64, create: bool) -> Result<ChatService> {
+    chat_service_with_route(state, now, create, None).await
+}
+
+async fn chat_service_with_route(
+    state: &AppState,
+    now: u64,
+    create: bool,
+    route: Option<ChatRoute>,
+) -> Result<ChatService> {
+    let access = chat_access(state).await?;
+    build_chat_service_for_access(state, &access, now, create, route)
 }
 
 fn build_chat_service(
@@ -351,6 +700,7 @@ fn build_chat_service(
     app_data_dir: &Path,
     now: u64,
     create: bool,
+    route: Option<ChatRoute>,
 ) -> Result<ChatService> {
     let _selection = state.lock_wallet_selection()?;
     let wallet_path = state
@@ -411,7 +761,10 @@ fn build_chat_service(
     };
     let identity = ChatIdentity::from_secrets(&secrets)?;
     let store = ChatStore::new(app_data_dir, network, &secrets)?;
-    Ok(ChatService::new(identity, store))
+    Ok(match route {
+        Some(route) => ChatService::with_route(identity, store, route),
+        None => ChatService::new(identity, store),
+    })
 }
 
 fn profiles_match(existing: &[String], wallet_profile: Option<&str>) -> bool {
@@ -906,5 +1259,94 @@ mod tests {
         }
         let profile = get_chat_profile(state).await.unwrap();
         assert!(profile.contacts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn worker_routes_profile_and_settings_with_overlay_route() {
+        use crate::chat_runtime::{spawn_chat_worker, ChannelTransport, ChatTransport};
+        use std::sync::Arc;
+
+        let (app, _dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let overlay = [0x77u8; 32];
+        let overlay_hex = hex::encode(overlay);
+        let endpoint: std::net::SocketAddr = "127.0.0.1:22530".parse().unwrap();
+        let (transport, _sent_rx) = ChannelTransport::new(overlay_hex.clone(), Some(endpoint));
+        let transport = Arc::new(transport) as Arc<dyn ChatTransport>;
+        let (chat_tx, chat_rx) = tokio::sync::mpsc::channel(4);
+        let (_transport_tx, transport_rx) = tokio::sync::watch::channel(Some(transport));
+        let handle = spawn_chat_worker(app.handle().clone(), chat_rx, transport_rx);
+        *state.chat_worker.lock().await = Some(handle);
+
+        let profile = enable_chat(state.clone()).await.unwrap();
+        assert_eq!(
+            profile.overlay_node_id.as_deref(),
+            Some(overlay_hex.as_str())
+        );
+        assert_eq!(
+            profile.endpoint.as_deref(),
+            Some(endpoint.to_string().as_str())
+        );
+        let profile = get_chat_profile(state.clone()).await.unwrap();
+        let qr = profile.qr.unwrap();
+        let parsed =
+            vtorrent_chat::parse_contact_qr(&qr, unix_now(), vtorrent_chat::ChatNetwork::Testnet)
+                .unwrap();
+        assert_eq!(parsed.record.overlay_node_id, Some(overlay));
+        assert_eq!(parsed.record.endpoint, Some(endpoint));
+
+        let other_qr = valid_qr(0x55, vtorrent_chat::ChatNetwork::Testnet);
+        let profile = import_chat_contact(state.clone(), other_qr, Some("Bob".into()), false)
+            .await
+            .unwrap();
+        assert_eq!(profile.contacts.len(), 1);
+        let key = profile.contacts[0].signing_key.clone();
+        let profile = mute_chat_contact(state.clone(), key.clone(), true)
+            .await
+            .unwrap();
+        assert!(profile.contacts[0].muted);
+        let profile = set_chat_presence_enabled(state.clone(), key.clone(), true)
+            .await
+            .unwrap();
+        assert!(profile.contacts[0].presence_enabled);
+        let profile = block_chat_identity(state.clone(), key).await.unwrap();
+        assert_eq!(profile.blocks.len(), 1);
+        let blocked_key = profile.blocks[0].signing_key.clone();
+        let profile = unblock_chat_identity(state.clone(), blocked_key)
+            .await
+            .unwrap();
+        assert!(profile.blocks.is_empty());
+        drop(chat_tx);
+    }
+
+    #[tokio::test]
+    async fn list_messages_enforces_access_and_enabled_chat() {
+        let (app, _dir, rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        enable_chat(state.clone()).await.unwrap();
+        let qr = valid_qr(0x55, vtorrent_chat::ChatNetwork::Testnet);
+        let key = hex::encode(
+            vtorrent_chat::parse_contact_qr(&qr, unix_now(), vtorrent_chat::ChatNetwork::Testnet)
+                .unwrap()
+                .record
+                .signing_key,
+        );
+        let messages = list_chat_messages(state.clone(), key.clone(), None, None)
+            .await
+            .unwrap();
+        assert!(messages.is_empty());
+
+        *rpc.wallet_unlock_expiry.write().await = None;
+        let error = list_chat_messages(state.clone(), key.clone(), None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("locked"), "{error}");
+        *rpc.wallet_unlock_expiry.write().await = Some(0);
+
+        disable_chat(state.clone()).await.unwrap();
+        let error = list_chat_messages(state, key, None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("disabled"), "{error}");
     }
 }

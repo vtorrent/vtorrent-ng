@@ -23,6 +23,11 @@ pub struct OverlayChatDatagram {
     pub payload: Vec<u8>,
 }
 
+/// Wrap an inner chat frame in the overlay `"chat"` NetMessage envelope.
+pub fn encode_chat_netmessage(frame: &[u8]) -> Vec<u8> {
+    super::overlay::encode_overlay_message(&NetMessage::new("chat", frame.to_vec()))
+}
+
 /// Overlay transport handle exposed to the chat worker.
 #[derive(Clone)]
 pub struct ChatOverlay {

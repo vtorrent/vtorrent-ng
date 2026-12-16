@@ -136,6 +136,13 @@ fn main() {
             commands::remove_chat_contact,
             commands::block_chat_identity,
             commands::unblock_chat_identity,
+            commands::request_chat_contact,
+            commands::accept_chat_request,
+            commands::decline_chat_request,
+            commands::send_chat_message,
+            commands::list_chat_messages,
+            commands::mute_chat_contact,
+            commands::set_chat_presence_enabled,
             // Desktop parity: governance, earnings, payment requests, deadlines
             commands::get_governance_params,
             commands::get_governance_proposals,

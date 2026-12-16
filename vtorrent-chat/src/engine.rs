@@ -284,7 +284,11 @@ pub struct ChatEngine {
 impl ChatEngine {
     /// Build an engine for one identity, encrypted store, and active overlay route.
     pub fn new(identity: ChatIdentity, store: ChatStore, route: ChatRoute) -> Self {
-        let service = ChatService::with_route(identity, store, route);
+        Self::from_service(ChatService::with_route(identity, store, route), route)
+    }
+
+    /// Build an engine from a route-aware service for the active overlay route.
+    pub fn from_service(service: ChatService, route: ChatRoute) -> Self {
         Self {
             service,
             route,
@@ -297,6 +301,17 @@ impl ChatEngine {
             rate: RateLimiter::default(),
             resumed: false,
         }
+    }
+
+    /// Return the pinned endpoint for a contact's overlay node ID, if known.
+    pub fn peer_endpoint(&self, overlay_node_id: &str) -> Option<std::net::SocketAddr> {
+        let overlay = parse_hex_fixed::<32>(overlay_node_id)?;
+        self.service
+            .all_peers()
+            .ok()?
+            .into_iter()
+            .find(|peer| peer.overlay_node_id == overlay)
+            .and_then(|peer| peer.endpoint)
     }
 
     /// Current engine transient state counts.

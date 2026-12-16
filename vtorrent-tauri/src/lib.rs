@@ -4,6 +4,7 @@
 /// via `invoke()`. All sensitive operations (key extraction, encryption,
 /// TOTP verification) happen here in Rust — never in JavaScript.
 pub mod activity_journal;
+pub mod chat_runtime;
 pub mod commands;
 pub mod error;
 pub mod incentive;

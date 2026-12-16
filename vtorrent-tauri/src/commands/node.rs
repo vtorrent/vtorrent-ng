@@ -396,6 +396,17 @@ async fn resume_pq_staking(state: &AppState, rpc_state: &vtorrent_rpc::state::Ap
 
 #[tauri::command]
 pub async fn start_node(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    network: Option<String>,
+    seeds: Option<Vec<String>>,
+    chain_epoch: Option<String>,
+) -> Result<NodeInfoResult> {
+    start_node_with_app(app, state, network, seeds, chain_epoch).await
+}
+
+pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppState>,
     network: Option<String>,
     seeds: Option<Vec<String>>,
@@ -650,6 +661,7 @@ pub async fn start_node(
         }
     }
 
+    let (chat_rx, overlay_watch) = node.enable_chat();
     let handle = NodeHandle {
         rpc_state: rpc_state.clone(),
         network: network_name.to_string(),
@@ -659,6 +671,8 @@ pub async fn start_node(
         incentive_shutdown: Some(incentive_shutdown),
     };
     *node_guard = Some(handle);
+    let chat_worker = crate::chat_runtime::start_chat_worker(app, chat_rx, overlay_watch);
+    *state.chat_worker.lock().await = Some(chat_worker);
     // Both swap reconcilers are required: the BTC loop observes the maker's
     // claim, records the preimage, and submits the taker's automatic VTR claim.
     let _swap_services = vtorrent_rpc::services::spawn_swap_services(rpc_state.clone());
@@ -878,6 +892,11 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
     let handle = guard
         .take()
         .ok_or_else(|| TauriError::NodeError("Node is not running".into()))?;
+    if let Some(worker) = state.chat_worker.lock().await.take() {
+        let _ = worker
+            .sender()
+            .try_send(crate::chat_runtime::ChatCommand::Stop);
+    }
     // Stop the torrent engines before flushing the settlement worker. The
     // engine finalizers persist resume bits and account records; the worker
     // then sees the final debt state and saves the ledger.

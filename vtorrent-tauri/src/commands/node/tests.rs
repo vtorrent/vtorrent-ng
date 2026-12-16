@@ -304,9 +304,15 @@ async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     std::fs::write(&pending, b"pending").unwrap();
 
     START_NODE_BTC_ONLY.store(true, Ordering::SeqCst);
-    let error = start_node(state.clone(), Some("testnet".into()), None, None)
-        .await
-        .expect_err("start_node must refuse a pending repair");
+    let error = start_node_with_app(
+        app.handle().clone(),
+        state.clone(),
+        Some("testnet".into()),
+        None,
+        None,
+    )
+    .await
+    .expect_err("start_node must refuse a pending repair");
     assert!(
         matches!(error, TauriError::BtcRepairPending(_)),
         "{error:?}"
@@ -324,9 +330,15 @@ async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     crate::commands::wallet::repair_btc_state(state.clone(), "test-pass".into(), None, true)
         .unwrap();
     START_NODE_BTC_ONLY.store(true, Ordering::SeqCst);
-    let info = start_node(state.clone(), Some("testnet".into()), None, None)
-        .await
-        .unwrap();
+    let info = start_node_with_app(
+        app.handle().clone(),
+        state.clone(),
+        Some("testnet".into()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     assert!(!info.running);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -731,7 +743,8 @@ async fn desktop_journey_create_join_faucet_send() {
     // Keep the node out of ~/.vtorrent and off the daemon's fixed P2P port.
     std::env::set_var("VTORRENT_TEST_NODE_DATA_DIR", dir.join("node"));
     std::env::set_var("VTORRENT_TEST_NODE_LISTEN", "127.0.0.1:0");
-    let node = start_node(
+    let node = start_node_with_app(
+        app.handle().clone(),
         state.clone(),
         Some("testnet".into()),
         Some(vec!["127.0.0.1:9".into()]),
