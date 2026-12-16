@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TorrentPage from './TorrentPage'
 import { addTorrent, pauseTorrent, recheckTorrent, removeTorrent, forceRemoveTorrent } from '../hooks/useNode'
@@ -9,7 +9,7 @@ import { addTorrent, pauseTorrent, recheckTorrent, removeTorrent, forceRemoveTor
 const torrent = vi.hoisted(() => ({
   id: 'torrent-1',
   name: 'Test torrent',
-  infoHash: 'abc123',
+  infoHash: 'ab'.repeat(20),
   state: 'Downloading',
   progress: 0.25,
   sizeBytes: 1024,
@@ -84,12 +84,27 @@ vi.mock('../hooks/useWallet', () => ({
   formatVTR: (satoshis: number) => `${satoshis / 100_000_000} VTR`,
 }))
 
+function ChatLocationProbe() {
+  const location = useLocation()
+  return <pre data-testid="chat-location-state">{JSON.stringify(location.state)}</pre>
+}
+
 function renderPage() {
   return render(
-    <MemoryRouter>
-      <TorrentPage />
-    </MemoryRouter>
+    <MemoryRouter initialEntries={['/torrents']}>
+      <Routes>
+        <Route path="/torrents" element={<TorrentPage />} />
+        <Route path="/chat" element={<ChatLocationProbe />} />
+      </Routes>
+    </MemoryRouter>,
   )
+}
+
+function readChatState(): Record<string, unknown> {
+  return JSON.parse(screen.getByTestId('chat-location-state').textContent ?? 'null') as Record<
+    string,
+    unknown
+  >
 }
 
 describe('torrent controls', () => {
@@ -168,6 +183,53 @@ describe('torrent controls', () => {
         undefined,
       ),
     )
+  })
+
+  it('offers Discuss and Share navigation from a torrent row', () => {
+    vi.mocked(addTorrent).mockClear()
+    renderPage()
+    fireEvent.click(screen.getByTestId('torrent-discuss-torrent-1'))
+    const discuss = readChatState()
+    expect(discuss.thread).toEqual({
+      kind: 'torrent',
+      infoHash: 'ab'.repeat(20),
+      name: 'Test torrent',
+    })
+    expect(discuss).not.toHaveProperty('magnetDraft')
+    expect(addTorrent).not.toHaveBeenCalled()
+    cleanup()
+
+    renderPage()
+    fireEvent.click(screen.getByTestId('torrent-share-torrent-1'))
+    const share = readChatState()
+    expect(share.thread).toEqual({
+      kind: 'torrent',
+      infoHash: 'ab'.repeat(20),
+      name: 'Test torrent',
+    })
+    expect(share.magnetDraft).toEqual({
+      infoHash: 'ab'.repeat(20),
+      name: 'Test torrent',
+      totalSize: 1024,
+      magnet: `magnet:?xt=urn:btih:${'ab'.repeat(20)}&dn=Test%20torrent&tr=${encodeURIComponent('http://tracker.example/announce')}`,
+    })
+    expect(addTorrent).not.toHaveBeenCalled()
+  })
+
+  it('disables Discuss and Share for an invalid info hash with a reason', () => {
+    torrent.infoHash = 'abc123'
+    try {
+      renderPage()
+      const discuss = screen.getByTestId('torrent-discuss-torrent-1')
+      const share = screen.getByTestId('torrent-share-torrent-1')
+      expect(discuss).toBeDisabled()
+      expect(share).toBeDisabled()
+      expect(discuss.getAttribute('title')).toMatch(/info hash/i)
+      expect(share.getAttribute('title')).toMatch(/info hash/i)
+      expect(screen.getByTestId('torrent-chat-unavailable-torrent-1')).toHaveTextContent(/info hash/i)
+    } finally {
+      torrent.infoHash = 'ab'.repeat(20)
+    }
   })
 
   it('accepts a .torrent file and sends it as base64', async () => {

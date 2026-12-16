@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { describeError } from '../api'
 import {
   Upload, Download, Play, Pause, Trash2, Plus,
-  Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle, Wrench, ListChecks, Gauge, Timer
+  Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle, Wrench, ListChecks, Gauge, Timer,
+  MessageCircle, Share2
 } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import TorrentSettingsPanel from '../components/TorrentSettingsPanel'
@@ -11,6 +12,7 @@ import TorrentFilesPanel from '../components/TorrentFilesPanel'
 import TorrentLimitsPanel from '../components/TorrentLimitsPanel'
 import { useTorrentSessions, useTorrentSettings, addTorrent, pauseTorrent, resumeTorrent, recheckTorrent, removeTorrent, forceRemoveTorrent, type TorrentSession } from '../hooks/useNode'
 import { downloadTorrentEarningsCsv, summarizeTorrentEarnings } from '../utils/torrentEarnings'
+import { buildTorrentShare } from '../utils/chatThreads'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -70,6 +72,7 @@ function EmptyState({ title, action }: { title: string; action: string }) {
 }
 
 export default function TorrentPage() {
+  const navigate = useNavigate()
   const { data: sessions, loading, error, refresh } = useTorrentSessions(5_000)
   const { data: torrentSettings } = useTorrentSettings(30_000)
   const inboundSeeding = torrentSettings?.seeding ?? false
@@ -436,6 +439,13 @@ export default function TorrentPage() {
               <div className="space-y-4">
                 {torrents.map((torrent: TorrentSession) => {
               const progressPct = Math.round(torrent.progress * 100)
+              const share = buildTorrentShare({
+                infoHash: torrent.infoHash,
+                name: torrent.name,
+                sizeBytes: torrent.sizeBytes,
+                trackers: torrent.trackers,
+              })
+              const chatUnavailableReason = 'Cannot open chat: invalid info hash'
               return (
                 <div key={torrent.id} className="border border-navy-700/60 rounded-xl p-4">
                   {/* Name and status */}
@@ -534,6 +544,42 @@ export default function TorrentPage() {
                           paid -{formatVTR(torrent.vtrSettledPaidSatoshis)}
                         </span>
                       )}
+                      {!share && (
+                        <span
+                          data-testid={`torrent-chat-unavailable-${torrent.id}`}
+                          className="text-[11px] text-amber-400"
+                        >
+                          Invalid info hash — chat unavailable
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        data-testid={`torrent-discuss-${torrent.id}`}
+                        disabled={!share}
+                        title={share ? `Discuss ${torrent.name} in chat` : chatUnavailableReason}
+                        onClick={() => {
+                          if (!share) return
+                          navigate('/chat', { state: { thread: share.thread } })
+                        }}
+                        className="flex items-center gap-1 text-xs text-gray-400 hover:text-vtorrent-300 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <MessageCircle size={12} />
+                        Discuss
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`torrent-share-${torrent.id}`}
+                        disabled={!share}
+                        title={share ? `Share ${torrent.name} in chat` : chatUnavailableReason}
+                        onClick={() => {
+                          if (!share) return
+                          navigate('/chat', { state: share })
+                        }}
+                        className="flex items-center gap-1 text-xs text-gray-400 hover:text-vtorrent-300 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Share2 size={12} />
+                        Share
+                      </button>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"

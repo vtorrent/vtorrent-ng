@@ -54,6 +54,27 @@ export interface ChatProfile {
 export type ChatMessageState = 'pending' | 'delivered' | 'unconfirmed'
 export type ChatMessageDirection = 'incoming' | 'outgoing'
 
+export type ChatThreadRef =
+  | { kind: 'torrent'; infoHash: string; name?: string | null }
+  | { kind: 'trade'; reference: string; label?: string | null }
+
+export interface ChatMagnetCard {
+  infoHash: string
+  name: string
+  totalSize: number | null
+  magnet: string
+}
+
+export type ChatThreadFilter =
+  | { scope: 'all' }
+  | { scope: 'main' }
+  | { scope: 'thread'; thread: ChatThreadRef }
+
+export interface ChatThreadSummary {
+  thread: ChatThreadRef
+  lastMessageAt: number
+}
+
 export interface ChatMessage {
   messageId: string
   contactSigningKey: string
@@ -62,6 +83,8 @@ export interface ChatMessage {
   timestamp: number
   state: ChatMessageState
   attempts: number
+  thread?: ChatThreadRef | null
+  magnet?: ChatMagnetCard | null
 }
 
 export interface AddressProofPreview {
@@ -236,20 +259,61 @@ export async function declineChatRequest(signingKey: string): Promise<ChatProfil
   return invokeChat<ChatProfile>('decline_chat_request', { signingKey })
 }
 
-export async function sendChatMessage(signingKey: string, body: string): Promise<ChatMessage> {
-  return invokeChat<ChatMessage>('send_chat_message', { signingKey, body })
+function serializeThreadRef(thread: ChatThreadRef): Record<string, unknown> {
+  if (thread.kind === 'torrent') {
+    return {
+      kind: 'torrent',
+      info_hash: thread.infoHash,
+      ...(thread.name != null ? { name: thread.name } : {}),
+    }
+  }
+  return {
+    kind: 'trade',
+    reference: thread.reference,
+    ...(thread.label != null ? { label: thread.label } : {}),
+  }
+}
+
+function serializeMagnetCard(magnet: ChatMagnetCard): Record<string, unknown> {
+  return {
+    info_hash: magnet.infoHash,
+    name: magnet.name,
+    total_size: magnet.totalSize,
+    magnet: magnet.magnet,
+  }
+}
+
+function serializeThreadFilter(filter: ChatThreadFilter): Record<string, unknown> {
+  if (filter.scope === 'thread') {
+    return { scope: 'thread', thread: serializeThreadRef(filter.thread) }
+  }
+  return { scope: filter.scope }
+}
+
+export async function sendChatMessage(
+  signingKey: string,
+  body: string,
+  options?: { thread?: ChatThreadRef | null; magnet?: ChatMagnetCard | null },
+): Promise<ChatMessage> {
+  const args: Record<string, unknown> = { signingKey, body }
+  if (options?.thread) args.thread = serializeThreadRef(options.thread)
+  if (options?.magnet) args.magnet = serializeMagnetCard(options.magnet)
+  return invokeChat<ChatMessage>('send_chat_message', args)
 }
 
 export async function listChatMessages(
   signingKey: string,
   limit: number | null = 50,
   before: number | null = null,
+  filter?: ChatThreadFilter,
 ): Promise<ChatMessage[]> {
-  return invokeChat<ChatMessage[]>('list_chat_messages', {
-    signingKey,
-    limit,
-    before,
-  })
+  const args: Record<string, unknown> = { signingKey, limit, before }
+  if (filter !== undefined) args.filter = serializeThreadFilter(filter)
+  return invokeChat<ChatMessage[]>('list_chat_messages', args)
+}
+
+export async function listChatThreads(signingKey: string): Promise<ChatThreadSummary[]> {
+  return invokeChat<ChatThreadSummary[]>('list_chat_threads', { signingKey })
 }
 
 export async function muteChatContact(signingKey: string, muted: boolean): Promise<ChatProfile> {

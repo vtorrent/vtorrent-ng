@@ -1,8 +1,9 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { describeError } from '../api'
 import {
   Plus, CheckCircle, XCircle,
-  Zap, Info, RefreshCw, AlertCircle, ArrowRightLeft
+  Zap, Info, RefreshCw, AlertCircle, ArrowRightLeft, MessageCircle
 } from 'lucide-react'
 import { formatVTR, useWallet } from '../hooks/useWallet'
 import SwapWorkspace from '../components/SwapWorkspace'
@@ -11,6 +12,7 @@ import {
   getSwapStatus, reconcileBtcSwap, type BtcChainStatus, type SwapChainStatus, type DexOrder,
   getVtrRefundHistory, bumpVtrRefund, type VtrRefundHistory,
 } from '../hooks/useNode'
+import { buildTradeDiscussion } from '../utils/chatThreads'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -42,6 +44,7 @@ function orderSide(order: DexOrder): 'buy' | 'sell' {
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export default function TradePage() {
+  const navigate = useNavigate()
   const { defaultPqAddress } = useWallet()
   const { data: orders, loading, error, refresh } = useDexOrders(10_000)
   const [tab, setTab] = useState<'orderbook' | 'create' | 'myorders' | 'swap'>('orderbook')
@@ -78,6 +81,12 @@ export default function TradePage() {
   const spread = sells.length && buys.length
     ? ((sells[0].rate - buys[0].rate) / sells[0].rate * 100).toFixed(2)
     : null
+
+  const discussOrder = (order: DexOrder) => {
+    const discussion = buildTradeDiscussion(order)
+    if (!discussion) return
+    navigate('/chat', { state: discussion })
+  }
 
   const handleCancel = async (id: string) => {
     setCancelling(id)
@@ -179,20 +188,39 @@ export default function TradePage() {
               <div className="card">
                 <h3 className="text-sm font-semibold text-red-400 mb-3">Sell Orders (Asks)</h3>
                 <div className="space-y-1">
-                  <div className="grid grid-cols-3 text-xs text-gray-400 pb-2 border-b border-navy-800">
+                  <div className="grid grid-cols-[1.2fr_1fr_1fr_auto] gap-2 text-xs text-gray-400 pb-2 border-b border-navy-800">
                     <span>Rate</span>
                     <span className="text-right">Amount (VTR)</span>
                     <span className="text-right">Expires</span>
+                    <span className="text-right">Chat</span>
                   </div>
                   {sells.length === 0 ? (
                     <p className="text-xs text-gray-400 py-3">No sell orders.</p>
-                  ) : sells.map((order: DexOrder) => (
-                    <div key={order.id} className="grid grid-cols-3 text-xs py-1.5 hover:bg-red-900/10 rounded px-1 cursor-pointer transition-colors">
-                      <span className="text-red-400 font-mono">{order.rate.toFixed(8)}</span>
-                      <span className="text-right text-gray-300 font-mono">{formatVTR(order.offerAmountSatoshis)}</span>
-                      <span className="text-right text-gray-400">{expiresIn(order.expiresAt)}</span>
-                    </div>
-                  ))}
+                  ) : sells.map((order: DexOrder) => {
+                    const discussion = buildTradeDiscussion(order)
+                    const reason = 'Cannot open chat: invalid order reference'
+                    return (
+                      <div key={order.id} className="grid grid-cols-[1.2fr_1fr_1fr_auto] items-center gap-2 text-xs py-1.5 hover:bg-red-900/10 rounded px-1 cursor-pointer transition-colors">
+                        <span className="text-red-400 font-mono">{order.rate.toFixed(8)}</span>
+                        <span className="text-right text-gray-300 font-mono">{formatVTR(order.offerAmountSatoshis)}</span>
+                        <span className="text-right text-gray-400">{expiresIn(order.expiresAt)}</span>
+                        <button
+                          type="button"
+                          data-testid={`trade-discuss-${order.id}`}
+                          disabled={!discussion}
+                          title={discussion ? `Discuss order ${order.id}` : reason}
+                          onClick={event => {
+                            event.stopPropagation()
+                            discussOrder(order)
+                          }}
+                          className="flex items-center justify-end gap-1 text-vtorrent-300 hover:text-vtorrent-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <MessageCircle size={11} />
+                          Discuss
+                        </button>
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
 
@@ -200,20 +228,39 @@ export default function TradePage() {
               <div className="card">
                 <h3 className="text-sm font-semibold text-emerald-400 mb-3">Buy Orders (Bids)</h3>
                 <div className="space-y-1">
-                  <div className="grid grid-cols-3 text-xs text-gray-400 pb-2 border-b border-navy-800">
+                  <div className="grid grid-cols-[1.2fr_1fr_1fr_auto] gap-2 text-xs text-gray-400 pb-2 border-b border-navy-800">
                     <span>Rate</span>
                     <span className="text-right">Amount (VTR)</span>
                     <span className="text-right">Expires</span>
+                    <span className="text-right">Chat</span>
                   </div>
                   {buys.length === 0 ? (
                     <p className="text-xs text-gray-400 py-3">No buy orders.</p>
-                  ) : buys.map((order: DexOrder) => (
-                    <div key={order.id} className="grid grid-cols-3 text-xs py-1.5 hover:bg-emerald-900/10 rounded px-1 cursor-pointer transition-colors">
-                      <span className="text-emerald-400 font-mono">{order.rate.toFixed(8)}</span>
-                      <span className="text-right text-gray-300 font-mono">{formatVTR(order.requestAmountSatoshis)}</span>
-                      <span className="text-right text-gray-400">{expiresIn(order.expiresAt)}</span>
-                    </div>
-                  ))}
+                  ) : buys.map((order: DexOrder) => {
+                    const discussion = buildTradeDiscussion(order)
+                    const reason = 'Cannot open chat: invalid order reference'
+                    return (
+                      <div key={order.id} className="grid grid-cols-[1.2fr_1fr_1fr_auto] items-center gap-2 text-xs py-1.5 hover:bg-emerald-900/10 rounded px-1 cursor-pointer transition-colors">
+                        <span className="text-emerald-400 font-mono">{order.rate.toFixed(8)}</span>
+                        <span className="text-right text-gray-300 font-mono">{formatVTR(order.requestAmountSatoshis)}</span>
+                        <span className="text-right text-gray-400">{expiresIn(order.expiresAt)}</span>
+                        <button
+                          type="button"
+                          data-testid={`trade-discuss-${order.id}`}
+                          disabled={!discussion}
+                          title={discussion ? `Discuss order ${order.id}` : reason}
+                          onClick={event => {
+                            event.stopPropagation()
+                            discussOrder(order)
+                          }}
+                          className="flex items-center justify-end gap-1 text-vtorrent-300 hover:text-vtorrent-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <MessageCircle size={11} />
+                          Discuss
+                        </button>
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
 
@@ -319,6 +366,8 @@ export default function TradePage() {
             <div className="space-y-3">
               {orders.map((order: DexOrder) => {
                 const side = orderSide(order)
+                const discussion = buildTradeDiscussion(order)
+                const discussReason = 'Cannot open chat: invalid order reference'
                 return (
                   <div key={order.id} className="flex items-center gap-4 py-3 border-b border-navy-800/60 last:border-0">
                     <div className={`w-2 h-2 rounded-full flex-shrink-0 ${
@@ -342,6 +391,17 @@ export default function TradePage() {
                       )}
                     </div>
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid={`trade-discuss-${order.id}`}
+                        disabled={!discussion}
+                        title={discussion ? `Discuss order ${order.id}` : discussReason}
+                        onClick={() => discussOrder(order)}
+                        className="text-xs text-vtorrent-300 hover:text-vtorrent-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1"
+                      >
+                        <MessageCircle size={11} />
+                        Discuss
+                      </button>
                       {order.status === 'open' && (
                         <>
                           <span className="badge-yellow">Open</span>
