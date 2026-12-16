@@ -166,9 +166,15 @@ globally, and expires after 30 seconds.
 - Persist seen message IDs for one hour after receipt, bounded to 1,000 per contact and
   50,000 total. Retain up to 1,000 messages per contact and 10,000 total, with oldest
   eviction. Cap stored body bytes at 16 MiB per profile.
-- Accept up to 30 new messages per minute per accepted contact. Requests have no body.
-  Limit the pending request inbox to 50. Limit handshakes and requests per route and
-  globally. Apply separate frame and byte budgets including retries. Drop blocked
+- Accept up to `MAX_MESSAGES_PER_MINUTE_PER_CONTACT = 30` new messages per minute per
+  accepted contact. Requests have no body. Limit the pending request inbox to
+  `MAX_PENDING_REQUESTS = 50`. Limit handshake attempts to
+  `MAX_HANDSHAKES_PER_MINUTE_PER_PEER = 10` and
+  `MAX_HANDSHAKES_PER_MINUTE_GLOBAL = 200`. Apply frame and byte budgets per minute:
+  `MAX_FRAMES_PER_MINUTE_PER_PEER = 240`,
+  `MAX_BYTES_PER_MINUTE_PER_PEER = 256 * 1024`,
+  `MAX_FRAMES_PER_MINUTE_GLOBAL = 2_000`, and
+  `MAX_BYTES_PER_MINUTE_GLOBAL = 4 * 1024 * 1024`, including retries. Drop blocked
   traffic before storage or receipts. Muting suppresses notifications only.
 - Messages from a contact are accepted only when the contact is allowed to send:
   - one-way request: the initiator after receiving Accept; the recipient after

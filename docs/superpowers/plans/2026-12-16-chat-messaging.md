@@ -21,6 +21,7 @@
 - Total overlay UDP payload is at most 1,200 bytes. `MAX_CHAT_FRAME = 1,131`, `MAX_FRAGMENT_BODY = 960`, `MAX_MESSAGE_BODY = 8,192`, `MAX_FRAGMENTS = 9`.
 - Reject timestamps outside ±300 seconds, duplicate/conflicting fragments, replays, stale nonces, oversized frames, unknown kinds, and trailing bytes.
 - Persist a message and its dedupe entry atomically before sending an Ack. Re-ack duplicates without storing or notifying twice. Retry at 1, 2, 4, and 8 seconds with the same message ID and fresh transport nonces; mark Unconfirmed after the last retry.
+- Rate budgets: `MAX_PENDING_REQUESTS = 50`, `MAX_MESSAGES_PER_MINUTE_PER_CONTACT = 30`, `MAX_HANDSHAKES_PER_MINUTE_PER_PEER = 10`, `MAX_HANDSHAKES_PER_MINUTE_GLOBAL = 200`, `MAX_FRAMES_PER_MINUTE_PER_PEER = 240`, `MAX_BYTES_PER_MINUTE_PER_PEER = 256 * 1024`, `MAX_FRAMES_PER_MINUTE_GLOBAL = 2_000`, `MAX_BYTES_PER_MINUTE_GLOBAL = 4 * 1024 * 1024`. Count retries against frame and byte budgets; drop over-budget input silently.
 - Every chat read and non-disable mutation requires an unlocked wallet and the 100 VTR holding policy. Disable requires unlock but not holding. On lock, switch, disable, or eligibility loss, drop the engine, sessions, handshake state, retries, and queued work. Never expose seeds, history keys, raw invitation tokens, or message bodies in logs or JavaScript beyond the active QR and the user's own history.
 - Keep the existing Phase 1 store backward compatible by migrating version 1 to version 2. Run Rust tests with `TMPDIR="$PWD/target/test-tmp"`. Update `release/Cargo.lock` after dependency changes.
 - Commit after each task. Run `cargo fmt --all -- --check` and focused clippy/tests before each commit.
@@ -231,8 +232,8 @@ git commit -m "feat(chat): add encrypted message and request store v2"
   - `prepare_outgoing_request(signing_key, request_id: [u8; 16], now) -> Result<ChatProfile>`; requires a preview with token and overlay node ID.
   - `record_incoming_request(assertion: &ChatIdentityAssertion, token: Option<[u8; 32]>, request_id: [u8; 16], now) -> Result<IncomingRequestOutcome>` where the outcome is `Created`, `Idempotent`, `AcceptedContact`, or `Rejected`.
   - `accept_incoming(signing_key, now) -> Result<()>`, `decline_incoming(signing_key, now) -> Result<()>`, `record_accept(signing_key, now) -> Result<()>`, `record_decline(signing_key, now) -> Result<()>`, `can_send(signing_key) -> Result<bool>`, `can_receive(signing_key) -> Result<bool>`.
-  - `queue_outgoing_message(signing_key, message_id: [u8; 16], body: &str, timestamp: u64, now) -> Result<StoredMessage>`.
-  - `store_incoming_message(signing_key, message_id, body, timestamp, now) -> Result<IncomingMessageOutcome>` with `Stored` and `Duplicate`.
+  - `queue_outgoing_message(signing_key, message_id: [u8; 16], body: &str, timestamp: u64, now) -> Result<StoredMessage>`; returns `ChatError::RateLimited` when the contact has 30 new messages in the last 60 seconds.
+  - `store_incoming_message(signing_key, message_id, body, timestamp, now) -> Result<IncomingMessageOutcome>` with `Stored`, `Duplicate`, and `RateLimited`; counts pending incoming requests and rejects a new unknown request when `MAX_PENDING_REQUESTS` is reached in `record_incoming_request`.
   - `mark_delivered(message_id, now)`, `mark_retry(message_id, attempts, next_retry_at, now)`, `mark_unconfirmed(message_id, now)`, `due_retries(now) -> Result<Vec<StoredMessage>>`, `list_messages(signing_key, limit, before_timestamp) -> Result<Vec<StoredMessage>>`.
   - `set_muted(signing_key, muted, now)`, `set_presence_enabled(signing_key, enabled, now)`, `record_presence(signing_key, now)`, `record_address_proof(signing_key, address, now)`.
   - `contact_route(signing_key) -> Result<Option<(String, [u8; 32], Option<SocketAddr>, Option<[u8; 32]>)>>` (signing key, overlay ID, endpoint, pending token) for the engine.
@@ -305,6 +306,7 @@ Test harness: two temp stores, two `ChatIdentity`s, two `ChatRoute`s; a `deliver
 - `crossed_requests_require_both_accepts`: A and B request each other; neither can send until both accept; messages before acceptance are rejected and not stored.
 - `message_loss_and_duplicate_ack`: drop the first Ack, tick retries with the same message ID and a fresh transport nonce; deliver the message twice; recipient stores once and re-acks; sender becomes Delivered; after all retries without Ack it becomes Unconfirmed.
 - `udp_reordering_fragmentation_and_replay`: deliver fragments out of order; duplicate and old nonces are dropped; conflicting fragment drops the message; a replayed completed message is re-acked but not stored twice.
+- `rate_budgets_drop_floods_and_reject_excess_requests`: 11th handshake in a minute from one peer is dropped; per-peer and global frame/byte budgets drop excess input including repeated frames; a 51st pending incoming request is rejected; a 31st new message in a minute is rejected or not stored.
 - `stale_timestamp_oversize_and_bad_recipient_are_rejected`.
 - `restart_resumes_pending_without_duplicate_history`: build a new engine from the same store after an Unconfirmed message; `tick` resends and a duplicate incoming is not stored.
 - `handshake_retries_and_accept_retries_are_bounded`.
