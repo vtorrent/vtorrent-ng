@@ -1,10 +1,10 @@
 # Chat
 
-Status: Phase 2A and Phase 2B-1 implemented. Desktop clients exchange online, direct, end-to-end encrypted messages over the overlay, including torrent/trade threads and magnet cards. HTTP RPC, the daemon-backed chat session, and outbound relay sending remain Phase 2B.
+Status: Phase 2A, Phase 2B-1, and Phase 2B-2 implemented. Desktop clients and the daemon/RPC server share the headless `vtorrent-chat-runtime` worker: desktop and standalone daemon clients exchange online, direct, end-to-end encrypted messages over the overlay, including torrent/trade threads and magnet cards, and authenticated HTTP RPC clients can drive the same daemon-backed chat session under `/api/v1/chat`. Phase 2B-3 outbound relay sending remains planned.
 
 ## What works
 
-- Each wallet has an independent chat identity per network: a secp256k1 contact-signing key, an X25519 Noise key, and a random history key. None derive from the wallet seed or a spending key.
+- Each wallet has an independent chat identity per network: a secp256k1 contact-signing key, an X25519 Noise key, and a random history key. None derive from the wallet seed or a spending key. Desktop chat stores them in the encrypted desktop wallet (`WalletData` v5); daemon/RPC chat stores them in the encrypted hot wallet (`HotWalletData` v3). Both hosts use the same `vtorrent-chat-runtime` worker, `ChatEngine`, store format, access gates, retries, and thread behavior.
 - Chat is disabled by default. Enabling it requires an unlocked wallet and the same holding policy as torrent downloads: 100 VTR on public testnet and mainnet, zero on local regtest. The VTR is not spent.
 - A contact code is a private `vtrchat1:` invitation that expires after 24 hours and can be rotated or revoked by disabling chat. Phase 2A codes include the overlay node ID and an endpoint when the overlay exposes one. The raw invitation token is never returned separately or logged. A changed key for an existing contact requires explicit replacement confirmation. Loopback, private, link-local, CGNAT, unspecified, multicast, broadcast, and ULA endpoints are treated as local network endpoints: the desktop shows the endpoint and requires confirmation before dialing it. Global endpoints and codes without an endpoint are allowed automatically.
 - Scanning a code saves a preview. Choosing **Send request** starts the encrypted handshake and presents the token. The recipient must explicitly accept before either side can send text. Crossed requests require acceptance on both sides. Declining consumes the invitation.
@@ -29,8 +29,7 @@ Status: Phase 2A and Phase 2B-1 implemented. Desktop clients exchange online, di
 
 ## What is not available
 
-- HTTP RPC routes and the daemon-backed chat session (Phase 2B).
-- Automatic outbound relay sending. Desktop chat uses direct overlay sessions; if no direct route exists, messages remain pending or unconfirmed.
+- Automatic outbound relay sending (Phase 2B-3). Desktop and daemon chat use direct overlay sessions; if no direct route exists, messages remain pending or unconfirmed.
 - Thread discovery, membership, or server-side thread state beyond local message filters and summaries. Magnet card metadata and names are unverified claims until the torrent is fetched.
 - Groups, channels, offline delivery, attachments, disappearing messages, multi-device sync, and OS notifications.
 - Anonymity. The overlay exposes network endpoints and traffic timing. Tor and I2P are separate transports.
@@ -39,11 +38,13 @@ Status: Phase 2A and Phase 2B-1 implemented. Desktop clients exchange online, di
 
 The desktop checks wallet unlock and `require_vtr_holding` before every chat read and non-disable mutation, and rechecks each command, ingress event, and periodic tick. Disabling chat requires an unlocked wallet and a running node, but not the holding threshold. A zero threshold still requires an unlocked wallet. The ineligible screen also offers **Disable chat**.
 
-The desktop public-testnet profile enables the overlay. If the overlay is unavailable, profile and network commands return an offline error; local history listing and disabling chat remain available while unlocked and eligible. On wallet lock, wallet switch, disable, eligibility loss, or overlay loss, the chat worker drops its engine, sessions, handshakes, retries, and queued network work. The UI polls chat status every two seconds, stops profile and message polling, ignores live events, and clears the QR code, contacts, conversation history, drafts, proof previews, and unread state whenever chat is not enabled or status/profile loading fails. The gate is local client policy. A modified client can skip it, and a chat recipient cannot verify the sender's balance.
+The desktop public-testnet profile enables the overlay. The daemon enables the overlay on the public-testnet profile and on mainnet or legacy `--testnet` profiles unless `--isolated` is set; regtest is isolated with the overlay disabled for local-only chat. The daemon starts the shared runtime on every profile, mapping public testnet and legacy testnet to the testnet chat network, regtest to regtest, and mainnet to mainnet. The desktop also installs its shared runtime handle in the in-process RPC state so desktop `/api/v1/chat` routes use the desktop wallet and host.
+
+If the overlay is unavailable, profile and network commands return an offline error; local history listing, thread summaries, and disabling chat remain available while unlocked and eligible. On wallet lock, wallet switch, import overwrite, disable, eligibility loss, or overlay loss, the chat worker drops its engine, sessions, handshakes, retries, and queued network work. The desktop UI polls chat status every two seconds, stops profile and message polling, ignores live events, and clears the QR code, contacts, conversation history, drafts, proof previews, and unread state whenever chat is not enabled or status/profile loading fails. RPC clients poll status and history and must discard cached chat data on the same access transitions. The gate is local client policy. A modified client can skip it, and a chat recipient cannot verify the sender's balance.
 
 ## Storage and backup
 
-The profile ID and keys live in the encrypted wallet. Back up both the wallet file and the chat directory. Restoring a wallet seed or mnemonic alone does not restore chat keys. A 2.0.0 client cannot read a version 5 wallet after chat keys are added.
+The profile ID and keys live in the encrypted wallet. Back up both the wallet file and the chat directory. Restoring a wallet seed or mnemonic alone does not restore chat keys. A 2.0.0 client cannot read a version 5 desktop wallet after chat keys are added, and an older daemon that only understands hot-wallet payload versions 1 and 2 cannot unlock a version 3 `wallet.json` written after RPC chat secrets are added. Existing v1/v2 hot wallets remain readable; the first successful chat-secret write upgrades the encrypted payload to v3. Importing a hot wallet with overwrite clears the in-memory chat secrets and passphrase, drops the runtime engine, and leaves any existing chat store subject to the same orphan-profile fail-closed check.
 
 The store is version 3. Version 2 stores migrate by bumping the version and preserving all data. Version 1 stores use the conservative migration: contacts, blocks, and the invitation are preserved, contacts are marked unready, and old message/seen/proof data is cleared. Phase 2A clients reject and silently drop structured frames with the unknown flag bit rather than render thread/magnet messages, but plain messages remain compatible. Phase 1 contacts have no overlay node ID or stored invitation token; the UI asks for a fresh contact code and replacement confirmation before messaging.
 
@@ -64,6 +65,40 @@ If chat data exists for a different profile, including when this wallet has its 
 11. Open **Discuss** on a torrent and **Discuss** on a trade order (order book and my orders). Confirm `/chat` opens the corresponding torrent or trade thread, thread chips filter Main/thread history, labels are display-only, and messages sent in a thread stay in that thread.
 12. Open chat with a pending torrent/trade thread and magnet draft, then disable chat or lose eligibility; confirm the thread bar, chips, pending thread, magnet draft, magnet cards, and history disappear and do not return after re-enabling (chat returns to Main with no pending thread/magnet). Repeat with wallet lock and profile polling failure, confirming cached content clears until access returns.
 13. Disable chat on one client; the QR and conversation should disappear and the other side should stop receiving replies. Drop below the holding threshold and confirm the ineligible notice still offers **Disable chat** and that history disappears. Lock the wallet and confirm chat reports locked and clears content until unlock.
+
+### Daemon and HTTP RPC manual test
+
+Start two public-testnet daemons with separate data directories, RPC ports, and P2P listen ports, for example `--public-testnet --data-dir <dir> --rpc-addr 127.0.0.1:22525 --listen 127.0.0.1:22526` and `22527`/`22528`. When an API key is configured, send `-H "X-Api-Key: $KEY"` on every request; add `-H 'Content-Type: application/json'` for POST bodies. Set `A` and `B` to the two base URLs and fund each wallet to at least 100 VTR.
+
+1. Import and unlock each hot wallet, then confirm status:
+   ```bash
+   curl -s -X POST "$A/api/v1/wallet/import" -H 'Content-Type: application/json' \
+     -d '{"wif":"<wif>","passphrase":"<pass>"}'
+   curl -s -X POST "$A/api/v1/wallet/unlock" -H 'Content-Type: application/json' \
+     -d '{"passphrase":"<pass>","timeout_seconds":300}'
+   curl -s "$A/api/v1/chat/status"
+   ```
+   Status should report `disabled` (not `locked` or `ineligible`). With chat disabled, `POST /api/v1/chat/profile` returns 400.
+2. Enable chat on both daemons with `POST /api/v1/chat/enable`. Each response is a `ChatProfile` containing `qr`, `signing_key`, `overlay_node_id`, and `endpoint`; `GET /api/v1/chat/status` should now report `enabled`. Treat the QR as a private invitation.
+3. Import B's `qr` on A via `POST /api/v1/chat/contacts/import` with `{"qr":"<B qr>","alias":"b"}`. If the endpoint is local/private, confirm it with `POST /api/v1/chat/contacts/confirm-endpoint` and `{"signing_key":"<B signing_key>"}`. Start the request on A with `POST /api/v1/chat/contacts/request` and `{"signing_key":"<B signing_key>"}`. On B, fetch `GET /api/v1/chat/profile`, accept A with `POST /api/v1/chat/contacts/accept` and `{"signing_key":"<A signing_key>"}`. Both profiles should show the contact as accepted.
+4. Send a plain text message from A with `POST /api/v1/chat/messages/send` and `{"signing_key":"<B signing_key>","body":"hello"}`. Confirm B receives it via `POST /api/v1/chat/messages/list` and that B can reply.
+5. Send a structured torrent/magnet message from A with `POST /api/v1/chat/messages/send`:
+   ```json
+   {
+     "signing_key": "<B signing_key>",
+     "body": "",
+     "thread": {"kind": "torrent", "info_hash": "<40 lowercase hex>", "name": "Example"},
+     "magnet": {
+       "info_hash": "<40 lowercase hex>",
+       "name": "Example",
+       "total_size": 12345,
+       "magnet": "magnet:?xt=urn:btih:<40 lowercase hex>&dn=Example"
+     }
+   }
+   ```
+   On B call `POST /api/v1/chat/messages/list` with `{"signing_key":"<A signing_key>","limit":50,"filter":{"scope":"thread","thread":{"kind":"torrent","info_hash":"<40 lowercase hex>"}}}` and `POST /api/v1/chat/threads/list`. Confirm the stored message has `thread` and `magnet` fields and the thread summary contains no message body. Confirm no download, trade, or payment happens over chat RPC; downloading requires a separate holding-gated torrent add call.
+6. Lock A with `POST /api/v1/wallet/lock`. `GET /api/v1/chat/status` should report `locked`, and chat list/profile/mutation calls should return 403 until unlock. Unlock A again and confirm status returns. Drop a wallet below the holding threshold: status reports `ineligible`, non-disable chat operations return 400, and `POST /api/v1/chat/disable` still succeeds while unlocked. While disabled, profile and message mutations return 400 and status reports `disabled`.
+7. On an existing enabled profile with local history, make the overlay unavailable (for example stop the overlay or run a testnet profile with `--isolated` against the same chat store). Confirm `POST /api/v1/chat/messages/list` and `POST /api/v1/chat/threads/list` still return local history and `POST /api/v1/chat/disable` works while unlocked and eligible, while enable/network operations return 400 `chat is offline/unavailable`. On isolated regtest, enable and network operations return the same offline error because the runtime has no overlay route; local list/thread calls succeed only when a previously enabled store and secrets exist for the regtest network.
 
 ## Related
 

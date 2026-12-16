@@ -2,7 +2,9 @@
 
 Approved 2026-12-15. Phase 1 local foundation and Phase 2A desktop messaging are implemented from
 [the foundation plan](../plans/2026-12-15-chat-foundation.md) and
-[the messaging plan](../plans/2026-12-16-chat-messaging.md); Phase 2B is pending.
+[the messaging plan](../plans/2026-12-16-chat-messaging.md). Phase 2B-1 desktop
+threads/magnets and Phase 2B-2 shared runtime plus HTTP RPC/daemon chat are
+implemented; Phase 2B-3 outbound relay sending remains pending.
 See [the chat wire protocol](2026-12-16-chat-wire-design.md) and [chat status](../../chat.md).
 This supersedes the wallet-address contact format in `d14e280d`. See [testnet vision, section 5](../../testnet-vision.md#5-encrypted-p2p-messaging).
 

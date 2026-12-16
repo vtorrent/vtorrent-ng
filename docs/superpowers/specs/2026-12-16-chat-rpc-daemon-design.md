@@ -1,6 +1,6 @@
 # Chat HTTP RPC and daemon-backed chat session
 
-Status: proposed for approval. Phase 2B-2 of the chat roadmap. Approach A: shared headless chat runtime.
+Status: implemented. Phase 2B-2 of the chat roadmap. Approach A: shared headless chat runtime.
 
 ## Intent
 

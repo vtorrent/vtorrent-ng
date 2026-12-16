@@ -5,18 +5,25 @@ Base URL: `http://127.0.0.1:22525`
 All request/response bodies are JSON. Authentication via `X-Api-Key` header.
 
 **Auth scope.** When `--rpc-api-key-file` or `VTORRENT_RPC_API_KEY` is set, every wallet, staking, DEX,
-torrent, swap, claim, broadcast and SPV endpoint requires the key — including
-the read-only wallet/staking/DEX endpoints, which expose the hot wallet
-address, balances, UTXO set and order book. Only node-info, blockchain
-lookups, mempool, fee estimate, BTC/SPV status, peers, `/metrics` and `/ws`
-remain open, as does `/health`. When the key is unset (the loopback default)
-all endpoints are open; the daemon refuses to bind a non-loopback address
-without a key.
+torrent, swap, claim, broadcast, SPV, and `/api/v1/chat` endpoint requires the
+key — including the read-only wallet/staking/DEX/chat endpoints, which expose
+the hot wallet address, balances, UTXO set, order book, and chat profiles or
+local history. Only node-info, blockchain lookups, mempool, fee estimate,
+BTC/SPV status, peers, `/metrics` and `/ws` remain open, as does `/health`.
+When the key is unset (the loopback default) all endpoints are open; the
+daemon refuses to bind a non-loopback address without a key. Chat routes are
+served by the same shared runtime as the desktop; requests still require an
+unlocked hot wallet and the chat holding policy where applicable.
 
 New hot-wallet imports encrypt the WIF and optional TOTP secret together, so
 2FA remains enforced after restart. Older WIF-only files remain readable, but
 they contain no saved TOTP configuration: re-import with the original TOTP
 secret to persist 2FA. Old binaries cannot unlock the new encrypted payload.
+Hot wallets that gain RPC chat secrets are persisted as `HotWalletData`
+version 3, which stores per-network encrypted chat secrets alongside the WIF,
+PQ seed, and TOTP state. Existing v1/v2 payloads remain readable and upgrade
+to v3 on the first chat-secret write; older daemons that only accept v1/v2
+cannot unlock a v3 `wallet.json`.
 
 ---
 
@@ -193,7 +200,9 @@ key is derived from the imported WIF and installed on unlock.
 
 ### POST /api/v1/wallet/unlock
 
-Unlock the wallet with passphrase.
+Unlock the wallet with passphrase. Unlocking a v3 hot wallet installs its
+per-network chat secrets and a zeroizing in-memory copy of the passphrase so
+RPC chat can persist new chat secrets; both are cleared on lock.
 
 **Request:**
 ```json
@@ -205,7 +214,8 @@ Unlock the wallet with passphrase.
 
 ### POST /api/v1/wallet/lock
 
-Lock the wallet immediately.
+Lock the wallet immediately. Clears the in-memory chat secrets and unlocked
+passphrase; chat status then reports `locked` and chat operations return 403.
 
 ### POST /api/v1/cold-stake/funding-attestation
 
@@ -238,6 +248,159 @@ Return the compressed hex public key to pin on the offline machine.
 ```json
 { "pubkey": "02…" }
 ```
+
+---
+
+## Chat
+
+Chat is an online, direct, end-to-end encrypted overlay feature. The daemon starts the same shared runtime as the desktop on every profile. Public testnet enables the overlay; mainnet and legacy `--testnet` disable it when `--isolated` is set; regtest is isolated with no overlay route, so it can only list existing local history and disable chat. RPC clients poll status, messages, and thread summaries; there are no chat WebSocket events. All chat routes are protected by the configured API key and follow the daemon's loopback/no-key rules.
+
+**Data handling.** Contact signing keys, QR invitations, aliases, message bodies, message IDs, thread labels, magnet cards, and proof challenges are sent in JSON request bodies, never in URLs. Request/response bodies and sensitive values are not logged; errors return safe messages without echoing payloads, secrets, or whether an unrelated contact exists. Treat a contact QR and message content as private.
+
+### GET /api/v1/chat/status
+
+Returns `ChatStatus` without any contact or message content:
+
+```json
+{
+  "state": "enabled",
+  "message": "Chat is enabled.",
+  "required_sats": 10000000000,
+  "balance_sats": 15000000000,
+  "restore_required": false
+}
+```
+
+`state` is one of `locked`, `offline`, `ineligible`, `disabled`, or `enabled`:
+
+- `locked`: no unlocked hot wallet (or no imported wallet). Other chat routes return 403.
+- `offline`: no runtime installed (node not running). Status is still 200; other chat routes return 400 `chat is offline/unavailable`. A running runtime with no overlay route can still report local enabled/disabled status, while enable/network operations return the same 400.
+- `ineligible`: unlocked wallet below the configured holding threshold. Status reports the requirement; non-disable chat operations return 400 while `POST /api/v1/chat/disable` remains allowed.
+- `disabled`: chat is not enabled for this profile. `restore_required: true` indicates an orphaned chat store for another profile/wallet; restore the matching wallet backup or move the chat directory aside. Mutations other than enable/disable fail with 400.
+- `enabled`: chat is active for the active network.
+
+`required_sats` and `balance_sats` are the chat holding requirement and qualifying balance used by the shared policy. Status may report locked or ineligible states without passing the holding check; every chat read and non-disable mutation checks unlock and holding again.
+
+### POST /api/v1/chat/enable
+
+No request body is required. Requires an unlocked, eligible wallet and an active overlay route. Generates and atomically persists this network's chat secrets into `HotWalletData` v3 (rolling back in memory and on disk if the wallet save fails), enables the encrypted store, and returns a `ChatProfile`. Failure returns 403 when locked or 400 when ineligible/offline/disabled-state errors apply.
+
+### POST /api/v1/chat/disable
+
+No request body is required. Requires an unlocked wallet and installed runtime, but not the holding threshold. Disables the local chat store and drops the runtime engine, sessions, handshakes, retries, and queued work. Returns `{ "success": true }`.
+
+### GET /api/v1/chat/profile
+
+Returns the current `ChatProfile` for the unlocked, eligible, enabled profile. Contact views include `signing_key`, `noise_key`, `overlay_node_id`, `endpoint`, `endpoint_confirmed`, `alias`, request/acceptance flags, `muted`, `presence_enabled`, `last_seen_at`, `verified_address`, and `verified_at`. The profile also returns `network`, `enabled`, optional `qr`/`qr_expires_at` (the active private invitation, never a separate raw token), `overlay_node_id`, `endpoint`, and blocked identities.
+
+### POST /api/v1/chat/invitation/rotate
+
+No request body. Rotates the active private invitation QR and returns the updated `ChatProfile`.
+
+### Contact lifecycle
+
+All contact mutation bodies use either `{ "signing_key": "<hex>" }` or the fields shown. Responses are the updated `ChatProfile` unless noted.
+
+| Method | Path | Request |
+|---|---|---|
+| POST | `/api/v1/chat/contacts/import` | `{ "qr": "vtrchat1:...", "alias": "optional", "replace": false }` |
+| POST | `/api/v1/chat/contacts/confirm-endpoint` | `{ "signing_key": "<hex>" }` |
+| POST | `/api/v1/chat/contacts/remove` | `{ "signing_key": "<hex>" }` |
+| POST | `/api/v1/chat/contacts/block` | `{ "signing_key": "<hex>" }` |
+| POST | `/api/v1/chat/contacts/unblock` | `{ "signing_key": "<hex>" }` |
+| POST | `/api/v1/chat/contacts/request` | `{ "signing_key": "<hex>" }` |
+| POST | `/api/v1/chat/contacts/accept` | `{ "signing_key": "<hex>" }` |
+| POST | `/api/v1/chat/contacts/decline` | `{ "signing_key": "<hex>" }` |
+| POST | `/api/v1/chat/contacts/mute` | `{ "signing_key": "<hex>", "muted": true }` |
+| POST | `/api/v1/chat/contacts/presence` | `{ "signing_key": "<hex>", "enabled": true }` |
+
+Importing a code saves a preview contact; confirm a local/private endpoint before dialing it, then start a request. Acceptance is explicit, crossed requests require both sides to accept, and declining consumes the invitation. Blocking removes the contact and prevents re-import until unblocked; unblocking does not restore it. Muting suppresses notifications only. Presence is opt-in per accepted contact.
+
+### POST /api/v1/chat/messages/send
+
+**Request:**
+```json
+{
+  "signing_key": "<contact signing key>",
+  "body": "hello",
+  "thread": { "kind": "torrent", "info_hash": "<40 lowercase hex>", "name": "optional" },
+  "magnet": {
+    "info_hash": "<40 lowercase hex>",
+    "name": "Example",
+    "total_size": 12345,
+    "magnet": "magnet:?xt=urn:btih:<40 hex>&dn=Example"
+  }
+}
+```
+
+`body` is UTF-8 up to 8 KiB. `thread` and `magnet` are optional; structured messages may carry a torrent/trade thread and/or magnet card (limits: thread `name`/trade `label`/magnet `name` up to 128 UTF-8 bytes without unsafe alias characters, trade reference 1..=64 chars from `[A-Za-z0-9:_.-]`, magnet URI up to 2,048 bytes with matching `xt=urn:btih:<40 hex>`, serialized payload up to 8,192 bytes). A magnet card requires `info_hash`, `name`, and `magnet`; `total_size` is optional. A structured message must include at least one of thread or magnet; empty text is allowed only with a magnet; a torrent thread and magnet must share the same info hash. Plain messages remain unchanged. Invalid structured payloads return 400. Returns a `StoredMessage`:
+
+```json
+{
+  "message_id": "<32 hex>",
+  "contact_signing_key": "<33-byte hex>",
+  "direction": "outgoing",
+  "body": "hello",
+  "timestamp": 1770000000,
+  "state": "pending",
+  "attempts": 0,
+  "next_retry_at": null,
+  "created_at": 1770000000,
+  "updated_at": 1770000000
+}
+```
+
+`state` is `pending`, `delivered`, or `unconfirmed`; `thread` and `magnet` appear when present. Outgoing retries happen at 1, 2, 4, and 8 seconds with the same message ID. Sending requires an unlocked, eligible wallet and an active overlay route.
+
+### POST /api/v1/chat/messages/list
+
+**Request:**
+```json
+{
+  "signing_key": "<contact signing key>",
+  "limit": 50,
+  "before": null,
+  "filter": { "scope": "all" }
+}
+```
+
+`limit` defaults to 50 and is clamped to 1..=1000 (the per-contact history cap). `before` is an optional exclusive timestamp cursor for older messages. `filter` defaults to `{"scope":"all"}`; valid forms are `{"scope":"all"}`, `{"scope":"main"}`, and `{"scope":"thread","thread":{"kind":"torrent","info_hash":"..."}}` or `{"scope":"thread","thread":{"kind":"trade","reference":"..."}}`. Returns `Vec<StoredMessage>`. Local history remains readable when unlocked and eligible even if the overlay is offline.
+
+### POST /api/v1/chat/threads/list
+
+**Request:** `{ "signing_key": "<contact signing key>" }`
+
+Returns `Vec<ThreadSummary>`: `[{ "thread": { "kind": "torrent", "info_hash": "..." }, "last_message_at": 1770000000 }]`. Summaries contain no message bodies and ignore untrusted display labels. Local thread summaries remain readable when unlocked and eligible even if the overlay is offline.
+
+### POST /api/v1/chat/proofs/prepare
+
+**Request:** `{ "contact_signing_key": "<hex>", "address": "<V… address>" }`
+
+Prepares the exact domain-separated address-proof message for an accepted contact and returns `AddressProofPreview` with `challenge_hex` (32 hex chars), `issued_at`, `expires_at`, and `message`. The user/client must display or review that exact message before confirming. The proof proves control of one VTR address inside the conversation and never spends funds or reuses the wallet spending key as a chat key.
+
+### POST /api/v1/chat/proofs/send
+
+**Request:**
+```json
+{
+  "contact_signing_key": "<hex>",
+  "address": "<V… address>",
+  "challenge_hex": "<32 hex chars>",
+  "issued_at": 1770000000,
+  "expires_at": 1770000300
+}
+```
+
+Signs the prepared message only after verifying the unlocked hot wallet owns `address`, using the wallet message signer (not chat signing keys), and sends it to the accepted contact. Returns `{ "address": "<V…>", "message": "<exact signed message>" }`. A non-owned address returns 400; a locked wallet returns 403. The recipient verifies the signature and expiry and stores the verified address.
+
+### Errors and limits
+
+- 401 when a configured `X-Api-Key` is missing or wrong; 429 when the protected-endpoint concurrency cap is full.
+- 403 when the hot wallet is locked (including chat routes other than `status`).
+- 400 for validation errors, disabled/offline/ineligible/orphan-store states, wrong contact state, unknown contact, and other chat errors; 500 returns a generic internal error without payload content.
+- Chat has no download, magnet-fetch, trade, swap, or payment route. A client that wants to download a magnet must separately call the holding-gated torrent add endpoint with explicit user input; receiving a magnet card never adds a torrent.
+
+**Backup and compatibility.** RPC chat secrets live only in the encrypted `HotWalletData` v3 `wallet.json` and the encrypted chat store under `<data-dir>/chat/<network>/<profile-id>/state.enc`. Back up both the wallet file and the chat directory; restoring a seed/WIF alone does not restore chat keys. A 2.0.0 desktop cannot read a v5 desktop wallet with chat secrets, and older daemons that only accept v1/v2 hot-wallet payloads cannot unlock a v3 `wallet.json`. Importing a wallet with overwrite clears in-memory chat secrets/passphrase, drops the runtime engine, and leaves an existing store subject to the fail-closed orphan-profile check.
 
 ---
 

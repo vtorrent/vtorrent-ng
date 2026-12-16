@@ -10,12 +10,15 @@ and legacy wallet recovery. Desktop UI is React + TypeScript + Tailwind, package
 
 ## Repository Layout
 
-This is a Cargo workspace with 19 crates, a frontend, and standalone torrent
+This is a Cargo workspace with 21 crates, a frontend, and standalone torrent
 tools outside the workspace:
 
 | Crate | Purpose |
 |---|---|
 | `vtorrent-core` | Crypto primitives, address encoding, network constants |
+| `vtorrent-chat` | Encrypted P2P chat core (Noise IK, contacts, threads, magnets, store v3) |
+| `vtorrent-chat-runtime` | Shared headless chat worker for desktop Tauri and daemon/RPC hosts |
+| `vtorrent-pq` | Post-quantum (ML-DSA) signature and address primitives |
 | `vtorrent-wallet` | Wallet management, key storage, TOTP 2FA, Argon2id encryption |
 | `vtorrent-migrate` | Legacy `wallet.dat` parser (BerkeleyDB, AES-256-CBC) |
 | `vtorrent-snapshot` | Legacy blockchain UTXO snapshot extractor |
@@ -23,9 +26,9 @@ tools outside the workspace:
 | `vtorrent-p2p` | P2P networking (tokio, message codec, PEX, DHT, ban manager) |
 | `vtorrent-overlay` | Kademlia overlay for NAT traversal and peer relay |
 | `vtorrent-spv` | SPV header chain + Bloom filter |
-| `vtorrent-rpc` | Axum JSON-RPC server (wallet, node, SPV, DEX, torrent) |
+| `vtorrent-rpc` | Axum JSON-RPC server (wallet, node, SPV, DEX, torrent, chat) |
 | `vtorrent-store` | Persistent block store (redb) |
-| `vtorrent-daemon` | Production daemon binary (P2P + RPC + staking) |
+| `vtorrent-daemon` | Production daemon binary (P2P + RPC + staking + chat runtime) |
 | `vtorrent-tauri` | Tauri IPC bridge (Rust backend ↔ React frontend) |
 | `vtorrent-script` | Bitcoin-style script engine (opcodes, standard scripts) |
 | `vtorrent-onion` | Tor / I2P privacy transport |
