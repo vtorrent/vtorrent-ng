@@ -1,6 +1,7 @@
 # Encrypted P2P chat for public testnet
 
-Approved 2026-12-15. Phase 1 local foundation implemented; Phase 2 network messaging pending.
+Approved 2026-12-15. Phase 1 local foundation implemented; Phase 2A network messaging protocol reviewed
+in [the chat wire protocol](2026-12-16-chat-wire-design.md) and pending implementation.
 See [chat status](../../chat.md) and [the foundation plan](../plans/2026-12-15-chat-foundation.md).
 This supersedes the wallet-address contact format in `d14e280d`. See [testnet vision, section 5](../../testnet-vision.md#5-encrypted-p2p-messaging).
 
@@ -55,7 +56,9 @@ Use `vtrchat1:` plus unpadded base64url of a canonical, signed binary record. Si
 domain `vtorrent-chat-contact-v1` and the entire record: version, network identifier,
 signing public key, Noise public key, overlay node ID, issue and expiry times, a random
 single-use 256-bit invitation token, and an
-optional tagged numeric endpoint including port. Bound input before decoding. Reject
+optional tagged numeric endpoint including port. Phase 2 contact codes include the
+overlay node ID and an endpoint when the overlay exposes one. Phase 1 contacts without a
+route need a fresh code and replacement confirmation. Bound input before decoding. Reject
 noncanonical encodings, trailing data, expired or wrong-network records, invalid keys,
 and invalid signatures. Share an endpoint only by explicit choice. Do not dial on scan.
 Require confirmation for LAN endpoints. Without a known route, show unavailable and
@@ -89,9 +92,11 @@ Proposed wire choices for protocol review before network release:
    Preserve the authenticated source node ID. Reject this command on TCP. Never block
    chain processing on chat storage or a full queue. Use `Overlay::send` for a connected
    peer. The current `send_data` sends directly. Prove relay sending separately.
-2. Use a maintained Noise implementation such as `snow` with
-   `Noise_IK_25519_ChaChaPoly_SHA256`. The QR supplies the pinned responder key.
-   Bind protocol version, network, session ID and
+2. Use `snow` 0.10.3 with `Noise_IK_25519_ChaChaPoly_SHA256` and a custom
+   `CryptoResolver` over the audited X25519, ChaCha20-Poly1305, SHA-256, and RNG
+   primitives. Do not enable snow's default resolver or its curve25519 feature; see
+   [the wire protocol](2026-12-16-chat-wire-design.md). The QR supplies the pinned
+   responder key. Bind protocol version, network, session ID and
    ordered overlay IDs in the prologue. Exchange signed records inside encrypted handshake
    payloads without redistributing invitation tokens. Use a separate signed identity
    record without a token for this exchange. An unknown initiator presents the token
@@ -142,8 +147,8 @@ Provide enable, disable, profile, contact request, accept, block, unblock, mute,
 history, send, and delivery updates. Keep message bodies and contact records out of URLs,
 logs, and analytics. Restrict plaintext API data to local trusted callers.
 
-Phase 1 implements the Tauri surface only. HTTP RPC needs a wallet-backed daemon chat
-session and lands with the messaging phase.
+Phase 1 implements the Tauri surface only. Phase 2A delivers desktop messaging. HTTP RPC
+needs a wallet-backed daemon chat session and is Phase 2B.
 
 The protected Chat page provides QR export and import, verification, requests, contacts,
 conversation history, delivery state, and safety controls. Treat all content as untrusted
