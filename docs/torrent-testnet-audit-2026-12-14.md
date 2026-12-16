@@ -71,7 +71,7 @@ interoperability testing, a security review, or a soak on the final image.
 The core download path and per-file controls are in place. File selection,
 priorities, sequential order, and verified moves cover the everyday
 client-parity gaps. Automatic port mapping now covers home seeding; the
-remaining P1 work is per-session payment mapping and chat.
+remaining P1 work is per-session payment mapping and Phase 2B chat (HTTP RPC/daemon, magnet and thread conversations). Phase 2A desktop messaging has landed.
 
 ## 2. Connectivity and compatibility
 
@@ -147,12 +147,14 @@ needs a signed off-chain layer.
 | VTR and BTC order book | Partial | `TradePage.tsx`, DEX handlers, atomic-swap protocol | Polish and test the full journey |
 | Atomic-swap recovery | Partial | Protocol, recovery handlers, and tests | Shared test environment and more adversarial tests |
 | Shared BTC test environment | Missing | Public testnet selects Bitcoin regtest (`vtorrent-tauri/src/commands/node.rs`) | Provide a shared regtest or signet service |
-| Encrypted direct messages | Missing | No chat module; the overlay and P2P layer provide transport only | New subsystem with a reviewed protocol |
-| Contact discovery and blocking | Missing | None | Part of the chat MVP |
-| Torrent and trade conversations | Missing | None | Depends on chat |
+| Encrypted direct messages | Implemented (Phase 2A desktop) | Noise IK sessions, stateless transport, store v2, `ChatEngine`, Tauri worker, Chat page, and a real-overlay request/accept/message test | HTTP RPC/daemon chat (Phase 2B); public internet and NAT field evidence |
+| Contact discovery and blocking | Implemented (Phase 2A desktop) | QR requests, explicit and crossed acceptance, block/mute, presence, address proof, and notifications with tests | Phase 2B thread/magnet sharing; field validation |
+| Torrent and trade conversations | Missing | None | Phase 2B; depends on the chat core |
 
-Chat is the largest new subsystem in the vision. It needs its own threat model,
-protocol choice, storage design, and review. Do not attach it to wallet keys.
+Phase 2A delivers the reviewed chat core for the desktop: independent keys, encrypted
+history, Noise IK over the overlay, requests, delivery acknowledgements, presence, and
+an optional address proof. Phase 2B covers HTTP RPC, the daemon session, magnet sharing,
+and torrent/trade threads. Public internet and NAT field evidence remain.
 
 ## 6. Access policy
 
@@ -178,7 +180,7 @@ The implemented check:
   the shortfall. A complete session may resume to seed.
 - Reports the required and current balance in the error. The desktop add form
   shows the requirement and holding age from the torrent settings response.
-- Reuses `require_vtr_holding` for chat when that surface lands.
+- Reuses `require_vtr_holding` for chat.
 
 The check does not subtract swap reservations or outstanding incentive debt
 yet. It also does not reserve 100 VTR per active download; one qualifying holding
@@ -220,7 +222,7 @@ are still open.
 - Web seeds.
 - Rating, comments, profiles, and subscriptions.
 - Streaming.
-- Community channels and advanced chat.
+- Community channels and Phase 2B advanced chat.
 - Torrent v2 migration tooling.
 
 ## 8. Acceptance tests
@@ -280,4 +282,4 @@ machines with the shipped desktop build:
 - No Windows or macOS desktop journey was run on this commit.
 - No public multi-host testnet run was performed.
 - The retired 22-hour window does not cover this branch.
-- The VTR threshold and chat protocol are proposals, not implemented behavior.
+- The VTR threshold and the Phase 2A chat protocol are implemented; Phase 2B extensions remain proposals.

@@ -1,7 +1,7 @@
 # Chat wire protocol
 
-Status: Phase 2A protocol review outcome, pending plan approval. Companion to
-[the chat design](2026-12-15-chat-design.md).
+Status: Phase 2A wire protocol, implemented and frozen. Phase 2B extensions remain pending.
+Companion to [the chat design](2026-12-15-chat-design.md).
 
 ## Constraints
 

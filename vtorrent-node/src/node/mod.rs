@@ -1507,6 +1507,9 @@ impl Drop for Node {
 }
 
 #[cfg(test)]
+mod chat_integration_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
