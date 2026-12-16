@@ -46,7 +46,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Earnings | Strong | Lifetime totals, average yield, and CSV export; add payment-failure explanations |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Partial | Provide a shared BTC test environment |
-| Messaging | Implemented (Phase 2A desktop) | Noise IK messaging, requests, presence, address proof, and notifications landed | HTTP RPC/daemon chat (Phase 2B); public internet and NAT field validation |
+| Messaging | Implemented (Phase 2A desktop) | Noise IK messaging, requests, presence, address proof, and notifications landed; HTTP RPC/daemon chat (Phase 2B) and public internet/NAT field validation remain |
 | Access policy | Verified | Configurable 100 VTR hold for add and resume; chat reuses it |
 
 ## 1. Download management
