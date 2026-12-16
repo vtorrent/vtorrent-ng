@@ -482,6 +482,13 @@ fn validate_contact_request(contact: &ChatContact) -> Result<()> {
             "accepted outgoing request without outgoing request".into(),
         ));
     }
+    if contact.invitation_token.is_some()
+        && (contact.accepted_incoming || contact.accepted_outgoing)
+    {
+        return Err(ChatError::Corrupt(
+            "contact invitation token is present after acceptance".into(),
+        ));
+    }
     let has_request = contact.outgoing_request
         || contact.incoming_request
         || contact.accepted_incoming
@@ -848,6 +855,37 @@ mod tests {
             ..stored
         });
         state.validate().unwrap();
+    }
+
+    #[test]
+    fn validate_allows_pending_token_and_rejects_accepted_token() {
+        let secrets = test_secrets();
+        let base = || {
+            let mut state = ChatState::new(&secrets.profile_id, 1);
+            state.contacts.push(contact([0x55; 33]));
+            state.contacts[0].request_id = Some(hex::encode([0x66; 16]));
+            state.contacts[0].invitation_token = Some("ab".repeat(32));
+            state
+        };
+
+        let mut state = base();
+        state.contacts[0].outgoing_request = true;
+        state.validate().unwrap();
+
+        let mut state = base();
+        state.contacts[0].incoming_request = true;
+        state.contacts[0].outgoing_request = true;
+        state.validate().unwrap();
+
+        let mut state = base();
+        state.contacts[0].incoming_request = true;
+        state.contacts[0].accepted_incoming = true;
+        assert!(state.validate().is_err());
+
+        let mut state = base();
+        state.contacts[0].outgoing_request = true;
+        state.contacts[0].accepted_outgoing = true;
+        assert!(state.validate().is_err());
     }
 
     #[test]
