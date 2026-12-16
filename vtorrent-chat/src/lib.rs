@@ -16,7 +16,12 @@ pub use contact::{
     invitation_digest, parse_contact_qr, ContactRecord, VerifiedContact, CLOCK_SKEW_SECS,
     CONTACT_DOMAIN, CONTACT_QR_PREFIX, INVITATION_TTL_SECS, MAX_QR_LEN,
 };
-pub use engine::{ChatDatagram, ChatEngine, ChatEngineOutput, ChatEvent, EngineStats};
+pub use engine::{
+    ChatDatagram, ChatEngine, ChatEngineOutput, ChatEvent, EngineStats,
+    MAX_BYTES_PER_MINUTE_GLOBAL, MAX_BYTES_PER_MINUTE_PER_PEER, MAX_FRAMES_PER_MINUTE_GLOBAL,
+    MAX_FRAMES_PER_MINUTE_PER_PEER, MAX_HANDSHAKES_PER_MINUTE_GLOBAL,
+    MAX_HANDSHAKES_PER_MINUTE_PER_PEER,
+};
 pub use error::{ChatError, Result};
 pub use identity::{ChatIdentity, ChatNetwork, ChatSecrets, MAX_ALIAS_BYTES};
 pub use model::{
@@ -29,7 +34,7 @@ pub use noise::{validate_x25519_public, Handshake};
 pub use reassembly::{Reassembler, ReassemblyOutcome};
 pub use service::{
     ChatContactView, ChatPeer, ChatProfile, ChatRoute, ChatService, IncomingMessageOutcome,
-    IncomingRequestOutcome,
+    IncomingRequestOutcome, MAX_MESSAGES_PER_MINUTE_PER_CONTACT, MAX_PENDING_REQUESTS,
 };
 pub use session::{ReplayWindow, Session};
 pub use store::{existing_profiles, ChatStore};

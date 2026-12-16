@@ -14,6 +14,12 @@ use crate::model::{
 use crate::store::ChatStore;
 use crate::wire::{ChatIdentityAssertion, MAX_CLOCK_SKEW_SECS, MAX_MESSAGE_BODY};
 
+/// Maximum pending incoming contact requests before new requests are rejected.
+pub const MAX_PENDING_REQUESTS: usize = 50;
+/// Maximum new messages per accepted contact in a 60-second window.
+pub const MAX_MESSAGES_PER_MINUTE_PER_CONTACT: usize = 30;
+const RATE_WINDOW_SECS: u64 = 60;
+
 /// Public chat contact profile with sensitive invitation fields omitted.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatContactView {
@@ -154,6 +160,7 @@ pub enum IncomingRequestOutcome {
 pub enum IncomingMessageOutcome {
     Stored,
     Duplicate,
+    RateLimited,
 }
 
 /// Local chat contact operations over one profile store.
@@ -429,16 +436,22 @@ impl ChatService {
             if accepted {
                 return Ok(IncomingRequestOutcome::AcceptedContact);
             }
-            if !redeem_invitation(&mut state, &signing_key, token, now) {
-                return Ok(IncomingRequestOutcome::Rejected);
-            }
             if incoming {
+                if !redeem_invitation(&mut state, &signing_key, token, now) {
+                    return Ok(IncomingRequestOutcome::Rejected);
+                }
                 if existing_request_id.as_deref() != Some(request_id_hex.as_str()) {
                     return Ok(IncomingRequestOutcome::Rejected);
                 }
                 state.touch(now);
                 self.store.save(&state)?;
                 return Ok(IncomingRequestOutcome::Idempotent);
+            }
+            if pending_request_count(&state) >= MAX_PENDING_REQUESTS {
+                return Ok(IncomingRequestOutcome::Rejected);
+            }
+            if !redeem_invitation(&mut state, &signing_key, token, now) {
+                return Ok(IncomingRequestOutcome::Rejected);
             }
             {
                 let contact = &mut state.contacts[index];
@@ -453,6 +466,9 @@ impl ChatService {
         let Some(token) = token else {
             return Ok(IncomingRequestOutcome::Rejected);
         };
+        if pending_request_count(&state) >= MAX_PENDING_REQUESTS {
+            return Ok(IncomingRequestOutcome::Rejected);
+        }
         if !redeem_invitation(&mut state, &signing_key, Some(token), now) {
             return Ok(IncomingRequestOutcome::Rejected);
         }
@@ -634,6 +650,9 @@ impl ChatService {
         {
             return Err(ChatError::Serialization("duplicate chat message id".into()));
         }
+        if recent_message_count(&state, &signing_key, now) >= MAX_MESSAGES_PER_MINUTE_PER_CONTACT {
+            return Err(ChatError::RateLimited);
+        }
         let message = StoredMessage {
             message_id: message_id_hex,
             contact_signing_key: signing_key,
@@ -688,6 +707,9 @@ impl ChatService {
             entry.contact_signing_key == signing_key && entry.message_id == message_id_hex
         }) {
             return Ok(IncomingMessageOutcome::Duplicate);
+        }
+        if recent_message_count(&state, &signing_key, now) >= MAX_MESSAGES_PER_MINUTE_PER_CONTACT {
+            return Ok(IncomingMessageOutcome::RateLimited);
         }
         state.messages.push(StoredMessage {
             message_id: message_id_hex.clone(),
@@ -1024,6 +1046,23 @@ fn contact_can_exchange(contact: &ChatContact) -> bool {
     }
 }
 
+fn pending_request_count(state: &ChatState) -> usize {
+    state
+        .contacts
+        .iter()
+        .filter(|contact| contact.incoming_request && !contact.accepted_incoming)
+        .count()
+}
+
+fn recent_message_count(state: &ChatState, signing_key: &str, now: u64) -> usize {
+    let cutoff = now.saturating_sub(RATE_WINDOW_SECS);
+    state
+        .messages
+        .iter()
+        .filter(|message| message.contact_signing_key == signing_key && message.created_at > cutoff)
+        .count()
+}
+
 fn contact_to_peer(contact: &ChatContact) -> Result<Option<ChatPeer>> {
     let Some(overlay_node_id) = contact.overlay_node_id.as_deref() else {
         return Ok(None);
@@ -1179,7 +1218,9 @@ mod tests {
     use crate::identity::tests::test_secrets;
     use crate::identity::MAX_ALIAS_BYTES;
     use crate::identity::{ChatIdentity, ChatNetwork, ChatSecrets};
-    use crate::model::{DeliveryState, Direction, MAX_CONTACTS, MAX_MESSAGES_PER_CONTACT};
+    use crate::model::{
+        ChatContact, DeliveryState, Direction, MAX_CONTACTS, MAX_MESSAGES_PER_CONTACT,
+    };
     use crate::store::ChatStore;
     use crate::wire::{ChatIdentityAssertion, MAX_MESSAGE_BODY};
     use vtorrent_core::address::Address;
@@ -2461,5 +2502,238 @@ mod tests {
             Some(address.as_str())
         );
         assert!(alice.service.set_muted("bad", true, now).is_err());
+    }
+
+    #[test]
+    fn pending_request_inbox_is_capped_at_fifty() {
+        let (alice, _dir) = test_service();
+        let profile = alice.enable(NOW).unwrap();
+        let first_token =
+            parse_contact_qr(profile.qr.as_deref().unwrap(), NOW, ChatNetwork::Testnet)
+                .unwrap()
+                .invitation;
+        let mut state = alice.store.load(NOW).unwrap();
+        for index in 0..MAX_PENDING_REQUESTS {
+            let mut signing_seed = [0x42u8; 32];
+            signing_seed[..4].copy_from_slice(&(index as u32 + 1).to_le_bytes());
+            let secrets =
+                ChatSecrets::from_parts([0x11; 16], signing_seed, [0x33; 32], [0x44; 32], 1);
+            let identity = ChatIdentity::from_secrets(&secrets).unwrap();
+            let mut overlay = [0xE0u8; 32];
+            overlay[..4].copy_from_slice(&(index as u32).to_be_bytes());
+            let mut request_id = [0u8; 16];
+            request_id[..4].copy_from_slice(&(index as u32).to_be_bytes());
+            let accepted = index == 0;
+            state.contacts.push(ChatContact {
+                signing_key: hex::encode(identity.signing_public()),
+                noise_key: hex::encode(identity.noise_public()),
+                overlay_node_id: Some(hex::encode(overlay)),
+                endpoint: None,
+                alias: None,
+                invitation_digest: hex::encode([0x55; 32]),
+                added_at: NOW,
+                invitation_token: None,
+                outgoing_request: false,
+                incoming_request: true,
+                accepted_incoming: accepted,
+                accepted_outgoing: false,
+                request_id: Some(hex::encode(request_id)),
+                muted: false,
+                presence_enabled: false,
+                last_seen_at: None,
+                verified_address: None,
+                verified_at: None,
+            });
+        }
+        state.touch(NOW);
+        alice.store.save(&state).unwrap();
+        assert_eq!(pending_request_count(&state), MAX_PENDING_REQUESTS - 1);
+
+        let bob_identity = ChatIdentity::from_secrets(&other_secrets(0x55)).unwrap();
+        let bob_overlay = [0xbb; 32];
+        let bob_assertion = assertion_for(&bob_identity, bob_overlay, NOW + 1);
+        let bob_request = [0xb1; 16];
+        assert_eq!(
+            alice
+                .record_incoming_request(&bob_assertion, Some(first_token), bob_request, NOW + 1)
+                .unwrap(),
+            IncomingRequestOutcome::Created
+        );
+        let state = alice.store.load(NOW + 1).unwrap();
+        assert_eq!(state.contacts.len(), MAX_PENDING_REQUESTS + 1);
+        assert_eq!(pending_request_count(&state), MAX_PENDING_REQUESTS);
+
+        assert_eq!(
+            alice
+                .record_incoming_request(&bob_assertion, Some(first_token), bob_request, NOW + 2)
+                .unwrap(),
+            IncomingRequestOutcome::Idempotent
+        );
+        assert_eq!(
+            pending_request_count(&alice.store.load(NOW + 2).unwrap()),
+            MAX_PENDING_REQUESTS
+        );
+
+        let rotated = alice.rotate_invitation(NOW + 3).unwrap();
+        let second_token = parse_contact_qr(
+            rotated.qr.as_deref().unwrap(),
+            NOW + 3,
+            ChatNetwork::Testnet,
+        )
+        .unwrap()
+        .invitation;
+        let charlie_identity = ChatIdentity::from_secrets(&other_secrets(0x66)).unwrap();
+        let charlie_assertion = assertion_for(&charlie_identity, [0xcc; 32], NOW + 4);
+        assert_eq!(
+            alice
+                .record_incoming_request(
+                    &charlie_assertion,
+                    Some(second_token),
+                    [0xc1; 16],
+                    NOW + 4
+                )
+                .unwrap(),
+            IncomingRequestOutcome::Rejected
+        );
+        let state = alice.store.load(NOW + 4).unwrap();
+        assert_eq!(state.contacts.len(), MAX_PENDING_REQUESTS + 1);
+        assert_eq!(pending_request_count(&state), MAX_PENDING_REQUESTS);
+        assert_eq!(state.invitation.unwrap().redeemed_by, None);
+    }
+
+    #[test]
+    fn message_rate_limit_is_per_contact_and_resets_after_a_minute() {
+        let (alice, bob) = accepted_pair(NOW);
+        let start = NOW + 10;
+        for index in 0..MAX_MESSAGES_PER_MINUTE_PER_CONTACT {
+            let mut message_id = [0u8; 16];
+            message_id[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            let message = alice
+                .service
+                .queue_outgoing_message(&bob.key, message_id, &format!("m{index}"), start, start)
+                .unwrap();
+            assert_eq!(message.state, DeliveryState::Pending);
+        }
+        assert!(matches!(
+            alice
+                .service
+                .queue_outgoing_message(&bob.key, [0xAA; 16], "too many", start, start),
+            Err(ChatError::RateLimited)
+        ));
+        assert!(matches!(
+            alice.service.store_incoming_message(
+                &bob.key,
+                [0xAB; 16],
+                "incoming also limited",
+                start,
+                start
+            ),
+            Ok(IncomingMessageOutcome::RateLimited)
+        ));
+        alice
+            .service
+            .queue_outgoing_message(&bob.key, [0xAA; 16], "after reset", start + 60, start + 60)
+            .unwrap();
+        assert_eq!(
+            alice
+                .service
+                .store_incoming_message(
+                    &bob.key,
+                    [0xAB; 16],
+                    "incoming after reset",
+                    start + 60,
+                    start + 60
+                )
+                .unwrap(),
+            IncomingMessageOutcome::Stored
+        );
+
+        let incoming_start = NOW + 10;
+        for _ in 0..35 {
+            let outcome = bob
+                .service
+                .store_incoming_message(
+                    &alice.key,
+                    [0x33; 16],
+                    "repeat",
+                    incoming_start,
+                    incoming_start,
+                )
+                .unwrap();
+            assert!(matches!(
+                outcome,
+                IncomingMessageOutcome::Stored | IncomingMessageOutcome::Duplicate
+            ));
+        }
+        assert_eq!(
+            bob.service
+                .store
+                .load(incoming_start)
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+        for index in 1..MAX_MESSAGES_PER_MINUTE_PER_CONTACT {
+            let mut message_id = [0x40u8; 16];
+            message_id[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            assert_eq!(
+                bob.service
+                    .store_incoming_message(
+                        &alice.key,
+                        message_id,
+                        &format!("in{index}"),
+                        incoming_start,
+                        incoming_start
+                    )
+                    .unwrap(),
+                IncomingMessageOutcome::Stored
+            );
+        }
+        assert_eq!(
+            bob.service
+                .store
+                .load(incoming_start)
+                .unwrap()
+                .messages
+                .len(),
+            MAX_MESSAGES_PER_MINUTE_PER_CONTACT
+        );
+        assert_eq!(
+            bob.service
+                .store_incoming_message(
+                    &alice.key,
+                    [0x99; 16],
+                    "over limit",
+                    incoming_start,
+                    incoming_start
+                )
+                .unwrap(),
+            IncomingMessageOutcome::RateLimited
+        );
+        assert_eq!(
+            bob.service
+                .store_incoming_message(
+                    &alice.key,
+                    [0x33; 16],
+                    "repeat",
+                    incoming_start,
+                    incoming_start
+                )
+                .unwrap(),
+            IncomingMessageOutcome::Duplicate
+        );
+        assert_eq!(
+            bob.service
+                .store_incoming_message(
+                    &alice.key,
+                    [0x9A; 16],
+                    "reset",
+                    incoming_start + 60,
+                    incoming_start + 60
+                )
+                .unwrap(),
+            IncomingMessageOutcome::Stored
+        );
     }
 }

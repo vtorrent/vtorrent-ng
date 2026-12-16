@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -17,6 +17,21 @@ use crate::wire::{
     ChatIdentityAssertion, HandshakePayload, OuterFrame, TransportFrame, TransportKind,
     CHAT_WIRE_VERSION, MAX_CLOCK_SKEW_SECS, MAX_FRAGMENT_BODY,
 };
+
+/// Maximum inbound handshake attempts per peer in a 60-second window.
+pub const MAX_HANDSHAKES_PER_MINUTE_PER_PEER: usize = 10;
+/// Maximum inbound handshake attempts globally in a 60-second window.
+pub const MAX_HANDSHAKES_PER_MINUTE_GLOBAL: usize = 200;
+/// Maximum inbound chat frames per peer in a 60-second window.
+pub const MAX_FRAMES_PER_MINUTE_PER_PEER: usize = 240;
+/// Maximum inbound chat frame bytes per peer in a 60-second window.
+pub const MAX_BYTES_PER_MINUTE_PER_PEER: usize = 256 * 1024;
+/// Maximum inbound chat frames globally in a 60-second window.
+pub const MAX_FRAMES_PER_MINUTE_GLOBAL: usize = 2_000;
+/// Maximum inbound chat frame bytes globally in a 60-second window.
+pub const MAX_BYTES_PER_MINUTE_GLOBAL: usize = 4 * 1024 * 1024;
+const RATE_WINDOW_SECS: u64 = 60;
+const MAX_TRACKED_RATE_PEERS: usize = 2_048;
 
 const ASSERTION_TTL_SECS: u64 = 3_600;
 const HANDSHAKE_RETRY_DELAYS: [u64; 3] = [1, 2, 4];
@@ -128,6 +143,130 @@ struct PeerSession {
     next_send_nonce: u64,
 }
 
+#[derive(Default)]
+struct RateWindow {
+    events: VecDeque<(u64, usize)>,
+    bytes: usize,
+}
+
+impl RateWindow {
+    fn prune(&mut self, now: u64) {
+        while let Some(&(at, _)) = self.events.front() {
+            if now.saturating_sub(at) >= RATE_WINDOW_SECS {
+                let (_, bytes) = self.events.pop_front().expect("front event exists");
+                self.bytes = self.bytes.saturating_sub(bytes);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn can_add(&self, max_frames: usize, max_bytes: usize, bytes: usize) -> bool {
+        self.events.len() < max_frames && self.bytes.saturating_add(bytes) <= max_bytes
+    }
+
+    fn record(&mut self, now: u64, bytes: usize) {
+        self.events.push_back((now, bytes));
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct PeerRateState {
+    frames: RateWindow,
+    handshakes: VecDeque<u64>,
+}
+
+#[derive(Default)]
+struct RateLimiter {
+    peers: HashMap<[u8; 32], PeerRateState>,
+    frames: RateWindow,
+    handshakes: VecDeque<u64>,
+}
+
+impl RateLimiter {
+    fn prune_timestamps(queue: &mut VecDeque<u64>, now: u64) {
+        while let Some(&at) = queue.front() {
+            if now.saturating_sub(at) >= RATE_WINDOW_SECS {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn allow_frame(&mut self, peer: [u8; 32], now: u64, bytes: usize) -> bool {
+        self.frames.prune(now);
+        if self.peers.len() >= MAX_TRACKED_RATE_PEERS {
+            self.prune(now);
+        }
+        if let Some(state) = self.peers.get_mut(&peer) {
+            state.frames.prune(now);
+        }
+        let peer_ok = self.peers.get(&peer).is_none_or(|state| {
+            state.frames.can_add(
+                MAX_FRAMES_PER_MINUTE_PER_PEER,
+                MAX_BYTES_PER_MINUTE_PER_PEER,
+                bytes,
+            )
+        });
+        let global_ok = self.frames.can_add(
+            MAX_FRAMES_PER_MINUTE_GLOBAL,
+            MAX_BYTES_PER_MINUTE_GLOBAL,
+            bytes,
+        );
+        if !peer_ok || !global_ok {
+            return false;
+        }
+        self.frames.record(now, bytes);
+        self.peers
+            .entry(peer)
+            .or_default()
+            .frames
+            .record(now, bytes);
+        true
+    }
+
+    fn allow_handshake(&mut self, peer: [u8; 32], now: u64) -> bool {
+        Self::prune_timestamps(&mut self.handshakes, now);
+        if self.peers.len() >= MAX_TRACKED_RATE_PEERS {
+            self.prune(now);
+        }
+        if let Some(state) = self.peers.get_mut(&peer) {
+            Self::prune_timestamps(&mut state.handshakes, now);
+        }
+        let peer_ok = self
+            .peers
+            .get(&peer)
+            .is_none_or(|state| state.handshakes.len() < MAX_HANDSHAKES_PER_MINUTE_PER_PEER);
+        let global_ok = self.handshakes.len() < MAX_HANDSHAKES_PER_MINUTE_GLOBAL;
+        if !peer_ok || !global_ok {
+            return false;
+        }
+        self.handshakes.push_back(now);
+        self.peers
+            .entry(peer)
+            .or_default()
+            .handshakes
+            .push_back(now);
+        true
+    }
+
+    fn prune(&mut self, now: u64) {
+        self.frames.prune(now);
+        Self::prune_timestamps(&mut self.handshakes, now);
+        self.peers.retain(|_, state| {
+            state.frames.prune(now);
+            Self::prune_timestamps(&mut state.handshakes, now);
+            !state.frames.is_empty() || !state.handshakes.is_empty()
+        });
+    }
+}
+
 /// Protocol engine handling chat handshakes, sessions, messages, and retries.
 pub struct ChatEngine {
     service: ChatService,
@@ -138,6 +277,7 @@ pub struct ChatEngine {
     cached_responses: HashMap<([u8; 32], [u8; 16]), CachedResponse>,
     pending_controls: HashMap<([u8; 32], ControlKind), PendingControl>,
     reassembly: Reassembler,
+    rate: RateLimiter,
     resumed: bool,
 }
 
@@ -154,6 +294,7 @@ impl ChatEngine {
             cached_responses: HashMap::new(),
             pending_controls: HashMap::new(),
             reassembly: Reassembler::new(0),
+            rate: RateLimiter::default(),
             resumed: false,
         }
     }
@@ -404,6 +545,14 @@ impl ChatEngine {
         if from_overlay == self.route.overlay_node_id {
             return Ok(ChatEngineOutput::default());
         }
+        if !self.rate.allow_frame(from_overlay, now, payload.len()) {
+            return Ok(ChatEngineOutput::default());
+        }
+        let looks_like_handshake =
+            payload.len() >= 2 && payload[0] == CHAT_WIRE_VERSION && payload[1] == 0;
+        if looks_like_handshake && !self.rate.allow_handshake(from_overlay, now) {
+            return Ok(ChatEngineOutput::default());
+        }
         let Ok(outer) = OuterFrame::decode(payload) else {
             return Ok(ChatEngineOutput::default());
         };
@@ -423,6 +572,7 @@ impl ChatEngine {
     /// Advance timers: expire idle state, retry handshakes/controls/messages, and resume work.
     pub fn tick(&mut self, now: u64) -> Result<ChatEngineOutput> {
         self.reassembly.expire(now);
+        self.rate.prune(now);
         self.purge_expired_sessions(now);
         self.purge_expired_handshakes(now);
         self.purge_expired_cached(now);
@@ -508,6 +658,7 @@ impl ChatEngine {
         self.cached_responses.clear();
         self.pending_controls.clear();
         self.reassembly = Reassembler::new(now);
+        self.rate = RateLimiter::default();
         self.resumed = false;
     }
 
@@ -1453,6 +1604,9 @@ impl ChatEngine {
                                     events: Vec::new(),
                                 })
                             }
+                            Ok(IncomingMessageOutcome::RateLimited) => {
+                                Ok(ChatEngineOutput::default())
+                            }
                             Err(
                                 ChatError::Ineligible(_)
                                 | ChatError::Blocked
@@ -1615,6 +1769,7 @@ mod tests {
     use crate::identity::{ChatIdentity, ChatNetwork, ChatSecrets};
     use crate::model::{DeliveryState, StoredMessage};
     use crate::noise::Handshake;
+    use crate::service::{MAX_MESSAGES_PER_MINUTE_PER_CONTACT, MAX_PENDING_REQUESTS};
     use crate::store::ChatStore;
     use crate::wire::{
         ChatIdentityAssertion, HandshakePayload, OuterFrame, TransportFrame, TransportKind,
@@ -1830,6 +1985,31 @@ mod tests {
         match OuterFrame::decode(payload).unwrap() {
             OuterFrame::Transport { nonce, .. } => nonce,
             other => panic!("expected transport frame, got {other:?}"),
+        }
+    }
+
+    fn unique_actor(index: u32) -> (ChatSecrets, [u8; 32]) {
+        let mut signing_seed = [0x42u8; 32];
+        signing_seed[..4].copy_from_slice(&index.to_le_bytes());
+        let mut noise_seed = [0x33u8; 32];
+        noise_seed[..4].copy_from_slice(&index.to_le_bytes());
+        let secrets = ChatSecrets::from_parts([0x11; 16], signing_seed, noise_seed, [0x44; 32], 1);
+        let mut overlay = [0xE0u8; 32];
+        overlay[..4].copy_from_slice(&index.to_be_bytes());
+        (secrets, overlay)
+    }
+
+    fn dummy_peer_hex(index: u32) -> String {
+        let mut overlay = [0xE1u8; 32];
+        overlay[..4].copy_from_slice(&index.to_be_bytes());
+        hex::encode(overlay)
+    }
+
+    fn junk_flood(node: &mut Node, from_hex: &str, payload: &[u8], count: usize, now: u64) {
+        for _ in 0..count {
+            let out = node.engine.handle_datagram(from_hex, payload, now).unwrap();
+            assert!(out.datagrams.is_empty());
+            assert!(out.events.is_empty());
         }
     }
 
@@ -2650,5 +2830,340 @@ mod tests {
             .recv_raw(&a.overlay_hex, &[0u8; 16], NOW + 10)
             .datagrams
             .is_empty());
+    }
+
+    #[test]
+    fn rate_budgets_drop_floods_and_reject_excess_requests() {
+        // Per-peer handshake attempts: 10 allowed, the 11th is dropped even as a cached retry.
+        let mut handshake_node = Node::new(0x55, [0xb2; 32], NOW);
+        let (carol_secrets, carol_overlay) = unique_actor(100);
+        let carol_hex = hex::encode(carol_overlay);
+        let handshake = raw_handshake_message(
+            &carol_secrets,
+            carol_overlay,
+            handshake_node.noise_key,
+            handshake_node.overlay,
+            [0x01; 16],
+            Some(handshake_node.token),
+            NOW + 1,
+        );
+        for attempt in 0..MAX_HANDSHAKES_PER_MINUTE_PER_PEER {
+            let out = handshake_node.recv_raw(&carol_hex, &handshake, NOW + 1);
+            assert_eq!(out.datagrams.len(), 1, "attempt {attempt}");
+        }
+        let out = handshake_node.recv_raw(&carol_hex, &handshake, NOW + 1);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+
+        // Per-peer frame budget: 240 accepted frames exhaust the window; the next valid frame drops.
+        let (mut a, mut b) = establish_pair(NOW);
+        let a_overlay = a.overlay;
+        let b_overlay = b.overlay;
+        let flood_at = NOW + 70;
+        let junk = vec![0u8; 64];
+        junk_flood(
+            &mut b,
+            &a.overlay_hex,
+            &junk,
+            MAX_FRAMES_PER_MINUTE_PER_PEER,
+            flood_at,
+        );
+        let sid = session_id_for(&mut a, b_overlay, flood_at);
+        let blocked = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x11; 16],
+            flood_at,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"frame blocked".to_vec(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &blocked, flood_at);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        assert!(messages(&b, &a.key).is_empty());
+        let reset_frame = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x12; 16],
+            flood_at + 60,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"after frame reset".to_vec(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &reset_frame, flood_at + 60);
+        assert_eq!(out.datagrams.len(), 1);
+        assert_eq!(out.events.len(), 1);
+        assert_eq!(messages(&b, &a.key).len(), 1);
+
+        // Per-peer byte budget: 231*1131 + 800 bytes exhausts 256 KiB below the frame cap.
+        let (mut a, mut b) = establish_pair(NOW);
+        let a_overlay = a.overlay;
+        let b_overlay = b.overlay;
+        let flood_at = NOW + 70;
+        let sid = session_id_for(&mut a, b_overlay, flood_at);
+        let large = vec![0u8; 1131];
+        junk_flood(&mut b, &a.overlay_hex, &large, 231, flood_at);
+        let padding = vec![0u8; 800];
+        junk_flood(&mut b, &a.overlay_hex, &padding, 1, flood_at);
+        let blocked = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x21; 16],
+            flood_at,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"byte blocked".to_vec(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &blocked, flood_at);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        assert!(messages(&b, &a.key).is_empty());
+        let reset_frame = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x22; 16],
+            flood_at + 60,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"after byte reset".to_vec(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &reset_frame, flood_at + 60);
+        assert_eq!(out.events.len(), 1);
+        assert_eq!(messages(&b, &a.key).len(), 1);
+
+        // Global frame budget: 2000 accepted frames across peers; the next valid frame drops.
+        let (mut a, mut b) = establish_pair(NOW);
+        let a_overlay = a.overlay;
+        let b_overlay = b.overlay;
+        let flood_at = NOW + 70;
+        let small = vec![0u8; 16];
+        for peer in 0..8u32 {
+            junk_flood(
+                &mut b,
+                &dummy_peer_hex(peer),
+                &small,
+                MAX_FRAMES_PER_MINUTE_PER_PEER,
+                flood_at,
+            );
+        }
+        junk_flood(&mut b, &dummy_peer_hex(8), &small, 80, flood_at);
+        let sid = session_id_for(&mut a, b_overlay, flood_at);
+        let blocked = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x31; 16],
+            flood_at,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"global frame blocked".to_vec(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &blocked, flood_at);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        assert!(messages(&b, &a.key).is_empty());
+        let reset_frame = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x32; 16],
+            flood_at + 60,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"after global frame reset".to_vec(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &reset_frame, flood_at + 60);
+        assert_eq!(out.events.len(), 1);
+        assert_eq!(messages(&b, &a.key).len(), 1);
+
+        // Global byte budget: 16 peers * 2 * 128 KiB fills 4 MiB exactly.
+        let (mut a, mut b) = establish_pair(NOW);
+        let a_overlay = a.overlay;
+        let b_overlay = b.overlay;
+        let flood_at = NOW + 70;
+        let big = vec![0u8; 131_072];
+        for peer in 0..16u32 {
+            junk_flood(&mut b, &dummy_peer_hex(peer + 100), &big, 2, flood_at);
+        }
+        let sid = session_id_for(&mut a, b_overlay, flood_at);
+        let blocked = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x41; 16],
+            flood_at,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"global byte blocked".to_vec(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &blocked, flood_at);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        assert!(messages(&b, &a.key).is_empty());
+        let reset_frame = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x42; 16],
+            flood_at + 60,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"after global byte reset".to_vec(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &reset_frame, flood_at + 60);
+        assert_eq!(out.events.len(), 1);
+        assert_eq!(messages(&b, &a.key).len(), 1);
+
+        // 51st pending request at engine level: invite rotates per requester, 51st gets no reply.
+        let mut pending = Node::new(0x55, [0xb2; 32], NOW);
+        let request_now = NOW + 1;
+        for index in 0..MAX_PENDING_REQUESTS as u32 {
+            let token = if index == 0 {
+                pending.token
+            } else {
+                let profile = pending.engine.rotate_invitation(request_now).unwrap();
+                parse_contact_qr(
+                    profile.qr.as_deref().unwrap(),
+                    request_now,
+                    ChatNetwork::Testnet,
+                )
+                .unwrap()
+                .invitation
+            };
+            let (secrets, overlay) = unique_actor(index + 200);
+            let mut session_id = [0xF1u8; 16];
+            session_id[..4].copy_from_slice(&index.to_be_bytes());
+            let message = raw_handshake_message(
+                &secrets,
+                overlay,
+                pending.noise_key,
+                pending.overlay,
+                session_id,
+                Some(token),
+                request_now,
+            );
+            let out = pending.recv_raw(&hex::encode(overlay), &message, request_now);
+            assert_eq!(out.datagrams.len(), 1, "request {index}");
+        }
+        assert_eq!(
+            pending.engine.profile(request_now).unwrap().contacts.len(),
+            MAX_PENDING_REQUESTS
+        );
+        let rotated = pending.engine.rotate_invitation(request_now).unwrap();
+        let rejected_token = parse_contact_qr(
+            rotated.qr.as_deref().unwrap(),
+            request_now,
+            ChatNetwork::Testnet,
+        )
+        .unwrap()
+        .invitation;
+        let (extra_secrets, extra_overlay) = unique_actor(999);
+        let rejected = raw_handshake_message(
+            &extra_secrets,
+            extra_overlay,
+            pending.noise_key,
+            pending.overlay,
+            [0x99; 16],
+            Some(rejected_token),
+            request_now,
+        );
+        let out = pending.recv_raw(&hex::encode(extra_overlay), &rejected, request_now);
+        assert!(out.datagrams.is_empty());
+        assert_eq!(
+            pending.engine.profile(request_now).unwrap().contacts.len(),
+            MAX_PENDING_REQUESTS
+        );
+
+        // 31st new message in a minute: outgoing rejected, incoming dropped without Ack/store.
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 10;
+        for index in 0..MAX_MESSAGES_PER_MINUTE_PER_CONTACT {
+            let (_stored, sent) = a
+                .engine
+                .queue_message(&b.key, &format!("m{index}"), start)
+                .unwrap();
+            let (acks, events) = b.recv(&a.overlay_hex, sent, start);
+            assert_eq!(acks.len(), 1);
+            assert_eq!(events.len(), 1);
+        }
+        assert_eq!(
+            messages(&b, &a.key).len(),
+            MAX_MESSAGES_PER_MINUTE_PER_CONTACT
+        );
+        assert!(matches!(
+            a.engine.queue_message(&b.key, "m30", start),
+            Err(ChatError::RateLimited)
+        ));
+        let a_overlay = a.overlay;
+        let b_overlay = b.overlay;
+        let sid = session_id_for(&mut a, b_overlay, start);
+        let raw_message = seal_raw(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0xEE; 16],
+            start,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"raw31".to_vec(),
+            0,
+            1,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &raw_message, start);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        assert_eq!(
+            messages(&b, &a.key).len(),
+            MAX_MESSAGES_PER_MINUTE_PER_CONTACT
+        );
+        let (_stored, sent) = a
+            .engine
+            .queue_message(&b.key, "after minute", start + 60)
+            .unwrap();
+        let (acks, events) = b.recv(&a.overlay_hex, sent, start + 60);
+        assert_eq!(acks.len(), 1);
+        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn rate_limiter_global_handshake_budget_resets() {
+        let mut limiter = RateLimiter::default();
+        for index in 0..MAX_HANDSHAKES_PER_MINUTE_GLOBAL {
+            let mut peer = [0xAAu8; 32];
+            peer[..4].copy_from_slice(&(index as u32).to_be_bytes());
+            assert!(limiter.allow_handshake(peer, NOW));
+        }
+        assert!(!limiter.allow_handshake([0xFF; 32], NOW));
+        assert!(limiter.allow_handshake([0xFF; 32], NOW + 60));
     }
 }

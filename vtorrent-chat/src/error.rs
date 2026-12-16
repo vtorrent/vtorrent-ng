@@ -43,6 +43,8 @@ pub enum ChatError {
     Replay,
     #[error("chat session nonce exhausted")]
     SessionExhausted,
+    #[error("chat rate limit exceeded")]
+    RateLimited,
 }
 
 impl From<std::io::Error> for ChatError {
