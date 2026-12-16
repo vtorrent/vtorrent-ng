@@ -265,6 +265,8 @@ pub(crate) struct HotWalletData {
     pub otp_secret: Option<zeroize::Zeroizing<String>>,
     #[serde(default)]
     pub last_totp_step: Option<u64>,
+    #[serde(default)]
+    pub chat_secrets: std::collections::BTreeMap<String, vtorrent_chat::ChatSecrets>,
 }
 
 /// The deterministic first PQ seed for a hot wallet, matching the desktop
@@ -283,6 +285,18 @@ pub async fn verify_wallet_auth(
     passphrase: &str,
     otp_code: Option<&str>,
 ) -> RpcResult<zeroize::Zeroizing<String>> {
+    let (wif, _) = verify_wallet_auth_details(state, passphrase, otp_code).await?;
+    Ok(wif)
+}
+
+pub(crate) async fn verify_wallet_auth_details(
+    state: &AppState,
+    passphrase: &str,
+    otp_code: Option<&str>,
+) -> RpcResult<(
+    zeroize::Zeroizing<String>,
+    std::collections::BTreeMap<String, vtorrent_chat::ChatSecrets>,
+)> {
     let encrypted = state.wallet_encrypted.read().await.clone().ok_or_else(|| {
         RpcError::BadRequest("No wallet imported. Call POST /api/v1/wallet/import first. (hint: import a WIF key before unlocking)".into())
     })?;
@@ -296,13 +310,18 @@ pub async fn verify_wallet_auth(
             "Wallet decryption produced invalid UTF-8 data — key may be corrupted".into(),
         )
     })?;
-    let (wif, secret, mut payload) = if text.starts_with('{') {
+    let (wif, secret, mut payload, chat_secrets) = if text.starts_with('{') {
         let data: HotWalletData = serde_json::from_str(text)
             .map_err(|_| RpcError::Internal("Encrypted wallet payload is corrupted".into()))?;
-        if data.version != 1 && data.version != 2 {
+        if !(1..=3).contains(&data.version) {
             return Err(RpcError::Internal(
                 "Unsupported hot wallet payload version".into(),
             ));
+        }
+        for stored in data.chat_secrets.values() {
+            stored.validate().map_err(|_| {
+                RpcError::Internal("Encrypted wallet chat secrets are corrupted".into())
+            })?;
         }
         let secret = data
             .otp_secret
@@ -312,15 +331,27 @@ pub async fn verify_wallet_auth(
             .map_err(|_| {
                 RpcError::Internal("Encrypted wallet TOTP configuration is corrupted".into())
             })?;
-        (data.wif.clone(), secret, Some(data))
+        let chat_secrets = data.chat_secrets.clone();
+        (data.wif.clone(), secret, Some(data), chat_secrets)
     } else {
         let secret = state.wallet_totp_secret.read().await.clone();
-        (zeroize::Zeroizing::new(text.to_owned()), secret, None)
+        (
+            zeroize::Zeroizing::new(text.to_owned()),
+            secret,
+            None,
+            std::collections::BTreeMap::new(),
+        )
     };
 
     // Every hot wallet has a deterministic PQ authorisation key derived from
-    // its WIF. v1 payloads are upgraded on the first successful verification.
+    // its WIF. Older payloads are upgraded to v3 on successful verification.
     let mut needs_persist = false;
+    if let Some(data) = payload.as_mut() {
+        if data.version < 3 {
+            data.version = 3;
+            needs_persist = true;
+        }
+    }
     let seed = match payload.as_ref().and_then(|data| data.pq_seed.as_ref()) {
         Some(seed) if !seed.is_empty() => {
             let bytes = hex::decode(seed.as_str())
@@ -333,7 +364,7 @@ pub async fn verify_wallet_auth(
         _ => {
             let seed = derive_hot_wallet_pq_seed(wif.as_str());
             if let Some(data) = payload.as_mut() {
-                data.version = 2;
+                data.version = 3;
                 data.pq_seed = Some(zeroize::Zeroizing::new(hex::encode(seed)));
                 needs_persist = true;
             }
@@ -411,11 +442,11 @@ pub async fn verify_wallet_auth(
         *state.wallet_pq_address.write().await = Some(pq_address);
     }
 
-    Ok(wif)
+    Ok((wif, chat_secrets))
 }
 
 /// Re-encrypt an updated hot-wallet payload and atomically swap it in.
-async fn persist_hot_wallet_payload(
+pub(crate) async fn persist_hot_wallet_payload(
     state: &AppState,
     before: &vtorrent_wallet::encryption::EncryptedWallet,
     data: &HotWalletData,
@@ -690,6 +721,7 @@ mod totp_replay {
             pq_seed: None,
             otp_secret: Some(zeroize::Zeroizing::new(secret.to_base32())),
             last_totp_step: None,
+            chat_secrets: std::collections::BTreeMap::new(),
         };
         let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
         let encrypted = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, "pass").unwrap();
@@ -758,7 +790,7 @@ mod pq_hot_wallet_tests {
     use vtorrent_pq::PqKeypair;
 
     #[tokio::test]
-    async fn v1_wallet_upgrades_to_v2_and_derives_pq_key() {
+    async fn v1_wallet_upgrades_to_v3_and_derives_pq_key() {
         let wif = PrivateKey::from_bytes([5u8; 32], true).unwrap().to_wif(198);
         let data = HotWalletData {
             version: 1,
@@ -766,6 +798,7 @@ mod pq_hot_wallet_tests {
             pq_seed: None,
             otp_secret: None,
             last_totp_step: None,
+            chat_secrets: std::collections::BTreeMap::new(),
         };
         let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
         let encrypted = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, "pass").unwrap();
@@ -785,8 +818,9 @@ mod pq_hot_wallet_tests {
         let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
         let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "pass").unwrap();
         let upgraded: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(upgraded.version, 2);
+        assert_eq!(upgraded.version, 3);
         assert!(upgraded.pq_seed.is_some());
+        assert!(upgraded.chat_secrets.is_empty());
     }
 
     #[tokio::test]
@@ -808,6 +842,7 @@ mod pq_hot_wallet_tests {
             pq_seed: None,
             otp_secret: None,
             last_totp_step: None,
+            chat_secrets: std::collections::BTreeMap::new(),
         };
         let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
         let encrypted = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, "pass").unwrap();
@@ -852,5 +887,129 @@ mod pq_hot_wallet_tests {
             state.wallet_pq_address.read().await.as_deref(),
             Some(expected.as_str())
         );
+    }
+}
+
+#[cfg(test)]
+mod hot_wallet_v3_tests {
+    use super::*;
+    use vtorrent_chat::{ChatNetwork, ChatSecrets};
+    use vtorrent_core::keys::PrivateKey;
+
+    fn test_wif(byte: u8) -> String {
+        PrivateKey::from_bytes([byte; 32], true)
+            .unwrap()
+            .to_wif(198)
+    }
+
+    fn test_secrets(seed: u8) -> ChatSecrets {
+        ChatSecrets::from_parts(
+            [seed; 16],
+            [seed.wrapping_add(1); 32],
+            [seed.wrapping_add(2); 32],
+            [seed.wrapping_add(3); 32],
+            1_700_000_000,
+        )
+    }
+
+    async fn install_encrypted_json(state: &AppState, value: serde_json::Value, pass: &str) {
+        let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&value).unwrap());
+        let encrypted = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, pass).unwrap();
+        *state.wallet_encrypted.write().await = Some(encrypted);
+    }
+
+    async fn unlock_state(state: &AppState, pass: &str) -> RpcResult<Option<u64>> {
+        crate::handlers::wallet::unlock_with_passphrase(state, pass, None, 60).await
+    }
+
+    #[tokio::test]
+    async fn hot_wallet_v3_round_trips_chat_secrets_and_upgrades_v1_v2_to_v3() {
+        let wif = test_wif(9);
+        let pq_seed = hex::encode(derive_hot_wallet_pq_seed(&wif));
+        let secrets = test_secrets(3);
+        let mut chat_map = std::collections::BTreeMap::new();
+        chat_map.insert(ChatNetwork::Testnet.as_str().to_string(), secrets.clone());
+        let data = HotWalletData {
+            version: 3,
+            wif: zeroize::Zeroizing::new(wif.clone()),
+            pq_seed: Some(zeroize::Zeroizing::new(pq_seed.clone())),
+            otp_secret: None,
+            last_totp_step: None,
+            chat_secrets: chat_map,
+        };
+        let state = AppState::new();
+        let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
+        *state.wallet_encrypted.write().await =
+            Some(vtorrent_wallet::encryption::encrypt_wallet(&plaintext, "pass").unwrap());
+
+        unlock_state(&state, "pass").await.unwrap();
+        let held = state.chat_secrets.read().await;
+        let stored = held
+            .get(ChatNetwork::Testnet.as_str())
+            .expect("testnet secrets installed on unlock");
+        assert_eq!(stored.profile_id, secrets.profile_id);
+        assert_eq!(stored.signing_seed.as_str(), secrets.signing_seed.as_str());
+        assert_eq!(stored.history_key.as_str(), secrets.history_key.as_str());
+        stored.validate().unwrap();
+
+        for version in [1u8, 2u8] {
+            let state = AppState::new();
+            let value = if version == 1 {
+                serde_json::json!({
+                    "version": 1,
+                    "wif": wif,
+                    "pq_seed": null,
+                    "otp_secret": null,
+                    "last_totp_step": null,
+                })
+            } else {
+                serde_json::json!({
+                    "version": 2,
+                    "wif": wif,
+                    "pq_seed": pq_seed,
+                    "otp_secret": null,
+                    "last_totp_step": null,
+                })
+            };
+            install_encrypted_json(&state, value, "pass").await;
+
+            let (verified_wif, map) = verify_wallet_auth_details(&state, "pass", None)
+                .await
+                .unwrap();
+            assert_eq!(verified_wif.as_str(), wif.as_str());
+            assert!(map.is_empty());
+
+            let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
+            let plaintext =
+                vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "pass").unwrap();
+            let upgraded: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
+            assert_eq!(upgraded.version, 3);
+            assert!(upgraded.chat_secrets.is_empty());
+            assert!(upgraded.pq_seed.is_some());
+        }
+
+        let state = AppState::new();
+        let invalid = serde_json::json!({
+            "version": 3,
+            "wif": wif,
+            "pq_seed": pq_seed,
+            "otp_secret": null,
+            "last_totp_step": null,
+            "chat_secrets": {
+                "vtorrent-testnet": {
+                    "profile_id": "00112233445566778899aabbccddeeff",
+                    "signing_seed": "not-hex-value",
+                    "noise_seed": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                    "history_key": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                    "created_at": 1,
+                }
+            },
+        });
+        install_encrypted_json(&state, invalid, "pass").await;
+        let err = verify_wallet_auth_details(&state, "pass", None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RpcError::Internal(_)), "got: {err}");
+        assert!(!err.to_string().contains("not-hex-value"));
     }
 }

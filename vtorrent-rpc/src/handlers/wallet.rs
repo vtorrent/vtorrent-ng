@@ -359,6 +359,8 @@ pub async fn import_wallet(
     vtorrent_wallet::wallet::validate_new_passphrase(&req.passphrase)
         .map_err(|error| RpcError::BadRequest(error.to_string()))?;
 
+    let _wallet_chat_guard = state.wallet_chat_lock.lock().await;
+
     // Refuse to silently replace an existing wallet: the previous encrypted key
     // (and any funds it controls) would be destroyed. The caller must opt in.
     if !req.overwrite {
@@ -416,11 +418,12 @@ pub async fn import_wallet(
         .address()
         .encode();
     let data = super::HotWalletData {
-        version: 2,
+        version: 3,
         wif: req.wif,
         pq_seed: Some(zeroize::Zeroizing::new(hex::encode(pq_seed))),
         otp_secret: req.otp_secret,
         last_totp_step: None,
+        chat_secrets: std::collections::BTreeMap::new(),
     };
     let mut plaintext = zeroize::Zeroizing::new(Vec::with_capacity(4096));
     serde_json::to_writer(&mut *plaintext, &data)
@@ -436,6 +439,8 @@ pub async fn import_wallet(
     *state.wallet_pq_key.write().await = None;
     *state.wallet_pq_address.write().await = Some(pq_address.clone());
     *state.wallet_unlock_expiry.write().await = None;
+    *state.hot_wallet_passphrase.write().await = None;
+    state.chat_secrets.write().await.clear();
 
     persist_wallet(&state).await?;
 
@@ -857,11 +862,19 @@ pub async fn unlock_with_passphrase(
     otp_code: Option<&str>,
     timeout_secs: u64,
 ) -> RpcResult<Option<u64>> {
+    let _wallet_chat_guard = state.wallet_chat_lock.lock().await;
     // Verify the passphrase (and TOTP if 2FA is enabled) and decrypt the WIF
     // into memory. The wallet stays locked unless the credentials are correct.
-    let wif = verify_wallet_auth(state, passphrase, otp_code).await?;
+    let (wif, chat_secrets) =
+        match super::verify_wallet_auth_details(state, passphrase, otp_code).await {
+            Ok(details) => details,
+            Err(error) => {
+                state.clear_unlocked_wallet_state().await;
+                return Err(error);
+            }
+        };
     if let Err(error) = crate::swap_recovery::restore_with_wif(state, &wif).await {
-        state.lock_wallet().await;
+        state.clear_unlocked_wallet_state().await;
         return Err(error);
     }
     *state.wallet_wif.write().await = Some(wif.clone());
@@ -869,17 +882,23 @@ pub async fn unlock_with_passphrase(
     // Re-derive the change address from the decrypted key. After a daemon
     // restart the wallet is restored from disk (locked); unlock must restore
     // the change address too, otherwise send/balance fail until re-import.
-    {
-        let key = vtorrent_core::keys::PrivateKey::from_wif(&wif)
-            .map_err(|e| RpcError::Internal(format!("Decrypted WIF is invalid: {}", e)))?;
-        let secret_key = secp256k1::SecretKey::from_slice(key.as_bytes())
-            .map_err(|_| RpcError::Internal("Decrypted key is malformed".into()))?;
-        let secp = secp256k1::Secp256k1::new();
-        let pubkey = secp256k1::PublicKey::from_secret_key(&secp, &secret_key);
-        let address = vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(&pubkey.serialize())
-            .map_err(|e| RpcError::Internal(format!("Failed to derive change address: {}", e)))?;
-        *state.wallet_change_address.write().await = Some(address);
-    }
+    let address = match vtorrent_core::keys::PrivateKey::from_wif(&wif)
+        .map_err(|e| RpcError::Internal(format!("Decrypted WIF is invalid: {}", e)))
+        .and_then(|key| {
+            let secret_key = secp256k1::SecretKey::from_slice(key.as_bytes())
+                .map_err(|_| RpcError::Internal("Decrypted key is malformed".into()))?;
+            let secp = secp256k1::Secp256k1::new();
+            let pubkey = secp256k1::PublicKey::from_secret_key(&secp, &secret_key);
+            vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(&pubkey.serialize())
+                .map_err(|e| RpcError::Internal(format!("Failed to derive change address: {}", e)))
+        }) {
+        Ok(address) => address,
+        Err(error) => {
+            state.clear_unlocked_wallet_state().await;
+            return Err(error);
+        }
+    };
+    *state.wallet_change_address.write().await = Some(address);
 
     let expires_at = if timeout_secs == 0 {
         Some(0u64)
@@ -888,6 +907,9 @@ pub async fn unlock_with_passphrase(
     };
 
     *state.wallet_unlock_expiry.write().await = expires_at;
+    *state.hot_wallet_passphrase.write().await =
+        Some(zeroize::Zeroizing::new(passphrase.to_string()));
+    *state.chat_secrets.write().await = chat_secrets;
 
     resume_staking_if_requested(state).await;
     crate::handlers::torrent::resume_torrents_after_unlock(state).await;
@@ -1105,6 +1127,7 @@ mod auto_unlock_tests {
             pq_seed: None,
             otp_secret: None,
             last_totp_step: None,
+            chat_secrets: std::collections::BTreeMap::new(),
         };
         let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
         let encrypted =
@@ -1847,5 +1870,208 @@ mod holding_tests {
         assert!(error.contains("100.00 VTR"), "{error}");
         assert!(error.contains("0.00 VTR"), "{error}");
         assert!(error.contains("Staked and delegated VTR count"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod chat_wallet_lifecycle_tests {
+    use super::*;
+    use vtorrent_chat::{ChatNetwork, ChatSecrets};
+    use vtorrent_core::keys::PrivateKey;
+
+    fn test_wif(byte: u8) -> String {
+        PrivateKey::from_bytes([byte; 32], true)
+            .unwrap()
+            .to_wif(198)
+    }
+
+    fn test_secrets(seed: u8) -> ChatSecrets {
+        ChatSecrets::from_parts(
+            [seed; 16],
+            [seed.wrapping_add(1); 32],
+            [seed.wrapping_add(2); 32],
+            [seed.wrapping_add(3); 32],
+            1_700_000_000,
+        )
+    }
+
+    async fn install_v3_wallet(
+        state: &AppState,
+        wif: &str,
+        secrets: Option<ChatSecrets>,
+        passphrase: &str,
+    ) {
+        let mut chat_map = std::collections::BTreeMap::new();
+        if let Some(secrets) = secrets {
+            chat_map.insert(ChatNetwork::Testnet.as_str().to_string(), secrets);
+        }
+        let data = super::super::HotWalletData {
+            version: 3,
+            wif: zeroize::Zeroizing::new(wif.to_string()),
+            pq_seed: Some(zeroize::Zeroizing::new(hex::encode(
+                super::super::derive_hot_wallet_pq_seed(wif),
+            ))),
+            otp_secret: None,
+            last_totp_step: None,
+            chat_secrets: chat_map,
+        };
+        let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
+        let encrypted =
+            vtorrent_wallet::encryption::encrypt_wallet(&plaintext, passphrase).unwrap();
+        *state.wallet_encrypted.write().await = Some(encrypted);
+    }
+
+    fn import_request(
+        wif: &str,
+        passphrase: &str,
+        overwrite: bool,
+        current_passphrase: &str,
+    ) -> crate::models::ImportWalletRequest {
+        crate::models::ImportWalletRequest {
+            wif: zeroize::Zeroizing::new(wif.to_string()),
+            passphrase: zeroize::Zeroizing::new(passphrase.to_string()),
+            otp_secret: None,
+            overwrite,
+            current_passphrase: zeroize::Zeroizing::new(current_passphrase.to_string()),
+            current_otp_code: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn unlock_installs_chat_secrets_and_passphrase_and_lock_clears_them() {
+        let state = AppState::new();
+        let wif = test_wif(9);
+        let secrets = test_secrets(3);
+        install_v3_wallet(&state, &wif, Some(secrets.clone()), "pass").await;
+
+        unlock_with_passphrase(&state, "pass", None, 60)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.wallet_wif.read().await.as_deref().map(|s| s.as_str()),
+            Some(wif.as_str())
+        );
+        assert!(state.wallet_change_address.read().await.is_some());
+        assert_eq!(
+            state
+                .hot_wallet_passphrase
+                .read()
+                .await
+                .as_ref()
+                .map(|p| p.as_str()),
+            Some("pass")
+        );
+        {
+            let map = state.chat_secrets.read().await;
+            assert_eq!(
+                map.get(ChatNetwork::Testnet.as_str())
+                    .map(|s| s.profile_id.as_str()),
+                Some(secrets.profile_id.as_str())
+            );
+        }
+        assert!(state.is_wallet_unlocked().await);
+
+        state.lock_wallet().await;
+        assert!(state.wallet_wif.read().await.is_none());
+        assert!(state.wallet_pq_key.read().await.is_none());
+        assert!(state.wallet_pq_address.read().await.is_none());
+        assert!(state.wallet_change_address.read().await.is_none());
+        assert!(state.wallet_unlock_expiry.read().await.is_none());
+        assert!(state.hot_wallet_passphrase.read().await.is_none());
+        assert!(state.chat_secrets.read().await.is_empty());
+        assert!(!state.is_wallet_unlocked().await);
+    }
+
+    #[tokio::test]
+    async fn failed_unlock_clears_existing_unlocked_state() {
+        let state = AppState::new();
+        let wif = test_wif(9);
+        install_v3_wallet(&state, &wif, Some(test_secrets(3)), "pass").await;
+        unlock_with_passphrase(&state, "pass", None, 60)
+            .await
+            .unwrap();
+
+        let err = unlock_with_passphrase(&state, "wrong-passphrase", None, 60)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RpcError::Unauthorized(_)));
+        assert!(state.wallet_wif.read().await.is_none());
+        assert!(state.wallet_pq_key.read().await.is_none());
+        assert!(state.wallet_pq_address.read().await.is_none());
+        assert!(state.wallet_unlock_expiry.read().await.is_none());
+        assert!(state.hot_wallet_passphrase.read().await.is_none());
+        assert!(state.chat_secrets.read().await.is_empty());
+        assert!(!state.is_wallet_unlocked().await);
+    }
+
+    #[tokio::test]
+    async fn import_overwrite_clears_old_chat_secrets_and_passphrase() {
+        let state = Arc::new(AppState::new());
+        let old_wif = test_wif(4);
+        let old_secrets = test_secrets(5);
+        install_v3_wallet(
+            &state,
+            &old_wif,
+            Some(old_secrets.clone()),
+            "old-passphrase",
+        )
+        .await;
+        unlock_with_passphrase(&state, "old-passphrase", None, 60)
+            .await
+            .unwrap();
+        assert!(state
+            .chat_secrets
+            .read()
+            .await
+            .get(ChatNetwork::Testnet.as_str())
+            .is_some());
+
+        let new_wif = test_wif(6);
+        let response = import_wallet(
+            State(state.clone()),
+            Json(import_request(
+                &new_wif,
+                "new-passphrase",
+                true,
+                "old-passphrase",
+            )),
+        )
+        .await
+        .unwrap();
+        let serialized = serde_json::to_string(&response.0).unwrap();
+        assert!(!serialized.contains(&old_secrets.profile_id));
+        assert!(!serialized.contains(old_secrets.signing_seed.as_str()));
+
+        assert!(state.chat_secrets.read().await.is_empty());
+        assert!(state.hot_wallet_passphrase.read().await.is_none());
+        assert!(state.wallet_wif.read().await.is_none());
+        assert!(state.wallet_pq_key.read().await.is_none());
+        assert!(state.wallet_unlock_expiry.read().await.is_none());
+        assert!(!state.is_wallet_unlocked().await);
+
+        let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
+        let plaintext =
+            vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "new-passphrase").unwrap();
+        let stored: super::super::HotWalletData = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(stored.version, 3);
+        assert!(stored.chat_secrets.is_empty());
+        assert_eq!(stored.wif.as_str(), new_wif.as_str());
+
+        let err = import_wallet(
+            State(state.clone()),
+            Json(import_request(
+                &test_wif(7),
+                "other-passphrase",
+                true,
+                "wrong-passphrase",
+            )),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, RpcError::Unauthorized(_)));
+        let unchanged = state.wallet_encrypted.read().await.clone().unwrap();
+        assert_eq!(unchanged.salt, encrypted.salt);
+        assert_eq!(unchanged.nonce, encrypted.nonce);
+        assert_eq!(unchanged.ciphertext, encrypted.ciphertext);
     }
 }
