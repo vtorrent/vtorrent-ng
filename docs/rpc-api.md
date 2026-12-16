@@ -19,11 +19,13 @@ New hot-wallet imports encrypt the WIF and optional TOTP secret together, so
 2FA remains enforced after restart. Older WIF-only files remain readable, but
 they contain no saved TOTP configuration: re-import with the original TOTP
 secret to persist 2FA. Old binaries cannot unlock the new encrypted payload.
-Hot wallets that gain RPC chat secrets are persisted as `HotWalletData`
-version 3, which stores per-network encrypted chat secrets alongside the WIF,
-PQ seed, and TOTP state. Existing v1/v2 payloads remain readable and upgrade
-to v3 on the first chat-secret write; older daemons that only accept v1/v2
-cannot unlock a v3 `wallet.json`.
+`HotWalletData` version 3 stores per-network encrypted chat secrets alongside
+the WIF, PQ seed, and TOTP state. New hot-wallet imports always write v3,
+successful unlock of an existing v1/v2 JSON payload upgrades it to v3 and
+persists the migration, and RPC chat-secret persistence writes v3. Existing
+v1/v2 JSON payloads remain readable by current binaries, but older daemons
+that only accept v1/v2 cannot unlock a v3 `wallet.json` — including one
+written by a fresh import or unlock before any chat secrets exist.
 
 ---
 
@@ -291,7 +293,7 @@ No request body is required. Requires an unlocked wallet and installed runtime, 
 
 ### GET /api/v1/chat/profile
 
-Returns the current `ChatProfile` for the unlocked, eligible, enabled profile. Contact views include `signing_key`, `noise_key`, `overlay_node_id`, `endpoint`, `endpoint_confirmed`, `alias`, request/acceptance flags, `muted`, `presence_enabled`, `last_seen_at`, `verified_address`, and `verified_at`. The profile also returns `network`, `enabled`, optional `qr`/`qr_expires_at` (the active private invitation, never a separate raw token), `overlay_node_id`, `endpoint`, and blocked identities.
+Returns the current `ChatProfile` for the unlocked, eligible, enabled profile. Top-level fields are `network`, `signing_key`, `noise_key`, `fingerprint`, `enabled`, optional `qr`/`qr_expires_at` (the active private invitation, never a separate raw token), `overlay_node_id`, `endpoint`, `contacts`, and `blocks` (blocked identities). Contact views (`contacts` entries) include `signing_key`, `noise_key`, `overlay_node_id`, `endpoint`, `endpoint_confirmed`, `alias`, `added_at`, `outgoing_request`, `incoming_request`, `accepted_incoming`, `accepted_outgoing`, `request_id`, `muted`, `presence_enabled`, `last_seen_at`, `verified_address`, and `verified_at`.
 
 ### POST /api/v1/chat/invitation/rotate
 
