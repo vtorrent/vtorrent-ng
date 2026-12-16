@@ -13,8 +13,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{interval, timeout, MissedTickBehavior};
 
 use vtorrent_chat::{
-    ChatContactView, ChatDatagram, ChatEngine, ChatError, ChatEvent, ChatNetwork, ChatProfile,
-    ChatRoute, StoredMessage,
+    is_global_endpoint, ChatContactView, ChatDatagram, ChatEngine, ChatError, ChatEvent,
+    ChatNetwork, ChatProfile, ChatRoute, StoredMessage,
 };
 use vtorrent_node::node::{ChatOverlay, OverlayChatDatagram};
 
@@ -53,6 +53,9 @@ pub trait ChatTransport: Send + Sync {
         _node_id: &'a str,
     ) -> BoxFuture<'a, std::result::Result<bool, String>> {
         Box::pin(async { Ok(true) })
+    }
+    fn known_endpoint<'a>(&'a self, _node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
+        Box::pin(async { None })
     }
 }
 
@@ -121,6 +124,15 @@ impl ChatTransport for OverlayTransport {
                 .map_err(|error| error.to_string())
         })
     }
+
+    fn known_endpoint<'a>(&'a self, node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
+        Box::pin(async move {
+            self.overlay
+                .known_endpoint(node_id)
+                .await
+                .map(|endpoint| endpoint.addr)
+        })
+    }
 }
 
 /// Exact address-proof message awaiting explicit user confirmation.
@@ -165,6 +177,10 @@ pub enum ChatCommand {
         qr: String,
         alias: Option<String>,
         replace: bool,
+        reply: oneshot::Sender<Result<ChatProfile>>,
+    },
+    ConfirmEndpoint {
+        signing_key: String,
         reply: oneshot::Sender<Result<ChatProfile>>,
     },
     RemoveContact {
@@ -320,6 +336,7 @@ struct Outbound {
     to_node_id: String,
     payload: Vec<u8>,
     endpoint: Option<SocketAddr>,
+    endpoint_confirmed: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -556,14 +573,17 @@ impl<R: Runtime + 'static> Worker<R> {
 
     fn enqueue_engine_datagrams(&self, datagrams: Vec<ChatDatagram>, outbox: &mut Vec<Outbound>) {
         for datagram in datagrams {
-            let endpoint = self
+            let endpoint_info = self
                 .engine
                 .as_ref()
-                .and_then(|engine| engine.peer_endpoint(&datagram.to_node_id));
+                .and_then(|engine| engine.peer_endpoint_info(&datagram.to_node_id));
+            let endpoint = endpoint_info.and_then(|info| info.endpoint);
+            let endpoint_confirmed = endpoint_info.map(|info| info.confirmed).unwrap_or(true);
             outbox.push(Outbound {
                 to_node_id: datagram.to_node_id,
                 payload: datagram.payload,
                 endpoint,
+                endpoint_confirmed,
             });
         }
     }
@@ -604,6 +624,11 @@ impl<R: Runtime + 'static> Worker<R> {
                 if generation.load(Ordering::SeqCst) != current_generation {
                     return;
                 }
+                if outbound.endpoint.is_some_and(|endpoint| {
+                    !is_global_endpoint(endpoint) && !outbound.endpoint_confirmed
+                }) {
+                    return;
+                }
                 let already_connected = timeout(
                     CONNECT_TIMEOUT,
                     transport.is_connected(&outbound.to_node_id),
@@ -621,6 +646,22 @@ impl<R: Runtime + 'static> Worker<R> {
                         .is_ok_and(|result| result.is_ok());
                     }
                     if !connected {
+                        let known = timeout(
+                            CONNECT_TIMEOUT,
+                            transport.known_endpoint(&outbound.to_node_id),
+                        )
+                        .await
+                        .ok()
+                        .flatten();
+                        let known_allowed = match known {
+                            Some(endpoint) => {
+                                outbound.endpoint_confirmed || is_global_endpoint(endpoint)
+                            }
+                            None => outbound.endpoint_confirmed,
+                        };
+                        if !known_allowed {
+                            return;
+                        }
                         connected = timeout(
                             CONNECT_TIMEOUT,
                             transport.connect_known(&outbound.to_node_id),
@@ -764,6 +805,18 @@ impl<R: Runtime + 'static> Worker<R> {
                         &qr,
                         alias.as_deref(),
                         replace,
+                        now,
+                        &mut outbox,
+                        &mut events,
+                    )
+                    .await;
+                let _ = reply.send(result);
+            }
+            ChatCommand::ConfirmEndpoint { signing_key, reply } => {
+                let result = self
+                    .cmd_confirm_endpoint(
+                        state.inner(),
+                        &signing_key,
                         now,
                         &mut outbox,
                         &mut events,
@@ -1031,6 +1084,29 @@ impl<R: Runtime + 'static> Worker<R> {
         service.profile(now).map_err(TauriError::from)?;
         service
             .import_contact(qr, alias, replace, now)
+            .map_err(TauriError::from)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn cmd_confirm_endpoint(
+        &mut self,
+        state: &AppState,
+        signing_key: &str,
+        now: u64,
+        outbox: &mut Vec<Outbound>,
+        events: &mut Vec<ChatEvent>,
+    ) -> Result<ChatProfile> {
+        let access = self.prepare(state, now, outbox, events).await?;
+        let route = self.require_route()?;
+        if let Some(engine) = self.engine.as_ref() {
+            let profile = engine.confirm_endpoint(signing_key, now)?;
+            self.refresh_probe();
+            return Ok(profile);
+        }
+        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
+        service.profile(now).map_err(TauriError::from)?;
+        service
+            .confirm_endpoint(signing_key, now)
             .map_err(TauriError::from)
     }
 
@@ -1485,6 +1561,7 @@ impl<R: Runtime + 'static> Worker<R> {
 pub struct ChannelTransport {
     node_id: String,
     endpoint: Option<SocketAddr>,
+    known_endpoint: Option<SocketAddr>,
     sent: mpsc::UnboundedSender<(String, Vec<u8>)>,
     connects: std::sync::Mutex<Vec<(String, Option<SocketAddr>)>>,
     connected: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -1501,12 +1578,18 @@ impl ChannelTransport {
             Self {
                 node_id: node_id.into(),
                 endpoint,
+                known_endpoint: None,
                 sent,
                 connects: std::sync::Mutex::new(Vec::new()),
                 connected: std::sync::Mutex::new(std::collections::HashSet::new()),
             },
             sent_rx,
         )
+    }
+
+    pub fn with_known_endpoint(mut self, endpoint: Option<SocketAddr>) -> Self {
+        self.known_endpoint = endpoint;
+        self
     }
 }
 
@@ -1565,6 +1648,11 @@ impl ChatTransport for ChannelTransport {
         self.connected.lock().unwrap().insert(node_id.to_string());
         Box::pin(async { Ok(true) })
     }
+
+    fn known_endpoint<'a>(&'a self, _node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
+        let endpoint = self.known_endpoint;
+        Box::pin(async move { endpoint })
+    }
 }
 
 #[cfg(test)]
@@ -1578,10 +1666,10 @@ mod tests {
 
     use super::*;
     use crate::commands::chat::{
-        block_chat_identity, disable_chat, enable_chat, get_chat_profile, import_chat_contact,
-        list_chat_messages, mute_chat_contact, prepare_chat_address_proof, request_chat_contact,
-        rotate_chat_invitation, send_chat_address_proof, send_chat_message,
-        set_chat_presence_enabled,
+        block_chat_identity, confirm_chat_contact_endpoint, disable_chat, enable_chat,
+        get_chat_profile, import_chat_contact, list_chat_messages, mute_chat_contact,
+        prepare_chat_address_proof, request_chat_contact, rotate_chat_invitation,
+        send_chat_address_proof, send_chat_message, set_chat_presence_enabled,
     };
     use crate::state::{AppState, NodeHandle};
     use tauri::Listener;
@@ -1785,6 +1873,9 @@ mod tests {
         let b_qr = b_profile.qr.unwrap();
         let b_key = b_profile.signing_key;
         import_chat_contact(state.clone(), b_qr, Some("Bob".into()), false)
+            .await
+            .unwrap();
+        confirm_chat_contact_endpoint(state.clone(), b_key.clone())
             .await
             .unwrap();
         request_chat_contact(state.clone(), b_key.clone())
@@ -2286,13 +2377,16 @@ mod tests {
         let b_overlay_hex = hex::encode(b_overlay);
         let (mut b_engine, _, _b_dir) = second_engine(0x66, b_overlay, now);
         let b_qr = b_engine.profile(now).unwrap().qr.unwrap();
-        import_chat_contact(state.clone(), b_qr, Some("B".into()), false)
+        let imported = import_chat_contact(state.clone(), b_qr, Some("B".into()), false)
+            .await
+            .unwrap();
+        let b_key = imported.contacts[0].signing_key.clone();
+        confirm_chat_contact_endpoint(state.clone(), b_key.clone())
             .await
             .unwrap();
         b_engine
             .import_contact(&qr, Some("Worker"), false, now + 1)
             .unwrap();
-        let b_key = b_engine.profile(now + 1).unwrap().signing_key;
         let request = b_engine.request_contact(&worker_key, now + 2).unwrap();
         chat_tx
             .send(vtorrent_node::node::OverlayChatDatagram {
@@ -2357,6 +2451,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_skips_unconfirmed_local_endpoint_until_confirmed() {
+        let (app, _dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let overlay = [0xB8u8; 32];
+        let overlay_hex = hex::encode(overlay);
+        let endpoint: SocketAddr = "127.0.0.1:22532".parse().unwrap();
+        let (transport, mut sent_rx) = ChannelTransport::new(overlay_hex.clone(), Some(endpoint));
+        let channel = Arc::new(transport);
+        let transport = channel.clone() as Arc<dyn ChatTransport>;
+        let (_handle, _chat_tx, _transport_tx) = spawn_test_worker(&app, Some(transport)).await;
+        let now = unix_now();
+        enable_chat(state.clone()).await.unwrap();
+
+        let (b_engine, b_overlay_hex, _b_dir) = second_engine(0x7A, [0xC8; 32], now);
+        let b_profile = b_engine.profile(now).unwrap();
+        let b_qr = b_profile.qr.unwrap();
+        let b_key = b_profile.signing_key;
+        let imported = import_chat_contact(state.clone(), b_qr, Some("Bob".into()), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            imported.contacts[0].endpoint.as_deref(),
+            Some("127.0.0.1:22529")
+        );
+        assert!(!imported.contacts[0].endpoint_confirmed);
+
+        request_chat_contact(state.clone(), b_key.clone())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            channel.connects.lock().unwrap().is_empty(),
+            "worker dialed an unconfirmed local endpoint"
+        );
+        assert!(sent_rx.try_recv().is_err());
+
+        let confirmed = confirm_chat_contact_endpoint(state.clone(), b_key.clone())
+            .await
+            .unwrap();
+        assert!(confirmed.contacts[0].endpoint_confirmed);
+        request_chat_contact(state.clone(), b_key.clone())
+            .await
+            .unwrap();
+        let (to, _) = recv_frame(&mut sent_rx).await;
+        assert_eq!(to, b_overlay_hex);
+        assert!(channel
+            .connects
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(node_id, target)| node_id == &b_overlay_hex
+                && *target == Some("127.0.0.1:22529".parse().unwrap())));
+    }
+
+    #[tokio::test]
+    async fn worker_skips_unconfirmed_known_local_endpoint() {
+        let (app, _dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let overlay = [0xB9u8; 32];
+        let overlay_hex = hex::encode(overlay);
+        let endpoint: SocketAddr = "127.0.0.1:22533".parse().unwrap();
+        let known: SocketAddr = "127.0.0.1:22534".parse().unwrap();
+        let (transport, mut sent_rx) = ChannelTransport::new(overlay_hex.clone(), Some(endpoint));
+        let transport = transport.with_known_endpoint(Some(known));
+        let channel = Arc::new(transport);
+        let transport = channel.clone() as Arc<dyn ChatTransport>;
+        let (_handle, _chat_tx, _transport_tx) = spawn_test_worker(&app, Some(transport)).await;
+        let now = unix_now();
+        enable_chat(state.clone()).await.unwrap();
+        let (b_engine, b_overlay_hex, _b_dir) = second_engine(0x7B, [0xC9; 32], now);
+        let b_profile = b_engine.profile(now).unwrap();
+        let b_qr = b_profile.qr.unwrap();
+        let b_key = b_profile.signing_key;
+        import_chat_contact(state.clone(), b_qr, Some("Bob".into()), false)
+            .await
+            .unwrap();
+
+        let secrets = state
+            .wallet
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .chat_secrets(ChatNetwork::Testnet)
+            .unwrap()
+            .clone();
+        let app_data_dir = state.app_data_dir.lock().unwrap().clone().unwrap();
+        let store =
+            vtorrent_chat::ChatStore::new(&app_data_dir, ChatNetwork::Testnet, &secrets).unwrap();
+        let mut chat_state = store.load(now).unwrap();
+        assert_eq!(chat_state.contacts.len(), 1);
+        chat_state.contacts[0].endpoint = None;
+        chat_state.contacts[0].endpoint_confirmed = false;
+        chat_state.touch(now);
+        store.save(&chat_state).unwrap();
+
+        request_chat_contact(state.clone(), b_key.clone())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            channel.connects.lock().unwrap().is_empty(),
+            "worker dialed an unconfirmed known local endpoint"
+        );
+        assert!(sent_rx.try_recv().is_err());
+
+        confirm_chat_contact_endpoint(state.clone(), b_key.clone())
+            .await
+            .unwrap();
+        request_chat_contact(state.clone(), b_key.clone())
+            .await
+            .unwrap();
+        let (to, _) = recv_frame(&mut sent_rx).await;
+        assert_eq!(to, b_overlay_hex);
+        assert!(channel
+            .connects
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(node_id, target)| node_id == &b_overlay_hex && target.is_none()));
+    }
+
+    #[tokio::test]
     async fn worker_returns_offline_when_overlay_is_lost() {
         let (app, _dir, _rpc) = unlocked_test_app(0).await;
         let state = app.state::<AppState>();
@@ -2408,6 +2625,11 @@ mod tests {
         );
         offline(
             set_chat_presence_enabled(state.clone(), own_key.clone(), true)
+                .await
+                .unwrap_err(),
+        );
+        offline(
+            confirm_chat_contact_endpoint(state.clone(), own_key.clone())
                 .await
                 .unwrap_err(),
         );

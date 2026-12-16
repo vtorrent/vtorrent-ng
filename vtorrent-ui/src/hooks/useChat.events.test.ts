@@ -25,6 +25,35 @@ describe('useChatEvents', () => {
     expect(listenMock).not.toHaveBeenCalled()
   })
 
+  it('ignores events while chat is not enabled', async () => {
+    ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    const callbacks: Record<string, (event: { payload: unknown }) => void> = {}
+    listenMock.mockImplementation(async (name: string, callback: (event: { payload: unknown }) => void) => {
+      callbacks[name] = callback
+      return vi.fn()
+    })
+    const onUnread = vi.fn()
+    const onAddressProof = vi.fn()
+    const { rerender, unmount } = renderHook(
+      ({ enabled }) => useChatEvents({ onUnread, onAddressProof }, enabled),
+      { initialProps: { enabled: false } },
+    )
+    await Promise.resolve()
+    expect(listenMock).not.toHaveBeenCalled()
+    rerender({ enabled: true })
+    await waitFor(() => expect(callbacks['chat-unread']).toBeTypeOf('function'))
+    await waitFor(() => expect(callbacks['chat-event']).toBeTypeOf('function'))
+    rerender({ enabled: false })
+    act(() =>
+      callbacks['chat-unread']({
+        payload: { contact_signing_key: 'aa'.repeat(33), alias: 'Bob', count: 1 },
+      }),
+    )
+    expect(onUnread).not.toHaveBeenCalled()
+    expect(onAddressProof).not.toHaveBeenCalled()
+    unmount()
+  })
+
   it('maps generic unread and address proof payloads without message bodies', async () => {
     ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
     const callbacks: Record<string, (event: { payload: unknown }) => void> = {}

@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -9,7 +9,7 @@ use crate::error::{ChatError, Result};
 use crate::identity::{ChatIdentity, ChatNetwork};
 use crate::model::{
     validate_alias, BlockedIdentity, ChatContact, ChatState, DeliveryState, Direction, Invitation,
-    SeenMessageId, StoredMessage, MAX_BLOCKS, MAX_CONTACTS, MAX_MESSAGES_PER_CONTACT,
+    SeenMessageId, SeenProof, StoredMessage, MAX_BLOCKS, MAX_CONTACTS, MAX_MESSAGES_PER_CONTACT,
 };
 use crate::store::ChatStore;
 use crate::wire::{ChatIdentityAssertion, MAX_CLOCK_SKEW_SECS, MAX_MESSAGE_BODY};
@@ -27,6 +27,8 @@ pub struct ChatContactView {
     pub noise_key: String,
     pub overlay_node_id: Option<String>,
     pub endpoint: Option<String>,
+    #[serde(default)]
+    pub endpoint_confirmed: bool,
     pub alias: Option<String>,
     pub added_at: u64,
     pub outgoing_request: bool,
@@ -48,6 +50,7 @@ impl From<&ChatContact> for ChatContactView {
             noise_key: contact.noise_key.clone(),
             overlay_node_id: contact.overlay_node_id.clone(),
             endpoint: contact.endpoint.clone(),
+            endpoint_confirmed: contact.endpoint_confirmed,
             alias: contact.alias.clone(),
             added_at: contact.added_at,
             outgoing_request: contact.outgoing_request,
@@ -112,6 +115,7 @@ pub struct ChatPeer {
     pub noise_key: [u8; 32],
     pub overlay_node_id: [u8; 32],
     pub endpoint: Option<SocketAddr>,
+    pub endpoint_confirmed: bool,
     pub invitation_token: Option<[u8; 32]>,
     pub alias: Option<String>,
     pub outgoing_request: bool,
@@ -119,6 +123,7 @@ pub struct ChatPeer {
     pub accepted_incoming: bool,
     pub accepted_outgoing: bool,
     pub request_id: Option<[u8; 16]>,
+    pub outgoing_request_id: Option<[u8; 16]>,
     pub muted: bool,
     pub presence_enabled: bool,
 }
@@ -130,6 +135,7 @@ impl std::fmt::Debug for ChatPeer {
             .field("noise_key", &self.noise_key)
             .field("overlay_node_id", &self.overlay_node_id)
             .field("endpoint", &self.endpoint)
+            .field("endpoint_confirmed", &self.endpoint_confirmed)
             .field(
                 "invitation_token",
                 &self.invitation_token.as_ref().map(|_| "[REDACTED]"),
@@ -140,6 +146,7 @@ impl std::fmt::Debug for ChatPeer {
             .field("accepted_incoming", &self.accepted_incoming)
             .field("accepted_outgoing", &self.accepted_outgoing)
             .field("request_id", &self.request_id)
+            .field("outgoing_request_id", &self.outgoing_request_id)
             .field("muted", &self.muted)
             .field("presence_enabled", &self.presence_enabled)
             .finish()
@@ -291,10 +298,9 @@ impl ChatService {
         let alias = normalize_alias(alias)?;
         let noise_key = hex::encode(verified.record.noise_key);
         let overlay_node_id = verified.record.overlay_node_id.map(hex::encode);
-        let endpoint = verified
-            .record
-            .endpoint
-            .map(|endpoint| endpoint.to_string());
+        let endpoint_addr = verified.record.endpoint;
+        let endpoint = endpoint_addr.map(|endpoint| endpoint.to_string());
+        let endpoint_confirmed = endpoint_addr.is_none_or(is_global_endpoint);
         let invitation_digest = hex::encode(verified.invitation_digest);
         let invitation_token = hex::encode(verified.invitation);
 
@@ -310,6 +316,7 @@ impl ChatService {
             existing.noise_key = noise_key;
             existing.overlay_node_id = overlay_node_id;
             existing.endpoint = endpoint;
+            existing.endpoint_confirmed = endpoint_confirmed;
             existing.invitation_digest = invitation_digest;
             if identity_changed {
                 existing.outgoing_request = false;
@@ -317,6 +324,7 @@ impl ChatService {
                 existing.accepted_incoming = false;
                 existing.accepted_outgoing = false;
                 existing.request_id = None;
+                existing.outgoing_request_id = None;
                 existing.last_seen_at = None;
                 existing.verified_address = None;
                 existing.verified_at = None;
@@ -339,6 +347,7 @@ impl ChatService {
                 noise_key,
                 overlay_node_id,
                 endpoint,
+                endpoint_confirmed,
                 alias,
                 invitation_digest,
                 added_at: now,
@@ -348,6 +357,7 @@ impl ChatService {
                 accepted_incoming: false,
                 accepted_outgoing: false,
                 request_id: None,
+                outgoing_request_id: None,
                 muted: false,
                 presence_enabled: false,
                 last_seen_at: None,
@@ -383,7 +393,7 @@ impl ChatService {
             return Err(ChatError::Ineligible("contact has no overlay route".into()));
         }
         contact.outgoing_request = true;
-        contact.request_id = Some(hex::encode(request_id));
+        contact.outgoing_request_id = Some(hex::encode(request_id));
         state.touch(now);
         self.store.save(&state)?;
         self.build_profile(&state, now)
@@ -426,12 +436,12 @@ impl ChatService {
             .iter()
             .position(|contact| contact.signing_key == signing_key)
         {
-            let (keys_match, accepted, incoming, existing_request_id) = {
+            let (keys_match, accepted_incoming, incoming, existing_request_id) = {
                 let contact = &state.contacts[index];
                 (
                     contact.noise_key == noise_key
                         && contact.overlay_node_id.as_deref() == Some(overlay_node_id.as_str()),
-                    contact.accepted_incoming || contact.accepted_outgoing,
+                    contact.incoming_request && contact.accepted_incoming,
                     contact.incoming_request,
                     contact.request_id.clone(),
                 )
@@ -439,7 +449,7 @@ impl ChatService {
             if !keys_match {
                 return Ok(IncomingRequestOutcome::Rejected);
             }
-            if accepted {
+            if accepted_incoming {
                 return Ok(IncomingRequestOutcome::AcceptedContact);
             }
             if incoming {
@@ -486,6 +496,7 @@ impl ChatService {
             noise_key,
             overlay_node_id: Some(overlay_node_id),
             endpoint: None,
+            endpoint_confirmed: true,
             alias: None,
             invitation_digest: hex::encode(invitation_digest(&token)),
             added_at: now,
@@ -495,6 +506,7 @@ impl ChatService {
             accepted_incoming: false,
             accepted_outgoing: false,
             request_id: Some(request_id_hex),
+            outgoing_request_id: None,
             muted: false,
             presence_enabled: false,
             last_seen_at: None,
@@ -543,7 +555,7 @@ impl ChatService {
         contact.incoming_request = false;
         contact.accepted_incoming = false;
         contact.invitation_token = None;
-        clear_request_id_if_unused(contact);
+        clear_unused_request_ids(contact);
         let consume_invitation = state
             .invitation
             .as_ref()
@@ -592,7 +604,7 @@ impl ChatService {
         contact.outgoing_request = false;
         contact.accepted_outgoing = false;
         contact.invitation_token = None;
-        clear_request_id_if_unused(contact);
+        clear_unused_request_ids(contact);
         state.touch(now);
         self.store.save(&state)
     }
@@ -709,7 +721,9 @@ impl ChatService {
             ));
         }
         let message_id_hex = hex::encode(message_id);
-        if state.seen.iter().any(|entry| {
+        if state.messages.iter().any(|message| {
+            message.contact_signing_key == signing_key && message.message_id == message_id_hex
+        }) || state.seen.iter().any(|entry| {
             entry.contact_signing_key == signing_key && entry.message_id == message_id_hex
         }) {
             return Ok(IncomingMessageOutcome::Duplicate);
@@ -883,8 +897,19 @@ impl ChatService {
         self.store.save(&state)
     }
 
-    /// Store a verified address-control proof for a contact.
-    pub fn record_address_proof(&self, signing_key: &str, address: &str, now: u64) -> Result<()> {
+    /// Store a newly seen verified address-control proof for a contact.
+    ///
+    /// Returns `Ok(false)` for an already-recorded proof, leaving the contact and
+    /// proof history unchanged.
+    pub fn record_address_proof(
+        &self,
+        signing_key: &str,
+        address: &str,
+        challenge: &[u8; 16],
+        issued_at: u64,
+        expires_at: u64,
+        now: u64,
+    ) -> Result<bool> {
         let signing_key = validate_signing_key(signing_key)?;
         if address.is_empty()
             || address.len() > 128
@@ -896,15 +921,47 @@ impl ChatService {
             ));
         }
         let mut state = self.store.load(now)?;
+        let contact_index = state
+            .contacts
+            .iter()
+            .position(|contact| contact.signing_key == signing_key)
+            .ok_or(ChatError::ContactNotFound)?;
+        let challenge_hex = hex::encode(challenge);
+        if state.seen_proofs.iter().any(|proof| {
+            proof.contact_signing_key == signing_key
+                && proof.challenge == challenge_hex
+                && proof.issued_at == issued_at
+        }) {
+            return Ok(false);
+        }
+        let contact = &mut state.contacts[contact_index];
+        contact.verified_address = Some(address.to_string());
+        contact.verified_at = Some(now);
+        state.seen_proofs.push(SeenProof {
+            contact_signing_key: signing_key,
+            challenge: challenge_hex,
+            issued_at,
+            expires_at,
+            seen_at: now,
+        });
+        state.touch(now);
+        self.store.save(&state)?;
+        Ok(true)
+    }
+
+    /// Explicitly allow dialing a contact's local-network endpoint.
+    pub fn confirm_endpoint(&self, signing_key: &str, now: u64) -> Result<ChatProfile> {
+        let signing_key = validate_signing_key(signing_key)?;
+        let mut state = self.store.load(now)?;
         let contact = state
             .contacts
             .iter_mut()
             .find(|contact| contact.signing_key == signing_key)
             .ok_or(ChatError::ContactNotFound)?;
-        contact.verified_address = Some(address.to_string());
-        contact.verified_at = Some(now);
+        contact.endpoint_confirmed = true;
         state.touch(now);
-        self.store.save(&state)
+        self.store.save(&state)?;
+        self.build_profile(&state, now)
     }
 
     /// Look up the pinned route and pending invitation token for an engine.
@@ -1091,11 +1148,16 @@ fn contact_to_peer(contact: &ChatContact) -> Result<Option<ChatPeer>> {
         Some(request_id) => Some(decode_hex_fixed::<16>(request_id, "request id")?),
         None => None,
     };
+    let outgoing_request_id = match contact.outgoing_request_id.as_deref() {
+        Some(request_id) => Some(decode_hex_fixed::<16>(request_id, "outgoing request id")?),
+        None => None,
+    };
     Ok(Some(ChatPeer {
         signing_key: contact.signing_key.clone(),
         noise_key,
         overlay_node_id,
         endpoint,
+        endpoint_confirmed: contact.endpoint_confirmed,
         invitation_token,
         alias: contact.alias.clone(),
         outgoing_request: contact.outgoing_request,
@@ -1103,6 +1165,7 @@ fn contact_to_peer(contact: &ChatContact) -> Result<Option<ChatPeer>> {
         accepted_incoming: contact.accepted_incoming,
         accepted_outgoing: contact.accepted_outgoing,
         request_id,
+        outgoing_request_id,
         muted: contact.muted,
         presence_enabled: contact.presence_enabled,
     }))
@@ -1139,10 +1202,81 @@ fn redeem_invitation(
     }
 }
 
-fn clear_request_id_if_unused(contact: &mut ChatContact) {
-    if !contact.outgoing_request && !contact.incoming_request {
+fn clear_unused_request_ids(contact: &mut ChatContact) {
+    if !contact.incoming_request {
         contact.request_id = None;
     }
+    if !contact.outgoing_request {
+        contact.outgoing_request_id = None;
+    }
+}
+
+/// Whether a contact endpoint is globally routable and safe to dial without confirmation.
+pub fn is_global_endpoint(endpoint: SocketAddr) -> bool {
+    match endpoint.ip() {
+        IpAddr::V4(ip) => is_global_ipv4(ip),
+        IpAddr::V6(ip) => is_global_ipv6(ip),
+    }
+}
+
+fn is_global_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    if a == 0
+        || a == 10
+        || a == 127
+        || a >= 224
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+    {
+        return false;
+    }
+    true
+}
+
+fn is_global_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return is_global_ipv4(mapped);
+    }
+    if ip.is_unspecified() || ip.is_loopback() {
+        return false;
+    }
+    let segments = ip.segments();
+    let first = segments[0];
+    if (first & 0xff00) == 0xff00 {
+        return false;
+    }
+    if (first & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    if (first & 0xffc0) == 0xfe80 || (first & 0xffc0) == 0xfec0 {
+        return false;
+    }
+    if (first & 0xe000) != 0x2000 {
+        return false;
+    }
+    if first == 0x2001 && segments[1] == 0x0db8 {
+        return false;
+    }
+    if first == 0x2001 && segments[1] == 0x0002 && segments[2] == 0 {
+        return false;
+    }
+    if first == 0x2002 {
+        let v4 = Ipv4Addr::new(
+            (segments[1] >> 8) as u8,
+            segments[1] as u8,
+            (segments[2] >> 8) as u8,
+            segments[2] as u8,
+        );
+        return is_global_ipv4(v4);
+    }
+    true
 }
 
 fn validate_message_body(body: &str) -> Result<()> {
@@ -1477,6 +1611,119 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+
+    #[test]
+    fn local_endpoints_require_confirmation_but_global_endpoints_do_not() {
+        let global: SocketAddr = "8.8.8.8:22526".parse().unwrap();
+        let local: SocketAddr = "192.168.1.5:22526".parse().unwrap();
+        for address in [
+            "127.0.0.1:22526",
+            "10.0.0.1:22526",
+            "172.16.0.1:22526",
+            "169.254.1.1:22526",
+            "100.64.0.1:22526",
+            "0.0.0.0:22526",
+            "224.0.0.1:22526",
+            "255.255.255.255:22526",
+            "192.0.2.1:22526",
+            "[::1]:22526",
+            "[fe80::1]:22526",
+            "[fc00::1]:22526",
+            "[fd00::1]:22526",
+            "[ff02::1]:22526",
+            "[::]:22526",
+            "[::ffff:127.0.0.1]:22526",
+        ] {
+            let endpoint: SocketAddr = address.parse().unwrap();
+            assert!(!is_global_endpoint(endpoint), "{address}");
+        }
+        for address in [
+            "8.8.8.8:22526",
+            "1.1.1.1:22526",
+            "93.184.216.34:22526",
+            "[2001:4860:4860::8888]:22526",
+            "[::ffff:8.8.8.8]:22526",
+        ] {
+            let endpoint: SocketAddr = address.parse().unwrap();
+            assert!(is_global_endpoint(endpoint), "{address}");
+        }
+
+        let alice_secrets = other_secrets(0x11);
+        let (alice, _dir) = routed_service(&alice_secrets, [0xaa; 32], None);
+        let bob_local = peer(0x55, [0xbb; 32], Some(local));
+        let profile = alice
+            .import_contact(&bob_local.qr, Some("Bob"), false, NOW + 1)
+            .unwrap();
+        assert_eq!(profile.contacts[0].endpoint, Some(local.to_string()));
+        assert!(!profile.contacts[0].endpoint_confirmed);
+        assert!(
+            !alice
+                .contact_peer(&bob_local.key)
+                .unwrap()
+                .unwrap()
+                .endpoint_confirmed
+        );
+        let profile = alice.confirm_endpoint(&bob_local.key, NOW + 2).unwrap();
+        assert!(profile.contacts[0].endpoint_confirmed);
+        assert!(
+            alice
+                .contact_peer(&bob_local.key)
+                .unwrap()
+                .unwrap()
+                .endpoint_confirmed
+        );
+
+        let bob_global = peer(0x66, [0xcc; 32], Some(global));
+        let profile = alice
+            .import_contact(&bob_global.qr, Some("Carol"), false, NOW + 3)
+            .unwrap();
+        let contact = profile
+            .contacts
+            .iter()
+            .find(|contact| contact.signing_key == bob_global.key)
+            .unwrap();
+        assert_eq!(contact.endpoint, Some(global.to_string()));
+        assert!(contact.endpoint_confirmed);
+
+        let bob_none = peer(0x77, [0xdd; 32], None);
+        let profile = alice
+            .import_contact(&bob_none.qr, Some("Dave"), false, NOW + 4)
+            .unwrap();
+        let contact = profile
+            .contacts
+            .iter()
+            .find(|contact| contact.signing_key == bob_none.key)
+            .unwrap();
+        assert_eq!(contact.endpoint, None);
+        assert!(contact.endpoint_confirmed);
+    }
+
+    #[test]
+    fn duplicate_incoming_message_after_seen_retention_is_still_deduplicated() {
+        let (alice, bob) = accepted_pair(NOW);
+        let message_id = [0x52; 16];
+        let start = NOW + 5;
+        assert_eq!(
+            bob.service
+                .store_incoming_message(&alice.key, message_id, "hello", start, start)
+                .unwrap(),
+            IncomingMessageOutcome::Stored
+        );
+        let future = start + crate::model::SEEN_RETENTION_SECS + 100;
+        bob.service.set_muted(&alice.key, false, future).unwrap();
+        let state = bob.service.store.load(future).unwrap();
+        assert!(state.seen.is_empty());
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(
+            bob.service
+                .store_incoming_message(&alice.key, message_id, "hello", future, future)
+                .unwrap(),
+            IncomingMessageOutcome::Duplicate
+        );
+        let state = bob.service.store.load(future).unwrap();
+        assert_eq!(state.messages.len(), 1);
+        assert!(state.seen.is_empty());
     }
 
     #[test]
@@ -1896,8 +2143,10 @@ mod tests {
             .prepare_outgoing_request(&bob.key, alice_request, NOW + 2)
             .unwrap();
         assert!(profile.contacts[0].outgoing_request);
+        assert_eq!(profile.contacts[0].request_id, None);
+        let stored = alice.service.store.load(NOW + 2).unwrap();
         assert_eq!(
-            profile.contacts[0].request_id.as_deref(),
+            stored.contacts[0].outgoing_request_id.as_deref(),
             Some(hex::encode(alice_request).as_str())
         );
         bob.service
@@ -1969,6 +2218,77 @@ mod tests {
         carol.service.record_accept(&dave.key, NOW + 4).unwrap();
         assert!(carol.service.can_send(&dave.key).unwrap());
         assert!(carol.service.can_receive(&dave.key).unwrap());
+    }
+
+    #[test]
+    fn accept_before_crossed_request_handshake_keeps_incoming_request() {
+        let alice = peer(0x11, [0xa1; 32], None);
+        let bob = peer(0x55, [0xb2; 32], None);
+        alice
+            .service
+            .import_contact(&bob.qr, Some("Bob"), false, NOW + 1)
+            .unwrap();
+        bob.service
+            .import_contact(&alice.qr, Some("Alice"), false, NOW + 1)
+            .unwrap();
+        let alice_request = [0x11; 16];
+        let bob_request = [0x22; 16];
+        alice
+            .service
+            .prepare_outgoing_request(&bob.key, alice_request, NOW + 2)
+            .unwrap();
+        bob.service
+            .prepare_outgoing_request(&alice.key, bob_request, NOW + 2)
+            .unwrap();
+
+        let alice_assertion = assertion_for(&alice.identity, alice.overlay, NOW);
+        let bob_assertion = assertion_for(&bob.identity, bob.overlay, NOW);
+        assert_eq!(
+            bob.service
+                .record_incoming_request(&alice_assertion, Some(bob.token), alice_request, NOW + 2)
+                .unwrap(),
+            IncomingRequestOutcome::Created
+        );
+        bob.service.accept_incoming(&alice.key, NOW + 3).unwrap();
+        alice.service.record_accept(&bob.key, NOW + 3).unwrap();
+        let alice_before = alice.service.store.load(NOW + 3).unwrap();
+        let contact = &alice_before.contacts[0];
+        assert!(contact.outgoing_request && contact.accepted_outgoing);
+        assert!(!contact.incoming_request);
+        assert_eq!(
+            contact.outgoing_request_id.as_deref(),
+            Some(hex::encode(alice_request).as_str())
+        );
+
+        assert_eq!(
+            alice
+                .service
+                .record_incoming_request(&bob_assertion, Some(alice.token), bob_request, NOW + 4)
+                .unwrap(),
+            IncomingRequestOutcome::Created
+        );
+        let alice_after = alice.service.store.load(NOW + 4).unwrap();
+        let contact = &alice_after.contacts[0];
+        assert!(contact.outgoing_request && contact.incoming_request);
+        assert!(contact.accepted_outgoing);
+        assert!(!contact.accepted_incoming);
+        assert_eq!(
+            contact.request_id.as_deref(),
+            Some(hex::encode(bob_request).as_str())
+        );
+        assert_eq!(
+            contact.outgoing_request_id.as_deref(),
+            Some(hex::encode(alice_request).as_str())
+        );
+        assert!(!alice.service.can_send(&bob.key).unwrap());
+
+        alice.service.accept_incoming(&bob.key, NOW + 5).unwrap();
+        assert!(alice.service.can_send(&bob.key).unwrap());
+        assert!(alice.service.can_receive(&bob.key).unwrap());
+        assert!(!bob.service.can_send(&alice.key).unwrap());
+        bob.service.record_accept(&alice.key, NOW + 5).unwrap();
+        assert!(bob.service.can_send(&alice.key).unwrap());
+        assert!(bob.service.can_receive(&alice.key).unwrap());
     }
 
     #[test]
@@ -2050,7 +2370,8 @@ mod tests {
         assert!(!dave_contact.accepted_incoming);
         assert!(dave_contact.outgoing_request);
         assert!(dave_contact.accepted_outgoing);
-        assert!(dave_contact.request_id.is_some());
+        assert_eq!(dave_contact.request_id, None);
+        assert!(dave_contact.outgoing_request_id.is_some());
 
         let bob_key = bob.key.clone();
         let profile = alice.service.block(&bob_key, NOW + 6).unwrap();
@@ -2486,10 +2807,11 @@ mod tests {
             .unwrap();
         alice.service.record_presence(&bob.key, now).unwrap();
         let address = Address::from_hash160(&[0x11; 20], 70).unwrap().to_string();
-        alice
+        let challenge = [0x77; 16];
+        assert!(alice
             .service
-            .record_address_proof(&bob.key, &address, now + 1)
-            .unwrap();
+            .record_address_proof(&bob.key, &address, &challenge, now, now + 3_600, now + 1)
+            .unwrap());
         let profile = alice.service.profile(now + 1).unwrap();
         let view = &profile.contacts[0];
         assert!(view.muted);
@@ -2497,9 +2819,24 @@ mod tests {
         assert_eq!(view.last_seen_at, Some(now));
         assert_eq!(view.verified_address.as_deref(), Some(address.as_str()));
         assert_eq!(view.verified_at, Some(now + 1));
+        assert!(!alice
+            .service
+            .record_address_proof(&bob.key, &address, &challenge, now, now + 3_600, now + 2)
+            .unwrap());
+        assert_eq!(
+            alice.service.profile(now + 2).unwrap().contacts[0].verified_at,
+            Some(now + 1)
+        );
         assert!(alice
             .service
-            .record_address_proof(&bob.key, "not-an-address", now + 2)
+            .record_address_proof(
+                &bob.key,
+                "not-an-address",
+                &challenge,
+                now,
+                now + 3_600,
+                now + 2
+            )
             .is_err());
         assert_eq!(
             alice.service.profile(now + 2).unwrap().contacts[0]
@@ -2535,6 +2872,7 @@ mod tests {
                 noise_key: hex::encode(identity.noise_public()),
                 overlay_node_id: Some(hex::encode(overlay)),
                 endpoint: None,
+                endpoint_confirmed: true,
                 alias: None,
                 invitation_digest: hex::encode([0x55; 32]),
                 added_at: NOW,
@@ -2544,6 +2882,7 @@ mod tests {
                 accepted_incoming: accepted,
                 accepted_outgoing: false,
                 request_id: Some(hex::encode(request_id)),
+                outgoing_request_id: None,
                 muted: false,
                 presence_enabled: false,
                 last_seen_at: None,

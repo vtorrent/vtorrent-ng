@@ -133,6 +133,7 @@ fn main() {
             commands::get_chat_profile,
             commands::rotate_chat_invitation,
             commands::import_chat_contact,
+            commands::confirm_chat_contact_endpoint,
             commands::remove_chat_contact,
             commands::block_chat_identity,
             commands::unblock_chat_identity,

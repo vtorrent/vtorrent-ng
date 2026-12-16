@@ -57,6 +57,13 @@ pub struct ChatDatagram {
     pub payload: Vec<u8>,
 }
 
+/// Pinned contact endpoint and whether local dialing is confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatPeerEndpoint {
+    pub endpoint: Option<std::net::SocketAddr>,
+    pub confirmed: bool,
+}
+
 /// Result of handling one inbound datagram or one timer tick.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatEngineOutput {
@@ -321,13 +328,22 @@ impl ChatEngine {
 
     /// Return the pinned endpoint for a contact's overlay node ID, if known.
     pub fn peer_endpoint(&self, overlay_node_id: &str) -> Option<std::net::SocketAddr> {
+        self.peer_endpoint_info(overlay_node_id)?.endpoint
+    }
+
+    /// Return the pinned endpoint and confirmation flag for a contact's overlay node ID.
+    pub fn peer_endpoint_info(&self, overlay_node_id: &str) -> Option<ChatPeerEndpoint> {
         let overlay = parse_hex_fixed::<32>(overlay_node_id)?;
-        self.service
+        let peer = self
+            .service
             .all_peers()
             .ok()?
             .into_iter()
-            .find(|peer| peer.overlay_node_id == overlay)
-            .and_then(|peer| peer.endpoint)
+            .find(|peer| peer.overlay_node_id == overlay)?;
+        Some(ChatPeerEndpoint {
+            endpoint: peer.endpoint,
+            confirmed: peer.endpoint_confirmed,
+        })
     }
 
     /// Current engine transient state counts.
@@ -374,6 +390,11 @@ impl ChatEngine {
         self.service.import_contact(qr, alias, replace, now)
     }
 
+    /// Explicitly allow dialing a contact's local-network endpoint.
+    pub fn confirm_endpoint(&self, signing_key: &str, now: u64) -> Result<ChatProfile> {
+        self.service.confirm_endpoint(signing_key, now)
+    }
+
     /// Start a contact request handshake carrying the scanned invitation token.
     pub fn request_contact(&mut self, signing_key: &str, now: u64) -> Result<Vec<ChatDatagram>> {
         let peer = self.require_peer(signing_key)?;
@@ -383,7 +404,7 @@ impl ChatEngine {
             ));
         };
         if peer.outgoing_request {
-            if let Some(request_id) = peer.request_id {
+            if let Some(request_id) = peer.outgoing_request_id {
                 if let Some(pending) = self.pending_handshakes.values().find(|pending| {
                     pending.peer_overlay_id == peer.overlay_node_id
                         && pending.purpose == HandshakePurpose::Request
@@ -397,7 +418,7 @@ impl ChatEngine {
             }
         }
         let session_id = if peer.outgoing_request {
-            peer.request_id.unwrap_or_else(random_id)
+            peer.outgoing_request_id.unwrap_or_else(random_id)
         } else {
             random_id()
         };
@@ -661,7 +682,7 @@ impl ChatEngine {
         self.pending_proofs.retain(|proof| now < proof.expires_at);
 
         let mut datagrams = Vec::new();
-        if !self.resumed {
+        if !self.resumed && self.service.is_enabled()? {
             self.resumed = true;
             let peers = self.service.all_peers()?;
             for peer in peers {
@@ -783,7 +804,6 @@ impl ChatEngine {
         self.presence_heartbeats.clear();
         self.reassembly = Reassembler::new(now);
         self.rate = RateLimiter::default();
-        self.resumed = false;
     }
 
     fn drop_peer_state(&mut self, signing_key: &str, peer_overlay: Option<[u8; 32]>) {
@@ -1771,33 +1791,49 @@ impl ChatEngine {
                     Err(error) => Err(error),
                 }
             }
-            TransportKind::Accept => match self.service.record_accept(&peer_signing_key, now) {
-                Ok(()) => {
-                    let datagrams =
-                        self.flush_due_messages(&peer_signing_key, peer_overlay_id, now)?;
-                    Ok(ChatEngineOutput {
-                        datagrams,
-                        events: Vec::new(),
-                    })
+            TransportKind::Accept => {
+                let Some(peer) = self.service.contact_peer(&peer_signing_key)? else {
+                    return Ok(ChatEngineOutput::default());
+                };
+                if !peer.outgoing_request || peer.outgoing_request_id != Some(frame.message_id) {
+                    return Ok(ChatEngineOutput::default());
                 }
-                Err(ChatError::Ineligible(_) | ChatError::Blocked | ChatError::ContactNotFound) => {
-                    Ok(ChatEngineOutput::default())
+                match self.service.record_accept(&peer_signing_key, now) {
+                    Ok(()) => {
+                        let datagrams =
+                            self.flush_due_messages(&peer_signing_key, peer_overlay_id, now)?;
+                        Ok(ChatEngineOutput {
+                            datagrams,
+                            events: Vec::new(),
+                        })
+                    }
+                    Err(
+                        ChatError::Ineligible(_) | ChatError::Blocked | ChatError::ContactNotFound,
+                    ) => Ok(ChatEngineOutput::default()),
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
-            },
-            TransportKind::Decline => match self.service.record_decline(&peer_signing_key, now) {
-                Ok(()) => {
-                    self.pending_handshakes.retain(|_, pending| {
-                        !(pending.peer_overlay_id == peer_overlay_id
-                            && pending.purpose == HandshakePurpose::Request)
-                    });
-                    Ok(ChatEngineOutput::default())
+            }
+            TransportKind::Decline => {
+                let Some(peer) = self.service.contact_peer(&peer_signing_key)? else {
+                    return Ok(ChatEngineOutput::default());
+                };
+                if !peer.outgoing_request || peer.outgoing_request_id != Some(frame.message_id) {
+                    return Ok(ChatEngineOutput::default());
                 }
-                Err(ChatError::Ineligible(_) | ChatError::Blocked | ChatError::ContactNotFound) => {
-                    Ok(ChatEngineOutput::default())
+                match self.service.record_decline(&peer_signing_key, now) {
+                    Ok(()) => {
+                        self.pending_handshakes.retain(|_, pending| {
+                            !(pending.peer_overlay_id == peer_overlay_id
+                                && pending.purpose == HandshakePurpose::Request)
+                        });
+                        Ok(ChatEngineOutput::default())
+                    }
+                    Err(
+                        ChatError::Ineligible(_) | ChatError::Blocked | ChatError::ContactNotFound,
+                    ) => Ok(ChatEngineOutput::default()),
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
-            },
+            }
             TransportKind::Presence => {
                 if !self.service.can_receive(&peer_signing_key)? {
                     return Ok(ChatEngineOutput::default());
@@ -1826,11 +1862,15 @@ impl ChatEngine {
                 else {
                     return Ok(ChatEngineOutput::default());
                 };
-                match self
-                    .service
-                    .record_address_proof(&peer_signing_key, &verified.address, now)
-                {
-                    Ok(()) => Ok(ChatEngineOutput {
+                match self.service.record_address_proof(
+                    &peer_signing_key,
+                    &verified.address,
+                    &verified.challenge,
+                    verified.issued_at,
+                    verified.expires_at,
+                    now,
+                ) {
+                    Ok(true) => Ok(ChatEngineOutput {
                         datagrams: Vec::new(),
                         events: vec![ChatEvent::AddressProof {
                             contact_signing_key: peer_signing_key,
@@ -1838,6 +1878,7 @@ impl ChatEngine {
                             verified_at: now,
                         }],
                     }),
+                    Ok(false) => Ok(ChatEngineOutput::default()),
                     Err(
                         ChatError::Blocked
                         | ChatError::ContactNotFound
@@ -2380,6 +2421,122 @@ mod tests {
     }
 
     #[test]
+    fn accept_and_decline_must_match_the_outgoing_request_id() {
+        let mut a = Node::new(0x11, [0xa1; 32], NOW);
+        let mut b = Node::new(0x55, [0xb2; 32], NOW);
+        a.engine
+            .import_contact(&b.qr, Some("Bob"), false, NOW + 1)
+            .unwrap();
+        let request = a.engine.request_contact(&b.key, NOW + 2).unwrap();
+        let (reply, _) = b.recv(&a.overlay_hex, request, NOW + 2);
+        let (_, _) = a.recv(&b.overlay_hex, reply, NOW + 2);
+
+        let a_overlay = a.overlay;
+        let b_overlay = b.overlay;
+        let sid = session_id_for(&mut b, a_overlay, NOW + 3);
+        let wrong_accept = seal_raw(
+            &mut b,
+            sid,
+            TransportKind::Accept,
+            [0x99; 16],
+            NOW + 3,
+            b_overlay,
+            a_overlay,
+            sid,
+            Vec::new(),
+            0,
+            1,
+        );
+        let out = a.recv_raw(&b.overlay_hex, &wrong_accept, NOW + 3);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        let view = a.engine.profile(NOW + 3).unwrap().contacts.remove(0);
+        assert!(view.outgoing_request);
+        assert!(!view.accepted_outgoing);
+
+        let wrong_decline = seal_raw(
+            &mut b,
+            sid,
+            TransportKind::Decline,
+            [0x98; 16],
+            NOW + 3,
+            b_overlay,
+            a_overlay,
+            sid,
+            Vec::new(),
+            0,
+            1,
+        );
+        let out = a.recv_raw(&b.overlay_hex, &wrong_decline, NOW + 3);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        let view = a.engine.profile(NOW + 3).unwrap().contacts.remove(0);
+        assert!(view.outgoing_request);
+        assert!(!view.accepted_outgoing);
+
+        let accept = b.engine.accept_contact(&a.key, NOW + 4).unwrap();
+        let (_, _) = a.recv(&b.overlay_hex, accept, NOW + 4);
+        let view = a.engine.profile(NOW + 4).unwrap().contacts.remove(0);
+        assert!(view.outgoing_request);
+        assert!(view.accepted_outgoing);
+        assert!(a.engine.queue_message(&b.key, "ok", NOW + 5).is_ok());
+    }
+
+    #[test]
+    fn crossed_accept_before_delayed_request_is_not_lost() {
+        let mut a = Node::new(0x11, [0xa1; 32], NOW);
+        let mut b = Node::new(0x55, [0xb2; 32], NOW);
+        a.engine
+            .import_contact(&b.qr, Some("Bob"), false, NOW + 1)
+            .unwrap();
+        b.engine
+            .import_contact(&a.qr, Some("Alice"), false, NOW + 1)
+            .unwrap();
+        let a_request = a.engine.request_contact(&b.key, NOW + 2).unwrap();
+        let b_request = b.engine.request_contact(&a.key, NOW + 2).unwrap();
+
+        let (b_reply, _) = b.recv(&a.overlay_hex, a_request, NOW + 2);
+        let b_accept = b.engine.accept_contact(&a.key, NOW + 3).unwrap();
+        let (_, _) = a.recv(&b.overlay_hex, b_reply, NOW + 3);
+        let (_, _) = a.recv(&b.overlay_hex, b_accept, NOW + 3);
+        let a_view = a.engine.profile(NOW + 3).unwrap().contacts.remove(0);
+        assert!(a_view.outgoing_request);
+        assert!(a_view.accepted_outgoing);
+        assert!(!a_view.incoming_request);
+
+        let (a_reply, _) = a.recv(&b.overlay_hex, b_request, NOW + 4);
+        assert_eq!(a_reply.len(), 1);
+        let a_view = a.engine.profile(NOW + 4).unwrap().contacts.remove(0);
+        assert!(a_view.incoming_request);
+        assert!(!a_view.accepted_incoming);
+        let (_, _) = b.recv(&a.overlay_hex, a_reply, NOW + 4);
+
+        let a_accept = a.engine.accept_contact(&b.key, NOW + 5).unwrap();
+        let (_, _) = b.recv(&a.overlay_hex, a_accept, NOW + 5);
+        for view in [
+            a.engine.profile(NOW + 5).unwrap().contacts.remove(0),
+            b.engine.profile(NOW + 5).unwrap().contacts.remove(0),
+        ] {
+            assert!(view.outgoing_request && view.incoming_request);
+            assert!(view.accepted_incoming && view.accepted_outgoing);
+        }
+
+        let (_stored, sent) = a.engine.queue_message(&b.key, "from a", NOW + 6).unwrap();
+        let (acks, events) = b.recv(&a.overlay_hex, sent, NOW + 6);
+        assert_eq!(events.len(), 1);
+        assert_eq!(acks.len(), 1);
+        assert_eq!(messages(&b, &a.key)[0].body, "from a");
+        let (_, _) = a.recv(&b.overlay_hex, acks, NOW + 6);
+
+        let (_stored, sent) = b.engine.queue_message(&a.key, "from b", NOW + 7).unwrap();
+        let (acks, events) = a.recv(&b.overlay_hex, sent, NOW + 7);
+        assert_eq!(events.len(), 1);
+        assert_eq!(acks.len(), 1);
+        assert_eq!(messages(&a, &b.key)[0].body, "from b");
+        let (_, _) = b.recv(&a.overlay_hex, acks, NOW + 7);
+    }
+
+    #[test]
     fn crossed_requests_require_both_accepts() {
         let mut a = Node::new(0x11, [0xa1; 32], NOW);
         let mut b = Node::new(0x55, [0xb2; 32], NOW);
@@ -2781,6 +2938,46 @@ mod tests {
     }
 
     #[test]
+    fn delayed_retry_after_restart_and_seen_expiry_does_not_duplicate_history() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 10;
+        let (_, sent) = a.engine.queue_message(&b.key, "hello", start).unwrap();
+        let (acks, events) = b.recv(&a.overlay_hex, sent, start);
+        assert_eq!(events.len(), 1);
+        assert_eq!(acks.len(), 1);
+        drop(acks);
+        for offset in [1u64, 3, 7, 15] {
+            let _ = a.engine.tick(start + offset).unwrap();
+        }
+        assert_eq!(messages(&a, &b.key)[0].state, DeliveryState::Unconfirmed);
+        assert_eq!(messages(&b, &a.key).len(), 1);
+
+        let future = start + crate::model::SEEN_RETENTION_SECS + 1_000;
+        b.engine.set_muted(&a.key, false, future).unwrap();
+        let b_store = ChatStore::new(b.dir.path(), ChatNetwork::Testnet, &b.secrets).unwrap();
+        let b_state = b_store.load(future).unwrap();
+        assert!(b_state.seen.is_empty());
+        assert_eq!(b_state.messages.len(), 1);
+
+        a.restart();
+        let resumed = a.engine.tick(future).unwrap();
+        assert!(!resumed.datagrams.is_empty());
+        let (handshake_reply, _) = b.recv(&a.overlay_hex, resumed.datagrams, future);
+        assert!(!handshake_reply.is_empty());
+        let (message_out, _) = a.recv(&b.overlay_hex, handshake_reply, future);
+        assert!(!message_out.is_empty());
+
+        let (reack, duplicate_events) = b.recv(&a.overlay_hex, message_out, future);
+        assert!(duplicate_events.is_empty());
+        assert_eq!(reack.len(), 1);
+        assert_eq!(messages(&b, &a.key).len(), 1);
+        assert_eq!(messages(&b, &a.key)[0].body, "hello");
+
+        let (_, _) = a.recv(&b.overlay_hex, reack, future);
+        assert_eq!(messages(&a, &b.key)[0].state, DeliveryState::Delivered);
+    }
+
+    #[test]
     fn handshake_retries_and_accept_retries_are_bounded() {
         let mut a = Node::new(0x11, [0xa1; 32], NOW);
         let b = Node::new(0x55, [0xb2; 32], NOW);
@@ -3013,7 +3210,8 @@ mod tests {
         a.engine.request_contact(&b.key, NOW + 2).unwrap();
         let peer = a.engine.service.contact_peer(&b.key).unwrap().unwrap();
         assert!(peer.outgoing_request);
-        assert!(peer.request_id.is_some());
+        assert_eq!(peer.request_id, None);
+        assert!(peer.outgoing_request_id.is_some());
     }
 
     #[test]
@@ -3192,6 +3390,48 @@ mod tests {
             .unwrap();
         assert_eq!(view.verified_address.as_deref(), Some(address.as_str()));
         assert_eq!(view.verified_at, Some(now));
+    }
+
+    #[test]
+    fn replayed_address_proof_is_ignored_without_event_or_state_change() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let (wallet, address) = proof_wallet(0x35);
+        let now = NOW + 10;
+        let body = proof_payload(
+            &a.key,
+            &b.key,
+            &address,
+            [0x48; 16],
+            now,
+            now + 3_600,
+            &wallet,
+        );
+        let sent = a.engine.send_proof(&b.key, body.clone(), now).unwrap();
+        let (replies, events) = b.recv(&a.overlay_hex, sent, now);
+        assert!(replies.is_empty());
+        assert_eq!(events.len(), 1);
+
+        a.restart();
+        let replay_at = now + 5;
+        let handshake = a.engine.send_proof(&b.key, body, replay_at).unwrap();
+        let (reply, _) = b.recv(&a.overlay_hex, handshake, replay_at);
+        let (flushed, _) = a.recv(&b.overlay_hex, reply, replay_at);
+        let (_, replay_events) = b.recv(&a.overlay_hex, flushed, replay_at);
+        assert!(replay_events.is_empty());
+
+        let view = b
+            .engine
+            .profile(replay_at)
+            .unwrap()
+            .contacts
+            .into_iter()
+            .find(|contact| contact.signing_key == a.key)
+            .unwrap();
+        assert_eq!(view.verified_address.as_deref(), Some(address.as_str()));
+        assert_eq!(view.verified_at, Some(now));
+        let store = ChatStore::new(b.dir.path(), ChatNetwork::Testnet, &b.secrets).unwrap();
+        let state = store.load(replay_at).unwrap();
+        assert_eq!(state.seen_proofs.len(), 1);
     }
 
     #[test]

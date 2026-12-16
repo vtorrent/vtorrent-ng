@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Ban, Copy, RefreshCw, Send, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { describeError } from '../api'
 import {
   acceptChatRequest,
   blockChatIdentity,
+  confirmChatContactEndpoint,
   declineChatRequest,
   disableChat,
   enableChat,
@@ -67,6 +68,7 @@ function contactStatusLabel(contact: ChatContact): string {
 
 const ONLINE_WINDOW_SECS = 90
 const PROFILE_POLL_MS = 5_000
+const STATUS_POLL_MS = 2_000
 
 function isOnline(contact: ChatContact, nowSec: number): boolean {
   return contact.lastSeenAt !== null && Math.abs(nowSec - contact.lastSeenAt) <= ONLINE_WINDOW_SECS
@@ -78,6 +80,7 @@ export default function ChatPage() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [profileError, setProfileError] = useState<string | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
@@ -106,92 +109,131 @@ export default function ChatPage() {
     preview: AddressProofPreview
   } | null>(null)
   const profileRef = useRef<ChatProfile | null>(null)
+  const statusFailedRef = useRef(false)
   useEffect(() => {
     profileRef.current = profile
   }, [profile])
 
-  useChatEvents({
-    onUnread: event => {
-      const contact = profileRef.current?.contacts.find(
-        item => item.signingKey === event.contactSigningKey,
-      )
-      if (!contact || contact.muted) return
-      setUnreadByContact(current => ({
-        ...current,
-        [event.contactSigningKey]: (current[event.contactSigningKey] ?? 0) + event.count,
-      }))
-      setUnreadNotice({
-        signingKey: event.contactSigningKey,
-        text: `New message from ${contact.alias || shortKey(contact.signingKey)}`,
-      })
+  const clearChatContent = useCallback(() => {
+    setProfile(null)
+    setMessageState({ signingKey: null, items: [] })
+    setSelectedKey(null)
+    setDraftState({ signingKey: null, value: '' })
+    setProofPreview(null)
+    setUnreadByContact({})
+    setUnreadNotice(null)
+    setProfileError(null)
+    setPollError(null)
+  }, [])
+
+  const chatEnabled = status?.state === 'enabled'
+
+  useChatEvents(
+    {
+      onUnread: event => {
+        const contact = profileRef.current?.contacts.find(
+          item => item.signingKey === event.contactSigningKey,
+        )
+        if (!contact || contact.muted) return
+        setUnreadByContact(current => ({
+          ...current,
+          [event.contactSigningKey]: (current[event.contactSigningKey] ?? 0) + event.count,
+        }))
+        setUnreadNotice({
+          signingKey: event.contactSigningKey,
+          text: `New message from ${contact.alias || shortKey(contact.signingKey)}`,
+        })
+      },
+      onAddressProof: event => {
+        setProfile(current =>
+          current
+            ? {
+                ...current,
+                contacts: current.contacts.map(contact =>
+                  contact.signingKey === event.contactSigningKey
+                    ? {
+                        ...contact,
+                        verifiedAddress: event.address,
+                        verifiedAt: event.verifiedAt,
+                      }
+                    : contact,
+                ),
+              }
+            : current,
+        )
+      },
     },
-    onAddressProof: event => {
-      setProfile(current =>
-        current
-          ? {
-              ...current,
-              contacts: current.contacts.map(contact =>
-                contact.signingKey === event.contactSigningKey
-                  ? {
-                      ...contact,
-                      verifiedAddress: event.address,
-                      verifiedAt: event.verifiedAt,
-                    }
-                  : contact,
-              ),
-            }
-          : current,
-      )
-    },
-  })
+    chatEnabled,
+  )
 
   useEffect(() => {
     let cancelled = false
-    const load = async () => {
+    const refreshStatus = async () => {
       try {
         const next = await fetchChatStatus()
         if (cancelled) return
+        if (statusFailedRef.current) {
+          statusFailedRef.current = false
+          setError(null)
+        }
         setStatus(next)
-        if (next.state === 'enabled') {
-          const nextProfile = await fetchChatProfile()
-          if (!cancelled) setProfile(nextProfile)
-        } else {
-          setProfile(null)
+        if (next.state !== 'enabled') {
+          clearChatContent()
         }
       } catch (event) {
-        if (!cancelled) setError(describeError(event, 'Could not load chat'))
+        if (cancelled) return
+        statusFailedRef.current = true
+        clearChatContent()
+        setStatus(null)
+        setError(describeError(event, 'Could not load chat'))
       } finally {
         if (!cancelled) setLoading(false)
       }
     }
-    void load()
+    void refreshStatus()
+    const interval = window.setInterval(() => {
+      void refreshStatus()
+    }, STATUS_POLL_MS)
     return () => {
       cancelled = true
+      window.clearInterval(interval)
     }
-  }, [reloadNonce])
+  }, [clearChatContent, reloadNonce])
 
   const selectedContact =
     profile?.contacts.find(contact => contact.signingKey === selectedKey) ??
     profile?.contacts[0] ??
     null
   const selectedSigningKey = selectedContact?.signingKey ?? null
-  const chatReady = status?.state === 'enabled' && profile !== null
+  const chatReady = chatEnabled && profile !== null
   const messages = messageState.signingKey === selectedSigningKey ? messageState.items : []
   const draft = draftState.signingKey === selectedSigningKey ? draftState.value : ''
   const clearDraft = () => setDraftState({ signingKey: null, value: '' })
 
   useEffect(() => {
-    if (!chatReady) return
+    if (!chatEnabled) return
     let cancelled = false
+    let inFlight = false
     const refreshProfile = async () => {
+      if (cancelled || inFlight) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      inFlight = true
       try {
         const next = await fetchChatProfile()
-        if (!cancelled) setProfile(next)
-      } catch {
-        // Keep the last profile while presence polling retries.
+        if (!cancelled) {
+          setProfile(next)
+          setProfileError(null)
+        }
+      } catch (event) {
+        if (!cancelled) {
+          clearChatContent()
+          setProfileError(describeError(event, 'Could not load chat profile'))
+        }
+      } finally {
+        inFlight = false
       }
     }
+    void refreshProfile()
     const interval = window.setInterval(() => {
       setNowSec(Math.floor(Date.now() / 1000))
       void refreshProfile()
@@ -200,7 +242,7 @@ export default function ChatPage() {
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [chatReady])
+  }, [chatEnabled, clearChatContent, reloadNonce])
 
   useEffect(() => {
     if (!chatReady || !selectedSigningKey) return
@@ -217,7 +259,10 @@ export default function ChatPage() {
           setPollError(null)
         }
       } catch (event) {
-        if (!cancelled) setPollError(describeError(event, 'Could not load messages'))
+        if (!cancelled) {
+          setMessageState({ signingKey: selectedSigningKey, items: [] })
+          setPollError(describeError(event, 'Could not load messages'))
+        }
       } finally {
         inFlight = false
       }
@@ -245,6 +290,7 @@ export default function ChatPage() {
   const handleRetry = () => {
     setLoading(true)
     setError(null)
+    setProfileError(null)
     setPollError(null)
     setReloadNonce(current => current + 1)
   }
@@ -274,10 +320,18 @@ export default function ChatPage() {
   const handleDisable = () =>
     run(async () => {
       await disableChat()
-      clearDraft()
-      setProfile(null)
+      clearChatContent()
+      setNotice(null)
       setStatus(current =>
-        current ? { ...current, state: 'disabled', message: 'Chat is not enabled.' } : current,
+        current
+          ? { ...current, state: 'disabled', message: 'Chat is not enabled.', restoreRequired: false }
+          : {
+              state: 'disabled',
+              message: 'Chat is not enabled.',
+              requiredSats: 0,
+              balanceSats: 0,
+              restoreRequired: false,
+            },
       )
     })
 
@@ -293,6 +347,11 @@ export default function ChatPage() {
       setQr('')
       setAlias('')
       setReplace(false)
+    })
+
+  const handleConfirmEndpoint = (signingKey: string) =>
+    run(async () => {
+      setProfile(await confirmChatContactEndpoint(signingKey))
     })
 
   const handleRemove = (signingKey: string) =>
@@ -413,12 +472,17 @@ export default function ChatPage() {
     })
 
   const orphaned = status?.restoreRequired ?? false
-  const shownError = error ?? pollError
+  const shownError = error ?? profileError ?? pollError
   const routeAvailable = profile?.overlayNodeId != null
+  const endpointReady =
+    selectedContact === null ||
+    selectedContact.endpoint === null ||
+    selectedContact.endpointConfirmed
   const messagingAllowed =
     selectedContact !== null &&
     routeAvailable &&
     selectedContact.overlayNodeId !== null &&
+    endpointReady &&
     contactCanSend(selectedContact)
   const orderedMessages = [...messages].sort((left, right) => {
     if (left.timestamp !== right.timestamp) return left.timestamp - right.timestamp
@@ -468,6 +532,7 @@ export default function ChatPage() {
         <p data-testid="chat-loading" className="text-sm text-gray-400">
           Checking chat access...
         </p>
+
       )}
 
       {!loading && status && status.state !== 'enabled' && (
@@ -478,6 +543,18 @@ export default function ChatPage() {
             <p data-testid="chat-notice" className="text-sm text-amber-300">
               {status.message}
             </p>
+          )}
+
+          {status.state === 'ineligible' && (
+            <button
+              data-testid="chat-disable-ineligible"
+              type="button"
+              disabled={busy}
+              onClick={handleDisable}
+              className="rounded-lg border border-red-500/30 px-3 py-1.5 text-xs font-medium text-red-300 disabled:opacity-50"
+            >
+              Disable chat
+            </button>
           )}
 
           {status.state === 'disabled' && orphaned && (
@@ -506,7 +583,7 @@ export default function ChatPage() {
         </section>
       )}
 
-      {status?.state === 'enabled' && !profile && !loading && !error && (
+      {status?.state === 'enabled' && !profile && !loading && !shownError && (
         <p className="text-sm text-gray-400">Loading chat profile...</p>
       )}
 
@@ -695,6 +772,14 @@ export default function ChatPage() {
                           <p className="font-mono text-xs text-gray-500">
                             {shortKey(contact.signingKey)}
                           </p>
+                          {contact.endpoint && (
+                            <p
+                              data-testid={`chat-contact-endpoint-${contact.signingKey}`}
+                              className="font-mono text-xs text-gray-500"
+                            >
+                              {contact.endpoint}
+                            </p>
+                          )}
                           <span
                             data-testid={`chat-contact-status-${contact.signingKey}`}
                             className="mt-1 inline-block rounded border border-navy-700 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-gray-400"
@@ -783,6 +868,14 @@ export default function ChatPage() {
                     <p data-testid="chat-request-status" className="text-xs text-gray-400">
                       {contactStatusLabel(selectedContact)}
                     </p>
+                    {selectedContact.endpoint && (
+                      <p data-testid="chat-contact-endpoint" className="text-xs text-gray-500">
+                        Endpoint{' '}
+                        <code className="font-mono text-gray-400">
+                          {selectedContact.endpoint}
+                        </code>
+                      </p>
+                    )}
                     {selectedContact.verifiedAddress && (
                       <p data-testid="chat-verified-address" className="text-xs text-emerald-300">
                         Verified address{' '}
@@ -870,6 +963,28 @@ export default function ChatPage() {
                     </p>
                   )}
 
+                  {selectedContact.endpoint && !selectedContact.endpointConfirmed && (
+                    <div
+                      data-testid="chat-local-endpoint-notice"
+                      className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3"
+                    >
+                      <p className="text-xs font-medium text-amber-200">Local network endpoint</p>
+                      <p className="text-xs text-amber-100/80">
+                        This contact uses a local network endpoint ({selectedContact.endpoint}).
+                        Confirm before the app connects to it.
+                      </p>
+                      <button
+                        data-testid={`chat-confirm-endpoint-${selectedContact.signingKey}`}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleConfirmEndpoint(selectedContact.signingKey)}
+                        className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                      >
+                        Confirm
+                      </button>
+                    </div>
+                  )}
+
                   {selectedContact.incomingRequest && !selectedContact.acceptedIncoming && (
                     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-navy-700 bg-navy-950/60 p-3">
                       <p className="flex-1 text-xs text-gray-300">
@@ -906,7 +1021,7 @@ export default function ChatPage() {
                         <button
                           data-testid={`chat-send-request-${selectedContact.signingKey}`}
                           type="button"
-                          disabled={busy || !routeAvailable}
+                          disabled={busy || !routeAvailable || !endpointReady}
                           onClick={() => handleRequest(selectedContact.signingKey)}
                           className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                         >

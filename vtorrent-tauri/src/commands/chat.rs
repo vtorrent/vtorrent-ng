@@ -74,6 +74,14 @@ pub async fn import_chat_contact(
 }
 
 #[tauri::command]
+pub async fn confirm_chat_contact_endpoint(
+    state: tauri::State<'_, AppState>,
+    signing_key: String,
+) -> Result<ChatProfile> {
+    confirm_chat_contact_endpoint_impl(state.inner(), signing_key, unix_now()).await
+}
+
+#[tauri::command]
 pub async fn remove_chat_contact(
     state: tauri::State<'_, AppState>,
     signing_key: String,
@@ -502,6 +510,27 @@ async fn import_chat_contact_impl(
     let service = chat_service(state, now, false).await?;
     service
         .import_contact(qr, alias, replace, now)
+        .map_err(TauriError::from)
+}
+
+async fn confirm_chat_contact_endpoint_impl(
+    state: &AppState,
+    signing_key: String,
+    now: u64,
+) -> Result<ChatProfile> {
+    if let Some(sender) = worker_sender(state).await {
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ChatCommand::ConfirmEndpoint { signing_key, reply })
+            .await
+            .map_err(|_| worker_stopped())?;
+        return await_worker(rx).await;
+    }
+    let _guard = state.chat_lock.lock().await;
+    let service = chat_service(state, now, false).await?;
+    service.profile(now).map_err(TauriError::from)?;
+    service
+        .confirm_endpoint(&signing_key, now)
         .map_err(TauriError::from)
 }
 
@@ -1483,6 +1512,51 @@ mod tests {
             error.to_string().contains("offline") || error.to_string().contains("unavailable"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn endpoint_confirmation_command_works_without_worker() {
+        let (app, _dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        enable_chat(state.clone()).await.unwrap();
+        let now = unix_now();
+        let network = vtorrent_chat::ChatNetwork::Testnet;
+        let make_qr = |seed: u8, endpoint: std::net::SocketAddr| {
+            let secrets = vtorrent_chat::ChatSecrets::from_parts(
+                [seed; 16],
+                [seed.wrapping_add(1); 32],
+                [seed.wrapping_add(2); 32],
+                [seed.wrapping_add(3); 32],
+                1,
+            );
+            let identity = vtorrent_chat::ChatIdentity::from_secrets(&secrets).unwrap();
+            identity
+                .contact_qr(network, Some([seed; 32]), Some(endpoint), now)
+                .unwrap()
+        };
+        let local: std::net::SocketAddr = "192.168.1.9:22526".parse().unwrap();
+        let local_qr = make_qr(0x55, local);
+        let profile = import_chat_contact(state.clone(), local_qr, Some("Local".into()), false)
+            .await
+            .unwrap();
+        let local_key = profile.contacts[0].signing_key.clone();
+        assert!(!profile.contacts[0].endpoint_confirmed);
+        let profile = confirm_chat_contact_endpoint(state.clone(), local_key)
+            .await
+            .unwrap();
+        assert!(profile.contacts[0].endpoint_confirmed);
+
+        let global: std::net::SocketAddr = "93.184.216.34:22526".parse().unwrap();
+        let global_qr = make_qr(0x66, global);
+        let profile = import_chat_contact(state.clone(), global_qr, Some("Global".into()), false)
+            .await
+            .unwrap();
+        let contact = profile
+            .contacts
+            .iter()
+            .find(|contact| contact.endpoint == Some(global.to_string()))
+            .unwrap();
+        assert!(contact.endpoint_confirmed);
     }
 
     #[tokio::test]

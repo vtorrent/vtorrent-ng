@@ -12,6 +12,7 @@ const chat = vi.hoisted(() => ({
   disable: vi.fn(),
   rotate: vi.fn(),
   importContact: vi.fn(),
+  confirmEndpoint: vi.fn(),
   removeContact: vi.fn(),
   block: vi.fn(),
   unblock: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock('../hooks/useChat', () => ({
   disableChat: chat.disable,
   rotateChatInvitation: chat.rotate,
   importChatContact: chat.importContact,
+  confirmChatContactEndpoint: chat.confirmEndpoint,
   removeChatContact: chat.removeContact,
   blockChatIdentity: chat.block,
   unblockChatIdentity: chat.unblock,
@@ -60,6 +62,7 @@ function makeContact(overrides: Partial<ChatContact> = {}): ChatContact {
     noiseKey: 'dd'.repeat(32),
     overlayNodeId: '11'.repeat(32),
     endpoint: '127.0.0.1:22530',
+    endpointConfirmed: true,
     alias: 'Bob',
     addedAt: 1,
     outgoingRequest: false,
@@ -108,6 +111,7 @@ describe('ChatPage', () => {
     chat.disable.mockReset()
     chat.rotate.mockReset()
     chat.importContact.mockReset()
+    chat.confirmEndpoint.mockReset()
     chat.removeContact.mockReset()
     chat.block.mockReset()
     chat.unblock.mockReset()
@@ -126,6 +130,7 @@ describe('ChatPage', () => {
 
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -733,6 +738,143 @@ describe('ChatPage', () => {
       })
     })
     expect(await screen.findByTestId('chat-verified-address')).toHaveTextContent('VverifiedAddress')
+  })
+
+  it('clears history, QR, and contacts when status becomes ineligible', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '10'.repeat(16),
+      lastSeenAt: 1_700_000_000,
+    })
+    const message: ChatMessage = {
+      messageId: '21'.repeat(16),
+      contactSigningKey: accepted.signingKey,
+      direction: 'incoming',
+      body: 'private history',
+      timestamp: 1_700_000_000,
+      state: 'delivered',
+      attempts: 0,
+    }
+    chat.status
+      .mockResolvedValueOnce(enabledStatus)
+      .mockResolvedValue({
+        state: 'ineligible',
+        message: 'Using chat requires holding at least 100.00 VTR',
+        requiredSats: 10_000_000_000,
+        balanceSats: 0,
+        restoreRequired: false,
+      })
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockResolvedValue([message])
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    render(<ChatPage />)
+    expect(await screen.findByTestId('chat-qr-value')).toBeInTheDocument()
+    expect(await screen.findByTestId(`chat-message-body-${message.messageId}`)).toBeInTheDocument()
+    expect(screen.getByTestId(`chat-contact-endpoint-${accepted.signingKey}`)).toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+
+    expect(await screen.findByTestId('chat-notice')).toHaveTextContent('100.00 VTR')
+    expect(screen.queryByTestId('chat-qr-value')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-contact')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId(`chat-message-body-${message.messageId}`),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId(`chat-online-${accepted.signingKey}`)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-send-form')).not.toBeInTheDocument()
+  })
+
+  it('clears cached history when the profile poll fails', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '11'.repeat(16),
+    })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile
+      .mockResolvedValueOnce({ ...profile, contacts: [accepted] })
+      .mockRejectedValue('profile unavailable')
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    render(<ChatPage />)
+    expect(await screen.findByTestId('chat-qr-value')).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    expect(await screen.findByTestId('chat-error')).toHaveTextContent('profile unavailable')
+    expect(screen.queryByTestId('chat-qr-value')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-contact')).not.toBeInTheDocument()
+  })
+
+  it('disables chat from the ineligible state', async () => {
+    chat.status.mockResolvedValue({
+      state: 'ineligible',
+      message: 'Using chat requires holding at least 100.00 VTR',
+      requiredSats: 10_000_000_000,
+      balanceSats: 0,
+      restoreRequired: false,
+    })
+    chat.disable.mockResolvedValue(undefined)
+    render(<ChatPage />)
+    fireEvent.click(await screen.findByTestId('chat-disable-ineligible'))
+    await waitFor(() => expect(chat.disable).toHaveBeenCalled())
+    expect(await screen.findByTestId('chat-enable')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-notice')).not.toBeInTheDocument()
+  })
+
+  it('confirms a local network endpoint before sending a request', async () => {
+    const key = contact.signingKey
+    const local = makeContact({
+      endpoint: '192.168.1.5:22526',
+      endpointConfirmed: false,
+    })
+    const confirmed = { ...local, endpointConfirmed: true }
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [local] })
+    chat.confirmEndpoint.mockResolvedValue({ ...profile, contacts: [confirmed] })
+    chat.request.mockResolvedValue({
+      ...profile,
+      contacts: [{ ...confirmed, outgoingRequest: true, requestId: '55'.repeat(16) }],
+    })
+    render(<ChatPage />)
+    expect(await screen.findByTestId('chat-local-endpoint-notice')).toHaveTextContent(
+      'Local network endpoint',
+    )
+    expect(screen.getByTestId('chat-contact-endpoint')).toHaveTextContent('192.168.1.5:22526')
+    expect(screen.getByTestId(`chat-send-request-${key}`)).toBeDisabled()
+    fireEvent.click(screen.getByTestId(`chat-confirm-endpoint-${key}`))
+    await waitFor(() => expect(chat.confirmEndpoint).toHaveBeenCalledWith(key))
+    await waitFor(() => expect(screen.getByTestId(`chat-send-request-${key}`)).toBeEnabled())
+    expect(screen.queryByTestId('chat-local-endpoint-notice')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId(`chat-send-request-${key}`))
+    await waitFor(() => expect(chat.request).toHaveBeenCalledWith(key))
+  })
+
+  it('ignores chat events when chat is not enabled', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '13'.repeat(16),
+    })
+    chat.status.mockResolvedValue({
+      state: 'locked',
+      message: 'Unlock your wallet to use chat.',
+      requiredSats: 0,
+      balanceSats: 0,
+      restoreRequired: false,
+    })
+    render(<ChatPage />)
+    await screen.findByTestId('chat-notice')
+    act(() => {
+      chat.events?.onUnread?.({
+        contactSigningKey: accepted.signingKey,
+        alias: 'Bob',
+        count: 1,
+      })
+    })
+    expect(screen.queryByTestId('chat-unread-notice')).not.toBeInTheDocument()
   })
 
   it('clears the composer draft when a removed contact falls back', async () => {

@@ -18,7 +18,7 @@ pub use contact::{
     CONTACT_DOMAIN, CONTACT_QR_PREFIX, INVITATION_TTL_SECS, MAX_QR_LEN,
 };
 pub use engine::{
-    ChatDatagram, ChatEngine, ChatEngineOutput, ChatEvent, EngineStats,
+    ChatDatagram, ChatEngine, ChatEngineOutput, ChatEvent, ChatPeerEndpoint, EngineStats,
     MAX_BYTES_PER_MINUTE_GLOBAL, MAX_BYTES_PER_MINUTE_PER_PEER, MAX_FRAMES_PER_MINUTE_GLOBAL,
     MAX_FRAMES_PER_MINUTE_PER_PEER, MAX_HANDSHAKES_PER_MINUTE_GLOBAL,
     MAX_HANDSHAKES_PER_MINUTE_PER_PEER,
@@ -27,8 +27,9 @@ pub use error::{ChatError, Result};
 pub use identity::{ChatIdentity, ChatNetwork, ChatSecrets, MAX_ALIAS_BYTES};
 pub use model::{
     BlockedIdentity, ChatContact, ChatState, DeliveryState, Direction, Invitation, SeenMessageId,
-    StoredMessage, CHAT_STATE_VERSION, MAX_BLOCKS, MAX_CONTACTS, MAX_MESSAGES_PER_CONTACT,
-    MAX_SEEN_PER_CONTACT, MAX_SEEN_TOTAL, MAX_STORED_BODY_BYTES, MAX_TOTAL_MESSAGES,
+    SeenProof, StoredMessage, CHAT_STATE_VERSION, MAX_BLOCKS, MAX_CONTACTS,
+    MAX_MESSAGES_PER_CONTACT, MAX_SEEN_PER_CONTACT, MAX_SEEN_PROOFS_PER_CONTACT,
+    MAX_SEEN_PROOFS_TOTAL, MAX_SEEN_TOTAL, MAX_STORED_BODY_BYTES, MAX_TOTAL_MESSAGES,
     SEEN_RETENTION_SECS,
 };
 pub use noise::{validate_x25519_public, Handshake};
@@ -38,8 +39,9 @@ pub use proof::{
 };
 pub use reassembly::{Reassembler, ReassemblyOutcome};
 pub use service::{
-    ChatContactView, ChatPeer, ChatProfile, ChatRoute, ChatService, IncomingMessageOutcome,
-    IncomingRequestOutcome, MAX_MESSAGES_PER_MINUTE_PER_CONTACT, MAX_PENDING_REQUESTS,
+    is_global_endpoint, ChatContactView, ChatPeer, ChatProfile, ChatRoute, ChatService,
+    IncomingMessageOutcome, IncomingRequestOutcome, MAX_MESSAGES_PER_MINUTE_PER_CONTACT,
+    MAX_PENDING_REQUESTS,
 };
 pub use session::{ReplayWindow, Session};
 pub use store::{existing_profiles, ChatStore};

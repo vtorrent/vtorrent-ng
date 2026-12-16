@@ -17,6 +17,7 @@ export interface ChatContact {
   noiseKey: string
   overlayNodeId: string | null
   endpoint: string | null
+  endpointConfirmed: boolean
   alias: string | null
   addedAt: number
   outgoingRequest: boolean
@@ -97,20 +98,25 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>
 }
 
-export function useChatEvents(handlers: ChatEventHandlers): void {
+export function useChatEvents(handlers: ChatEventHandlers, enabled = true): void {
   const handlersRef = useRef(handlers)
+  const enabledRef = useRef(enabled)
   useEffect(() => {
     handlersRef.current = handlers
   })
+  useEffect(() => {
+    enabledRef.current = enabled
+  }, [enabled])
 
   useEffect(() => {
-    if (!isTauri()) return
+    if (!isTauri() || !enabled) return
     let disposed = false
     let unlisteners: UnlistenFn[] = []
     void (async () => {
       try {
         const [unread, chat] = await Promise.all([
           listen<unknown>('chat-unread', event => {
+            if (disposed || !enabledRef.current) return
             const payload = asRecord(event.payload)
             if (!payload) return
             const contactSigningKey = payload.contact_signing_key
@@ -124,6 +130,7 @@ export function useChatEvents(handlers: ChatEventHandlers): void {
             handlersRef.current.onUnread?.({ contactSigningKey, alias, count })
           }),
           listen<unknown>('chat-event', event => {
+            if (disposed || !enabledRef.current) return
             const payload = asRecord(event.payload)
             if (!payload || payload.kind !== 'address_proof') return
             const contactSigningKey = payload.contact_signing_key
@@ -157,7 +164,7 @@ export function useChatEvents(handlers: ChatEventHandlers): void {
       disposed = true
       for (const unlisten of unlisteners) unlisten()
     }
-  }, [])
+  }, [enabled])
 }
 
 function requireDesktop(): void {
@@ -199,6 +206,10 @@ export async function importChatContact(
     alias: alias?.trim() || null,
     replace,
   })
+}
+
+export async function confirmChatContactEndpoint(signingKey: string): Promise<ChatProfile> {
+  return invokeChat<ChatProfile>('confirm_chat_contact_endpoint', { signingKey })
 }
 
 export async function removeChatContact(signingKey: string): Promise<ChatProfile> {

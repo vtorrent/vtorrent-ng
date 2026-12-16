@@ -25,6 +25,10 @@ pub const MAX_STORED_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SEEN_PER_CONTACT: usize = 1_000;
 /// Maximum seen message identifiers per profile.
 pub const MAX_SEEN_TOTAL: usize = 50_000;
+/// Maximum seen address proofs per contact.
+pub const MAX_SEEN_PROOFS_PER_CONTACT: usize = 1_000;
+/// Maximum seen address proofs per profile.
+pub const MAX_SEEN_PROOFS_TOTAL: usize = 10_000;
 /// Retention window for seen message identifiers.
 pub const SEEN_RETENTION_SECS: u64 = 3_600;
 
@@ -70,6 +74,9 @@ pub struct ChatContact {
     pub overlay_node_id: Option<String>,
     /// Optional `ip:port` endpoint shared by the contact.
     pub endpoint: Option<String>,
+    /// Whether a local-network endpoint was explicitly confirmed for dialing.
+    #[serde(default)]
+    pub endpoint_confirmed: bool,
     /// Local display name. Never sent to the contact.
     pub alias: Option<String>,
     /// Digest of the invitation used to add this contact.
@@ -86,9 +93,12 @@ pub struct ChatContact {
     pub accepted_incoming: bool,
     #[serde(default)]
     pub accepted_outgoing: bool,
-    /// Hex-encoded 16-byte request identifier.
+    /// Hex-encoded 16-byte incoming request identifier.
     #[serde(default)]
     pub request_id: Option<String>,
+    /// Hex-encoded 16-byte outgoing request identifier.
+    #[serde(default)]
+    pub outgoing_request_id: Option<String>,
     #[serde(default)]
     pub muted: bool,
     #[serde(default)]
@@ -108,6 +118,7 @@ impl fmt::Debug for ChatContact {
             .field("noise_key", &self.noise_key)
             .field("overlay_node_id", &self.overlay_node_id)
             .field("endpoint", &self.endpoint)
+            .field("endpoint_confirmed", &self.endpoint_confirmed)
             .field("alias", &self.alias)
             .field("invitation_digest", &self.invitation_digest)
             .field("added_at", &self.added_at)
@@ -120,6 +131,7 @@ impl fmt::Debug for ChatContact {
             .field("accepted_incoming", &self.accepted_incoming)
             .field("accepted_outgoing", &self.accepted_outgoing)
             .field("request_id", &self.request_id)
+            .field("outgoing_request_id", &self.outgoing_request_id)
             .field("muted", &self.muted)
             .field("presence_enabled", &self.presence_enabled)
             .field("last_seen_at", &self.last_seen_at)
@@ -192,6 +204,19 @@ pub struct SeenMessageId {
     pub seen_at: u64,
 }
 
+/// A bounded dedupe record for a verified address proof.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SeenProof {
+    /// Hex-encoded compressed secp256k1 signing key of the contact.
+    pub contact_signing_key: String,
+    /// Hex-encoded 16-byte proof challenge.
+    pub challenge: String,
+    pub issued_at: u64,
+    pub expires_at: u64,
+    pub seen_at: u64,
+}
+
 /// A blocked chat identity.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -215,6 +240,8 @@ pub struct ChatState {
     pub messages: Vec<StoredMessage>,
     #[serde(default)]
     pub seen: Vec<SeenMessageId>,
+    #[serde(default)]
+    pub seen_proofs: Vec<SeenProof>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -233,6 +260,7 @@ impl fmt::Debug for ChatState {
             .field("blocks", &self.blocks)
             .field("messages", &self.messages)
             .field("seen", &self.seen)
+            .field("seen_proofs", &self.seen_proofs)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish()
@@ -251,6 +279,7 @@ impl ChatState {
             blocks: Vec::new(),
             messages: Vec::new(),
             seen: Vec::new(),
+            seen_proofs: Vec::new(),
             created_at: now,
             updated_at: now,
         }
@@ -269,11 +298,13 @@ impl ChatState {
         self.version = CHAT_STATE_VERSION;
         for contact in &mut self.contacts {
             contact.invitation_token = None;
+            contact.endpoint_confirmed = false;
             contact.outgoing_request = false;
             contact.incoming_request = false;
             contact.accepted_incoming = false;
             contact.accepted_outgoing = false;
             contact.request_id = None;
+            contact.outgoing_request_id = None;
             contact.muted = false;
             contact.presence_enabled = false;
             contact.last_seen_at = None;
@@ -286,6 +317,7 @@ impl ChatState {
         }
         self.messages.clear();
         self.seen.clear();
+        self.seen_proofs.clear();
     }
 
     /// Prune stale seen IDs and evict the oldest messages to enforce caps.
@@ -322,6 +354,39 @@ impl ChatState {
                 evict_seen[index] = true;
             }
             retain_without_drops(&mut self.seen, &evict_seen);
+        }
+
+        self.seen_proofs
+            .retain(|proof| proof.expires_at > self.updated_at);
+        let mut proofs_by_contact: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, proof) in self.seen_proofs.iter().enumerate() {
+            proofs_by_contact
+                .entry(proof.contact_signing_key.as_str())
+                .or_default()
+                .push(index);
+        }
+        let mut evict_proofs = vec![false; self.seen_proofs.len()];
+        for indices in proofs_by_contact.values_mut() {
+            if indices.len() > MAX_SEEN_PROOFS_PER_CONTACT {
+                indices.sort_by_key(|&index| (self.seen_proofs[index].seen_at, index));
+                let excess = indices.len() - MAX_SEEN_PROOFS_PER_CONTACT;
+                for &index in &indices[..excess] {
+                    evict_proofs[index] = true;
+                }
+            }
+        }
+        drop(proofs_by_contact);
+        retain_without_drops(&mut self.seen_proofs, &evict_proofs);
+
+        if self.seen_proofs.len() > MAX_SEEN_PROOFS_TOTAL {
+            let mut indices: Vec<usize> = (0..self.seen_proofs.len()).collect();
+            indices.sort_by_key(|&index| (self.seen_proofs[index].seen_at, index));
+            let excess = self.seen_proofs.len() - MAX_SEEN_PROOFS_TOTAL;
+            let mut evict_proofs = vec![false; self.seen_proofs.len()];
+            for &index in &indices[..excess] {
+                evict_proofs[index] = true;
+            }
+            retain_without_drops(&mut self.seen_proofs, &evict_proofs);
         }
 
         let mut messages_by_contact: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -434,6 +499,9 @@ impl ChatState {
             if let Some(request_id) = &contact.request_id {
                 validate_hex::<16>(request_id, "contact request id")?;
             }
+            if let Some(request_id) = &contact.outgoing_request_id {
+                validate_hex::<16>(request_id, "contact outgoing request id")?;
+            }
             if contact.verified_address.is_some() != contact.verified_at.is_some() {
                 return Err(ChatError::Corrupt(
                     "incomplete contact address verification".into(),
@@ -467,6 +535,7 @@ impl ChatState {
         }
         validate_messages(&self.messages)?;
         validate_seen(&self.seen)?;
+        validate_seen_proofs(&self.seen_proofs)?;
         Ok(())
     }
 }
@@ -489,12 +558,15 @@ fn validate_contact_request(contact: &ChatContact) -> Result<()> {
             "contact invitation token is present after acceptance".into(),
         ));
     }
-    let has_request = contact.outgoing_request
-        || contact.incoming_request
-        || contact.accepted_incoming
-        || contact.accepted_outgoing;
-    if has_request && contact.request_id.is_none() {
-        return Err(ChatError::Corrupt("contact request id is missing".into()));
+    if contact.incoming_request && contact.request_id.is_none() {
+        return Err(ChatError::Corrupt(
+            "contact incoming request id is missing".into(),
+        ));
+    }
+    if contact.outgoing_request && contact.outgoing_request_id.is_none() {
+        return Err(ChatError::Corrupt(
+            "contact outgoing request id is missing".into(),
+        ));
     }
     Ok(())
 }
@@ -504,10 +576,17 @@ fn validate_messages(messages: &[StoredMessage]) -> Result<()> {
         return Err(ChatError::LimitReached);
     }
     let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut ids = HashSet::with_capacity(messages.len());
     let mut total_body_bytes = 0usize;
     for message in messages {
         validate_hex::<16>(&message.message_id, "message id")?;
         validate_hex::<33>(&message.contact_signing_key, "message contact signing key")?;
+        if !ids.insert((
+            message.contact_signing_key.as_str(),
+            message.message_id.as_str(),
+        )) {
+            return Err(ChatError::Corrupt("duplicate chat message id".into()));
+        }
         if message.body.is_empty() {
             return Err(ChatError::Corrupt("message body is empty".into()));
         }
@@ -534,14 +613,53 @@ fn validate_seen(seen: &[SeenMessageId]) -> Result<()> {
         return Err(ChatError::LimitReached);
     }
     let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut ids = HashSet::with_capacity(seen.len());
     for entry in seen {
         validate_hex::<16>(&entry.message_id, "seen message id")?;
         validate_hex::<33>(&entry.contact_signing_key, "seen contact signing key")?;
+        if !ids.insert((
+            entry.contact_signing_key.as_str(),
+            entry.message_id.as_str(),
+        )) {
+            return Err(ChatError::Corrupt("duplicate seen message id".into()));
+        }
         let count = counts
             .entry(entry.contact_signing_key.as_str())
             .or_default();
         *count += 1;
         if *count > MAX_SEEN_PER_CONTACT {
+            return Err(ChatError::LimitReached);
+        }
+    }
+    Ok(())
+}
+
+fn validate_seen_proofs(proofs: &[SeenProof]) -> Result<()> {
+    if proofs.len() > MAX_SEEN_PROOFS_TOTAL {
+        return Err(ChatError::LimitReached);
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut keys = HashSet::with_capacity(proofs.len());
+    for proof in proofs {
+        validate_hex::<33>(&proof.contact_signing_key, "seen proof contact signing key")?;
+        validate_hex::<16>(&proof.challenge, "seen proof challenge")?;
+        if proof.expires_at <= proof.issued_at
+            || proof.expires_at - proof.issued_at > crate::proof::ADDRESS_PROOF_MAX_TTL_SECS
+        {
+            return Err(ChatError::Corrupt("invalid seen proof lifetime".into()));
+        }
+        if !keys.insert((
+            proof.contact_signing_key.as_str(),
+            proof.challenge.as_str(),
+            proof.issued_at,
+        )) {
+            return Err(ChatError::Corrupt("duplicate seen proof".into()));
+        }
+        let count = counts
+            .entry(proof.contact_signing_key.as_str())
+            .or_default();
+        *count += 1;
+        if *count > MAX_SEEN_PROOFS_PER_CONTACT {
             return Err(ChatError::LimitReached);
         }
     }
@@ -607,6 +725,7 @@ mod tests {
             noise_key: hex::encode([0x33; 32]),
             overlay_node_id: None,
             endpoint: None,
+            endpoint_confirmed: true,
             alias: Some("Alice".into()),
             invitation_digest: hex::encode([0x44; 32]),
             added_at: 1,
@@ -616,6 +735,7 @@ mod tests {
             accepted_incoming: false,
             accepted_outgoing: false,
             request_id: None,
+            outgoing_request_id: None,
             muted: false,
             presence_enabled: false,
             last_seen_at: None,
@@ -765,6 +885,8 @@ mod tests {
         assert!(!migrated.accepted_incoming);
         assert!(!migrated.accepted_outgoing);
         assert_eq!(migrated.request_id, None);
+        assert_eq!(migrated.outgoing_request_id, None);
+        assert!(!migrated.endpoint_confirmed);
         assert!(!migrated.muted);
         assert!(!migrated.presence_enabled);
         assert_eq!(migrated.last_seen_at, None);
@@ -805,7 +927,12 @@ mod tests {
             state.contacts[0].incoming_request = incoming;
             state.contacts[0].outgoing_request = outgoing;
             assert!(state.validate().is_err());
-            state.contacts[0].request_id = Some(hex::encode([0x66; 16]));
+            if incoming {
+                state.contacts[0].request_id = Some(hex::encode([0x66; 16]));
+            }
+            if outgoing {
+                state.contacts[0].outgoing_request_id = Some(hex::encode([0x67; 16]));
+            }
             state.validate().unwrap();
         }
 
@@ -813,8 +940,21 @@ mod tests {
         state.contacts[0].outgoing_request = true;
         state.contacts[0].accepted_outgoing = true;
         assert!(state.validate().is_err());
-        state.contacts[0].request_id = Some(hex::encode([0x66; 16]));
+        state.contacts[0].outgoing_request_id = Some(hex::encode([0x66; 16]));
         state.validate().unwrap();
+
+        let mut state = base();
+        state.contacts[0].incoming_request = true;
+        state.contacts[0].request_id = Some(hex::encode([0x66; 16]));
+        state.contacts[0].outgoing_request = true;
+        assert!(state.validate().is_err());
+        state.contacts[0].outgoing_request_id = Some(hex::encode([0x67; 16]));
+        state.validate().unwrap();
+
+        let mut state = base();
+        state.contacts[0].request_id = Some(hex::encode([0x66; 16]));
+        state.contacts[0].outgoing_request_id = Some("zz".into());
+        assert!(state.validate().is_err());
 
         let mut state = base();
         state.contacts[0].invitation_token = Some("not-hex".into());
@@ -824,6 +964,8 @@ mod tests {
         state.contacts[0].incoming_request = true;
         state.contacts[0].request_id = Some("zz".into());
         assert!(state.validate().is_err());
+        state.contacts[0].request_id = Some(hex::encode([0x66; 16]));
+        state.validate().unwrap();
 
         let mut state = base();
         state.contacts[0].verified_address = Some("Vabc".into());
@@ -864,6 +1006,7 @@ mod tests {
             let mut state = ChatState::new(&secrets.profile_id, 1);
             state.contacts.push(contact([0x55; 33]));
             state.contacts[0].request_id = Some(hex::encode([0x66; 16]));
+            state.contacts[0].outgoing_request_id = Some(hex::encode([0x67; 16]));
             state.contacts[0].invitation_token = Some("ab".repeat(32));
             state
         };
@@ -1059,6 +1202,58 @@ mod tests {
         state.seen[0].message_id = message_id(1);
         state.seen[0].contact_signing_key = "bad".into();
         assert!(state.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_message_and_seen_ids() {
+        let secrets = test_secrets();
+        let key = hex::encode([0x55u8; 33]);
+        let other_key = hex::encode([0x66u8; 33]);
+
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        state.messages.push(message(&key, 1, "one", 1));
+        state.messages.push(message(&key, 1, "two", 2));
+        assert!(matches!(state.validate(), Err(ChatError::Corrupt(_))));
+        let mut allowed = ChatState::new(&secrets.profile_id, 1);
+        allowed.messages.push(message(&key, 1, "one", 1));
+        allowed.messages.push(message(&other_key, 1, "two", 2));
+        allowed.validate().unwrap();
+
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        state.seen.push(seen(&key, 1, 1));
+        state.seen.push(seen(&key, 1, 2));
+        assert!(matches!(state.validate(), Err(ChatError::Corrupt(_))));
+        let mut allowed = ChatState::new(&secrets.profile_id, 1);
+        allowed.seen.push(seen(&key, 1, 1));
+        allowed.seen.push(seen(&other_key, 1, 1));
+        allowed.validate().unwrap();
+    }
+
+    #[test]
+    fn seen_proofs_validate_dedupe_and_prune_expired() {
+        let secrets = test_secrets();
+        let key = hex::encode([0x55u8; 33]);
+        let proof = |seen_at: u64, issued_at: u64, expires_at: u64| SeenProof {
+            contact_signing_key: key.clone(),
+            challenge: hex::encode([0x77u8; 16]),
+            issued_at,
+            expires_at,
+            seen_at,
+        };
+
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        state.seen_proofs.push(proof(1_000, 1_000, 2_000));
+        state.seen_proofs.push(proof(1_100, 1_000, 2_000));
+        assert!(matches!(state.validate(), Err(ChatError::Corrupt(_))));
+
+        let mut state = ChatState::new(&secrets.profile_id, 1);
+        state.updated_at = 2_000;
+        state.seen_proofs.push(proof(1_000, 1_000, 2_000));
+        state.seen_proofs.push(proof(1_100, 1_100, 2_500));
+        state.enforce_retention();
+        assert_eq!(state.seen_proofs.len(), 1);
+        assert_eq!(state.seen_proofs[0].expires_at, 2_500);
+        state.validate().unwrap();
     }
 
     #[test]

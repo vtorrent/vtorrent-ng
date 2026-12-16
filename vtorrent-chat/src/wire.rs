@@ -206,10 +206,22 @@ impl ChatIdentityAssertion {
 }
 
 /// Handshake message payload carrying an identity assertion and optional token.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HandshakePayload {
     pub assertion: ChatIdentityAssertion,
     pub invitation_token: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for HandshakePayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandshakePayload")
+            .field("assertion", &self.assertion)
+            .field(
+                "invitation_token",
+                &self.invitation_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl HandshakePayload {
@@ -699,6 +711,11 @@ mod tests {
                 assert_eq!(&bytes[flag_offset + 1..], &token);
             }
             assert_eq!(HandshakePayload::decode(&bytes).unwrap(), payload);
+            if let Some(token) = token {
+                let debug = format!("{payload:?}");
+                assert!(!debug.contains(&hex::encode(token)));
+                assert!(debug.contains("REDACTED"));
+            }
 
             let mut wrong_len = bytes.clone();
             wrong_len[1..3].copy_from_slice(&178u16.to_le_bytes());
