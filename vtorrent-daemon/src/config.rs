@@ -124,8 +124,8 @@ pub struct Cli {
     pub regtest_fast_stake: bool,
 
     /// Run the public testnet profile: regtest fast-stake consensus over the
-    /// VTRP magic, unisolated P2P, explicit seeds only, no DHT/GitHub/DNS or
-    /// overlay. Coins are worthless.
+    /// VTRP magic, unisolated P2P, explicit seeds only, no DHT/GitHub/DNS.
+    /// Coins are worthless.
     #[arg(long, default_value_t = false, conflicts_with = "testnet")]
     pub public_testnet: bool,
 
@@ -526,7 +526,7 @@ pub fn network_profile(cli: &Cli) -> NetworkProfile {
         isolated,
         use_dht: !cli.no_dht && !public_testnet,
         bootstrap_enabled: !cli.no_bootstrap && !public_testnet,
-        use_overlay: !isolated && !public_testnet,
+        use_overlay: !isolated,
     }
 }
 
@@ -616,7 +616,7 @@ mod tests {
         assert!(!profile.isolated);
         assert!(!profile.use_dht);
         assert!(!profile.bootstrap_enabled);
-        assert!(!profile.use_overlay);
+        assert!(profile.use_overlay);
     }
 
     #[test]
@@ -633,6 +633,14 @@ mod tests {
         assert!(profile.testnet);
         assert!(!profile.public_testnet);
         assert!(!profile.regtest);
+        assert!(profile.use_overlay);
+
+        let mainnet = Cli::parse_from(["vtorrent-daemon"]);
+        let profile = network_profile(&mainnet);
+        assert!(!profile.testnet);
+        assert!(!profile.regtest);
+        assert!(!profile.isolated);
+        assert!(profile.use_overlay);
     }
 
     #[test]

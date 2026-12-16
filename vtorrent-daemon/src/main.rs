@@ -510,6 +510,12 @@ async fn main() -> anyhow::Result<()> {
     // one on startup (the wallet stays locked until /wallet/unlock).
     let wallet_path = data_dir.join("wallet.json");
     rpc_state.wallet_path = Some(wallet_path.clone());
+    rpc_state.chat_data_dir = Some(data_dir.clone());
+    rpc_state.chat_network = Some(vtorrent_rpc::state::chat_network_for_profile(
+        profile.public_testnet,
+        profile.testnet,
+        profile.regtest,
+    ));
     rpc_state.swap_recovery_dir = Some(data_dir.join("swaps"));
     rpc_state.staking_state_path = Some(data_dir.join("staking.json"));
     let cold_stake_attestor_path = data_dir.join("cold-stake-attestor.key");
@@ -2129,6 +2135,17 @@ async fn main() -> anyhow::Result<()> {
         rpc_state.clone(),
     )));
 
+    let (chat_rx, overlay_watch) = node.enable_chat();
+    let chat_host = Arc::new(vtorrent_rpc::chat_host::RpcChatHost::new(&rpc_state));
+    let chat_handle = vtorrent_chat_runtime::start_chat_runtime(
+        chat_host,
+        chat_rx,
+        overlay_watch,
+        Arc::new(vtorrent_chat_runtime::NoopEventSink),
+    );
+    *rpc_state.chat_runtime.write().await = Some(chat_handle);
+    let rpc_state_for_shutdown = rpc_state.clone();
+
     let rpc_handle = tokio::spawn(async move {
         tracing::info!("RPC server starting on {}", rpc_addr);
         if let Err(e) = start_server(&rpc_addr, rpc_state).await {
@@ -2247,6 +2264,12 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await;
                 }
+            }
+            if let Some(chat_handle) = rpc_state_for_shutdown.chat_runtime.write().await.take() {
+                let _ = chat_handle
+                    .sender()
+                    .send(vtorrent_chat_runtime::ChatCommand::Stop)
+                    .await;
             }
             // Flush mempool to disk so unconfirmed transactions survive restart.
             if let Err(e) = mempool_arc_for_saver.lock().await.save_to(&mempool_path) {

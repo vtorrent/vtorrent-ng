@@ -80,3 +80,4 @@ libc = { workspace = true }
 tauri = { version = "2", features = ["test"] }
 tempfile = { workspace = true }
 totp-rs = { workspace = true }
+tower = { version = "0.4", features = ["util"] }

@@ -656,3 +656,43 @@ impl Default for AppState {
         Self::new()
     }
 }
+
+pub fn chat_network_for_profile(
+    public_testnet: bool,
+    testnet: bool,
+    regtest: bool,
+) -> vtorrent_chat::ChatNetwork {
+    if public_testnet || testnet {
+        vtorrent_chat::ChatNetwork::Testnet
+    } else if regtest {
+        vtorrent_chat::ChatNetwork::Regtest
+    } else {
+        vtorrent_chat::ChatNetwork::Mainnet
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vtorrent_chat::ChatNetwork;
+
+    #[test]
+    fn chat_network_for_profile_maps_public_testnet_and_legacy_testnet_to_testnet() {
+        assert_eq!(
+            chat_network_for_profile(true, false, true),
+            ChatNetwork::Testnet
+        );
+        assert_eq!(
+            chat_network_for_profile(false, true, false),
+            ChatNetwork::Testnet
+        );
+        assert_eq!(
+            chat_network_for_profile(false, false, true),
+            ChatNetwork::Regtest
+        );
+        assert_eq!(
+            chat_network_for_profile(false, false, false),
+            ChatNetwork::Mainnet
+        );
+    }
+}

@@ -756,12 +756,25 @@ async fn desktop_journey_create_join_faucet_send() {
     std::env::remove_var("VTORRENT_TEST_NODE_LISTEN");
     assert!(node.running);
 
-    let (chain, mempool) = {
+    let (chain, mempool, rpc_state) = {
         let guard = state.node.lock().await;
         let handle = guard.as_ref().expect("node handle");
+        assert_eq!(
+            handle.rpc_state.chat_network,
+            Some(vtorrent_chat::ChatNetwork::Testnet)
+        );
+        assert_eq!(
+            handle.rpc_state.chat_data_dir.as_deref(),
+            Some(dir.as_path())
+        );
+        assert!(
+            handle.rpc_state.chat_runtime.read().await.is_some(),
+            "chat runtime must be installed in the shared RPC state"
+        );
         (
             handle.rpc_state.chain.clone(),
             handle.rpc_state.mempool.clone(),
+            handle.rpc_state.clone(),
         )
     };
 
@@ -842,6 +855,10 @@ async fn desktop_journey_create_join_faucet_send() {
     }
 
     stop_node(state.clone()).await.unwrap();
+    assert!(
+        rpc_state.chat_runtime.read().await.is_none(),
+        "stopping the node must clear the chat runtime slot"
+    );
     faucet.abort();
     let _ = std::fs::remove_dir_all(dir);
 }

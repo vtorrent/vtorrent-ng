@@ -985,13 +985,13 @@ fn orphan_error(app_data_dir: &Path, network: ChatNetwork) -> TauriError {
 }
 
 fn chat_network(rpc: &RpcAppState) -> ChatNetwork {
-    if rpc.public_testnet {
+    rpc.chat_network.unwrap_or(if rpc.public_testnet {
         ChatNetwork::Testnet
     } else if rpc.regtest {
         ChatNetwork::Regtest
     } else {
         ChatNetwork::Mainnet
-    }
+    })
 }
 
 fn unix_now() -> u64 {
@@ -1044,6 +1044,12 @@ mod tests {
         rpc.vtr_min_holding_age_secs = 0;
         rpc.public_testnet = true;
         rpc.regtest = true;
+        rpc.chat_data_dir = state.app_data_dir.lock().unwrap().clone();
+        rpc.chat_network = Some(vtorrent_rpc::state::chat_network_for_profile(
+            rpc.public_testnet,
+            false,
+            rpc.regtest,
+        ));
         if unlocked {
             *rpc.wallet_unlock_expiry.write().await = Some(0);
         }
@@ -1568,6 +1574,70 @@ mod tests {
             .await
             .unwrap();
         assert!(profile.blocks.is_empty());
+        drop(chat_tx);
+    }
+
+    #[tokio::test]
+    async fn rpc_chat_routes_dispatch_to_the_tauri_runtime_host() {
+        use crate::chat_runtime::{spawn_chat_worker, ChannelTransport};
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use std::sync::Arc;
+        use tower::ServiceExt;
+        use vtorrent_chat_runtime::ChatTransport;
+
+        let (app, _dir, rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let (transport, _sent_rx) = ChannelTransport::new(
+            hex::encode([0x77u8; 32]),
+            Some("127.0.0.1:22530".parse().unwrap()),
+        );
+        let transport = Arc::new(transport) as Arc<dyn ChatTransport>;
+        let (chat_tx, chat_rx) = tokio::sync::mpsc::channel(4);
+        let (_transport_tx, transport_rx) = tokio::sync::watch::channel(Some(transport));
+        let handle = spawn_chat_worker(app.handle().clone(), chat_rx, transport_rx);
+        *state.chat_worker.lock().await = Some(handle.clone());
+        *rpc.chat_runtime.write().await = Some(handle);
+
+        let profile = enable_chat(state.clone()).await.unwrap();
+        assert!(profile.enabled);
+
+        let router = vtorrent_rpc::server::build_router(rpc.clone());
+        let request = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        let response = router
+            .clone()
+            .oneshot(request("/api/v1/chat/profile"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let http_profile: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(http_profile["signing_key"], profile.signing_key);
+
+        crate::commands::node::stop_node(state.clone())
+            .await
+            .unwrap();
+        assert!(rpc.chat_runtime.read().await.is_none());
+
+        let response = router
+            .oneshot(request("/api/v1/chat/status"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let http_status: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(http_status["state"], "offline");
         drop(chat_tx);
     }
 

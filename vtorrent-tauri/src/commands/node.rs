@@ -573,7 +573,18 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(default_holding_age);
 
+    rpc_state.public_testnet = public_testnet;
     rpc_state.regtest = regtest;
+    rpc_state.chat_data_dir = state
+        .app_data_dir
+        .lock()
+        .map_err(|_| TauriError::Internal("app data directory lock poisoned".into()))?
+        .clone();
+    rpc_state.chat_network = Some(vtorrent_rpc::state::chat_network_for_profile(
+        rpc_state.public_testnet,
+        false,
+        rpc_state.regtest,
+    ));
     rpc_state.staking_state_path = Some(data_dir.join("staking.json"));
     rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));
     rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
@@ -672,7 +683,8 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     };
     *node_guard = Some(handle);
     let chat_worker = crate::chat_runtime::start_chat_worker(app, chat_rx, overlay_watch);
-    *state.chat_worker.lock().await = Some(chat_worker);
+    *state.chat_worker.lock().await = Some(chat_worker.clone());
+    *rpc_state.chat_runtime.write().await = Some(chat_worker);
     // Both swap reconcilers are required: the BTC loop observes the maker's
     // claim, records the preimage, and submits the taker's automatic VTR claim.
     let _swap_services = vtorrent_rpc::services::spawn_swap_services(rpc_state.clone());
@@ -892,7 +904,9 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
     let handle = guard
         .take()
         .ok_or_else(|| TauriError::NodeError("Node is not running".into()))?;
-    if let Some(worker) = state.chat_worker.lock().await.take() {
+    let chat_worker = state.chat_worker.lock().await.take();
+    *handle.rpc_state.chat_runtime.write().await = None;
+    if let Some(worker) = chat_worker {
         let _ = worker
             .sender()
             .try_send(crate::chat_runtime::ChatCommand::Stop);
