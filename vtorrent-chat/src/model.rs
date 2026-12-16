@@ -1351,6 +1351,34 @@ mod tests {
         assert_eq!(decoded, stored);
         assert_eq!(decoded.thread, stored.thread);
         assert_eq!(decoded.magnet, stored.magnet);
+        match decoded.thread.as_ref().expect("decoded thread") {
+            ThreadRef::Torrent { info_hash, name } => {
+                assert_eq!(info_hash, &hash);
+                assert_eq!(name.as_deref(), Some(thread_name));
+            }
+            other => panic!("unexpected thread: {other:?}"),
+        }
+        let decoded_magnet = decoded.magnet.as_ref().expect("decoded magnet");
+        assert_eq!(decoded_magnet.info_hash, hash);
+        assert_eq!(decoded_magnet.name, magnet_name);
+        assert_eq!(decoded_magnet.total_size, Some(1234));
+        assert_eq!(decoded_magnet.magnet, uri);
+
+        let mut trade_stored = stored.clone();
+        trade_stored.thread = Some(ThreadRef::Trade {
+            reference: "ref-1".to_string(),
+            label: Some("Secret Trade Label".to_string()),
+        });
+        trade_stored.magnet = None;
+        let trade_decoded: StoredMessage =
+            serde_json::from_slice(&serde_json::to_vec(&trade_stored).unwrap()).unwrap();
+        match trade_decoded.thread.as_ref().expect("trade thread") {
+            ThreadRef::Trade { reference, label } => {
+                assert_eq!(reference, "ref-1");
+                assert_eq!(label.as_deref(), Some("Secret Trade Label"));
+            }
+            other => panic!("unexpected thread: {other:?}"),
+        }
 
         let debug = format!("{stored:?}");
         assert!(!debug.contains(body));

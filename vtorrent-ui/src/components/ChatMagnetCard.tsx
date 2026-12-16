@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { describeError } from '../api'
 import { addTorrent } from '../hooks/useNode'
@@ -15,6 +15,50 @@ export function shortMagnetHash(hash: string): string {
   return hash.length > 16 ? `${hash.slice(0, 8)}…${hash.slice(-8)}` : hash
 }
 
+interface ClaimedMagnetMetadataProps {
+  heading: string
+  name: string
+  totalSize: number | null
+  infoHash: string
+  nameTestId?: string
+  sizeTestId?: string
+  hashTestId?: string
+}
+
+export function ClaimedMagnetMetadata({
+  heading,
+  name,
+  totalSize,
+  infoHash,
+  nameTestId,
+  sizeTestId,
+  hashTestId,
+}: ClaimedMagnetMetadataProps): JSX.Element {
+  return (
+    <div className="space-y-0.5">
+      <p className="text-[10px] uppercase tracking-wide text-gray-500">{heading}</p>
+      <p>
+        <span className="text-gray-400">Claimed name: </span>
+        <span data-testid={nameTestId} className="break-words text-gray-200">
+          {name}
+        </span>
+      </p>
+      {totalSize != null && (
+        <p>
+          <span className="text-gray-400">Claimed size: </span>
+          <span data-testid={sizeTestId}>{formatMagnetSize(totalSize)}</span>
+        </p>
+      )}
+      <p>
+        <span className="text-gray-400">Info hash: </span>
+        <code data-testid={hashTestId} className="font-mono text-gray-400">
+          {shortMagnetHash(infoHash)}
+        </code>
+      </p>
+    </div>
+  )
+}
+
 interface ChatMagnetCardProps {
   messageId: string
   card: ChatMagnetCardData
@@ -29,11 +73,13 @@ export default function ChatMagnetCard({
   const [downloading, setDownloading] = useState(false)
   const [added, setAdded] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const inFlightRef = useRef(false)
   const address = walletAddress?.trim() ?? ''
   const canDownload = address.length > 0 && !downloading && !added
 
   const handleDownload = async () => {
-    if (!canDownload) return
+    if (!canDownload || inFlightRef.current) return
+    inFlightRef.current = true
     setDownloading(true)
     setError(null)
     try {
@@ -42,6 +88,7 @@ export default function ChatMagnetCard({
     } catch (reason) {
       setError(describeError(reason, 'Could not add torrent'))
     } finally {
+      inFlightRef.current = false
       setDownloading(false)
     }
   }
@@ -51,29 +98,15 @@ export default function ChatMagnetCard({
       data-testid={`chat-magnet-card-${messageId}`}
       className="mt-2 space-y-2 rounded-lg border border-navy-700 bg-navy-950/60 p-3 text-xs text-gray-300"
     >
-      <div className="space-y-0.5">
-        <p className="text-[10px] uppercase tracking-wide text-gray-500">Claimed torrent</p>
-        <p>
-          <span className="text-gray-400">Claimed name: </span>
-          <span data-testid={`chat-magnet-name-${messageId}`} className="break-words text-gray-200">
-            {card.name}
-          </span>
-        </p>
-        {card.totalSize != null && (
-          <p>
-            <span className="text-gray-400">Claimed size: </span>
-            <span data-testid={`chat-magnet-size-${messageId}`}>
-              {formatMagnetSize(card.totalSize)}
-            </span>
-          </p>
-        )}
-        <p>
-          <span className="text-gray-400">Info hash: </span>
-          <code data-testid={`chat-magnet-hash-${messageId}`} className="font-mono text-gray-400">
-            {shortMagnetHash(card.infoHash)}
-          </code>
-        </p>
-      </div>
+      <ClaimedMagnetMetadata
+        heading="Claimed torrent"
+        name={card.name}
+        totalSize={card.totalSize}
+        infoHash={card.infoHash}
+        nameTestId={`chat-magnet-name-${messageId}`}
+        sizeTestId={`chat-magnet-size-${messageId}`}
+        hashTestId={`chat-magnet-hash-${messageId}`}
+      />
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"

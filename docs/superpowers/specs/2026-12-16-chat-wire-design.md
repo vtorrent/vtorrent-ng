@@ -6,8 +6,9 @@ Companion to [the chat design](2026-12-15-chat-design.md).
 
 ## Constraints
 
-- Transport is the existing overlay UDP data packet. Direct sessions only for Phase 2A.
-  There is no TCP or plaintext fallback and no automatic relay fallback.
+- Transport is the existing overlay UDP data packet. Direct sessions only for Phase 2A
+  and Phase 2B-1, including structured thread and magnet messages. There is no TCP or
+  plaintext fallback and no automatic relay fallback or relay sending.
 - Chat has independent secp256k1 signing and X25519 Noise keys. The overlay node ID is a
   separate X25519 transport identity.
 - Use `snow` 0.10.3 with default features disabled and a custom `CryptoResolver` over

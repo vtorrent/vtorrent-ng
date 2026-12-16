@@ -77,7 +77,7 @@ export function shortThreadLabel(thread: ChatThreadRef): string {
   }
   const label = typeof thread.label === 'string' ? sanitizeBoundedText(thread.label) : ''
   if (label) return label
-  return truncateUtf8(thread.reference, MAX_LABEL_BYTES)
+  return thread.reference.slice(0, 12)
 }
 
 export function buildTorrentShare(input: {

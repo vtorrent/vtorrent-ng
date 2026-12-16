@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatMagnetCard from './ChatMagnetCard'
@@ -90,6 +90,34 @@ describe('ChatMagnetCard', () => {
     expect(link).toHaveAttribute('href', '/torrents')
     expect(screen.getByTestId('location-probe')).toHaveTextContent('/chat')
     expect(screen.getByRole('button', { name: /download/i })).toBeDisabled()
+  })
+
+  it('ignores_double_click_while_download_is_pending', async () => {
+    let resolveAdd: ((value: { sessionId: string; infoHash: string; name: string }) => void) | null =
+      null
+    node.addTorrent.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveAdd = resolve
+        }),
+    )
+    renderCard('Vwallet')
+    const button = screen.getByRole('button', { name: /download/i })
+    fireEvent.click(button)
+    fireEvent.click(button)
+
+    expect(node.addTorrent).toHaveBeenCalledTimes(1)
+    expect(button).toBeDisabled()
+
+    await act(async () => {
+      resolveAdd?.({
+        sessionId: 'session-1',
+        infoHash: INFO_HASH,
+        name: 'Movie',
+      })
+    })
+    expect(await screen.findByText('Torrent added')).toBeInTheDocument()
+    expect(node.addTorrent).toHaveBeenCalledTimes(1)
   })
 
   it('download_requires_wallet_address_and_shows_backend_errors', async () => {

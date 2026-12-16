@@ -129,13 +129,13 @@ impl<'de> Deserialize<'de> for ThreadRef {
             .ok_or_else(|| D::Error::custom("thread reference is missing `kind`"))?;
         match kind {
             "torrent" => {
-                reject_unknown_fields(map, &["kind", "info_hash", "name"])?;
+                reject_unknown_fields(map, &["kind", "info_hash", "name"], "thread reference")?;
                 let info_hash = required_string(map, "info_hash")?;
                 let name = optional_string(map, "name")?;
                 Ok(ThreadRef::Torrent { info_hash, name })
             }
             "trade" => {
-                reject_unknown_fields(map, &["kind", "reference", "label"])?;
+                reject_unknown_fields(map, &["kind", "reference", "label"], "thread reference")?;
                 let reference = required_string(map, "reference")?;
                 let label = optional_string(map, "label")?;
                 Ok(ThreadRef::Trade { reference, label })
@@ -150,10 +150,11 @@ impl<'de> Deserialize<'de> for ThreadRef {
 fn reject_unknown_fields<E: serde::de::Error>(
     map: &serde_json::Map<String, serde_json::Value>,
     allowed: &[&str],
+    subject: &str,
 ) -> std::result::Result<(), E> {
     for key in map.keys() {
         if !allowed.contains(&key.as_str()) {
-            return Err(E::custom(format!("unknown thread reference field `{key}`")));
+            return Err(E::custom(format!("unknown {subject} field `{key}`")));
         }
     }
     Ok(())
@@ -329,12 +330,50 @@ pub struct ThreadSummary {
 }
 
 /// Filter selecting the main thread or a specific thread.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "scope", rename_all = "snake_case")]
 pub enum ThreadFilter {
     All,
     Main,
     Thread { thread: ThreadRef },
+}
+
+impl<'de> Deserialize<'de> for ThreadFilter {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let map = value
+            .as_object()
+            .ok_or_else(|| D::Error::custom("thread filter must be an object"))?;
+        let scope = map
+            .get("scope")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| D::Error::custom("thread filter is missing `scope`"))?;
+        match scope {
+            "all" => {
+                reject_unknown_fields(map, &["scope"], "thread filter")?;
+                Ok(ThreadFilter::All)
+            }
+            "main" => {
+                reject_unknown_fields(map, &["scope"], "thread filter")?;
+                Ok(ThreadFilter::Main)
+            }
+            "thread" => {
+                reject_unknown_fields(map, &["scope", "thread"], "thread filter")?;
+                let thread_value = map
+                    .get("thread")
+                    .ok_or_else(|| D::Error::custom("thread filter is missing `thread`"))?;
+                let thread: ThreadRef = serde_json::from_value(thread_value.clone())
+                    .map_err(|error| D::Error::custom(error.to_string()))?;
+                Ok(ThreadFilter::Thread { thread })
+            }
+            _ => Err(D::Error::custom(format!(
+                "unknown thread filter scope {scope:?}"
+            ))),
+        }
+    }
 }
 
 impl ThreadFilter {
@@ -641,6 +680,126 @@ mod tests {
             "version": 1,
             "magnet": {"info_hash": hash, "name": "x", "magnet": format!("magnet:?xt=urn:btih:{hash}&tr={}", "x".repeat(2048))},
         }));
+    }
+
+    #[test]
+    fn thread_filter_rejects_unknown_fields_and_preserves_wire_shape() {
+        let hash = hash();
+        let thread = serde_json::json!({"kind": "torrent", "info_hash": hash});
+        for value in [
+            serde_json::json!({"scope": "all", "bogus": 1}),
+            serde_json::json!({"scope": "main", "bogus": 1}),
+            serde_json::json!({"scope": "thread", "thread": thread, "bogus": 1}),
+            serde_json::json!({"scope": "thread"}),
+            serde_json::json!({"scope": "thread", "thread": {
+                "kind": "torrent", "info_hash": hash, "bogus": true
+            }}),
+            serde_json::json!({"scope": "other"}),
+            serde_json::json!({"scope": 1}),
+            serde_json::json!({}),
+        ] {
+            assert!(
+                serde_json::from_value::<ThreadFilter>(value.clone()).is_err(),
+                "expected rejection for {value}"
+            );
+        }
+
+        assert_eq!(
+            serde_json::to_value(ThreadFilter::All).unwrap(),
+            serde_json::json!({"scope": "all"})
+        );
+        assert_eq!(
+            serde_json::to_value(ThreadFilter::Main).unwrap(),
+            serde_json::json!({"scope": "main"})
+        );
+        let filter = ThreadFilter::Thread {
+            thread: ThreadRef::Torrent {
+                info_hash: hash.clone(),
+                name: Some("Linux ISO".into()),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&filter).unwrap(),
+            serde_json::json!({
+                "scope": "thread",
+                "thread": {"kind": "torrent", "info_hash": hash, "name": "Linux ISO"},
+            })
+        );
+        let parsed: ThreadFilter = serde_json::from_value(serde_json::json!({
+            "scope": "thread",
+            "thread": {"kind": "torrent", "info_hash": hash, "name": "Ignored Label"},
+        }))
+        .unwrap();
+        assert_eq!(parsed, filter);
+        assert_eq!(
+            serde_json::from_value::<ThreadFilter>(serde_json::json!({"scope": "all"})).unwrap(),
+            ThreadFilter::All
+        );
+        assert_eq!(
+            serde_json::from_value::<ThreadFilter>(serde_json::json!({"scope": "main"})).unwrap(),
+            ThreadFilter::Main
+        );
+    }
+
+    #[test]
+    fn thread_summary_and_magnet_card_serialize_snake_case_fields() {
+        let hash = hash();
+        let summary = ThreadSummary {
+            thread: ThreadRef::Trade {
+                reference: "order-1".into(),
+                label: Some("VTR/BTC".into()),
+            },
+            last_message_at: 123,
+        };
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap(),
+            serde_json::json!({
+                "thread": {"kind": "trade", "reference": "order-1", "label": "VTR/BTC"},
+                "last_message_at": 123,
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<ThreadSummary>(serde_json::json!({
+                "thread": {"kind": "torrent", "info_hash": hash},
+                "last_message_at": 456,
+            }))
+            .unwrap(),
+            ThreadSummary {
+                thread: ThreadRef::Torrent {
+                    info_hash: hash.clone(),
+                    name: None,
+                },
+                last_message_at: 456,
+            }
+        );
+
+        let card = MagnetCard {
+            info_hash: hash.clone(),
+            name: "Linux ISO".into(),
+            total_size: Some(1234),
+            magnet: magnet_uri(&hash),
+        };
+        assert_eq!(
+            serde_json::to_value(&card).unwrap(),
+            serde_json::json!({
+                "info_hash": hash,
+                "name": "Linux ISO",
+                "total_size": 1234,
+                "magnet": magnet_uri(&hash),
+            })
+        );
+        let without_size = MagnetCard {
+            total_size: None,
+            ..card
+        };
+        assert_eq!(
+            serde_json::to_value(&without_size).unwrap(),
+            serde_json::json!({
+                "info_hash": hash,
+                "name": "Linux ISO",
+                "magnet": magnet_uri(&hash),
+            })
+        );
     }
 
     #[test]

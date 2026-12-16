@@ -1212,6 +1212,66 @@ mod tests {
         assert!(!json.contains("history_key"));
     }
 
+    #[test]
+    fn thread_types_use_snake_case_ipc_json() {
+        let hash = "ab".repeat(20);
+        let filter: ThreadFilter = serde_json::from_value(serde_json::json!({
+            "scope": "thread",
+            "thread": {"kind": "torrent", "info_hash": hash, "name": "Linux ISO"},
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&filter).unwrap(),
+            serde_json::json!({
+                "scope": "thread",
+                "thread": {"kind": "torrent", "info_hash": hash, "name": "Linux ISO"},
+            })
+        );
+        assert!(serde_json::from_value::<ThreadFilter>(serde_json::json!({
+            "scope": "all", "bogus": true
+        }))
+        .is_err());
+        assert_eq!(
+            serde_json::to_value(ThreadFilter::All).unwrap(),
+            serde_json::json!({"scope": "all"})
+        );
+        assert_eq!(
+            serde_json::to_value(ThreadFilter::Main).unwrap(),
+            serde_json::json!({"scope": "main"})
+        );
+
+        let summary = ThreadSummary {
+            thread: ThreadRef::Trade {
+                reference: "order-1".into(),
+                label: Some("VTR/BTC".into()),
+            },
+            last_message_at: 123,
+        };
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap(),
+            serde_json::json!({
+                "thread": {"kind": "trade", "reference": "order-1", "label": "VTR/BTC"},
+                "last_message_at": 123,
+            })
+        );
+
+        let card = MagnetCard {
+            info_hash: hash.clone(),
+            name: "Linux ISO".into(),
+            total_size: Some(1234),
+            magnet: format!("magnet:?xt=urn:btih:{hash}&dn=Linux%20ISO"),
+        };
+        assert_eq!(
+            serde_json::to_value(&card).unwrap(),
+            serde_json::json!({
+                "info_hash": hash,
+                "name": "Linux ISO",
+                "total_size": 1234,
+                "magnet": format!("magnet:?xt=urn:btih:{hash}&dn=Linux%20ISO"),
+            })
+        );
+    }
+
     #[tokio::test]
     async fn missing_wallet_keys_with_existing_chat_data_fail_closed() {
         let (app, dir, _rpc) = unlocked_test_app(0).await;

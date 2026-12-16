@@ -149,6 +149,7 @@ async fn request_accept_and_message_cross_a_real_overlay() {
 
     let info_hash = "ab".repeat(20);
     let magnet = format!("magnet:?xt=urn:btih:{info_hash}&dn=Linux%20ISO");
+    let expected_magnet = magnet.clone();
     let share = engine_a
         .queue_structured_message(
             &b_signing,
@@ -184,7 +185,21 @@ async fn request_accept_and_message_cross_a_real_overlay() {
         .expect("B structured history");
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].body, "magnet for you");
-    assert!(received[0].magnet.is_some());
+    match received[0].thread.as_ref().expect("torrent thread") {
+        ThreadRef::Torrent {
+            info_hash: got,
+            name,
+        } => {
+            assert_eq!(got, &info_hash);
+            assert_eq!(name.as_deref(), Some("Linux ISO"));
+        }
+        other => panic!("unexpected thread: {other:?}"),
+    }
+    let card = received[0].magnet.as_ref().expect("magnet card");
+    assert_eq!(card.info_hash, info_hash);
+    assert_eq!(card.name, "Linux ISO");
+    assert_eq!(card.total_size, Some(1234));
+    assert_eq!(card.magnet, expected_magnet);
 
     let sent = engine_a
         .list_messages(&b_signing, 10, None, ThreadFilter::All)

@@ -226,5 +226,6 @@ describe('chatThreads', () => {
     expect(shortThreadLabel({ kind: 'torrent', infoHash: HASH })).toBe(HASH.slice(0, 12))
     expect(shortThreadLabel({ kind: 'trade', reference: 'order-1', label: 'VTR/BTC' })).toBe('VTR/BTC')
     expect(shortThreadLabel({ kind: 'trade', reference: 'order-1' })).toBe('order-1')
+    expect(shortThreadLabel({ kind: 'trade', reference: 'r'.repeat(64) })).toBe('r'.repeat(12))
   })
 })
