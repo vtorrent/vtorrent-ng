@@ -1581,7 +1581,7 @@ mod tests {
     async fn rpc_chat_routes_dispatch_to_the_tauri_runtime_host() {
         use crate::chat_runtime::{spawn_chat_worker, ChannelTransport};
         use axum::body::Body;
-        use axum::http::{Request, StatusCode};
+        use axum::http::{Method, Request, StatusCode};
         use std::sync::Arc;
         use tower::ServiceExt;
         use vtorrent_chat_runtime::ChatTransport;
@@ -1597,46 +1597,129 @@ mod tests {
         let (_transport_tx, transport_rx) = tokio::sync::watch::channel(Some(transport));
         let handle = spawn_chat_worker(app.handle().clone(), chat_rx, transport_rx);
         *state.chat_worker.lock().await = Some(handle.clone());
-        *rpc.chat_runtime.write().await = Some(handle);
+        *rpc.chat_runtime.write().await = Some(handle.clone());
 
         let profile = enable_chat(state.clone()).await.unwrap();
         assert!(profile.enabled);
+        assert!(handle.engine_active_for_test());
 
         let router = vtorrent_rpc::server::build_router(rpc.clone());
-        let request = |uri: &str| {
+        let send = |method: Method, uri: &str| {
             Request::builder()
-                .method("GET")
+                .method(method)
                 .uri(uri)
                 .body(Body::empty())
                 .unwrap()
         };
+        let read_json = |response: axum::response::Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            (status, body)
+        };
 
-        let response = router
-            .clone()
-            .oneshot(request("/api/v1/chat/profile"))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let http_profile: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let (status, http_profile) = read_json(
+            router
+                .clone()
+                .oneshot(send(Method::GET, "/api/v1/chat/profile"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(http_profile["signing_key"], profile.signing_key);
+
+        let (status, http_status) = read_json(
+            router
+                .clone()
+                .oneshot(send(Method::GET, "/api/v1/chat/status"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(http_status["state"], "enabled", "{http_status}");
+        assert_eq!(http_status["restore_required"], false, "{http_status}");
+
+        *rpc.wallet_unlock_expiry.write().await = None;
+        let (status, http_status) = read_json(
+            router
+                .clone()
+                .oneshot(send(Method::GET, "/api/v1/chat/status"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(http_status["state"], "locked", "{http_status}");
+        assert_eq!(http_status["restore_required"], false, "{http_status}");
+
+        *rpc.wallet_unlock_expiry.write().await = Some(0);
+        {
+            let mut guard = state.node.lock().await;
+            guard.as_mut().unwrap().rpc_state.vtr_min_holding_sats = 1;
+        }
+        let (status, http_status) = read_json(
+            router
+                .clone()
+                .oneshot(send(Method::GET, "/api/v1/chat/status"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(http_status["state"], "ineligible", "{http_status}");
+        assert_eq!(http_status["restore_required"], false, "{http_status}");
+        {
+            let mut guard = state.node.lock().await;
+            guard.as_mut().unwrap().rpc_state.vtr_min_holding_sats = 0;
+        }
+
+        let (status, disabled) = read_json(
+            router
+                .clone()
+                .oneshot(send(Method::POST, "/api/v1/chat/disable"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{disabled}");
+        assert_eq!(disabled["success"], true);
+        let (status, http_status) = read_json(
+            router
+                .clone()
+                .oneshot(send(Method::GET, "/api/v1/chat/status"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(http_status["state"], "disabled", "{http_status}");
+        assert_eq!(http_status["restore_required"], false, "{http_status}");
 
         crate::commands::node::stop_node(state.clone())
             .await
             .unwrap();
         assert!(rpc.chat_runtime.read().await.is_none());
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !handle.sender().is_closed() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "stopping the node did not stop the chat worker"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
 
-        let response = router
-            .oneshot(request("/api/v1/chat/status"))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let http_status: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let (status, http_status) = read_json(
+            router
+                .oneshot(send(Method::GET, "/api/v1/chat/status"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(http_status["state"], "offline");
         drop(chat_tx);
     }

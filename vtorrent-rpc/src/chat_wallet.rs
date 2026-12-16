@@ -9,7 +9,7 @@ pub(crate) async fn ensure_chat_secrets(
     now: u64,
 ) -> RpcResult<ChatSecrets> {
     let _wallet_chat_guard = state.wallet_chat_lock.lock().await;
-    if !state.is_wallet_unlocked().await {
+    if !state.wallet_unlocked_under_lock().await {
         return Err(RpcError::WalletLocked);
     }
     let passphrase = state
@@ -290,6 +290,37 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, RpcError::Unauthorized(_)), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn ensure_chat_secrets_after_expiry_clears_state_without_repopulating() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet_path = dir.path().join("wallet.json");
+        let mut state = AppState::new();
+        state.wallet_path = Some(wallet_path.clone());
+        let wif = test_wif(9);
+        let data = v3_payload(&wif, None);
+        install_encrypted_state(&state, &data, "pass").await;
+        unlock_with_passphrase(&state, "pass", None, 60)
+            .await
+            .unwrap();
+        let expired = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        *state.wallet_unlock_expiry.write().await = Some(expired);
+
+        let err = ensure_chat_secrets(&state, ChatNetwork::Testnet, 1_700_000_123)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RpcError::WalletLocked), "got: {err}");
+        assert!(state.chat_secrets.read().await.is_empty());
+        assert!(state.hot_wallet_passphrase.read().await.is_none());
+        assert!(state.wallet_wif.read().await.is_none());
+        assert!(state.wallet_change_address.read().await.is_none());
+        assert!(state.wallet_unlock_expiry.read().await.is_none());
+        assert!(!wallet_path.exists());
+        assert!(!state.is_wallet_unlocked().await);
     }
 
     #[tokio::test]

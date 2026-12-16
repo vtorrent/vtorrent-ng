@@ -1,5 +1,9 @@
 # Public Testnet Launch Kit Implementation Plan
 
+> **Superseded in part 2026-12-16:** the public-testnet overlay is now enabled
+> on both desktop and daemon (chat Phase 2B-2); the `use_overlay=false` steps
+> below reflect the original 2026-12-08 launch-kit plan.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A self-service public testnet: `VTRP`-magic regtest fast-stake chain, a seed-hosted faucet and 5-second block producer, desktop join/claim UI, epoch-based reset, and an operator runbook.

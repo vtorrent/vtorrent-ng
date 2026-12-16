@@ -20,12 +20,14 @@ New hot-wallet imports encrypt the WIF and optional TOTP secret together, so
 they contain no saved TOTP configuration: re-import with the original TOTP
 secret to persist 2FA. Old binaries cannot unlock the new encrypted payload.
 `HotWalletData` version 3 stores per-network encrypted chat secrets alongside
-the WIF, PQ seed, and TOTP state. New hot-wallet imports always write v3,
-successful unlock of an existing v1/v2 JSON payload upgrades it to v3 and
-persists the migration, and RPC chat-secret persistence writes v3. Existing
-v1/v2 JSON payloads remain readable by current binaries, but older daemons
-that only accept v1/v2 cannot unlock a v3 `wallet.json` — including one
-written by a fresh import or unlock before any chat secrets exist.
+the WIF, PQ seed, and TOTP state. New hot-wallet imports always write v3. Any
+successful authenticated verification of an existing v1/v2 JSON payload
+(unlock, import overwrite, or another authenticated wallet operation such as
+send or swap) upgrades it to v3 and persists the migration, and RPC
+chat-secret persistence writes v3. Existing v1/v2 JSON payloads remain
+readable by current binaries, but older daemons that only accept v1/v2 cannot
+unlock a v3 `wallet.json` — including one written by a fresh import or an
+authenticated operation before any chat secrets exist.
 
 ---
 
@@ -399,7 +401,7 @@ Signs the prepared message only after verifying the unlocked hot wallet owns `ad
 
 - 401 when a configured `X-Api-Key` is missing or wrong; 429 when the protected-endpoint concurrency cap is full.
 - 403 when the hot wallet is locked (including chat routes other than `status`).
-- 400 for validation errors, disabled/offline/ineligible/orphan-store states, wrong contact state, unknown contact, and other chat errors; 500 returns a generic internal error without payload content.
+- 400 for validation errors, disabled/offline/ineligible/orphan-store states, wrong contact state, unknown contact, and other chat errors; malformed or schema-invalid chat JSON returns 400 `invalid chat request body` without echoing input. 500 returns a generic internal error without payload content.
 - Chat has no download, magnet-fetch, trade, swap, or payment route. A client that wants to download a magnet must separately call the holding-gated torrent add endpoint with explicit user input; receiving a magnet card never adds a torrent.
 
 **Backup and compatibility.** RPC chat secrets live only in the encrypted `HotWalletData` v3 `wallet.json` and the encrypted chat store under `<data-dir>/chat/<network>/<profile-id>/state.enc`. Back up both the wallet file and the chat directory; restoring a seed/WIF alone does not restore chat keys. A 2.0.0 desktop cannot read a v5 desktop wallet with chat secrets, and older daemons that only accept v1/v2 hot-wallet payloads cannot unlock a v3 `wallet.json`. Importing a wallet with overwrite clears in-memory chat secrets/passphrase, drops the runtime engine, and leaves an existing store subject to the fail-closed orphan-profile check.

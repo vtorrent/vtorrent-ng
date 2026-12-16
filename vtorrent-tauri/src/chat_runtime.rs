@@ -883,6 +883,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_drops_engine_on_eligibility_loss() {
+        let (app, _dir, _rpc) = unlocked_test_app(0).await;
+        let state = app.state::<AppState>();
+        let overlay = [0xBDu8; 32];
+        let overlay_hex = hex::encode(overlay);
+        let endpoint: SocketAddr = "127.0.0.1:22535".parse().unwrap();
+        let (transport, _sent_rx) = ChannelTransport::new(overlay_hex, Some(endpoint));
+        let transport = Arc::new(transport) as Arc<dyn ChatTransport>;
+        let (handle, _chat_tx, _transport_tx) = spawn_test_worker(&app, Some(transport)).await;
+
+        let profile = enable_chat(state.clone()).await.unwrap();
+        assert!(profile.enabled);
+        assert!(handle.engine_active_for_test());
+
+        {
+            let mut guard = state.node.lock().await;
+            guard.as_mut().unwrap().rpc_state.vtr_min_holding_sats = 1;
+        }
+        let error = get_chat_profile(state.clone()).await.unwrap_err();
+        assert!(
+            error.to_string().contains("requires holding at least"),
+            "{error}"
+        );
+        assert!(!handle.engine_active_for_test());
+
+        {
+            let mut guard = state.node.lock().await;
+            guard.as_mut().unwrap().rpc_state.vtr_min_holding_sats = 0;
+        }
+        let profile = get_chat_profile(state.clone()).await.unwrap();
+        assert!(profile.enabled);
+        assert!(handle.engine_active_for_test());
+    }
+
+    #[tokio::test]
     async fn worker_rebuilds_engine_after_unlock_and_receives_ingress() {
         let (app, _dir, rpc) = unlocked_test_app(0).await;
         let state = app.state::<AppState>();

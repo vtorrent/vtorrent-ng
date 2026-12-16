@@ -94,7 +94,13 @@ impl From<TauriError> for vtorrent_chat_runtime::ChatRuntimeError {
             TauriError::NodeError(message) => ChatRuntimeError::Node(message),
             TauriError::Wallet(message) => ChatRuntimeError::Wallet(message),
             TauriError::Internal(message) => ChatRuntimeError::Internal(message),
-            TauriError::Chat(message) => ChatRuntimeError::Ineligible(message),
+            TauriError::Chat(message) => {
+                if message == vtorrent_chat::ChatError::Disabled.to_string() {
+                    ChatRuntimeError::Chat(vtorrent_chat::ChatError::Disabled)
+                } else {
+                    ChatRuntimeError::Ineligible(message)
+                }
+            }
             other => ChatRuntimeError::Internal(other.to_string()),
         }
     }
@@ -189,6 +195,15 @@ mod tests {
         assert!(matches!(
             chat,
             ChatRuntimeError::Ineligible(message) if message == "contact is not accepted"
+        ));
+        let disabled = TauriError::from(vtorrent_chat::ChatError::Disabled);
+        assert!(matches!(
+            &disabled,
+            TauriError::Chat(message) if message == "chat is disabled"
+        ));
+        assert!(matches!(
+            ChatRuntimeError::from(disabled),
+            ChatRuntimeError::Chat(vtorrent_chat::ChatError::Disabled)
         ));
         let round_trip = TauriError::from(ChatRuntimeError::from(TauriError::Chat(
             "contact is not accepted".into(),

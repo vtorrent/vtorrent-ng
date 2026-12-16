@@ -17,7 +17,8 @@ use vtorrent_node::node::{ChatOverlay, OverlayChatDatagram};
 use crate::host::{ChatEventSink, ChatHost};
 use crate::transport::{ChatTransport, OverlayTransport};
 use crate::types::{
-    AddressProofMessage, AddressProofPreview, ChatAccess, ChatRuntimeError, WalletSnapshot,
+    AddressProofMessage, AddressProofPreview, ChatAccess, ChatRuntimeError, ChatStatus,
+    WalletSnapshot,
 };
 use crate::Result;
 
@@ -26,6 +27,9 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Command sent to the running chat worker.
 pub enum ChatCommand {
+    Status {
+        reply: oneshot::Sender<Result<ChatStatus>>,
+    },
     Enable {
         reply: oneshot::Sender<Result<ChatProfile>>,
     },
@@ -209,7 +213,6 @@ struct Outbound {
 
 fn is_disabled_error(error: &ChatRuntimeError) -> bool {
     matches!(error, ChatRuntimeError::Chat(ChatError::Disabled))
-        || error.to_string() == ChatError::Disabled.to_string()
 }
 
 fn contact_can_exchange(contact: &ChatContactView) -> bool {
@@ -601,6 +604,10 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
         let mut events = Vec::new();
         match command {
             ChatCommand::Stop => unreachable!("stop is handled before dispatch"),
+            ChatCommand::Status { reply } => {
+                let result = self.host.status(now).await;
+                let _ = reply.send(result);
+            }
             ChatCommand::Enable { reply } => {
                 let result = self.cmd_enable(now, &mut outbox, &mut events).await;
                 let _ = reply.send(result);
@@ -1689,6 +1696,11 @@ mod tests {
         ));
         let transport_dyn = transport.clone() as Arc<dyn ChatTransport>;
         let (handle, _chat_tx, _transport_tx) = spawn_runtime(host.clone(), Some(transport_dyn));
+
+        let status: ChatStatus = send_command(&handle, |reply| ChatCommand::Status { reply })
+            .await
+            .unwrap();
+        assert_eq!(status.state, ChatAccessState::Enabled);
 
         let profile: ChatProfile = send_command(&handle, |reply| ChatCommand::Enable { reply })
             .await

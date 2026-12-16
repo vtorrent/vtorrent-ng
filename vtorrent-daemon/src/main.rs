@@ -158,6 +158,31 @@ fn incentive_debt_identity(key: &str) -> ([u8; 20], u64) {
     (info_hash, receipt_epoch)
 }
 
+async fn start_daemon_chat_runtime(
+    node: &mut Node,
+    rpc_state: &AppState,
+) -> vtorrent_chat_runtime::ChatRuntimeHandle {
+    let (chat_rx, overlay_watch) = node.enable_chat();
+    let chat_host = Arc::new(vtorrent_rpc::chat_host::RpcChatHost::new(rpc_state));
+    let chat_handle = vtorrent_chat_runtime::start_chat_runtime(
+        chat_host,
+        chat_rx,
+        overlay_watch,
+        Arc::new(vtorrent_chat_runtime::NoopEventSink),
+    );
+    *rpc_state.chat_runtime.write().await = Some(chat_handle.clone());
+    chat_handle
+}
+
+async fn stop_daemon_chat_runtime(rpc_state: &AppState) {
+    if let Some(chat_handle) = rpc_state.chat_runtime.write().await.take() {
+        let _ = chat_handle
+            .sender()
+            .send(vtorrent_chat_runtime::ChatCommand::Stop)
+            .await;
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     #[cfg(feature = "heap-profile")]
@@ -2135,15 +2160,7 @@ async fn main() -> anyhow::Result<()> {
         rpc_state.clone(),
     )));
 
-    let (chat_rx, overlay_watch) = node.enable_chat();
-    let chat_host = Arc::new(vtorrent_rpc::chat_host::RpcChatHost::new(&rpc_state));
-    let chat_handle = vtorrent_chat_runtime::start_chat_runtime(
-        chat_host,
-        chat_rx,
-        overlay_watch,
-        Arc::new(vtorrent_chat_runtime::NoopEventSink),
-    );
-    *rpc_state.chat_runtime.write().await = Some(chat_handle);
+    let _chat_handle = start_daemon_chat_runtime(&mut node, &rpc_state).await;
     let rpc_state_for_shutdown = rpc_state.clone();
 
     let rpc_handle = tokio::spawn(async move {
@@ -2265,12 +2282,7 @@ async fn main() -> anyhow::Result<()> {
                     .await;
                 }
             }
-            if let Some(chat_handle) = rpc_state_for_shutdown.chat_runtime.write().await.take() {
-                let _ = chat_handle
-                    .sender()
-                    .send(vtorrent_chat_runtime::ChatCommand::Stop)
-                    .await;
-            }
+            stop_daemon_chat_runtime(&rpc_state_for_shutdown).await;
             // Flush mempool to disk so unconfirmed transactions survive restart.
             if let Err(e) = mempool_arc_for_saver.lock().await.save_to(&mempool_path) {
                 tracing::warn!("Final mempool save failed: {}", e);
@@ -2461,6 +2473,48 @@ mod passphrase_file_tests {
         let dir = tempfile::tempdir().unwrap();
         let err = validate_passphrase_file(&dir.path().join("nope")).unwrap_err();
         assert!(err.to_string().contains("not readable"), "got: {err}");
+    }
+}
+
+#[cfg(test)]
+mod chat_runtime_wiring_tests {
+    use super::{start_daemon_chat_runtime, stop_daemon_chat_runtime};
+    use std::time::Duration;
+    use vtorrent_node::node::{Node, NodeConfig};
+    use vtorrent_rpc::state::AppState;
+
+    #[tokio::test]
+    async fn daemon_helper_installs_and_stops_chat_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = Node::new(NodeConfig {
+            listen_addr: "127.0.0.1:0".into(),
+            data_dir: dir.path().to_path_buf(),
+            use_overlay: false,
+            use_dht: false,
+            bootstrap_enabled: false,
+            isolated: true,
+            regtest: true,
+            ..NodeConfig::default()
+        })
+        .unwrap();
+        let mut rpc = AppState::new_with_shared(node.chain_arc(), node.mempool_arc());
+        rpc.chat_data_dir = Some(dir.path().to_path_buf());
+        rpc.chat_network = Some(vtorrent_rpc::state::chat_network_for_profile(
+            false, false, true,
+        ));
+        rpc.vtr_min_holding_age_secs = 0;
+        let handle = start_daemon_chat_runtime(&mut node, &rpc).await;
+        assert!(rpc.chat_runtime.read().await.is_some());
+        stop_daemon_chat_runtime(&rpc).await;
+        assert!(rpc.chat_runtime.read().await.is_none());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !handle.sender().is_closed() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "daemon chat worker did not stop"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }
 

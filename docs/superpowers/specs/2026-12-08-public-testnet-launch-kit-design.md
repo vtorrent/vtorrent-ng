@@ -1,5 +1,9 @@
 # Public testnet launch kit
 
+**Status: superseded in part 2026-12-16.** The public-testnet overlay is now
+enabled on both desktop and daemon (chat Phase 2B-2); the `use_overlay = false`
+profile details below record the original 2026-12-08 launch-kit design.
+
 **Status: proposed 2026-12-08.** A self-service public testnet built on the
 existing regtest fast-stake chain, with the testnet P2P magic, a seed-hosted
 faucet, and a desktop “Get test VTR” flow.

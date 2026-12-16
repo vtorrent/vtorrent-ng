@@ -222,6 +222,9 @@ impl ChatHost for RpcChatHost {
                     if !profiles_match(&existing, None) {
                         return Err(Self::orphan_error(&data_dir, network));
                     }
+                    require_vtr_holding(&self.state, "Using chat")
+                        .await
+                        .map_err(ChatRuntimeError::Ineligible)?;
                     ensure_chat_secrets(&self.state, network, now)
                         .await
                         .map_err(map_rpc_error)?
@@ -539,6 +542,26 @@ mod tests {
             matches!(err, ChatRuntimeError::Chat(ChatError::OrphanedStore(_))),
             "{err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn build_service_create_enforces_holding_gate_for_direct_callers() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = ChatNetwork::Testnet;
+        let (state, _, _) = wallet_state(dir.path(), network, 1, true).await;
+        let host = RpcChatHost::new(&state);
+        let access = ChatAccess { network };
+        let err = host
+            .build_service(&access, NOW, true, None)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&err, ChatRuntimeError::Ineligible(message) if message.contains("Using chat requires holding at least")),
+            "{err:?}"
+        );
+        assert!(state.chat_secrets.read().await.is_empty());
+        assert!(!state.wallet_path.as_ref().unwrap().exists());
     }
 
     #[tokio::test]

@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use axum::{extract::State, Json};
+use axum::{
+    extract::{rejection::JsonRejection, State},
+    Json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -9,16 +12,31 @@ use vtorrent_chat::{
     ThreadSummary, CHAT_PROOF_VERSION, MAX_MESSAGES_PER_CONTACT,
 };
 use vtorrent_chat_runtime::{
-    AddressProofSent, ChatAccessState, ChatCommand, ChatHost, ChatRuntimeError, ChatStatus,
+    AddressProofSent, ChatAccessState, ChatCommand, ChatRuntimeError, ChatStatus,
 };
 use vtorrent_core::keys::PrivateKey;
 
-use crate::chat_host::RpcChatHost;
 use crate::error::{RpcError, RpcResult};
-use crate::handlers::now_secs_mock;
 use crate::state::AppState;
 
 type RuntimeReply<T> = vtorrent_chat_runtime::Result<T>;
+
+fn chat_json<T>(payload: Result<Json<T>, JsonRejection>) -> RpcResult<T> {
+    payload
+        .map(|Json(value)| value)
+        .map_err(|_| RpcError::BadRequest("invalid chat request body".into()))
+}
+
+fn validate_proof_address(address: &str) -> RpcResult<()> {
+    if address.is_empty()
+        || address.len() > 128
+        || address.chars().any(char::is_control)
+        || vtorrent_core::address::Address::parse(address).is_err()
+    {
+        return Err(RpcError::BadRequest("invalid chat proof address".into()));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ChatSigningKeyRequest {
@@ -130,9 +148,7 @@ pub async fn get_chat_status(State(state): State<Arc<AppState>>) -> RpcResult<Js
             restore_required: false,
         }));
     }
-    let host = RpcChatHost::new(&state);
-    let now = now_secs_mock(&state).await;
-    let status = host.status(now).await.map_err(map_runtime_error)?;
+    let status = dispatch(&state, |reply| ChatCommand::Status { reply }).await?;
     Ok(Json(status))
 }
 
@@ -165,8 +181,9 @@ pub async fn rotate_chat_invitation(
 /// POST /api/v1/chat/contacts/import
 pub async fn import_chat_contact(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatImportContactRequest>,
+    payload: Result<Json<ChatImportContactRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::ImportContact {
         qr: req.qr,
         alias: req.alias,
@@ -180,8 +197,9 @@ pub async fn import_chat_contact(
 /// POST /api/v1/chat/contacts/confirm-endpoint
 pub async fn confirm_chat_contact_endpoint(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSigningKeyRequest>,
+    payload: Result<Json<ChatSigningKeyRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::ConfirmEndpoint {
         signing_key: req.signing_key,
         reply,
@@ -193,8 +211,9 @@ pub async fn confirm_chat_contact_endpoint(
 /// POST /api/v1/chat/contacts/remove
 pub async fn remove_chat_contact(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSigningKeyRequest>,
+    payload: Result<Json<ChatSigningKeyRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::RemoveContact {
         signing_key: req.signing_key,
         reply,
@@ -206,8 +225,9 @@ pub async fn remove_chat_contact(
 /// POST /api/v1/chat/contacts/block
 pub async fn block_chat_identity(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSigningKeyRequest>,
+    payload: Result<Json<ChatSigningKeyRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::Block {
         signing_key: req.signing_key,
         reply,
@@ -219,8 +239,9 @@ pub async fn block_chat_identity(
 /// POST /api/v1/chat/contacts/unblock
 pub async fn unblock_chat_identity(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSigningKeyRequest>,
+    payload: Result<Json<ChatSigningKeyRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::Unblock {
         signing_key: req.signing_key,
         reply,
@@ -232,8 +253,9 @@ pub async fn unblock_chat_identity(
 /// POST /api/v1/chat/contacts/request
 pub async fn request_chat_contact(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSigningKeyRequest>,
+    payload: Result<Json<ChatSigningKeyRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::Request {
         signing_key: req.signing_key,
         reply,
@@ -245,8 +267,9 @@ pub async fn request_chat_contact(
 /// POST /api/v1/chat/contacts/accept
 pub async fn accept_chat_request(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSigningKeyRequest>,
+    payload: Result<Json<ChatSigningKeyRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::Accept {
         signing_key: req.signing_key,
         reply,
@@ -258,8 +281,9 @@ pub async fn accept_chat_request(
 /// POST /api/v1/chat/contacts/decline
 pub async fn decline_chat_request(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSigningKeyRequest>,
+    payload: Result<Json<ChatSigningKeyRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::Decline {
         signing_key: req.signing_key,
         reply,
@@ -271,8 +295,9 @@ pub async fn decline_chat_request(
 /// POST /api/v1/chat/contacts/mute
 pub async fn mute_chat_contact(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatMuteRequest>,
+    payload: Result<Json<ChatMuteRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::SetMuted {
         signing_key: req.signing_key,
         muted: req.muted,
@@ -285,8 +310,9 @@ pub async fn mute_chat_contact(
 /// POST /api/v1/chat/contacts/presence
 pub async fn set_chat_presence_enabled(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatPresenceRequest>,
+    payload: Result<Json<ChatPresenceRequest>, JsonRejection>,
 ) -> RpcResult<Json<ChatProfile>> {
+    let req = chat_json(payload)?;
     let profile = dispatch(&state, |reply| ChatCommand::SetPresence {
         signing_key: req.signing_key,
         enabled: req.enabled,
@@ -299,8 +325,9 @@ pub async fn set_chat_presence_enabled(
 /// POST /api/v1/chat/messages/send
 pub async fn send_chat_message(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSendMessageRequest>,
+    payload: Result<Json<ChatSendMessageRequest>, JsonRejection>,
 ) -> RpcResult<Json<StoredMessage>> {
+    let req = chat_json(payload)?;
     let message = dispatch(&state, |reply| ChatCommand::Send {
         signing_key: req.signing_key,
         body: req.body,
@@ -315,8 +342,9 @@ pub async fn send_chat_message(
 /// POST /api/v1/chat/messages/list
 pub async fn list_chat_messages(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatListMessagesRequest>,
+    payload: Result<Json<ChatListMessagesRequest>, JsonRejection>,
 ) -> RpcResult<Json<Vec<StoredMessage>>> {
+    let req = chat_json(payload)?;
     let limit = req.limit.unwrap_or(50).clamp(1, MAX_MESSAGES_PER_CONTACT);
     let filter = req.filter.unwrap_or(ThreadFilter::All);
     let messages = dispatch(&state, |reply| ChatCommand::List {
@@ -333,8 +361,9 @@ pub async fn list_chat_messages(
 /// POST /api/v1/chat/threads/list
 pub async fn list_chat_threads(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSigningKeyRequest>,
+    payload: Result<Json<ChatSigningKeyRequest>, JsonRejection>,
 ) -> RpcResult<Json<Vec<ThreadSummary>>> {
+    let req = chat_json(payload)?;
     let threads = dispatch(&state, |reply| ChatCommand::ListThreads {
         signing_key: req.signing_key,
         reply,
@@ -346,8 +375,9 @@ pub async fn list_chat_threads(
 /// POST /api/v1/chat/proofs/prepare
 pub async fn prepare_chat_address_proof(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatPrepareProofRequest>,
+    payload: Result<Json<ChatPrepareProofRequest>, JsonRejection>,
 ) -> RpcResult<Json<vtorrent_chat_runtime::AddressProofPreview>> {
+    let req = chat_json(payload)?;
     let preview = dispatch(&state, |reply| ChatCommand::PrepareProof {
         contact_signing_key: req.contact_signing_key,
         address: req.address,
@@ -360,8 +390,9 @@ pub async fn prepare_chat_address_proof(
 /// POST /api/v1/chat/proofs/send
 pub async fn send_chat_address_proof(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChatSendProofRequest>,
+    payload: Result<Json<ChatSendProofRequest>, JsonRejection>,
 ) -> RpcResult<Json<AddressProofSent>> {
+    let req = chat_json(payload)?;
     let proof = dispatch(&state, |reply| ChatCommand::ProofMessage {
         contact_signing_key: req.contact_signing_key.clone(),
         address: req.address.clone(),
@@ -371,23 +402,6 @@ pub async fn send_chat_address_proof(
         reply,
     })
     .await?;
-
-    let owned_address = state.wallet_change_address.read().await.clone();
-    if owned_address.as_deref() != Some(req.address.as_str()) {
-        return Err(RpcError::BadRequest(
-            "address is not owned by the unlocked wallet".into(),
-        ));
-    }
-    let wif = state
-        .wallet_wif
-        .read()
-        .await
-        .clone()
-        .ok_or(RpcError::WalletLocked)?;
-    let key = PrivateKey::from_wif(wif.as_str())
-        .map_err(|_| RpcError::Internal("wallet key decode failed".into()))?;
-    let signed = vtorrent_core::message::sign_message(&key, &proof.message)
-        .map_err(|_| RpcError::Internal("address proof signing failed".into()))?;
 
     let to_signing_key: [u8; 33] = hex::decode(&req.contact_signing_key)
         .ok()
@@ -399,6 +413,28 @@ pub async fn send_chat_address_proof(
         .ok_or_else(|| {
             RpcError::BadRequest("address proof challenge must be 32 hex characters".into())
         })?;
+    validate_proof_address(&req.address)?;
+
+    let (owned_address, wif) = {
+        let _guard = state.wallet_chat_lock.lock().await;
+        if !state.wallet_unlocked_under_lock().await {
+            return Err(RpcError::WalletLocked);
+        }
+        let owned_address = state.wallet_change_address.read().await.clone();
+        let wif = state.wallet_wif.read().await.clone();
+        (owned_address, wif)
+    };
+    if owned_address.as_deref() != Some(req.address.as_str()) {
+        return Err(RpcError::BadRequest(
+            "address is not owned by the unlocked wallet".into(),
+        ));
+    }
+    let wif = wif.ok_or(RpcError::WalletLocked)?;
+    let key = PrivateKey::from_wif(wif.as_str())
+        .map_err(|_| RpcError::Internal("wallet key decode failed".into()))?;
+    let signed = vtorrent_core::message::sign_message(&key, &proof.message)
+        .map_err(|_| RpcError::Internal("address proof signing failed".into()))?;
+
     let payload = ChatProofPayload {
         version: CHAT_PROOF_VERSION,
         network: proof.network,
@@ -427,7 +463,6 @@ pub async fn send_chat_address_proof(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::{BTreeMap, HashSet};
     use std::net::SocketAddr;
     use std::path::Path;
@@ -445,7 +480,7 @@ mod tests {
         ThreadFilter, ThreadRef, ThreadSummary,
     };
     use vtorrent_chat_runtime::{
-        spawn_chat_runtime, start_chat_runtime, BoxFuture, ChatCommand, ChatRuntimeError,
+        spawn_chat_runtime, start_chat_runtime, BoxFuture, ChatCommand, ChatHost, ChatRuntimeError,
         ChatRuntimeHandle, ChatTransport, NoopEventSink,
     };
     use vtorrent_core::keys::PrivateKey;
@@ -735,8 +770,54 @@ mod tests {
             .expect("transport channel closed")
     }
 
+    fn funded_regtest_chain(script: Vec<u8>, value: u64) -> vtorrent_node::chain::Chain {
+        use vtorrent_node::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
+        use vtorrent_node::consensus::compute_stake_modifier;
+        use vtorrent_node::genesis::GENESIS_BITS;
+
+        let mut chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        let prev = chain.best_hash().unwrap();
+        let prev_modifier = chain.get_header(&prev).unwrap().stake_modifier;
+        let height = 1u32;
+        let transactions = vec![Transaction {
+            version: 1,
+            tx_type: TxType::Coinbase,
+            inputs: vec![TxInput {
+                prev_txid: [0u8; 32],
+                prev_vout: u32::MAX,
+                script_sig: vec![height as u8],
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOutput {
+                value,
+                script_pubkey: script,
+            }],
+            lock_time: height,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        }];
+        let mut block = Block {
+            header: BlockHeader {
+                version: 1,
+                prev_block_hash: prev,
+                merkle_root: [0u8; 32],
+                utxo_root: [0u8; 32],
+                timestamp: 1_700_000_000 + height,
+                bits: GENESIS_BITS,
+                nonce: height,
+                stake_modifier: compute_stake_modifier(prev_modifier, &prev),
+            },
+            transactions,
+        };
+        block.header.merkle_root = block.compute_merkle_root();
+        chain.add_block(block).unwrap();
+        chain
+    }
+
     async fn seed_local_history(state: &AppState) -> String {
         let now = unix_now();
+        let network = state.chat_network.unwrap_or(NETWORK);
         let host = RpcChatHost::new(state);
         let access = host.access(now).await.unwrap();
         let service = host.build_service(&access, now, true, None).await.unwrap();
@@ -746,10 +827,10 @@ mod tests {
             .chat_secrets
             .read()
             .await
-            .get(NETWORK.as_str())
+            .get(network.as_str())
             .cloned()
             .unwrap();
-        let store = ChatStore::new(&dir, NETWORK, &secrets).unwrap();
+        let store = ChatStore::new(&dir, network, &secrets).unwrap();
         let mut chat_state = store.load(now).unwrap();
         let remote_secrets =
             ChatSecrets::from_parts([0x91; 16], [0x92; 32], [0x93; 32], [0x94; 32], now);
@@ -913,6 +994,8 @@ mod tests {
         assert_eq!(body["state"], "ineligible");
 
         state.vtr_min_holding_sats = 0;
+        stop_current_runtime(&state).await;
+        let _runtime = install_runtime(&state, None).await;
         let (status, body) = get(&state, "/api/v1/chat/status").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["state"], "disabled");
@@ -952,8 +1035,6 @@ mod tests {
 
         let (status, profile) = post(&state, "/api/v1/chat/enable", serde_json::json!({})).await;
         assert_eq!(status, StatusCode::OK, "{profile}");
-        let worker_key = profile["signing_key"].as_str().unwrap().to_string();
-        let _ = worker_key;
 
         let remote = remote_identity(0x55, now);
         let (status, profile) = post(
@@ -1258,6 +1339,162 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chat_routes_reject_malformed_or_unknown_json_without_echo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _) = wallet_state(dir.path(), 0, true).await;
+        let info_hash = "ab".repeat(20);
+        let marker_kind = "MARKER_UNKNOWN_THREAD_KIND";
+        let marker_scope = "MARKER_UNKNOWN_FILTER_SCOPE";
+        let marker_type = "MARKER_WRONG_FIELD_TYPE";
+        let cases = vec![
+            (
+                "/api/v1/chat/messages/send",
+                serde_json::json!({
+                    "signing_key": "00".repeat(33),
+                    "body": "",
+                    "thread": {"kind": marker_kind, "info_hash": info_hash},
+                }),
+                marker_kind,
+            ),
+            (
+                "/api/v1/chat/messages/list",
+                serde_json::json!({
+                    "signing_key": "00".repeat(33),
+                    "filter": {"scope": marker_scope},
+                }),
+                marker_scope,
+            ),
+            (
+                "/api/v1/chat/messages/list",
+                serde_json::json!({
+                    "signing_key": "00".repeat(33),
+                    "limit": marker_type,
+                }),
+                marker_type,
+            ),
+        ];
+        for (uri, payload, marker) in cases {
+            let (status, body, text) = post_key(&state, uri, payload, None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {text}");
+            assert_eq!(
+                body["message"], "invalid chat request body",
+                "{uri}: {body}"
+            );
+            assert!(!text.contains(marker), "{uri} echoed payload: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn regtest_runtime_serves_local_history_and_disables_without_overlay() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, _, _) = wallet_state(dir.path(), 0, true).await;
+        state.chat_network = Some(ChatNetwork::Regtest);
+        let contact_key = seed_local_history(&state).await;
+        let _runtime = install_runtime(&state, None).await;
+
+        let (status, body) = get(&state, "/api/v1/chat/status").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "enabled");
+        assert_eq!(body["restore_required"], false);
+
+        let (status, messages) = post(
+            &state,
+            "/api/v1/chat/messages/list",
+            serde_json::json!({ "signing_key": contact_key }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{messages}");
+        assert_eq!(messages.as_array().unwrap().len(), 1);
+        assert_eq!(messages[0]["body"], "stored locally");
+
+        let (status, threads) = post(
+            &state,
+            "/api/v1/chat/threads/list",
+            serde_json::json!({ "signing_key": contact_key }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{threads}");
+
+        let (status, body) = post(&state, "/api/v1/chat/enable", serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["message"], "chat is offline/unavailable");
+
+        let (status, body) = post(&state, "/api/v1/chat/disable", serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["success"], true);
+        let (status, body) = get(&state, "/api/v1/chat/status").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "disabled");
+        assert_eq!(body["restore_required"], false);
+    }
+
+    #[tokio::test]
+    async fn runtime_drops_engine_on_holding_eligibility_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, address) = wallet_state(dir.path(), 1, true).await;
+        let script = vtorrent_wallet::tx_builder::output_script_for_address(&address).unwrap();
+        *state.chain.lock().await = funded_regtest_chain(script, 1_000_000);
+        let (transport, _sent_rx) = TestTransport::new([0xB7; 32]);
+        let (handle, _chat_tx, _transport_tx) =
+            install_runtime(&state, Some(Arc::new(transport))).await;
+
+        let (status, profile) = post(&state, "/api/v1/chat/enable", serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{profile}");
+        assert!(handle.engine_active_for_test());
+
+        *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        let (status, body) = post(
+            &state,
+            "/api/v1/chat/messages/list",
+            serde_json::json!({ "signing_key": "00".repeat(33) }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("requires holding at least")),
+            "{body}"
+        );
+        assert!(!handle.engine_active_for_test());
+    }
+
+    #[tokio::test]
+    async fn import_overwrite_drops_runtime_engine_and_chat_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _) = wallet_state(dir.path(), 0, true).await;
+        let (transport, _sent_rx) = TestTransport::new([0xB8; 32]);
+        let (handle, _chat_tx, _transport_tx) =
+            install_runtime(&state, Some(Arc::new(transport))).await;
+        let (status, profile) = post(&state, "/api/v1/chat/enable", serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{profile}");
+        assert!(handle.engine_active_for_test());
+
+        let new_key = PrivateKey::from_bytes([0x43; 32], true).unwrap();
+        let (status, body, _) = post_key(
+            &state,
+            "/api/v1/wallet/import",
+            serde_json::json!({
+                "wif": new_key.to_wif(198),
+                "passphrase": "new-chat-passphrase",
+                "overwrite": true,
+                "current_passphrase": PASS,
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(state.chat_secrets.read().await.is_empty());
+        assert!(state.hot_wallet_passphrase.read().await.is_none());
+        assert!(state.wallet_wif.read().await.is_none());
+        assert!(state.wallet_unlock_expiry.read().await.is_none());
+
+        let (status, body) = get(&state, "/api/v1/chat/profile").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(!handle.engine_active_for_test());
+    }
+
+    #[tokio::test]
     async fn chat_routes_send_holding_gate_and_no_download_route() {
         let dir = tempfile::tempdir().unwrap();
         let (mut state, _, _) = wallet_state(dir.path(), 0, true).await;
@@ -1412,6 +1649,8 @@ mod tests {
             .is_empty());
 
         state.vtr_min_holding_sats = 0;
+        stop_current_runtime(&state).await;
+        let _runtime = install_runtime(&state, None).await;
         let (status, body) = get(&state, "/api/v1/chat/status").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["state"], "disabled");

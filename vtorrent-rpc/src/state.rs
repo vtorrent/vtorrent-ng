@@ -613,10 +613,19 @@ impl AppState {
     /// Check if the wallet is currently unlocked.
     ///
     /// If the unlock has expired, the hot key is cleared from memory so it
-    /// cannot linger indefinitely.
+    /// cannot linger indefinitely. Serialized with unlock/lock/import and
+    /// chat-secret writes so an expiry clear cannot clobber a fresh unlock.
     pub async fn is_wallet_unlocked(&self) -> bool {
-        let expiry = self.wallet_unlock_expiry.read().await;
-        match *expiry {
+        let _guard = self.wallet_chat_lock.lock().await;
+        self.wallet_unlocked_under_lock().await
+    }
+
+    /// Check unlock state when the caller already holds `wallet_chat_lock`.
+    ///
+    /// Re-checks expiry and clears all unlocked state under the held lock.
+    pub(crate) async fn wallet_unlocked_under_lock(&self) -> bool {
+        let expiry = *self.wallet_unlock_expiry.read().await;
+        match expiry {
             None => false,
             Some(exp) => {
                 let now = std::time::SystemTime::now()
@@ -624,7 +633,6 @@ impl AppState {
                     .unwrap_or_default()
                     .as_secs();
                 if exp != 0 && now >= exp {
-                    drop(expiry);
                     self.clear_unlocked_wallet_state().await;
                     false
                 } else {
@@ -634,6 +642,8 @@ impl AppState {
         }
     }
 
+    /// Clear in-memory unlocked wallet state. Caller must hold
+    /// `wallet_chat_lock`.
     pub(crate) async fn clear_unlocked_wallet_state(&self) {
         *self.wallet_wif.write().await = None;
         *self.wallet_pq_key.write().await = None;

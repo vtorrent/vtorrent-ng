@@ -905,12 +905,14 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
         .take()
         .ok_or_else(|| TauriError::NodeError("Node is not running".into()))?;
     let chat_worker = state.chat_worker.lock().await.take();
-    *handle.rpc_state.chat_runtime.write().await = None;
     if let Some(worker) = chat_worker {
-        let _ = worker
-            .sender()
-            .try_send(crate::chat_runtime::ChatCommand::Stop);
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            worker.sender().send(crate::chat_runtime::ChatCommand::Stop),
+        )
+        .await;
     }
+    *handle.rpc_state.chat_runtime.write().await = None;
     // Stop the torrent engines before flushing the settlement worker. The
     // engine finalizers persist resume bits and account records; the worker
     // then sees the final debt state and saves the ledger.
