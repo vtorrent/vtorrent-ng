@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use vtorrent_chat::{
     ChatDatagram, ChatEngine, ChatIdentity, ChatNetwork, ChatRoute, ChatSecrets, ChatStore,
-    ThreadFilter,
+    MagnetCard, ThreadFilter, ThreadRef,
 };
 use vtorrent_overlay::{OverlayConfig, OverlayEvent};
 
@@ -147,11 +147,52 @@ async fn request_accept_and_message_cross_a_real_overlay() {
     assert_eq!(received[0].body, "hello through the overlay");
     assert_eq!(received[0].message_id, message.message_id);
 
+    let info_hash = "ab".repeat(20);
+    let magnet = format!("magnet:?xt=urn:btih:{info_hash}&dn=Linux%20ISO");
+    let share = engine_a
+        .queue_structured_message(
+            &b_signing,
+            "magnet for you",
+            Some(ThreadRef::Torrent {
+                info_hash: info_hash.clone(),
+                name: Some("Linux ISO".into()),
+            }),
+            Some(MagnetCard {
+                info_hash: info_hash.clone(),
+                name: "Linux ISO".into(),
+                total_size: Some(1234),
+                magnet,
+            }),
+            now + 2,
+        )
+        .expect("queue structured message");
+    let acks = exchange(&chat_a, &mut events_b, &mut engine_b, share.1, now + 2).await;
+    let _ = exchange(&chat_b, &mut events_a, &mut engine_a, acks, now + 2).await;
+
+    let received = engine_b
+        .list_messages(
+            &a_signing,
+            10,
+            None,
+            ThreadFilter::Thread {
+                thread: ThreadRef::Torrent {
+                    info_hash: info_hash.clone(),
+                    name: Some("different label".into()),
+                },
+            },
+        )
+        .expect("B structured history");
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].body, "magnet for you");
+    assert!(received[0].magnet.is_some());
+
     let sent = engine_a
         .list_messages(&b_signing, 10, None, ThreadFilter::All)
         .expect("A history");
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].state, vtorrent_chat::DeliveryState::Delivered);
+    assert_eq!(sent.len(), 2);
+    assert!(sent
+        .iter()
+        .all(|message| message.state == vtorrent_chat::DeliveryState::Delivered));
 
     let blocked = engine_b.block(&a_signing, now + 2).expect("block A");
     assert!(blocked.contacts.is_empty());
@@ -161,6 +202,6 @@ async fn request_accept_and_message_cross_a_real_overlay() {
             .list_messages(&a_signing, 10, None, ThreadFilter::All)
             .expect("local history survives blocking")
             .len(),
-        1
+        2
     );
 }

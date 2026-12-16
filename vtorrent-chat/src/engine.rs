@@ -14,10 +14,10 @@ use crate::service::{
 };
 use crate::session::Session;
 use crate::store::ChatStore;
-use crate::structured::ThreadFilter;
+use crate::structured::{MagnetCard, StructuredMessage, ThreadFilter, ThreadRef, ThreadSummary};
 use crate::wire::{
     ChatIdentityAssertion, HandshakePayload, OuterFrame, TransportFrame, TransportKind,
-    CHAT_WIRE_VERSION, MAX_CLOCK_SKEW_SECS, MAX_FRAGMENT_BODY,
+    CHAT_WIRE_VERSION, FLAG_STRUCTURED, MAX_CLOCK_SKEW_SECS, MAX_FRAGMENT_BODY,
 };
 
 /// Maximum inbound handshake attempts per peer in a 60-second window.
@@ -537,11 +537,39 @@ impl ChatEngine {
         self.service.set_presence_enabled(signing_key, enabled, now)
     }
 
-    /// Queue an outgoing message and transmit it now or start a session handshake.
+    /// Queue an outgoing plain-text message and transmit it now or start a session handshake.
     pub fn queue_message(
         &mut self,
         signing_key: &str,
         body: &str,
+        now: u64,
+    ) -> Result<(StoredMessage, Vec<ChatDatagram>)> {
+        self.queue_message_parts(signing_key, body, None, None, now)
+    }
+
+    /// Queue an outgoing structured message carrying a thread and/or magnet card.
+    pub fn queue_structured_message(
+        &mut self,
+        signing_key: &str,
+        text: &str,
+        thread: Option<ThreadRef>,
+        magnet: Option<MagnetCard>,
+        now: u64,
+    ) -> Result<(StoredMessage, Vec<ChatDatagram>)> {
+        if thread.is_none() && magnet.is_none() {
+            return Err(ChatError::Serialization(
+                "structured chat message has no thread or magnet".into(),
+            ));
+        }
+        self.queue_message_parts(signing_key, text, thread, magnet, now)
+    }
+
+    fn queue_message_parts(
+        &mut self,
+        signing_key: &str,
+        body: &str,
+        thread: Option<ThreadRef>,
+        magnet: Option<MagnetCard>,
         now: u64,
     ) -> Result<(StoredMessage, Vec<ChatDatagram>)> {
         if !self.service.can_send(signing_key)? {
@@ -555,8 +583,8 @@ impl ChatEngine {
             &peer.signing_key,
             message_id,
             body,
-            None,
-            None,
+            thread,
+            magnet,
             now,
             now,
         )?;
@@ -609,6 +637,7 @@ impl ChatEngine {
                 random_id::<16>(),
                 (0, 1),
                 payload,
+                0,
                 now,
             )?;
             return Ok(datagram.into_iter().collect());
@@ -640,6 +669,11 @@ impl ChatEngine {
     ) -> Result<Vec<StoredMessage>> {
         self.service
             .list_messages(signing_key, limit, before_timestamp, filter)
+    }
+
+    /// Summarize a contact's threads newest first, without any message bodies.
+    pub fn list_threads(&self, signing_key: &str) -> Result<Vec<ThreadSummary>> {
+        self.service.list_threads(signing_key)
     }
 
     /// Handle one inbound inner chat frame from an authenticated overlay source.
@@ -788,6 +822,7 @@ impl ChatEngine {
                 random_id::<16>(),
                 (0, 1),
                 Vec::new(),
+                0,
                 now,
             )? {
                 datagrams.push(datagram);
@@ -1138,6 +1173,7 @@ impl ChatEngine {
                 message_id,
                 (0, 1),
                 Vec::new(),
+                0,
                 now,
             )?
             else {
@@ -1187,6 +1223,7 @@ impl ChatEngine {
                 message_id,
                 (0, 1),
                 Vec::new(),
+                0,
                 now,
             )? {
                 datagrams.push(datagram);
@@ -1235,6 +1272,7 @@ impl ChatEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn seal_transport_parts(
         &mut self,
         session_id: [u8; 16],
@@ -1242,6 +1280,7 @@ impl ChatEngine {
         message_id: [u8; 16],
         fragment: (u8, u8),
         body: Vec<u8>,
+        flags: u8,
         now: u64,
     ) -> Result<Option<ChatDatagram>> {
         let own_overlay = self.route.overlay_node_id;
@@ -1252,7 +1291,7 @@ impl ChatEngine {
         let frame = TransportFrame {
             version: CHAT_WIRE_VERSION,
             kind,
-            flags: 0,
+            flags,
             fragment_index: fragment.0,
             fragment_count: fragment.1,
             session_id,
@@ -1293,7 +1332,16 @@ impl ChatEngine {
             .ok()
             .and_then(|bytes| bytes.try_into().ok())
             .ok_or_else(|| ChatError::Corrupt("invalid stored message id".into()))?;
-        let bytes = message.body.as_bytes();
+        let (flags, bytes) = if message.thread.is_none() && message.magnet.is_none() {
+            (0u8, message.body.as_bytes().to_vec())
+        } else {
+            let structured = StructuredMessage::new(
+                message.body.clone(),
+                message.thread.clone(),
+                message.magnet.clone(),
+            );
+            (FLAG_STRUCTURED, structured.encode()?)
+        };
         let fragment_count = bytes.len().div_ceil(MAX_FRAGMENT_BODY).max(1);
         let fragment_count = u8::try_from(fragment_count)
             .map_err(|_| ChatError::Corrupt("stored message is too large".into()))?;
@@ -1308,6 +1356,7 @@ impl ChatEngine {
                 message_id,
                 (index, fragment_count),
                 chunk,
+                flags,
                 now,
             )? {
                 Some(datagram) => datagrams.push(datagram),
@@ -1387,6 +1436,7 @@ impl ChatEngine {
                 message_id,
                 (0, 1),
                 Vec::new(),
+                0,
                 now,
             )? {
                 datagrams.push(datagram);
@@ -1731,59 +1781,39 @@ impl ChatEngine {
                     ReassemblyOutcome::Complete {
                         message_id,
                         body,
-                        flags: _,
+                        flags,
                     } => {
-                        let Ok(text) = String::from_utf8(body) else {
-                            return Ok(ChatEngineOutput::default());
-                        };
-                        if text.is_empty() {
-                            return Ok(ChatEngineOutput::default());
-                        }
-                        match self.service.store_incoming_message(
-                            &peer_signing_key,
-                            message_id,
-                            &text,
-                            None,
-                            None,
-                            frame.timestamp,
-                            now,
-                        ) {
-                            Ok(IncomingMessageOutcome::Stored) => {
-                                let muted = self
-                                    .service
-                                    .contact_peer(&peer_signing_key)?
-                                    .is_some_and(|peer| peer.muted);
-                                let mut events = Vec::new();
-                                if !muted {
-                                    events.push(ChatEvent::Unread {
-                                        contact_signing_key: peer_signing_key.clone(),
-                                    });
-                                }
-                                let datagrams = self
-                                    .send_ack(session_id, message_id, now)?
-                                    .into_iter()
-                                    .collect();
-                                Ok(ChatEngineOutput { datagrams, events })
+                        if flags == FLAG_STRUCTURED {
+                            let Ok(structured) = StructuredMessage::decode(&body) else {
+                                return Ok(ChatEngineOutput::default());
+                            };
+                            self.store_completed_message(
+                                session_id,
+                                &peer_signing_key,
+                                message_id,
+                                &structured.text,
+                                structured.thread,
+                                structured.magnet,
+                                frame.timestamp,
+                                now,
+                            )
+                        } else {
+                            let Ok(text) = String::from_utf8(body) else {
+                                return Ok(ChatEngineOutput::default());
+                            };
+                            if text.is_empty() {
+                                return Ok(ChatEngineOutput::default());
                             }
-                            Ok(IncomingMessageOutcome::Duplicate) => {
-                                let datagrams = self
-                                    .send_ack(session_id, message_id, now)?
-                                    .into_iter()
-                                    .collect();
-                                Ok(ChatEngineOutput {
-                                    datagrams,
-                                    events: Vec::new(),
-                                })
-                            }
-                            Ok(IncomingMessageOutcome::RateLimited) => {
-                                Ok(ChatEngineOutput::default())
-                            }
-                            Err(
-                                ChatError::Ineligible(_)
-                                | ChatError::Blocked
-                                | ChatError::ContactNotFound,
-                            ) => Ok(ChatEngineOutput::default()),
-                            Err(error) => Err(error),
+                            self.store_completed_message(
+                                session_id,
+                                &peer_signing_key,
+                                message_id,
+                                &text,
+                                None,
+                                None,
+                                frame.timestamp,
+                                now,
+                            )
                         }
                     }
                 }
@@ -1940,6 +1970,7 @@ impl ChatEngine {
                 proof.message_id,
                 (0, 1),
                 proof.body.clone(),
+                0,
                 now,
             )? {
                 Some(datagram) => datagrams.push(datagram),
@@ -1961,8 +1992,68 @@ impl ChatEngine {
             message_id,
             (0, 1),
             Vec::new(),
+            0,
             now,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store_completed_message(
+        &mut self,
+        session_id: [u8; 16],
+        peer_signing_key: &str,
+        message_id: [u8; 16],
+        text: &str,
+        thread: Option<ThreadRef>,
+        magnet: Option<MagnetCard>,
+        timestamp: u64,
+        now: u64,
+    ) -> Result<ChatEngineOutput> {
+        match self.service.store_incoming_message(
+            peer_signing_key,
+            message_id,
+            text,
+            thread,
+            magnet,
+            timestamp,
+            now,
+        ) {
+            Ok(IncomingMessageOutcome::Stored) => {
+                let muted = self
+                    .service
+                    .contact_peer(peer_signing_key)?
+                    .is_some_and(|peer| peer.muted);
+                let mut events = Vec::new();
+                if !muted {
+                    events.push(ChatEvent::Unread {
+                        contact_signing_key: peer_signing_key.to_string(),
+                    });
+                }
+                let datagrams = self
+                    .send_ack(session_id, message_id, now)?
+                    .into_iter()
+                    .collect();
+                Ok(ChatEngineOutput { datagrams, events })
+            }
+            Ok(IncomingMessageOutcome::Duplicate) => {
+                let datagrams = self
+                    .send_ack(session_id, message_id, now)?
+                    .into_iter()
+                    .collect();
+                Ok(ChatEngineOutput {
+                    datagrams,
+                    events: Vec::new(),
+                })
+            }
+            Ok(IncomingMessageOutcome::RateLimited) => Ok(ChatEngineOutput::default()),
+            Err(
+                ChatError::Ineligible(_)
+                | ChatError::Blocked
+                | ChatError::ContactNotFound
+                | ChatError::Serialization(_),
+            ) => Ok(ChatEngineOutput::default()),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -2229,10 +2320,41 @@ mod tests {
         fragment_index: u8,
         fragment_count: u8,
     ) -> Vec<u8> {
+        seal_raw_flags(
+            sender,
+            session_id,
+            kind,
+            message_id,
+            timestamp,
+            from,
+            to,
+            session_field,
+            body,
+            fragment_index,
+            fragment_count,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seal_raw_flags(
+        sender: &mut Node,
+        session_id: [u8; 16],
+        kind: TransportKind,
+        message_id: [u8; 16],
+        timestamp: u64,
+        from: [u8; 32],
+        to: [u8; 32],
+        session_field: [u8; 16],
+        body: Vec<u8>,
+        fragment_index: u8,
+        fragment_count: u8,
+        flags: u8,
+    ) -> Vec<u8> {
         let frame = TransportFrame {
             version: CHAT_WIRE_VERSION,
             kind,
-            flags: 0,
+            flags,
             fragment_index,
             fragment_count,
             session_id: session_field,
@@ -3985,6 +4107,362 @@ mod tests {
         let (acks, events) = b.recv(&a.overlay_hex, sent, start + 60);
         assert_eq!(acks.len(), 1);
         assert_eq!(events.len(), 1);
+    }
+
+    fn torrent_thread() -> ThreadRef {
+        ThreadRef::Torrent {
+            info_hash: "ab".repeat(20),
+            name: Some("Linux ISO".into()),
+        }
+    }
+
+    fn torrent_magnet() -> MagnetCard {
+        let info_hash = "ab".repeat(20);
+        MagnetCard {
+            info_hash: info_hash.clone(),
+            name: "Linux ISO".into(),
+            total_size: Some(1234),
+            magnet: format!("magnet:?xt=urn:btih:{info_hash}&dn=Linux%20ISO"),
+        }
+    }
+
+    #[test]
+    fn structured_magnet_card_round_trips_with_ack_and_event() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let thread = torrent_thread();
+        let card = torrent_magnet();
+        let (stored, sent) = a
+            .engine
+            .queue_structured_message(
+                &b.key,
+                "magnet for you",
+                Some(thread.clone()),
+                Some(card.clone()),
+                NOW + 10,
+            )
+            .unwrap();
+        assert_eq!(stored.body, "magnet for you");
+        assert_eq!(stored.thread, Some(thread.clone()));
+        assert_eq!(stored.magnet, Some(card.clone()));
+
+        let (acks, events) = b.recv(&a.overlay_hex, sent, NOW + 10);
+        assert_eq!(
+            events,
+            vec![ChatEvent::Unread {
+                contact_signing_key: a.key.clone()
+            }]
+        );
+        assert_eq!(acks.len(), 1);
+        let received = messages(&b, &a.key);
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].body, "magnet for you");
+        assert_eq!(received[0].thread, Some(thread));
+        assert_eq!(received[0].magnet, Some(card));
+
+        let (_, events) = a.recv(&b.overlay_hex, acks, NOW + 10);
+        assert!(events.is_empty());
+        let sent = messages(&a, &b.key);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].state, DeliveryState::Delivered);
+    }
+
+    #[test]
+    fn structured_message_retries_and_restarts_from_stored_fields() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let thread = torrent_thread();
+        let card = torrent_magnet();
+        let start = NOW + 10;
+        let (_, sent) = a
+            .engine
+            .queue_structured_message(
+                &b.key,
+                "magnet for you",
+                Some(thread.clone()),
+                Some(card.clone()),
+                start,
+            )
+            .unwrap();
+        let (acks, events) = b.recv(&a.overlay_hex, sent, start);
+        assert_eq!(events.len(), 1);
+        assert_eq!(acks.len(), 1);
+        drop(acks);
+        for offset in [1u64, 3, 7, 15] {
+            let _ = a.engine.tick(start + offset).unwrap();
+        }
+        assert_eq!(messages(&a, &b.key)[0].state, DeliveryState::Unconfirmed);
+        assert_eq!(messages(&b, &a.key).len(), 1);
+
+        a.restart();
+        let resumed_at = NOW + 30;
+        let resumed = a.engine.tick(resumed_at).unwrap();
+        assert!(!resumed.datagrams.is_empty());
+        let (handshake_reply, _) = b.recv(&a.overlay_hex, resumed.datagrams, resumed_at);
+        assert!(!handshake_reply.is_empty());
+        let (message_out, _) = a.recv(&b.overlay_hex, handshake_reply, resumed_at);
+        assert!(!message_out.is_empty());
+
+        let (reack, duplicate_events) = b.recv(&a.overlay_hex, message_out, resumed_at);
+        assert!(duplicate_events.is_empty());
+        assert_eq!(reack.len(), 1);
+        let received = messages(&b, &a.key);
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].body, "magnet for you");
+        assert_eq!(received[0].thread, Some(thread));
+        assert_eq!(received[0].magnet, Some(card));
+
+        let (_, _) = a.recv(&b.overlay_hex, reack, resumed_at);
+        let sent = messages(&a, &b.key);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].state, DeliveryState::Delivered);
+    }
+
+    #[test]
+    fn structured_message_fragments_round_trip_with_same_flags() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let info_hash = "ab".repeat(20);
+        let card = MagnetCard {
+            info_hash: info_hash.clone(),
+            name: "Long".into(),
+            total_size: None,
+            magnet: format!("magnet:?xt=urn:btih:{info_hash}&dn={}", "x".repeat(1500)),
+        };
+        let thread = ThreadRef::Torrent {
+            info_hash,
+            name: None,
+        };
+        let text = "a".repeat(2_000);
+        let (_stored, sent) = a
+            .engine
+            .queue_structured_message(
+                &b.key,
+                &text,
+                Some(thread.clone()),
+                Some(card.clone()),
+                NOW + 10,
+            )
+            .unwrap();
+        assert!(sent.len() >= 3);
+
+        let mut reversed = sent.clone();
+        reversed.reverse();
+        let mut replies = Vec::new();
+        let mut events = Vec::new();
+        for datagram in reversed {
+            let out = b.recv_raw(&a.overlay_hex, &datagram.payload, NOW + 10);
+            replies.extend(out.datagrams);
+            events.extend(out.events);
+        }
+        assert_eq!(events.len(), 1);
+        assert_eq!(replies.len(), 1);
+        let stored = messages(&b, &a.key);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].body, text);
+        assert_eq!(stored[0].thread, Some(thread));
+        assert_eq!(stored[0].magnet, Some(card));
+    }
+
+    #[test]
+    fn invalid_structured_message_drops_without_ack_or_storage() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let now = NOW + 10;
+        let a_overlay = a.overlay;
+        let b_overlay = b.overlay;
+        let sid = session_id_for(&mut a, b_overlay, now);
+        let info_hash = "ab".repeat(20);
+
+        let bad_json = seal_raw_flags(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x01; 16],
+            now,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"{not json".to_vec(),
+            0,
+            1,
+            FLAG_STRUCTURED,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &bad_json, now);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        assert!(messages(&b, &a.key).is_empty());
+
+        let unknown_field = serde_json::to_vec(&serde_json::json!({
+            "version": 1, "text": "hi",
+            "thread": {"kind": "torrent", "info_hash": info_hash},
+            "bogus": true,
+        }))
+        .unwrap();
+        let unknown_field = seal_raw_flags(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x02; 16],
+            now,
+            a_overlay,
+            b_overlay,
+            sid,
+            unknown_field,
+            0,
+            1,
+            FLAG_STRUCTURED,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &unknown_field, now);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        assert!(messages(&b, &a.key).is_empty());
+
+        let other_hash = "cd".repeat(20);
+        let mismatch = serde_json::to_vec(&serde_json::json!({
+            "version": 1, "text": "hi",
+            "thread": {"kind": "torrent", "info_hash": info_hash},
+            "magnet": {"info_hash": other_hash, "name": "x", "magnet": format!("magnet:?xt=urn:btih:{other_hash}&dn=x")},
+        }))
+        .unwrap();
+        let mismatch = seal_raw_flags(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x03; 16],
+            now,
+            a_overlay,
+            b_overlay,
+            sid,
+            mismatch,
+            0,
+            1,
+            FLAG_STRUCTURED,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &mismatch, now);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        assert!(messages(&b, &a.key).is_empty());
+
+        let plain_bytes = seal_raw_flags(
+            &mut a,
+            sid,
+            TransportKind::Message,
+            [0x04; 16],
+            now,
+            a_overlay,
+            b_overlay,
+            sid,
+            b"hello plain".to_vec(),
+            0,
+            1,
+            FLAG_STRUCTURED,
+        );
+        let out = b.recv_raw(&a.overlay_hex, &plain_bytes, now);
+        assert!(out.datagrams.is_empty());
+        assert!(out.events.is_empty());
+        assert!(messages(&b, &a.key).is_empty());
+    }
+
+    #[test]
+    fn thread_filter_and_summaries_pass_through_engine() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let now = NOW + 10;
+        let info_hash = "ab".repeat(20);
+        let torrent_thread = ThreadRef::Torrent {
+            info_hash: info_hash.clone(),
+            name: Some("Linux ISO".into()),
+        };
+        let trade_thread = ThreadRef::Trade {
+            reference: "ref-1".into(),
+            label: Some("my trade".into()),
+        };
+
+        let (_stored, sent) = a.engine.queue_message(&b.key, "main message", now).unwrap();
+        let (acks, _) = b.recv(&a.overlay_hex, sent, now);
+        a.recv(&b.overlay_hex, acks, now);
+
+        let (_stored, sent) = a
+            .engine
+            .queue_structured_message(
+                &b.key,
+                "torrent msg",
+                Some(torrent_thread.clone()),
+                None,
+                now + 1,
+            )
+            .unwrap();
+        let (acks, _) = b.recv(&a.overlay_hex, sent, now + 1);
+        a.recv(&b.overlay_hex, acks, now + 1);
+
+        let (_stored, sent) = a
+            .engine
+            .queue_structured_message(
+                &b.key,
+                "trade msg",
+                Some(trade_thread.clone()),
+                None,
+                now + 2,
+            )
+            .unwrap();
+        let (acks, _) = b.recv(&a.overlay_hex, sent, now + 2);
+        a.recv(&b.overlay_hex, acks, now + 2);
+
+        let all = b
+            .engine
+            .list_messages(&a.key, 100, None, ThreadFilter::All)
+            .unwrap();
+        assert_eq!(all.len(), 3);
+
+        let main = b
+            .engine
+            .list_messages(&a.key, 100, None, ThreadFilter::Main)
+            .unwrap();
+        assert_eq!(main.len(), 1);
+        assert_eq!(main[0].body, "main message");
+
+        let torrent = b
+            .engine
+            .list_messages(
+                &a.key,
+                100,
+                None,
+                ThreadFilter::Thread {
+                    thread: ThreadRef::Torrent {
+                        info_hash: info_hash.clone(),
+                        name: Some("different label".into()),
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(torrent.len(), 1);
+        assert_eq!(torrent[0].body, "torrent msg");
+
+        let trade = b
+            .engine
+            .list_messages(
+                &a.key,
+                100,
+                None,
+                ThreadFilter::Thread {
+                    thread: trade_thread.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(trade.len(), 1);
+        assert_eq!(trade[0].body, "trade msg");
+
+        let summaries = b.engine.list_threads(&a.key).unwrap();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].thread.label(), Some("my trade"));
+        assert_eq!(summaries[1].thread.label(), Some("Linux ISO"));
+    }
+
+    #[test]
+    fn queue_structured_message_rejects_missing_thread_and_magnet() {
+        let (mut a, b) = establish_pair(NOW);
+        let err = a
+            .engine
+            .queue_structured_message(&b.key, "plain", None, None, NOW + 10)
+            .unwrap_err();
+        assert!(matches!(err, ChatError::Serialization(_)));
+        assert!(messages(&a, &b.key).is_empty());
     }
 
     #[test]
