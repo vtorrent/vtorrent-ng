@@ -18,8 +18,10 @@ pub use contact::{
 pub use error::{ChatError, Result};
 pub use identity::{ChatIdentity, ChatNetwork, ChatSecrets, MAX_ALIAS_BYTES};
 pub use model::{
-    BlockedIdentity, ChatContact, ChatState, Invitation, CHAT_STATE_VERSION, MAX_BLOCKS,
-    MAX_CONTACTS,
+    BlockedIdentity, ChatContact, ChatState, DeliveryState, Direction, Invitation, SeenMessageId,
+    StoredMessage, CHAT_STATE_VERSION, MAX_BLOCKS, MAX_CONTACTS, MAX_MESSAGES_PER_CONTACT,
+    MAX_SEEN_PER_CONTACT, MAX_SEEN_TOTAL, MAX_STORED_BODY_BYTES, MAX_TOTAL_MESSAGES,
+    SEEN_RETENTION_SECS,
 };
 pub use noise::{validate_x25519_public, Handshake};
 pub use reassembly::{Reassembler, ReassemblyOutcome};

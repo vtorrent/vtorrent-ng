@@ -168,6 +168,17 @@ impl ChatService {
                 alias,
                 invitation_digest,
                 added_at: now,
+                invitation_token: None,
+                outgoing_request: false,
+                incoming_request: false,
+                accepted_incoming: false,
+                accepted_outgoing: false,
+                request_id: None,
+                muted: false,
+                presence_enabled: false,
+                last_seen_at: None,
+                verified_address: None,
+                verified_at: None,
             });
         }
         state.touch(now);
@@ -281,6 +292,8 @@ fn issue_invitation(state: &mut ChatState, now: u64) {
         token: hex::encode(token),
         issued_at: now,
         expires_at: now.saturating_add(INVITATION_TTL_SECS),
+        redeemed_by: None,
+        redeemed_at: None,
     });
 }
 

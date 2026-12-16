@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{ChatError, Result};
 use crate::identity::{ChatNetwork, ChatSecrets};
-use crate::model::ChatState;
+use crate::model::{ChatState, CHAT_STATE_VERSION};
 
 const MAGIC: &[u8; 8] = b"VTRCHAT1";
 const NONCE_LEN: usize = 12;
@@ -95,7 +95,10 @@ impl ChatStore {
                 )
                 .map_err(|_| ChatError::Corrupt("chat store authentication failed".into()))?,
         );
-        let state: ChatState = serde_json::from_slice(&plaintext)?;
+        let mut state: ChatState = serde_json::from_slice(&plaintext)?;
+        if state.version == 1 {
+            state.migrate_v1();
+        }
         state.validate()?;
         if state.profile_id != self.profile_id {
             return Err(ChatError::Corrupt("chat profile id mismatch".into()));
@@ -108,8 +111,16 @@ impl ChatStore {
         if state.profile_id != self.profile_id {
             return Err(ChatError::Corrupt("chat profile id mismatch".into()));
         }
+        if state.version != CHAT_STATE_VERSION {
+            return Err(ChatError::Corrupt(format!(
+                "unsupported chat state version {}",
+                state.version
+            )));
+        }
+        let mut state = state.clone();
+        state.enforce_retention();
         state.validate()?;
-        let plaintext = Zeroizing::new(serde_json::to_vec(state)?);
+        let plaintext = Zeroizing::new(serde_json::to_vec(&state)?);
         let mut nonce_bytes = [0u8; NONCE_LEN];
         OsRng.fill_bytes(&mut nonce_bytes);
         let nonce = Nonce::from_slice(&nonce_bytes);
@@ -260,6 +271,96 @@ fn set_file_permissions(_path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::identity::tests::test_secrets;
+    use crate::model::{
+        ChatContact, ChatState, DeliveryState, Direction, StoredMessage, CHAT_STATE_VERSION,
+        MAX_MESSAGES_PER_CONTACT,
+    };
+
+    fn stored_contact(signing_key_byte: u8) -> ChatContact {
+        ChatContact {
+            signing_key: hex::encode([signing_key_byte; 33]),
+            noise_key: hex::encode([0x33; 32]),
+            overlay_node_id: None,
+            endpoint: None,
+            alias: Some("Alice".into()),
+            invitation_digest: hex::encode([0x44; 32]),
+            added_at: 1,
+            invitation_token: None,
+            outgoing_request: false,
+            incoming_request: false,
+            accepted_incoming: false,
+            accepted_outgoing: false,
+            request_id: None,
+            muted: false,
+            presence_enabled: false,
+            last_seen_at: None,
+            verified_address: None,
+            verified_at: None,
+        }
+    }
+
+    fn stored_message(contact_key: &str, index: u64, body: &str, timestamp: u64) -> StoredMessage {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&index.to_be_bytes());
+        StoredMessage {
+            message_id: hex::encode(id),
+            contact_signing_key: contact_key.to_string(),
+            direction: Direction::Outgoing,
+            body: body.to_string(),
+            timestamp,
+            state: DeliveryState::Pending,
+            attempts: 0,
+            next_retry_at: None,
+            created_at: timestamp,
+            updated_at: timestamp,
+        }
+    }
+
+    fn write_v1_state_file(store: &ChatStore, secrets: &ChatSecrets, plaintext: &[u8]) {
+        let key = secrets.history_key_bytes().unwrap();
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&*key));
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let nonce = Nonce::from_slice(&nonce_bytes);
+        let aad = store.aad();
+        let ciphertext = cipher
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: plaintext,
+                    aad: &aad,
+                },
+            )
+            .unwrap();
+        fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&nonce_bytes);
+        bytes.extend_from_slice(&ciphertext);
+        fs::write(store.path(), bytes).unwrap();
+        set_file_permissions(store.path()).unwrap();
+    }
+
+    fn decrypt_state_json(store: &ChatStore, secrets: &ChatSecrets) -> serde_json::Value {
+        let bytes = fs::read(store.path()).unwrap();
+        assert_eq!(&bytes[..MAGIC.len()], MAGIC);
+        let nonce_start = MAGIC.len();
+        let ciphertext_start = nonce_start + NONCE_LEN;
+        let nonce = Nonce::from_slice(&bytes[nonce_start..ciphertext_start]);
+        let key = secrets.history_key_bytes().unwrap();
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&*key));
+        let aad = store.aad();
+        let plaintext = cipher
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: &bytes[ciphertext_start..],
+                    aad: &aad,
+                },
+            )
+            .unwrap();
+        serde_json::from_slice(&plaintext).unwrap()
+    }
 
     #[test]
     fn store_round_trips_and_rejects_a_wrong_key() {
@@ -380,5 +481,175 @@ mod tests {
         assert!(existing_profiles(dir.path(), ChatNetwork::Regtest)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn v1_state_migrates_to_v2_preserving_contacts_blocks_and_invitation() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = test_secrets();
+        let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
+        let token = "ab".repeat(32);
+        let contact_key = hex::encode([0x55u8; 33]);
+        let noise_key = hex::encode([0x33u8; 32]);
+        let overlay_node_id = hex::encode([0x77u8; 32]);
+        let invitation_digest = hex::encode([0x44u8; 32]);
+        let block_key = hex::encode([0x66u8; 33]);
+        let v1 = serde_json::json!({
+            "version": 1,
+            "enabled": true,
+            "profile_id": secrets.profile_id.clone(),
+            "invitation": {
+                "token": token.clone(),
+                "issued_at": 1_000,
+                "expires_at": 4_600,
+            },
+            "contacts": [{
+                "signing_key": contact_key.clone(),
+                "noise_key": noise_key.clone(),
+                "overlay_node_id": overlay_node_id.clone(),
+                "endpoint": "127.0.0.1:22526",
+                "alias": "Alice",
+                "invitation_digest": invitation_digest.clone(),
+                "added_at": 1_500,
+            }],
+            "blocks": [{
+                "signing_key": block_key.clone(),
+                "blocked_at": 1_600,
+            }],
+            "created_at": 900,
+            "updated_at": 1_700,
+        });
+        let plaintext = serde_json::to_vec(&v1).unwrap();
+        write_v1_state_file(&store, &secrets, &plaintext);
+        let before = fs::read(store.path()).unwrap();
+
+        let state = store.load(2_000).unwrap();
+        assert_eq!(fs::read(store.path()).unwrap(), before);
+        assert_eq!(state.version, CHAT_STATE_VERSION);
+        assert_eq!(state.version, 2);
+        assert!(state.enabled);
+        assert_eq!(state.profile_id, secrets.profile_id);
+        let invitation = state.invitation.as_ref().unwrap();
+        assert_eq!(invitation.token, token);
+        assert_eq!(invitation.issued_at, 1_000);
+        assert_eq!(invitation.expires_at, 4_600);
+        assert_eq!(invitation.redeemed_by, None);
+        assert_eq!(invitation.redeemed_at, None);
+        assert_eq!(state.contacts.len(), 1);
+        let contact = &state.contacts[0];
+        assert_eq!(contact.signing_key, contact_key);
+        assert_eq!(contact.noise_key, noise_key);
+        assert_eq!(
+            contact.overlay_node_id.as_deref(),
+            Some(overlay_node_id.as_str())
+        );
+        assert_eq!(contact.endpoint.as_deref(), Some("127.0.0.1:22526"));
+        assert_eq!(contact.alias.as_deref(), Some("Alice"));
+        assert_eq!(contact.invitation_digest, invitation_digest);
+        assert_eq!(contact.added_at, 1_500);
+        assert_eq!(contact.invitation_token, None);
+        assert!(!contact.outgoing_request);
+        assert!(!contact.incoming_request);
+        assert!(!contact.accepted_incoming);
+        assert!(!contact.accepted_outgoing);
+        assert_eq!(contact.request_id, None);
+        assert!(!contact.muted);
+        assert!(!contact.presence_enabled);
+        assert_eq!(contact.last_seen_at, None);
+        assert_eq!(contact.verified_address, None);
+        assert_eq!(contact.verified_at, None);
+        assert_eq!(state.blocks.len(), 1);
+        assert_eq!(state.blocks[0].signing_key, block_key);
+        assert_eq!(state.blocks[0].blocked_at, 1_600);
+        assert!(state.messages.is_empty());
+        assert!(state.seen.is_empty());
+
+        store.save(&state).unwrap();
+        let persisted = decrypt_state_json(&store, &secrets);
+        assert_eq!(persisted["version"].as_u64(), Some(2));
+        let reloaded = store.load(2_001).unwrap();
+        assert_eq!(reloaded.version, 2);
+        assert_eq!(reloaded.contacts[0].signing_key, contact_key);
+        assert_eq!(reloaded.blocks[0].signing_key, block_key);
+        assert_eq!(reloaded.invitation.as_ref().unwrap().token, token);
+    }
+
+    #[test]
+    fn invitation_token_is_encrypted_and_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = test_secrets();
+        let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
+        let token = "cd".repeat(32);
+        let mut state = ChatState::new(&secrets.profile_id, 100);
+        let mut contact = stored_contact(0x55);
+        contact.invitation_token = Some(token.clone());
+        state.contacts.push(contact);
+        store.save(&state).unwrap();
+
+        let raw = fs::read(store.path()).unwrap();
+        assert!(!raw
+            .windows(token.len())
+            .any(|window| window == token.as_bytes()));
+        let token_bytes = hex::decode(&token).unwrap();
+        assert!(!raw
+            .windows(token_bytes.len())
+            .any(|window| window == token_bytes.as_slice()));
+
+        let decrypted = decrypt_state_json(&store, &secrets);
+        assert_eq!(decrypted["contacts"][0]["invitation_token"], token);
+
+        let debug = format!("{state:?}");
+        assert!(!debug.contains(&token));
+        assert!(debug.contains("\"[REDACTED]\""));
+        let contact_debug = format!("{:?}", state.contacts[0]);
+        assert!(!contact_debug.contains(&token));
+        assert!(contact_debug.contains("\"[REDACTED]\""));
+
+        let loaded = store.load(101).unwrap();
+        assert_eq!(
+            loaded.contacts[0].invitation_token.as_deref(),
+            Some(token.as_str())
+        );
+    }
+
+    #[test]
+    fn save_requires_version_two_and_applies_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = test_secrets();
+        let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
+
+        let mut v1 = ChatState::new(&secrets.profile_id, 100);
+        v1.version = 1;
+        assert!(store.save(&v1).is_err());
+        assert!(!store.exists());
+
+        let mut state = ChatState::new(&secrets.profile_id, 100);
+        state.updated_at = 1_000_000;
+        let contact_key = hex::encode([0x55u8; 33]);
+        for index in 0..(MAX_MESSAGES_PER_CONTACT + 10) {
+            state.messages.push(stored_message(
+                &contact_key,
+                index as u64,
+                "x",
+                index as u64,
+            ));
+        }
+        store.save(&state).unwrap();
+        assert_eq!(state.messages.len(), MAX_MESSAGES_PER_CONTACT + 10);
+        let loaded = store.load(101).unwrap();
+        assert_eq!(loaded.messages.len(), MAX_MESSAGES_PER_CONTACT);
+        assert_eq!(loaded.messages.first().unwrap().timestamp, 10);
+    }
+
+    #[test]
+    fn migration_rejects_unknown_store_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = test_secrets();
+        let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
+        let mut state = ChatState::new(&secrets.profile_id, 1_000);
+        state.version = 3;
+        let plaintext = serde_json::to_vec(&state).unwrap();
+        write_v1_state_file(&store, &secrets, &plaintext);
+        assert!(store.load(1_001).is_err());
     }
 }
