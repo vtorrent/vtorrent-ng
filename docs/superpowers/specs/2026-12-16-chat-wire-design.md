@@ -1,6 +1,7 @@
 # Chat wire protocol
 
-Status: Phase 2A wire protocol, implemented and frozen. Phase 2B extensions remain pending.
+Status: Phase 2A wire protocol, implemented and frozen, plus Phase 2B-1 structured
+messages. HTTP RPC/daemon chat and relay sending remain pending.
 Companion to [the chat design](2026-12-15-chat-design.md).
 
 ## Constraints
@@ -123,7 +124,7 @@ Plaintext inner frame, encrypted with the Noise stateless transport:
 ```text
 version u8 = 1
 kind u8: 1 Message, 2 Ack, 3 Accept, 4 Decline, 5 Presence, 6 Proof
-flags u8 = 0
+flags u8: 0, or FLAG_STRUCTURED (0x01) on Message only
 fragment_index u8
 fragment_count u8
 session_id [16]
@@ -137,11 +138,14 @@ body [body_len]
 
 The inner `session_id`, `from_overlay_id`, and `to_overlay_id` must equal the outer
 session, the authenticated peer, and this node. Unknown kinds, flags, versions, or
-trailing bytes are rejected. `MAX_FRAGMENT_BODY = 960` bytes; `MAX_MESSAGE_BODY = 8,192`
-UTF-8 bytes after reassembly; `MAX_FRAGMENTS = 9`.
+trailing bytes are rejected. `FLAG_STRUCTURED = 0x01` is valid only on Message; any
+other kind with nonzero flags, or any unknown flag bit, is rejected. A plain Message has
+`flags = 0` and is byte-identical to Phase 2A. `MAX_FRAGMENT_BODY = 960` bytes;
+`MAX_MESSAGE_BODY = 8,192` UTF-8 bytes after reassembly; `MAX_FRAGMENTS = 9`.
 
 - Message: `message_id` is random and unique; body fragments carry slices of the UTF-8
-  text. `flags = 0`. The complete body must be valid UTF-8.
+  text (`flags = 0`) or of the structured JSON payload (`flags = FLAG_STRUCTURED`). The
+  complete body must be valid UTF-8.
 - Ack: `message_id` is the acknowledged Message ID; body is empty.
 - Accept and Decline: `message_id` is the request ID (the initial handshake session
   ID); body is empty.
@@ -149,9 +153,65 @@ UTF-8 bytes after reassembly; `MAX_FRAGMENTS = 9`.
 - Proof: `message_id` is random; body is an optional address-control proof.
 
 Timestamps must be within 300 seconds of local time. Duplicate fragments must be
-byte-identical; conflicting duplicates drop the partial message. Reassembly state is
+byte-identical; conflicting duplicates drop the partial message. Every fragment of a
+message must carry the same `flags` value; a mismatch is a conflict and drops the
+partial message. Complete reassembly preserves the fragment flags. Reassembly state is
 bounded to 32 partial messages and 64 KiB per peer, 1,024 partial messages and 2 MiB
 globally, and expires after 30 seconds.
+
+## Structured messages (Phase 2B-1)
+
+A Message with `flags = FLAG_STRUCTURED` carries a bounded JSON object in version 1:
+
+```json
+{
+  "version": 1,
+  "text": "optional text",
+  "thread": {
+    "kind": "torrent",
+    "info_hash": "<40 lowercase hex>",
+    "name": "optional display label"
+  },
+  "magnet": {
+    "info_hash": "<40 lowercase hex>",
+    "name": "required display name",
+    "total_size": 123,
+    "magnet": "magnet:?xt=urn:btih:<40 hex>"
+  }
+}
+```
+
+`thread` is either the torrent form above (with optional `name`) or the trade form
+`{"kind": "trade", "reference": "<id>", "label": "<optional label>"}`. `magnet` is
+optional. `text` defaults to an empty string. Unknown fields at any level, wrong JSON
+types, trailing bytes, and versions other than 1 are rejected. The total serialized body
+is 1..=8,192 bytes.
+
+Validation:
+
+- At least one of `thread` or `magnet` must be present.
+- `text` may be empty only when `magnet` is present.
+- `info_hash` is 40 lowercase hex characters.
+- Torrent thread `name`, trade `label`, and magnet `name` are at most 128 UTF-8 bytes and
+  contain no control, bidi, or other unsafe alias characters. Magnet `name` is non-empty.
+- A trade `reference` is 1..=64 ASCII characters from `[A-Za-z0-9:_.-]`.
+- A magnet URI is 1..=2,048 bytes, starts with `magnet:?`, and contains no whitespace
+  or control characters. Every `&`-separated parameter contains `=`. At least one `xt`
+  parameter must be `urn:btih:<40 hex>` matching the card `info_hash` case-insensitively;
+  every `xt` parameter present must match it.
+- If a torrent thread and a magnet are both present, their `info_hash` values must match.
+- `total_size` is an optional unsigned 64-bit integer.
+
+Thread identity ignores display labels: two torrent threads are equal when their
+`info_hash` matches, and two trade threads when their `reference` matches. A valid
+structured message is stored, retried, acknowledged, and deduplicated like a plain
+message and counts as one message against the per-contact rate limit. An invalid
+structured frame (bad JSON, unknown field, version mismatch, bounds failure, or hash
+mismatch) is dropped silently: no Ack is sent and nothing is stored.
+
+Phase 2A clients reject any nonzero `flags` value, so they discard structured messages
+rather than falling back to treating the payload as text. Plain `flags = 0` messages
+remain compatible in both directions.
 
 ## Messages, receipts, and limits
 
@@ -200,9 +260,9 @@ Each contact has `outgoing_request`, `incoming_request`, `accepted_incoming`, an
 - Phase 1 contacts have no overlay node ID or stored token. Migration marks them
   unready; they need a fresh contact code import with replacement confirmation.
 
-## Store version 2
+## Store versions 2 and 3
 
-`ChatState` version 2 adds:
+`ChatState` version 2 added:
 
 - `Invitation.redeemed_by` and `redeemed_at`;
 - `ChatContact` request flags, `request_id`, encrypted `invitation_token`, `muted`,
@@ -210,8 +270,14 @@ Each contact has `outgoing_request`, `incoming_request`, `accepted_incoming`, an
 - `messages: Vec<StoredMessage>` with direction, state, attempts, and next retry time;
 - `seen: Vec<SeenMessageId>` with contact and receipt time.
 
-Version 1 states load through a migration adapter, preserve contacts, blocks, and the
-invitation, mark contacts unready, and save version 2 atomically. All existing
+`ChatState` version 3 adds optional `thread` and `magnet` fields to `StoredMessage`. It
+stores the validated structured fields; the 16 MiB stored-body cap counts the encoded
+structured JSON for structured messages, not just the text body.
+
+Version 2 states load through a migration adapter that preserves all data and bumps the
+version to 3 on the next atomic save. Version 1 states keep the conservative migration:
+preserve contacts, blocks, and the invitation, mark contacts unready, clear messages,
+seen IDs, and seen proofs, and write version 3 on the next atomic save. All existing
 permission, validation, and atomic-write rules apply.
 
 ## Integration constraints
@@ -227,8 +293,8 @@ permission, validation, and atomic-write rules apply.
 - Wallet lock, wallet switch, disable, or loss of the holding threshold clears active
   sessions, retries, and queued network work. Local history remains readable only while
   unlocked and eligible.
-- Phase 2A is the desktop surface. HTTP RPC and the daemon-backed chat session are
-  Phase 2B.
+- Phase 2A and Phase 2B-1 (desktop threads and magnet cards) are the desktop surface.
+  HTTP RPC, the daemon-backed chat session, and outbound relay sending remain Phase 2B.
 
 ## Required vectors and tests
 
@@ -239,6 +305,9 @@ permission, validation, and atomic-write rules apply.
 - Stateless transport accepts out-of-order nonces inside the window, rejects duplicates
   and old nonces, and rejects modified associated data.
 - Reassembly bounds and conflict handling, timestamp skew, dedupe persistence, retry
-  schedule, crossed-request acceptance, invitation redemption/idempotency, and store v1
-  to v2 migration.
+  schedule, crossed-request acceptance, invitation redemption/idempotency, and store
+  migrations from v1 and v2 to v3.
+- Structured message encode/decode bounds, flag rejection on all non-Message kinds and
+  unknown bits, fragment flag matching, invalid structured drop without Ack or storage,
+  thread filtering/summaries, and magnet card validation.
 - `cargo tree -i curve25519-dalek --edges normal --depth 1` lists only `x25519-dalek`.

@@ -1,6 +1,6 @@
 # Chat
 
-Status: Phase 2A implemented. Desktop clients exchange online, direct, end-to-end encrypted messages over the overlay. Phase 2B adds HTTP RPC, the daemon session, magnets, and torrent/trade threads.
+Status: Phase 2A and Phase 2B-1 implemented. Desktop clients exchange online, direct, end-to-end encrypted messages over the overlay, including torrent/trade threads and magnet cards. HTTP RPC, the daemon-backed chat session, and outbound relay sending remain Phase 2B.
 
 ## What works
 
@@ -10,6 +10,9 @@ Status: Phase 2A implemented. Desktop clients exchange online, direct, end-to-en
 - Scanning a code saves a preview. Choosing **Send request** starts the encrypted handshake and presents the token. The recipient must explicitly accept before either side can send text. Crossed requests require acceptance on both sides. Declining consumes the invitation.
 - Messages use `Noise_IK_25519_ChaChaPoly_SHA256` over the existing overlay UDP sessions, with stateless nonces, a replay window, authenticated frame metadata, and bounded reassembly. There is no TCP or plaintext fallback.
 - Texts are limited to 8 KiB UTF-8, split into at most 9 fragments of 960 bytes. The sender retries at 1, 2, 4, and 8 seconds with the same message ID and fresh transport nonces, then shows **Unconfirmed**. Recipients store the message and dedupe entry atomically before sending an Ack; duplicates are re-acknowledged without storing twice. Stored message history is also checked by contact and message ID after the one-hour seen-id retention expires, so a delayed retry after restart cannot duplicate history. Unconfirmed outgoing messages are re-armed once per engine restart. There are no read receipts.
+- Torrent and public trade conversations are threads inside a contact's chat, not separate contacts or subscriptions. **Discuss** on a torrent or trade order, and **Share** on a torrent, open `/chat` with that thread preselected; the conversation still requires choosing a contact explicitly. The chat thread bar shows **Main** plus thread chips merged from stored summaries and any pending navigation thread, and selecting a chip filters messages to that thread. Thread identity uses the info hash or trade reference; names and labels are untrusted display text only, and summaries contain no message bodies.
+- Structured messages carry an optional thread and/or magnet card in a versioned JSON payload on `FLAG_STRUCTURED`. Limits: thread `name`, trade `label`, and magnet `name` up to 128 UTF-8 bytes without control, bidi, or other unsafe alias characters; trade reference 1..=64 ASCII characters from `[A-Za-z0-9:_.-]`; magnet URI up to 2,048 bytes with a matching `xt=urn:btih:` hash; serialized payload up to 8,192 bytes. At least one of thread or magnet is required, empty text is allowed only with a magnet, and a torrent thread and magnet must share the same info hash. Structured messages count as one message toward the 30/minute limit; invalid structured frames are dropped silently without an Ack or storage, and plain messages remain unchanged.
+- Magnet cards render locally from the claimed fields in the message: a **Claimed torrent** label, claimed name, optional claimed size, and a shortened info hash. No metadata is fetched, no magnet link is rendered, and receiving a card never adds a torrent. **Download** requires an unlocked wallet address, calls the existing `addTorrent` path so the VTR holding gate applies, shows backend errors inline, and on success offers a link to the torrents page.
 - Contacts can be muted, removed, blocked, or unblocked. Blocking removes the contact and prevents re-import until unblocked; unblocking does not restore the contact. Muting suppresses notifications only.
 - Presence is opt-in per accepted contact. The desktop sends an encrypted heartbeat every 30 seconds and shows the peer online while a heartbeat was received within 90 seconds. Presence is off by default, stops on block, lock, disable, or eligibility loss, and does not answer public probes.
 - An optional wallet-address proof lets a user prove control of one VTR address inside an accepted conversation. The desktop prepares and displays the exact domain-separated message, the user explicitly confirms, and the wallet signs only that message. The recipient verifies the address signature and expiry and stores the verified address. Bounded seen-proof records keyed by contact, challenge, and issue time reject replays: a replayed valid proof does not update the verified timestamp or emit another event. The proof never spends VTR and never reuses the spending key as a chat key.
@@ -18,17 +21,17 @@ Status: Phase 2A implemented. Desktop clients exchange online, direct, end-to-en
 
 ## Limits
 
-- Up to 30 new messages per minute per accepted contact, counted in both directions against a local 60-second window. Duplicates do not count.
+- Up to 30 new messages per minute per accepted contact, counted in both directions against a local 60-second window. Structured thread/magnet messages count as one message. Duplicates do not count.
 - Up to 50 pending incoming requests. Handshakes are limited to 10 per minute per peer and 200 per minute globally.
 - Frame and byte budgets: 240 frames / 256 KiB per minute per peer; 2,000 frames / 4 MiB per minute globally. Retries count against frame and byte budgets.
-- History retains 1,000 messages per contact, 10,000 total, and 16 MiB of message bodies; oldest entries are evicted first. Seen IDs are kept for one hour with 1,000 per contact and 50,000 total caps. Seen address proofs are pruned at expiry with 1,000 per contact and 10,000 total caps. Message and seen IDs are unique per contact in stored state.
+- History retains 1,000 messages per contact, 10,000 total, and 16 MiB of message bodies; structured messages count their encoded JSON size against the body cap. Oldest entries are evicted first. Seen IDs are kept for one hour with 1,000 per contact and 50,000 total caps. Seen address proofs are pruned at expiry with 1,000 per contact and 10,000 total caps. Message and seen IDs are unique per contact in stored state.
 - Messages and timestamps older than five minutes are rejected. Reassembly state expires after 30 seconds; handshakes after 30 seconds; idle sessions after five minutes.
 
 ## What is not available
 
 - HTTP RPC routes and the daemon-backed chat session (Phase 2B).
-- Magnet sharing, torrent discussions, and trade conversations inside chat (Phase 2B).
-- Automatic outbound relay sending. Phase 2A uses direct overlay sessions; if no direct route exists, messages remain pending or unconfirmed.
+- Automatic outbound relay sending. Desktop chat uses direct overlay sessions; if no direct route exists, messages remain pending or unconfirmed.
+- Thread discovery, membership, or server-side thread state beyond local message filters and summaries. Magnet card metadata and names are unverified claims until the torrent is fetched.
 - Groups, channels, offline delivery, attachments, disappearing messages, multi-device sync, and OS notifications.
 - Anonymity. The overlay exposes network endpoints and traffic timing. Tor and I2P are separate transports.
 
@@ -42,7 +45,7 @@ The desktop public-testnet profile enables the overlay. If the overlay is unavai
 
 The profile ID and keys live in the encrypted wallet. Back up both the wallet file and the chat directory. Restoring a wallet seed or mnemonic alone does not restore chat keys. A 2.0.0 client cannot read a version 5 wallet after chat keys are added.
 
-Version 1 stores migrate to version 2 on load and save. Phase 1 contacts have no overlay node ID or stored invitation token; the UI asks for a fresh contact code and replacement confirmation before messaging.
+The store is version 3. Version 2 stores migrate by bumping the version and preserving all data. Version 1 stores use the conservative migration: contacts, blocks, and the invitation are preserved, contacts are marked unready, and old message/seen/proof data is cleared. Phase 2A clients reject the structured message flag and cannot render thread/magnet messages, but plain messages remain compatible. Phase 1 contacts have no overlay node ID or stored invitation token; the UI asks for a fresh contact code and replacement confirmation before messaging.
 
 If chat data exists for a different profile, including when this wallet has its own chat keys but no store for them, the client fails closed with a `chat data exists` message. Restore the wallet backup that created the data, or move the chat directory aside before creating a new identity. The client never silently replaces missing keys, creates a second profile beside existing data, or reads another profile's history.
 
@@ -56,7 +59,11 @@ If chat data exists for a different profile, including when this wallet has its 
 6. Toggle **Share online status** on one client and confirm the other shows the peer online while heartbeats arrive.
 7. On A, prepare an address proof, check the displayed message, confirm it, and verify B shows the address as verified.
 8. Mute the contact and send another message; confirm no notice appears on the muted side. Block and unblock the contact, then re-import a fresh code to restore the conversation.
-9. Disable chat on one client; the QR and conversation should disappear and the other side should stop receiving replies. Drop below the holding threshold and confirm the ineligible notice still offers **Disable chat** and that history disappears. Lock the wallet and confirm chat reports locked and clears content until unlock.
+9. On the torrents page, open **Share** on a completed or active torrent. Confirm chat opens with the torrent thread pending and a claimed magnet draft preview (name, optional size, shortened hash; no `magnet:?` text). Confirm no contact conversation is selected until a contact is chosen explicitly. Send the draft with empty or non-empty text; confirm the message appears in the torrent thread on the sender and receiver and the receiver shows a magnet card with claimed fields and no magnet link.
+10. On the receiver's magnet card, confirm **Download** is disabled without an unlocked wallet address and shows the unlock reason. With a funded unlocked wallet click **Download** and confirm the torrent is added through the normal holding gate (or shows the gate/backend error inline when refused or already added). Confirm receiving the card did not add the torrent automatically.
+11. Open **Discuss** on a torrent and **Discuss** on a trade order (order book and my orders). Confirm `/chat` opens the corresponding torrent or trade thread, thread chips filter Main/thread history, labels are display-only, and messages sent in a thread stay in that thread.
+12. Open chat with a pending torrent/trade thread and magnet draft, then disable chat or lose eligibility; confirm the thread bar, chips, pending thread, magnet draft, magnet cards, and history disappear and do not return after re-enabling (chat returns to Main with no pending thread/magnet). Repeat with wallet lock and profile polling failure, confirming cached content clears until access returns.
+13. Disable chat on one client; the QR and conversation should disappear and the other side should stop receiving replies. Drop below the holding threshold and confirm the ineligible notice still offers **Disable chat** and that history disappears. Lock the wallet and confirm chat reports locked and clears content until unlock.
 
 ## Related
 

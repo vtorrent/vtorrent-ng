@@ -46,7 +46,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Earnings | Strong | Lifetime totals, average yield, and CSV export; add payment-failure explanations |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Partial | Provide a shared BTC test environment |
-| Messaging | Implemented (Phase 2A desktop) | Noise IK messaging, requests, presence, address proof, and notifications landed; HTTP RPC/daemon chat (Phase 2B) and public internet/NAT field validation remain |
+| Messaging | Implemented (Phase 2A and 2B-1 desktop) | Noise IK messaging, requests, presence, address proof, threads/magnets, and notifications landed; HTTP RPC/daemon chat (Phase 2B), outbound relay sending, and public internet/NAT field validation remain |
 | Access policy | Verified | Configurable 100 VTR hold for add and resume; chat reuses it |
 
 ## 1. Download management
@@ -71,7 +71,9 @@ interoperability testing, a security review, or a soak on the final image.
 The core download path and per-file controls are in place. File selection,
 priorities, sequential order, and verified moves cover the everyday
 client-parity gaps. Automatic port mapping now covers home seeding; the
-remaining P1 work is per-session payment mapping and Phase 2B chat (HTTP RPC/daemon, magnet and thread conversations). Phase 2A desktop messaging has landed.
+remaining P1 work is per-session payment mapping and Phase 2B chat (HTTP RPC and
+daemon-backed chat). Phase 2A desktop messaging and Phase 2B-1 desktop magnets and
+torrent/trade threads have landed.
 
 ## 2. Connectivity and compatibility
 
@@ -147,14 +149,17 @@ needs a signed off-chain layer.
 | VTR and BTC order book | Partial | `TradePage.tsx`, DEX handlers, atomic-swap protocol | Polish and test the full journey |
 | Atomic-swap recovery | Partial | Protocol, recovery handlers, and tests | Shared test environment and more adversarial tests |
 | Shared BTC test environment | Missing | Public testnet selects Bitcoin regtest (`vtorrent-tauri/src/commands/node.rs`) | Provide a shared regtest or signet service |
-| Encrypted direct messages | Implemented (Phase 2A desktop) | Noise IK sessions, stateless transport, store v2, `ChatEngine`, Tauri worker, Chat page, and a real-overlay request/accept/message test | HTTP RPC/daemon chat (Phase 2B); public internet and NAT field evidence |
-| Contact discovery and blocking | Implemented (Phase 2A desktop) | QR requests, explicit and crossed acceptance, block/mute, presence, address proof, and notifications with tests | Phase 2B thread/magnet sharing; field validation |
-| Torrent and trade conversations | Missing | None | Phase 2B; depends on the chat core |
+| Encrypted direct messages | Implemented (Phase 2A desktop) | Noise IK sessions, stateless transport, store v3, `ChatEngine`, Tauri worker, Chat page, and a real-overlay request/accept/message test | HTTP RPC/daemon chat (Phase 2B); public internet and NAT field evidence |
+| Contact discovery and blocking | Implemented (Phase 2A desktop) | QR requests, explicit and crossed acceptance, block/mute, presence, address proof, and notifications with tests | Field validation |
+| Torrent and trade conversations | Implemented (Phase 2B-1 desktop) | `vtorrent-chat/src/structured.rs`, `engine.rs`, store v3, structured thread/magnet send/receive/retry/restart tests, thread filter/summary tests, and `ChatPage.tsx`/`ChatMagnetCard.tsx` UI tests | HTTP RPC/daemon chat (Phase 2B); public internet and NAT field evidence |
 
 Phase 2A delivers the reviewed chat core for the desktop: independent keys, encrypted
 history, Noise IK over the overlay, requests, delivery acknowledgements, presence, and
-an optional address proof. Phase 2B covers HTTP RPC, the daemon session, magnet sharing,
-and torrent/trade threads. Public internet and NAT field evidence remain.
+an optional address proof. Phase 2B-1 adds desktop torrent and public trade threads,
+bounded structured messages with `FLAG_STRUCTURED`, thread summaries/filtering, and
+locally rendered magnet cards with an explicit wallet-gated **Download** through the
+existing holding policy. The remaining Phase 2B work is HTTP RPC, the daemon-backed chat
+session, and outbound relay sending. Public internet and NAT field evidence remain.
 
 ## 6. Access policy
 
@@ -214,7 +219,7 @@ remaining P1 items are still open.
 | Item | Size | Why |
 |---|---|---|
 | Per-session payment failure mapping | S | Remaining earnings explainability |
-| Chat Phase 2B: HTTP RPC/daemon, magnet sharing, torrent and trade threads | L | Remaining chat surface |
+| Chat Phase 2B: HTTP RPC and daemon-backed chat session, outbound relay sending | L | Remaining chat surface |
 
 ### P2: after testnet feedback
 
@@ -282,4 +287,4 @@ machines with the shipped desktop build:
 - No Windows or macOS desktop journey was run on this commit.
 - No public multi-host testnet run was performed.
 - The retired 22-hour window does not cover this branch.
-- The VTR threshold and the Phase 2A chat protocol are implemented; Phase 2B extensions remain proposals.
+- The VTR threshold, the Phase 2A chat protocol, and Phase 2B-1 desktop threads and magnets are implemented; HTTP RPC/daemon chat and outbound relay sending remain proposals.
