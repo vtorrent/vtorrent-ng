@@ -1,20 +1,35 @@
 import { useEffect, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { Ban, Copy, RefreshCw, Trash2 } from 'lucide-react'
+import { Ban, Copy, RefreshCw, Send, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { describeError } from '../api'
 import {
+  acceptChatRequest,
   blockChatIdentity,
+  declineChatRequest,
   disableChat,
   enableChat,
   fetchChatProfile,
   fetchChatStatus,
   importChatContact,
+  listChatMessages,
+  muteChatContact,
   removeChatContact,
+  requestChatContact,
   rotateChatInvitation,
+  sendChatMessage,
   unblockChatIdentity,
+  type ChatContact,
+  type ChatMessage,
+  type ChatMessageState,
   type ChatProfile,
   type ChatStatus,
 } from '../hooks/useChat'
+
+const DELIVERY_LABELS: Record<ChatMessageState, string> = {
+  pending: 'Pending',
+  delivered: 'Delivered',
+  unconfirmed: 'Unconfirmed',
+}
 
 function shortKey(key: string): string {
   return key.length > 20 ? `${key.slice(0, 12)}...${key.slice(-8)}` : key
@@ -25,17 +40,44 @@ function formatExpiry(seconds: number | null): string {
   return new Date(seconds * 1000).toLocaleString()
 }
 
+function formatTimestamp(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString()
+}
+
+function contactCanSend(contact: ChatContact): boolean {
+  if (contact.outgoingRequest && contact.incomingRequest) {
+    return contact.acceptedIncoming && contact.acceptedOutgoing
+  }
+  if (contact.outgoingRequest) return contact.acceptedOutgoing
+  if (contact.incomingRequest) return contact.acceptedIncoming
+  return false
+}
+
+function contactStatusLabel(contact: ChatContact): string {
+  if (contactCanSend(contact)) return 'Accepted'
+  if (contact.incomingRequest && !contact.acceptedIncoming) return 'Incoming request'
+  if (contact.outgoingRequest && !contact.acceptedOutgoing) return 'Waiting for acceptance'
+  return 'New contact'
+}
+
 export default function ChatPage() {
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [profile, setProfile] = useState<ChatProfile | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [pollError, setPollError] = useState<string | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
   const [qr, setQr] = useState('')
   const [alias, setAlias] = useState('')
   const [replace, setReplace] = useState(false)
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const [messageState, setMessageState] = useState<{
+    signingKey: string | null
+    items: ChatMessage[]
+  }>({ signingKey: null, items: [] })
 
   useEffect(() => {
     let cancelled = false
@@ -62,9 +104,58 @@ export default function ChatPage() {
     }
   }, [reloadNonce])
 
+  const selectedContact =
+    profile?.contacts.find(contact => contact.signingKey === selectedKey) ??
+    profile?.contacts[0] ??
+    null
+  const selectedSigningKey = selectedContact?.signingKey ?? null
+  const chatReady = status?.state === 'enabled' && profile !== null
+  const messages = messageState.signingKey === selectedSigningKey ? messageState.items : []
+
+  useEffect(() => {
+    if (!chatReady || !selectedSigningKey) return
+    let cancelled = false
+    let inFlight = false
+    const loadMessages = async () => {
+      if (cancelled || inFlight) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      inFlight = true
+      try {
+        const next = await listChatMessages(selectedSigningKey, 50, null)
+        if (!cancelled) {
+          setMessageState({ signingKey: selectedSigningKey, items: next })
+          setPollError(null)
+        }
+      } catch (event) {
+        if (!cancelled) setPollError(describeError(event, 'Could not load messages'))
+      } finally {
+        inFlight = false
+      }
+    }
+    void loadMessages()
+    const interval = window.setInterval(() => {
+      void loadMessages()
+    }, 1000)
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') void loadMessages()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void loadMessages()
+    }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [chatReady, selectedSigningKey])
+
   const handleRetry = () => {
     setLoading(true)
     setError(null)
+    setPollError(null)
     setReloadNonce(current => current + 1)
   }
 
@@ -128,6 +219,45 @@ export default function ChatPage() {
       setProfile(await unblockChatIdentity(signingKey))
     })
 
+  const handleRequest = (signingKey: string) =>
+    run(async () => {
+      setProfile(await requestChatContact(signingKey))
+    })
+
+  const handleAccept = (signingKey: string) =>
+    run(async () => {
+      setProfile(await acceptChatRequest(signingKey))
+    })
+
+  const handleDecline = (signingKey: string) =>
+    run(async () => {
+      setProfile(await declineChatRequest(signingKey))
+    })
+
+  const handleMute = (contact: ChatContact) =>
+    run(async () => {
+      setProfile(await muteChatContact(contact.signingKey, !contact.muted))
+    })
+
+  const handleSend = () =>
+    run(async () => {
+      if (!selectedContact) return
+      const signingKey = selectedContact.signingKey
+      const body = draft.trim()
+      if (!body) return
+      const sent = await sendChatMessage(signingKey, body)
+      setDraft('')
+      setMessageState(current => ({
+        signingKey,
+        items: [
+          sent,
+          ...(current.signingKey === signingKey
+            ? current.items.filter(message => message.messageId !== sent.messageId)
+            : []),
+        ],
+      }))
+    })
+
   const handleCopy = () =>
     run(async () => {
       if (!profile?.qr) return
@@ -137,23 +267,33 @@ export default function ChatPage() {
     })
 
   const orphaned = status?.restoreRequired ?? false
+  const shownError = error ?? pollError
+  const routeAvailable = profile?.overlayNodeId != null
+  const messagingAllowed =
+    selectedContact !== null &&
+    routeAvailable &&
+    selectedContact.overlayNodeId !== null &&
+    contactCanSend(selectedContact)
+  const orderedMessages = [...messages].sort((left, right) => {
+    if (left.timestamp !== right.timestamp) return left.timestamp - right.timestamp
+    return left.messageId.localeCompare(right.messageId)
+  })
 
   return (
     <div className="p-6 space-y-6">
       <header>
         <h1 className="text-2xl font-semibold text-white">Chat</h1>
         <p className="text-sm text-gray-400">
-          Private messages over the vTorrent overlay. Message transport is not enabled in this
-          build.
+          Private messages over the vTorrent overlay. Messages are encrypted end to end.
         </p>
       </header>
 
-      {error && (
+      {shownError && (
         <div
           data-testid="chat-error"
           className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
         >
-          <p>{error}</p>
+          <p>{shownError}</p>
           <button
             data-testid="chat-retry"
             type="button"
@@ -279,6 +419,37 @@ export default function ChatPage() {
               ) : (
                 <p className="text-sm text-gray-400">No active invitation.</p>
               )}
+
+              <div
+                data-testid="chat-route"
+                className="w-full rounded-lg border border-navy-800 bg-navy-950/60 px-3 py-2 text-xs text-gray-400"
+              >
+                {profile.overlayNodeId ? (
+                  <div className="space-y-1">
+                    <p>
+                      Overlay node{' '}
+                      <code
+                        data-testid="chat-overlay-node-id"
+                        className="break-all font-mono text-gray-300"
+                      >
+                        {profile.overlayNodeId}
+                      </code>
+                    </p>
+                    {profile.endpoint && (
+                      <p>
+                        Endpoint{' '}
+                        <code data-testid="chat-endpoint" className="font-mono text-gray-300">
+                          {profile.endpoint}
+                        </code>
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p data-testid="chat-offline" className="text-amber-300">
+                    Chat networking is offline: no overlay route is available.
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-3">
@@ -324,53 +495,271 @@ export default function ChatPage() {
             </div>
           </section>
 
-          <section className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-4">
-            <div>
+          <section className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+            <div className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-4">
               <h2 className="text-lg font-medium text-white">Contacts</h2>
               {profile.contacts.length === 0 ? (
                 <p className="text-sm text-gray-400">No saved contacts.</p>
               ) : (
-                <ul className="mt-2 divide-y divide-navy-800">
-                  {profile.contacts.map(contact => (
-                    <li
-                      key={contact.signingKey}
-                      data-testid="chat-contact"
-                      className="flex flex-wrap items-center justify-between gap-3 py-3"
-                    >
-                      <div>
-                        <p className="text-sm text-gray-200">
-                          {contact.alias || shortKey(contact.signingKey)}
-                        </p>
-                        <p className="font-mono text-xs text-gray-500">
-                          {shortKey(contact.signingKey)}
-                        </p>
-                      </div>
-                      <div className="flex gap-2">
+                <ul className="divide-y divide-navy-800">
+                  {profile.contacts.map(contact => {
+                    const selected = contact.signingKey === selectedContact?.signingKey
+                    return (
+                      <li
+                        key={contact.signingKey}
+                        data-testid="chat-contact"
+                        className={`flex flex-wrap items-center justify-between gap-3 py-3 ${
+                          selected ? 'rounded-lg bg-navy-800/40 px-2' : ''
+                        }`}
+                      >
                         <button
-                          data-testid={`chat-remove-${contact.signingKey}`}
                           type="button"
-                          disabled={busy}
-                          onClick={() => handleRemove(contact.signingKey)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-navy-700 px-2.5 py-1.5 text-xs text-gray-300 disabled:opacity-50"
+                          data-testid={`chat-select-${contact.signingKey}`}
+                          aria-pressed={selected}
+                          onClick={() => setSelectedKey(contact.signingKey)}
+                          className="min-w-0 flex-1 text-left"
                         >
-                          <Trash2 size={12} /> Remove
+                          <p className="text-sm text-gray-200">
+                            {contact.alias || shortKey(contact.signingKey)}
+                          </p>
+                          <p className="font-mono text-xs text-gray-500">
+                            {shortKey(contact.signingKey)}
+                          </p>
+                          <span
+                            data-testid={`chat-contact-status-${contact.signingKey}`}
+                            className="mt-1 inline-block rounded border border-navy-700 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-gray-400"
+                          >
+                            {contactStatusLabel(contact)}
+                          </span>
+                          {contact.muted && (
+                            <span
+                              data-testid={`chat-muted-${contact.signingKey}`}
+                              className="mt-1 ml-1 inline-block rounded border border-amber-500/30 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-amber-300"
+                            >
+                              Muted
+                            </span>
+                          )}
                         </button>
-                        <button
-                          data-testid={`chat-block-${contact.signingKey}`}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleBlock(contact.signingKey)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 px-2.5 py-1.5 text-xs text-red-300 disabled:opacity-50"
-                        >
-                          <Ban size={12} /> Block
-                        </button>
-                      </div>
-                    </li>
-                  ))}
+                        <div className="flex gap-2">
+                          <button
+                            data-testid={`chat-mute-${contact.signingKey}`}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleMute(contact)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-navy-700 px-2.5 py-1.5 text-xs text-gray-300 disabled:opacity-50"
+                          >
+                            {contact.muted ? <Volume2 size={12} /> : <VolumeX size={12} />}
+                            {contact.muted ? 'Unmute' : 'Mute'}
+                          </button>
+                          <button
+                            data-testid={`chat-remove-${contact.signingKey}`}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleRemove(contact.signingKey)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-navy-700 px-2.5 py-1.5 text-xs text-gray-300 disabled:opacity-50"
+                          >
+                            <Trash2 size={12} /> Remove
+                          </button>
+                          <button
+                            data-testid={`chat-block-${contact.signingKey}`}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleBlock(contact.signingKey)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 px-2.5 py-1.5 text-xs text-red-300 disabled:opacity-50"
+                          >
+                            <Ban size={12} /> Block
+                          </button>
+                        </div>
+                      </li>
+                    )
+                  })}
                 </ul>
               )}
             </div>
 
+            <div
+              data-testid="chat-conversation"
+              className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-4"
+            >
+              {selectedContact ? (
+                <>
+                  <header className="space-y-1 border-b border-navy-800 pb-3">
+                    <h2 className="text-lg font-medium text-white">
+                      {`${
+                        selectedContact.alias || shortKey(selectedContact.signingKey)
+                      } · ${shortKey(selectedContact.signingKey)}`}
+                    </h2>
+                    <p data-testid="chat-request-status" className="text-xs text-gray-400">
+                      {contactStatusLabel(selectedContact)}
+                    </p>
+                    {selectedContact.lastSeenAt !== null && (
+                      <p data-testid="chat-last-seen" className="text-xs text-gray-500">
+                        Last seen {formatTimestamp(selectedContact.lastSeenAt)}
+                      </p>
+                    )}
+                    {selectedContact.verifiedAddress && (
+                      <p data-testid="chat-verified-address" className="text-xs text-emerald-300">
+                        Verified address{' '}
+                        <code className="font-mono">{selectedContact.verifiedAddress}</code>
+                      </p>
+                    )}
+                  </header>
+
+                  {!selectedContact.overlayNodeId && (
+                    <p
+                      data-testid="chat-reimport"
+                      className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                    >
+                      Re-import contact code
+                    </p>
+                  )}
+
+                  {selectedContact.incomingRequest && !selectedContact.acceptedIncoming && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-navy-700 bg-navy-950/60 p-3">
+                      <p className="flex-1 text-xs text-gray-300">
+                        This contact wants to connect.
+                      </p>
+                      <button
+                        data-testid={`chat-accept-${selectedContact.signingKey}`}
+                        type="button"
+                        disabled={busy || !routeAvailable}
+                        onClick={() => handleAccept(selectedContact.signingKey)}
+                        className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        data-testid={`chat-decline-${selectedContact.signingKey}`}
+                        type="button"
+                        disabled={busy || !routeAvailable}
+                        onClick={() => handleDecline(selectedContact.signingKey)}
+                        className="rounded-lg border border-navy-700 px-3 py-1.5 text-xs text-gray-300 disabled:opacity-50"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  )}
+
+                  {!selectedContact.outgoingRequest &&
+                    !selectedContact.incomingRequest &&
+                    selectedContact.overlayNodeId && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-navy-700 bg-navy-950/60 p-3">
+                        <p className="flex-1 text-xs text-gray-300">
+                          Send a request to start messaging.
+                        </p>
+                        <button
+                          data-testid={`chat-send-request-${selectedContact.signingKey}`}
+                          type="button"
+                          disabled={busy || !routeAvailable}
+                          onClick={() => handleRequest(selectedContact.signingKey)}
+                          className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                        >
+                          Send request
+                        </button>
+                      </div>
+                    )}
+
+                  {selectedContact.outgoingRequest && !selectedContact.acceptedOutgoing && (
+                    <p
+                      data-testid="chat-outgoing-waiting"
+                      className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                    >
+                      Waiting for contact to accept your request.
+                    </p>
+                  )}
+
+                  <div
+                    data-testid="chat-messages"
+                    className="max-h-80 space-y-3 overflow-y-auto rounded-lg border border-navy-800 bg-navy-950/40 p-3"
+                  >
+                    {orderedMessages.length === 0 ? (
+                      <p className="text-xs text-gray-500">No messages yet.</p>
+                    ) : (
+                      orderedMessages.map(message => {
+                        const outgoing = message.direction === 'outgoing'
+                        return (
+                          <div
+                            key={message.messageId}
+                            data-testid="chat-message"
+                            className={`flex ${outgoing ? 'justify-end' : 'justify-start'}`}
+                          >
+                            <div
+                              className={`max-w-[80%] rounded-lg px-3 py-2 text-sm ${
+                                outgoing
+                                  ? 'bg-vtorrent-500/20 text-gray-100'
+                                  : 'bg-navy-800 text-gray-200'
+                              }`}
+                            >
+                              <p
+                                data-testid={`chat-message-body-${message.messageId}`}
+                                className="whitespace-pre-wrap break-words"
+                              >
+                                {message.body}
+                              </p>
+                              <div className="mt-1 flex items-center gap-2 text-[10px] text-gray-400">
+                                <time
+                                  dateTime={new Date(message.timestamp * 1000).toISOString()}
+                                >
+                                  {formatTimestamp(message.timestamp)}
+                                </time>
+                                {outgoing && (
+                                  <span
+                                    data-testid={`chat-message-state-${message.messageId}`}
+                                  >
+                                    {DELIVERY_LABELS[message.state]}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )
+                      })
+                    )}
+                  </div>
+
+                  {selectedContact.overlayNodeId && (
+                    <form
+                      data-testid="chat-send-form"
+                      className="space-y-2"
+                      onSubmit={event => {
+                        event.preventDefault()
+                        if (messagingAllowed && !busy && draft.trim()) void handleSend()
+                      }}
+                    >
+                      <textarea
+                        data-testid="chat-message-input"
+                        value={draft}
+                        onChange={event => setDraft(event.target.value)}
+                        rows={2}
+                        maxLength={8192}
+                        disabled={busy || !messagingAllowed}
+                        placeholder={
+                          messagingAllowed
+                            ? 'Write a message...'
+                            : 'Messaging is not available for this contact'
+                        }
+                        className="w-full rounded-lg border border-navy-700 bg-navy-950 px-3 py-2 text-sm text-gray-200 disabled:opacity-60"
+                      />
+                      <button
+                        data-testid="chat-send"
+                        type="submit"
+                        disabled={busy || !messagingAllowed || !draft.trim()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-vtorrent-500 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+                      >
+                        <Send size={13} /> Send
+                      </button>
+                    </form>
+                  )}
+                </>
+              ) : (
+                <p className="text-sm text-gray-400">
+                  Select a contact to view the conversation.
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-navy-700 bg-navy-900/60 p-5 space-y-4">
             <div>
               <h2 className="text-lg font-medium text-white">Blocked</h2>
               {profile.blocks.length === 0 ? (

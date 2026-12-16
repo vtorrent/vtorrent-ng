@@ -16,8 +16,17 @@ export interface ChatContact {
   overlayNodeId: string | null
   endpoint: string | null
   alias: string | null
-  invitationDigest: string
   addedAt: number
+  outgoingRequest: boolean
+  incomingRequest: boolean
+  acceptedIncoming: boolean
+  acceptedOutgoing: boolean
+  requestId: string | null
+  muted: boolean
+  presenceEnabled: boolean
+  lastSeenAt: number | null
+  verifiedAddress: string | null
+  verifiedAt: number | null
 }
 
 export interface ChatBlock {
@@ -33,8 +42,23 @@ export interface ChatProfile {
   enabled: boolean
   qr: string | null
   qrExpiresAt: number | null
+  overlayNodeId: string | null
+  endpoint: string | null
   contacts: ChatContact[]
   blocks: ChatBlock[]
+}
+
+export type ChatMessageState = 'pending' | 'delivered' | 'unconfirmed'
+export type ChatMessageDirection = 'incoming' | 'outgoing'
+
+export interface ChatMessage {
+  messageId: string
+  contactSigningKey: string
+  direction: ChatMessageDirection
+  body: string
+  timestamp: number
+  state: ChatMessageState
+  attempts: number
 }
 
 function requireDesktop(): void {
@@ -88,4 +112,43 @@ export async function blockChatIdentity(signingKey: string): Promise<ChatProfile
 
 export async function unblockChatIdentity(signingKey: string): Promise<ChatProfile> {
   return invokeChat<ChatProfile>('unblock_chat_identity', { signingKey })
+}
+
+export async function requestChatContact(signingKey: string): Promise<ChatProfile> {
+  return invokeChat<ChatProfile>('request_chat_contact', { signingKey })
+}
+
+export async function acceptChatRequest(signingKey: string): Promise<ChatProfile> {
+  return invokeChat<ChatProfile>('accept_chat_request', { signingKey })
+}
+
+export async function declineChatRequest(signingKey: string): Promise<ChatProfile> {
+  return invokeChat<ChatProfile>('decline_chat_request', { signingKey })
+}
+
+export async function sendChatMessage(signingKey: string, body: string): Promise<ChatMessage> {
+  return invokeChat<ChatMessage>('send_chat_message', { signingKey, body })
+}
+
+export async function listChatMessages(
+  signingKey: string,
+  limit: number | null = 50,
+  before: number | null = null,
+): Promise<ChatMessage[]> {
+  return invokeChat<ChatMessage[]>('list_chat_messages', {
+    signingKey,
+    limit,
+    before,
+  })
+}
+
+export async function muteChatContact(signingKey: string, muted: boolean): Promise<ChatProfile> {
+  return invokeChat<ChatProfile>('mute_chat_contact', { signingKey, muted })
+}
+
+export async function setChatPresenceEnabled(
+  signingKey: string,
+  enabled: boolean,
+): Promise<ChatProfile> {
+  return invokeChat<ChatProfile>('set_chat_presence_enabled', { signingKey, enabled })
 }

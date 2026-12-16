@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatPage from './ChatPage'
-import type { ChatContact, ChatProfile } from '../hooks/useChat'
+import type { ChatContact, ChatMessage, ChatProfile } from '../hooks/useChat'
 
 const chat = vi.hoisted(() => ({
   status: vi.fn(),
@@ -15,6 +15,13 @@ const chat = vi.hoisted(() => ({
   removeContact: vi.fn(),
   block: vi.fn(),
   unblock: vi.fn(),
+  request: vi.fn(),
+  accept: vi.fn(),
+  decline: vi.fn(),
+  send: vi.fn(),
+  listMessages: vi.fn(),
+  mute: vi.fn(),
+  setPresence: vi.fn(),
 }))
 
 vi.mock('../hooks/useChat', () => ({
@@ -27,17 +34,38 @@ vi.mock('../hooks/useChat', () => ({
   removeChatContact: chat.removeContact,
   blockChatIdentity: chat.block,
   unblockChatIdentity: chat.unblock,
+  requestChatContact: chat.request,
+  acceptChatRequest: chat.accept,
+  declineChatRequest: chat.decline,
+  sendChatMessage: chat.send,
+  listChatMessages: chat.listMessages,
+  muteChatContact: chat.mute,
+  setChatPresenceEnabled: chat.setPresence,
 }))
 
-const contact: ChatContact = {
-  signingKey: 'cc'.repeat(33),
-  noiseKey: 'dd'.repeat(32),
-  overlayNodeId: null,
-  endpoint: null,
-  alias: 'Bob',
-  invitationDigest: 'ee'.repeat(32),
-  addedAt: 1,
+function makeContact(overrides: Partial<ChatContact> = {}): ChatContact {
+  return {
+    signingKey: 'cc'.repeat(33),
+    noiseKey: 'dd'.repeat(32),
+    overlayNodeId: '11'.repeat(32),
+    endpoint: '127.0.0.1:22530',
+    alias: 'Bob',
+    addedAt: 1,
+    outgoingRequest: false,
+    incomingRequest: false,
+    acceptedIncoming: false,
+    acceptedOutgoing: false,
+    requestId: null,
+    muted: false,
+    presenceEnabled: false,
+    lastSeenAt: null,
+    verifiedAddress: null,
+    verifiedAt: null,
+    ...overrides,
+  }
 }
+
+const contact = makeContact()
 
 const profile: ChatProfile = {
   network: 'vtorrent-testnet',
@@ -47,6 +75,8 @@ const profile: ChatProfile = {
   enabled: true,
   qr: 'vtrchat1:abc',
   qrExpiresAt: 2_000_000_000,
+  overlayNodeId: '99'.repeat(32),
+  endpoint: '127.0.0.1:22526',
   contacts: [],
   blocks: [],
 }
@@ -70,6 +100,14 @@ describe('ChatPage', () => {
     chat.removeContact.mockReset()
     chat.block.mockReset()
     chat.unblock.mockReset()
+    chat.request.mockReset()
+    chat.accept.mockReset()
+    chat.decline.mockReset()
+    chat.send.mockReset()
+    chat.listMessages.mockReset()
+    chat.mute.mockReset()
+    chat.setPresence.mockReset()
+    chat.listMessages.mockResolvedValue([])
   })
 
   afterEach(cleanup)
@@ -191,5 +229,212 @@ describe('ChatPage', () => {
     fireEvent.click(await screen.findByTestId('chat-disable'))
     expect(await screen.findByTestId('chat-enable')).toBeInTheDocument()
     expect(screen.queryByTestId('chat-qr-value')).not.toBeInTheDocument()
+  })
+
+  it('shows incoming requests and accepts them', async () => {
+    const key = contact.signingKey
+    const incoming = makeContact({
+      incomingRequest: true,
+      requestId: '55'.repeat(16),
+    })
+    const accepted = { ...incoming, acceptedIncoming: true }
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [incoming] })
+    chat.accept.mockResolvedValue({ ...profile, contacts: [accepted] })
+    render(<ChatPage />)
+    const acceptButton = await screen.findByTestId(`chat-accept-${key}`)
+    expect(screen.getByTestId('chat-request-status')).toHaveTextContent('Incoming request')
+    fireEvent.click(acceptButton)
+    await waitFor(() => expect(chat.accept).toHaveBeenCalledWith(key))
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-request-status')).toHaveTextContent('Accepted'),
+    )
+    expect(screen.queryByTestId(`chat-accept-${key}`)).not.toBeInTheDocument()
+  })
+
+  it('shows a preview and sends the request', async () => {
+    const key = contact.signingKey
+    const preview = makeContact()
+    const waiting = {
+      ...preview,
+      outgoingRequest: true,
+      requestId: '77'.repeat(16),
+    }
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [preview] })
+    chat.request.mockResolvedValue({ ...profile, contacts: [waiting] })
+    render(<ChatPage />)
+    const requestButton = await screen.findByTestId(`chat-send-request-${key}`)
+    expect(screen.getByTestId('chat-request-status')).toHaveTextContent('New contact')
+    fireEvent.click(requestButton)
+    await waitFor(() => expect(chat.request).toHaveBeenCalledWith(key))
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-request-status')).toHaveTextContent(/waiting/i),
+    )
+    expect(screen.getByTestId('chat-outgoing-waiting')).toBeInTheDocument()
+    expect(screen.queryByTestId(`chat-send-request-${key}`)).not.toBeInTheDocument()
+  })
+
+  it('sends a message and shows delivery state', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: '88'.repeat(16),
+    })
+    const pending: ChatMessage = {
+      messageId: '12'.repeat(16),
+      contactSigningKey: accepted.signingKey,
+      direction: 'outgoing',
+      body: 'hello there',
+      timestamp: 1_700_000_000,
+      state: 'pending',
+      attempts: 0,
+    }
+    const delivered: ChatMessage = { ...pending, state: 'delivered' }
+    let stored: ChatMessage[] = []
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockImplementation(async () => stored)
+    chat.send.mockImplementation(async () => {
+      stored = [pending]
+      return pending
+    })
+    render(<ChatPage />)
+    const input = await screen.findByTestId('chat-message-input')
+    fireEvent.change(input, { target: { value: 'hello there' } })
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() => expect(chat.send).toHaveBeenCalledWith(accepted.signingKey, 'hello there'))
+    expect(await screen.findByTestId(`chat-message-body-${pending.messageId}`)).toHaveTextContent(
+      'hello there',
+    )
+    expect(screen.getByTestId(`chat-message-state-${pending.messageId}`)).toHaveTextContent(
+      'Pending',
+    )
+    stored = [delivered]
+    await waitFor(
+      () =>
+        expect(screen.getByTestId(`chat-message-state-${pending.messageId}`)).toHaveTextContent(
+          'Delivered',
+        ),
+      { timeout: 3000 },
+    )
+  })
+
+  it('crossed request disables send until both accept', async () => {
+    const key = contact.signingKey
+    const crossed = makeContact({
+      outgoingRequest: true,
+      incomingRequest: true,
+      acceptedOutgoing: true,
+      acceptedIncoming: false,
+      requestId: '99'.repeat(16),
+    })
+    const bothAccepted = { ...crossed, acceptedIncoming: true }
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [crossed] })
+    chat.accept.mockResolvedValue({ ...profile, contacts: [bothAccepted] })
+    render(<ChatPage />)
+    const input = await screen.findByTestId('chat-message-input')
+    expect(input).toBeDisabled()
+    expect(screen.getByTestId('chat-send')).toBeDisabled()
+    fireEvent.click(screen.getByTestId(`chat-accept-${key}`))
+    await waitFor(() => expect(chat.accept).toHaveBeenCalledWith(key))
+    await waitFor(() => expect(screen.getByTestId('chat-message-input')).toBeEnabled())
+    fireEvent.change(screen.getByTestId('chat-message-input'), {
+      target: { value: 'ready now' },
+    })
+    expect(screen.getByTestId('chat-send')).toBeEnabled()
+  })
+
+  it('blocks and mutes a contact', async () => {
+    const key = contact.signingKey
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: 'aa'.repeat(16),
+    })
+    const muted = { ...accepted, muted: true }
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.mute.mockResolvedValue({ ...profile, contacts: [muted] })
+    chat.block.mockResolvedValue({
+      ...profile,
+      contacts: [],
+      blocks: [{ signingKey: key, blockedAt: 5 }],
+    })
+    render(<ChatPage />)
+    fireEvent.click(await screen.findByTestId(`chat-mute-${key}`))
+    await waitFor(() => expect(chat.mute).toHaveBeenCalledWith(key, true))
+    await waitFor(() => expect(screen.getByTestId(`chat-mute-${key}`)).toHaveTextContent('Unmute'))
+    fireEvent.click(screen.getByTestId(`chat-block-${key}`))
+    await waitFor(() => expect(chat.block).toHaveBeenCalledWith(key))
+    expect(await screen.findByTestId(`chat-unblock-${key}`)).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-contact')).not.toBeInTheDocument()
+  })
+
+  it('shows offline/unavailable route', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: 'bb'.repeat(16),
+    })
+    const offlineProfile = {
+      ...profile,
+      overlayNodeId: null,
+      endpoint: null,
+      contacts: [accepted],
+    }
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue(offlineProfile)
+    chat.listMessages.mockRejectedValue('chat is offline/unavailable')
+    render(<ChatPage />)
+    expect(await screen.findByTestId('chat-offline')).toHaveTextContent(/offline/i)
+    expect(await screen.findByTestId('chat-error')).toHaveTextContent('chat is offline/unavailable')
+    expect(screen.getByTestId('chat-send')).toBeDisabled()
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockResolvedValue([])
+    fireEvent.click(screen.getByTestId('chat-retry'))
+    expect(await screen.findByTestId('chat-route')).toHaveTextContent(profile.overlayNodeId!)
+    expect(await screen.findByTestId('chat-endpoint')).toHaveTextContent('127.0.0.1:22526')
+    await waitFor(() => expect(screen.queryByTestId('chat-offline')).not.toBeInTheDocument())
+  })
+
+  it('renders message bodies as text', async () => {
+    const accepted = makeContact({
+      outgoingRequest: true,
+      acceptedOutgoing: true,
+      requestId: 'cc'.repeat(16),
+    })
+    const body = '<img src=x onerror=alert(1)><b>not html</b>'
+    const incomingMessage: ChatMessage = {
+      messageId: 'dd'.repeat(16),
+      contactSigningKey: accepted.signingKey,
+      direction: 'incoming',
+      body,
+      timestamp: 1_700_000_000,
+      state: 'delivered',
+      attempts: 0,
+    }
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [accepted] })
+    chat.listMessages.mockResolvedValue([incomingMessage])
+    const { container } = render(<ChatPage />)
+    const bodyNode = await screen.findByTestId(`chat-message-body-${incomingMessage.messageId}`)
+    expect(bodyNode.textContent).toBe(body)
+    expect(bodyNode.querySelector('img')).toBeNull()
+    expect(bodyNode.querySelector('b')).toBeNull()
+    expect(container.querySelector('img')).toBeNull()
+    expect(document.title).not.toContain('not html')
+  })
+
+  it('requires re-import for legacy contacts without an overlay node id', async () => {
+    const key = contact.signingKey
+    const legacy = makeContact({ overlayNodeId: null, endpoint: null })
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [legacy] })
+    render(<ChatPage />)
+    expect(await screen.findByTestId('chat-reimport')).toHaveTextContent('Re-import contact code')
+    expect(screen.queryByTestId('chat-message-input')).not.toBeInTheDocument()
+    expect(screen.queryByTestId(`chat-send-request-${key}`)).not.toBeInTheDocument()
   })
 })
