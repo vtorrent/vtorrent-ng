@@ -13,7 +13,7 @@ pub mod state;
 #[cfg(test)]
 mod tests {
     #[test]
-    fn default_capability_grants_core_path() {
+    fn default_capability_grants_core_path_and_event() {
         let raw = include_str!("../capabilities/default.json");
         let value: serde_json::Value =
             serde_json::from_str(raw).expect("default capability must be valid JSON");
@@ -25,5 +25,21 @@ mod tests {
                 .as_str()
                 .is_some_and(|p| p == "core:default" || p == "core:path:default")
         }));
+        let has_default_event_permission = permissions.iter().any(|permission| {
+            permission
+                .as_str()
+                .is_some_and(|p| p == "core:event:default")
+        });
+        let has_explicit_event_commands = ["core:event:allow-listen", "core:event:allow-unlisten"]
+            .iter()
+            .all(|required| {
+                permissions
+                    .iter()
+                    .any(|permission| permission.as_str() == Some(required))
+            });
+        assert!(
+            has_default_event_permission || has_explicit_event_commands,
+            "default capability must grant desktop event listen/unlisten"
+        );
     }
 }
