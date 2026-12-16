@@ -35,6 +35,7 @@ vtorrent-store = { path = "../vtorrent-store" }
 vtorrent-torrent = { path = "../vtorrent-torrent" }
 vtorrent-btc     = { path = "../vtorrent-btc" }
 vtorrent-chat    = { path = "../vtorrent-chat" }
+vtorrent-chat-runtime = { path = "../vtorrent-chat-runtime" }
 anyhow = { workspace = true }
 hex = "0.4"
 bitcoin = { workspace = true }

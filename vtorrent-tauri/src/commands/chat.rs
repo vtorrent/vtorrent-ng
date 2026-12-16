@@ -1,7 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
 use tokio::sync::oneshot;
 
 use vtorrent_chat::{
@@ -9,38 +8,23 @@ use vtorrent_chat::{
     ChatRoute, ChatService, ChatStore, MagnetCard, StoredMessage, ThreadFilter, ThreadRef,
     ThreadSummary, CHAT_PROOF_VERSION,
 };
+use vtorrent_chat_runtime::{ChatAccess, ChatStatus};
 use vtorrent_core::keys::PrivateKey;
 use vtorrent_rpc::handlers::wallet::{qualifying_vtr_balance, require_vtr_holding};
 use vtorrent_rpc::state::AppState as RpcAppState;
 use zeroize::Zeroizing;
 
+pub use vtorrent_chat_runtime::ChatAccessState;
+
 use crate::chat_runtime::{AddressProofPreview, AddressProofSent, ChatCommand};
 use crate::error::{Result, TauriError};
 use crate::state::AppState;
 
-/// Chat access state shown by the desktop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChatAccessState {
-    Locked,
-    Offline,
-    Ineligible,
-    Disabled,
-    Enabled,
-}
-
 /// Chat status without any contact or message content.
-#[derive(Debug, Clone, Serialize)]
-pub struct ChatStatusResult {
-    pub state: ChatAccessState,
-    pub message: String,
-    pub required_sats: u64,
-    pub balance_sats: u64,
-    pub restore_required: bool,
-}
+pub(crate) type ChatStatusResult = ChatStatus;
 
 #[tauri::command]
-pub async fn get_chat_status(state: tauri::State<'_, AppState>) -> Result<ChatStatusResult> {
+pub async fn get_chat_status(state: tauri::State<'_, AppState>) -> Result<ChatStatus> {
     get_chat_status_impl(state.inner()).await
 }
 
@@ -215,13 +199,13 @@ pub async fn send_chat_address_proof(
     .await
 }
 
-async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
+pub(crate) async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
     let rpc = {
         let guard = state.node.lock().await;
         match guard.as_ref() {
             Some(handle) => handle.rpc_state.clone(),
             None => {
-                return Ok(ChatStatusResult {
+                return Ok(ChatStatus {
                     state: ChatAccessState::Offline,
                     message: "Start the node to use chat.".into(),
                     required_sats: 0,
@@ -243,7 +227,7 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
             .map(|path| path.is_some())
             .unwrap_or(false);
     if !wallet_present || !rpc.is_wallet_unlocked().await {
-        return Ok(ChatStatusResult {
+        return Ok(ChatStatus {
             state: ChatAccessState::Locked,
             message: "Unlock your wallet to use chat.".into(),
             required_sats: required,
@@ -253,7 +237,7 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
     }
     let balance = qualifying_vtr_balance(&rpc).await;
     if balance < required {
-        return Ok(ChatStatusResult {
+        return Ok(ChatStatus {
             state: ChatAccessState::Ineligible,
             message: format!(
                 "Using chat requires holding at least {:.2} VTR; this wallet has {:.2} VTR. Staked and delegated VTR count.",
@@ -286,7 +270,7 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
     };
     let Some(secrets) = secrets else {
         if !existing.is_empty() {
-            return Ok(ChatStatusResult {
+            return Ok(ChatStatus {
                 state: ChatAccessState::Disabled,
                 message: orphan_message(&app_data_dir, network),
                 required_sats: required,
@@ -294,7 +278,7 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
                 restore_required: true,
             });
         }
-        return Ok(ChatStatusResult {
+        return Ok(ChatStatus {
             state: ChatAccessState::Disabled,
             message: "Chat is not enabled.".into(),
             required_sats: required,
@@ -303,7 +287,7 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
         });
     };
     if !profiles_match(&existing, Some(&secrets.profile_id)) {
-        return Ok(ChatStatusResult {
+        return Ok(ChatStatus {
             state: ChatAccessState::Disabled,
             message: orphan_message(&app_data_dir, network),
             required_sats: required,
@@ -313,7 +297,7 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
     }
     let store = ChatStore::new(&app_data_dir, network, &secrets)?;
     if !store.exists() {
-        return Ok(ChatStatusResult {
+        return Ok(ChatStatus {
             state: ChatAccessState::Disabled,
             message: "Chat is not enabled.".into(),
             required_sats: required,
@@ -327,18 +311,13 @@ async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusResult> {
     } else {
         (ChatAccessState::Disabled, "Chat is not enabled.")
     };
-    Ok(ChatStatusResult {
+    Ok(ChatStatus {
         state,
         message: message.into(),
         required_sats: required,
         balance_sats: balance,
         restore_required: false,
     })
-}
-
-pub(crate) struct ChatAccess {
-    pub(crate) network: ChatNetwork,
-    pub(crate) app_data_dir: PathBuf,
 }
 
 pub(crate) async fn chat_access(state: &AppState) -> Result<ChatAccess> {
@@ -357,16 +336,13 @@ pub(crate) async fn chat_access(state: &AppState) -> Result<ChatAccess> {
         .await
         .map_err(TauriError::Chat)?;
     let network = chat_network(&rpc);
-    let app_data_dir = state
+    let _ = state
         .app_data_dir
         .lock()
         .unwrap()
         .clone()
         .ok_or_else(|| TauriError::Internal("app data directory is not set".into()))?;
-    Ok(ChatAccess {
-        network,
-        app_data_dir,
-    })
+    Ok(ChatAccess { network })
 }
 
 pub(crate) fn build_chat_service_for_access(
@@ -376,14 +352,13 @@ pub(crate) fn build_chat_service_for_access(
     create: bool,
     route: Option<ChatRoute>,
 ) -> Result<ChatService> {
-    build_chat_service(
-        state,
-        access.network,
-        &access.app_data_dir,
-        now,
-        create,
-        route,
-    )
+    let app_data_dir = state
+        .app_data_dir
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| TauriError::Internal("app data directory is not set".into()))?;
+    build_chat_service(state, access.network, &app_data_dir, now, create, route)
 }
 
 async fn worker_sender(state: &AppState) -> Option<tokio::sync::mpsc::Sender<ChatCommand>> {
@@ -399,10 +374,11 @@ fn worker_stopped() -> TauriError {
     TauriError::Chat("chat worker is not running".into())
 }
 
-async fn await_worker<T>(reply: oneshot::Receiver<Result<T>>) -> Result<T> {
+async fn await_worker<T>(reply: oneshot::Receiver<vtorrent_chat_runtime::Result<T>>) -> Result<T> {
     reply
         .await
         .map_err(|_| TauriError::Chat("chat worker stopped".into()))?
+        .map_err(TauriError::from)
 }
 
 fn chat_offline() -> TauriError {
@@ -1538,8 +1514,9 @@ mod tests {
 
     #[tokio::test]
     async fn worker_routes_profile_and_settings_with_overlay_route() {
-        use crate::chat_runtime::{spawn_chat_worker, ChannelTransport, ChatTransport};
+        use crate::chat_runtime::{spawn_chat_worker, ChannelTransport};
         use std::sync::Arc;
+        use vtorrent_chat_runtime::ChatTransport;
 
         let (app, _dir, _rpc) = unlocked_test_app(0).await;
         let state = app.state::<AppState>();

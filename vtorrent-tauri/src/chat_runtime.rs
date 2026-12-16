@@ -1,1609 +1,167 @@
-use std::collections::HashMap;
-use std::future::Future;
+#[cfg(test)]
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
-use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{interval, timeout, MissedTickBehavior};
+use tokio::sync::{mpsc, watch};
 
-use vtorrent_chat::{
-    is_global_endpoint, ChatContactView, ChatDatagram, ChatEngine, ChatError, ChatEvent,
-    ChatNetwork, ChatProfile, ChatRoute, MagnetCard, StoredMessage, ThreadFilter, ThreadRef,
-    ThreadSummary,
+use vtorrent_chat::{ChatNetwork, ChatRoute, ChatService};
+#[cfg(test)]
+use vtorrent_chat_runtime::ChatTransport;
+use vtorrent_chat_runtime::{
+    BoxFuture, ChatAccess, ChatEventSink, ChatHost, ChatRuntimeError, ChatStatus, WalletSnapshot,
 };
 use vtorrent_node::node::{ChatOverlay, OverlayChatDatagram};
 
 use crate::commands::chat::{
-    build_chat_service_for_access, chat_access, disable_chat_locked, ChatAccess,
+    build_chat_service_for_access, chat_access, disable_chat_locked, get_chat_status_impl,
 };
-use crate::error::{Result, TauriError};
 use crate::state::AppState;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+pub use vtorrent_chat_runtime::{
+    AddressProofMessage, AddressProofPreview, AddressProofSent, ChatCommand, ChatRuntimeHandle,
+};
 
-/// Boxed future used by the chat transport trait.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type ChatWorkerHandle = ChatRuntimeHandle;
+type ChatRuntimeResult<T> = vtorrent_chat_runtime::Result<T>;
 
-/// Minimal overlay transport used by the chat worker.
-pub trait ChatTransport: Send + Sync {
-    fn node_id(&self) -> String;
-    fn endpoint(&self) -> Option<SocketAddr>;
-    fn is_connected<'a>(
-        &'a self,
-        node_id: &'a str,
-    ) -> BoxFuture<'a, std::result::Result<bool, String>>;
-    fn send<'a>(
-        &'a self,
-        node_id: &'a str,
-        payload: Vec<u8>,
-    ) -> BoxFuture<'a, std::result::Result<(), String>>;
-    fn connect<'a>(
-        &'a self,
-        node_id: &'a str,
-        endpoint: SocketAddr,
-    ) -> BoxFuture<'a, std::result::Result<(), String>>;
-    fn connect_known<'a>(
-        &'a self,
-        _node_id: &'a str,
-    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
-        Box::pin(async { Ok(true) })
-    }
-    fn known_endpoint<'a>(&'a self, _node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
-        Box::pin(async { None })
+pub struct TauriChatHost<R: Runtime + 'static> {
+    app: AppHandle<R>,
+}
+
+impl<R: Runtime + 'static> TauriChatHost<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
+        Self { app }
     }
 }
 
-/// Production chat transport over the node's overlay handle.
-pub struct OverlayTransport {
-    overlay: ChatOverlay,
-}
-
-impl OverlayTransport {
-    pub fn new(overlay: ChatOverlay) -> Self {
-        Self { overlay }
-    }
-}
-
-impl ChatTransport for OverlayTransport {
-    fn node_id(&self) -> String {
-        self.overlay.node_id().to_string()
-    }
-
-    fn endpoint(&self) -> Option<SocketAddr> {
-        self.overlay.endpoint()
-    }
-
-    fn is_connected<'a>(
-        &'a self,
-        node_id: &'a str,
-    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
-        Box::pin(async move { Ok(self.overlay.is_connected(node_id).await) })
-    }
-
-    fn send<'a>(
-        &'a self,
-        node_id: &'a str,
-        payload: Vec<u8>,
-    ) -> BoxFuture<'a, std::result::Result<(), String>> {
+impl<R: Runtime + 'static> ChatHost for TauriChatHost<R> {
+    fn status<'a>(&'a self, _now: u64) -> BoxFuture<'a, ChatRuntimeResult<ChatStatus>> {
+        let app = self.app.clone();
         Box::pin(async move {
-            let wrapped = vtorrent_node::node::encode_chat_netmessage(&payload);
-            self.overlay
-                .send(node_id, &wrapped)
+            let state = app.state::<AppState>();
+            get_chat_status_impl(state.inner())
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(ChatRuntimeError::from)
         })
     }
 
-    fn connect<'a>(
-        &'a self,
-        node_id: &'a str,
-        endpoint: SocketAddr,
-    ) -> BoxFuture<'a, std::result::Result<(), String>> {
+    fn access<'a>(&'a self, _now: u64) -> BoxFuture<'a, ChatRuntimeResult<ChatAccess>> {
+        let app = self.app.clone();
         Box::pin(async move {
-            self.overlay
-                .connect(node_id, endpoint)
+            let state = app.state::<AppState>();
+            chat_access(state.inner())
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(ChatRuntimeError::from)
         })
     }
 
-    fn connect_known<'a>(
+    fn build_service<'a>(
         &'a self,
-        node_id: &'a str,
-    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+        access: &'a ChatAccess,
+        now: u64,
+        create: bool,
+        route: Option<ChatRoute>,
+    ) -> BoxFuture<'a, ChatRuntimeResult<ChatService>> {
+        let app = self.app.clone();
         Box::pin(async move {
-            self.overlay
-                .connect_known(node_id)
-                .await
-                .map_err(|error| error.to_string())
+            let state = app.state::<AppState>();
+            build_chat_service_for_access(state.inner(), access, now, create, route)
+                .map_err(ChatRuntimeError::from)
         })
     }
 
-    fn known_endpoint<'a>(&'a self, node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
+    fn disable<'a>(&'a self, now: u64) -> BoxFuture<'a, ChatRuntimeResult<()>> {
+        let app = self.app.clone();
         Box::pin(async move {
-            self.overlay
-                .known_endpoint(node_id)
+            let state = app.state::<AppState>();
+            disable_chat_locked(state.inner(), now)
                 .await
-                .map(|endpoint| endpoint.addr)
+                .map_err(ChatRuntimeError::from)
+        })
+    }
+
+    fn wallet_snapshot<'a>(
+        &'a self,
+        network: ChatNetwork,
+    ) -> BoxFuture<'a, ChatRuntimeResult<WalletSnapshot>> {
+        let app = self.app.clone();
+        Box::pin(async move {
+            let state = app.state::<AppState>();
+            let wallet_path = state.wallet_path.lock().ok().and_then(|path| path.clone());
+            let profile_id = state.wallet.lock().ok().and_then(|wallet| {
+                wallet.as_ref().and_then(|wallet| {
+                    wallet
+                        .chat_secrets(network)
+                        .map(|secrets| secrets.profile_id.clone())
+                })
+            });
+            Ok(WalletSnapshot {
+                wallet_path,
+                network: Some(network),
+                profile_id,
+            })
         })
     }
 }
 
-/// Exact address-proof message awaiting explicit user confirmation.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct AddressProofPreview {
-    pub challenge_hex: String,
-    pub issued_at: u64,
-    pub expires_at: u64,
-    pub message: String,
+pub struct TauriEventSink<R: Runtime + 'static> {
+    app: AppHandle<R>,
 }
 
-/// Result of sending a confirmed address proof.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct AddressProofSent {
-    pub address: String,
-    pub message: String,
-}
-
-/// Worker-recomputed address-proof message and its signing identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AddressProofMessage {
-    pub message: String,
-    pub sender_signing_key: [u8; 33],
-    pub network: ChatNetwork,
-}
-
-/// Command sent to the running chat worker.
-pub enum ChatCommand {
-    Enable {
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    Disable {
-        reply: oneshot::Sender<Result<()>>,
-    },
-    Profile {
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    RotateInvitation {
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    ImportContact {
-        qr: String,
-        alias: Option<String>,
-        replace: bool,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    ConfirmEndpoint {
-        signing_key: String,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    RemoveContact {
-        signing_key: String,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    Block {
-        signing_key: String,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    Unblock {
-        signing_key: String,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    Request {
-        signing_key: String,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    Accept {
-        signing_key: String,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    Decline {
-        signing_key: String,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    Send {
-        signing_key: String,
-        body: String,
-        thread: Option<ThreadRef>,
-        magnet: Option<MagnetCard>,
-        reply: oneshot::Sender<Result<StoredMessage>>,
-    },
-    List {
-        signing_key: String,
-        limit: usize,
-        before: Option<u64>,
-        filter: ThreadFilter,
-        reply: oneshot::Sender<Result<Vec<StoredMessage>>>,
-    },
-    ListThreads {
-        signing_key: String,
-        reply: oneshot::Sender<Result<Vec<ThreadSummary>>>,
-    },
-    SetMuted {
-        signing_key: String,
-        muted: bool,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    SetPresence {
-        signing_key: String,
-        enabled: bool,
-        reply: oneshot::Sender<Result<ChatProfile>>,
-    },
-    PrepareProof {
-        contact_signing_key: String,
-        address: String,
-        reply: oneshot::Sender<Result<AddressProofPreview>>,
-    },
-    ProofMessage {
-        contact_signing_key: String,
-        address: String,
-        challenge_hex: String,
-        issued_at: u64,
-        expires_at: u64,
-        reply: oneshot::Sender<Result<AddressProofMessage>>,
-    },
-    SendProof {
-        contact_signing_key: String,
-        payload: Vec<u8>,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    Stop,
-}
-
-/// Handle to the running chat worker.
-#[derive(Clone)]
-pub struct ChatWorkerHandle {
-    tx: mpsc::Sender<ChatCommand>,
-    #[cfg(test)]
-    probe: Arc<WorkerProbe>,
-}
-
-impl ChatWorkerHandle {
-    pub fn sender(&self) -> mpsc::Sender<ChatCommand> {
-        self.tx.clone()
-    }
-
-    #[cfg(test)]
-    pub fn engine_active_for_test(&self) -> bool {
-        self.probe.active.load(Ordering::SeqCst)
-    }
-
-    #[cfg(test)]
-    pub fn engine_sessions_for_test(&self) -> usize {
-        self.probe.sessions.load(Ordering::SeqCst)
+impl<R: Runtime + 'static> TauriEventSink<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
+        Self { app }
     }
 }
 
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct WorkerProbe {
-    active: std::sync::atomic::AtomicBool,
-    sessions: std::sync::atomic::AtomicUsize,
+impl<R: Runtime + 'static> ChatEventSink for TauriEventSink<R> {
+    fn emit_unread(&self, contact_signing_key: &str, alias: Option<&str>) {
+        let payload = serde_json::json!({
+            "contact_signing_key": contact_signing_key,
+            "alias": alias,
+            "count": 1,
+        });
+        let _ = self.app.emit("chat-unread", payload);
+    }
+
+    fn emit_address_proof(&self, contact_signing_key: &str, address: &str, verified_at: u64) {
+        let payload = serde_json::json!({
+            "kind": "address_proof",
+            "contact_signing_key": contact_signing_key,
+            "address": address,
+            "verified_at": verified_at,
+        });
+        let _ = self.app.emit("chat-event", payload);
+    }
 }
 
-/// Spawn the production worker and watch the node's overlay handle.
 pub fn start_chat_worker<R: Runtime + 'static>(
     app: AppHandle<R>,
     chat_rx: mpsc::Receiver<OverlayChatDatagram>,
-    mut overlay_watch: watch::Receiver<Option<ChatOverlay>>,
-) -> ChatWorkerHandle {
-    let (transport_tx, transport_rx) = watch::channel(None::<Arc<dyn ChatTransport>>);
-    tokio::spawn(async move {
-        loop {
-            let mapped = overlay_watch
-                .borrow_and_update()
-                .clone()
-                .map(|overlay| Arc::new(OverlayTransport::new(overlay)) as Arc<dyn ChatTransport>);
-            if transport_tx.send(mapped).is_err() {
-                break;
-            }
-            if overlay_watch.changed().await.is_err() {
-                break;
-            }
-        }
-    });
-    spawn_chat_worker(app, chat_rx, transport_rx)
+    overlay_watch: watch::Receiver<Option<ChatOverlay>>,
+) -> ChatRuntimeHandle {
+    vtorrent_chat_runtime::start_chat_runtime(
+        Arc::new(TauriChatHost::new(app.clone())),
+        chat_rx,
+        overlay_watch,
+        Arc::new(TauriEventSink::new(app)),
+    )
 }
 
-/// Spawn the chat worker with a transport watch (used directly by tests).
+#[cfg(test)]
 pub fn spawn_chat_worker<R: Runtime + 'static>(
     app: AppHandle<R>,
     chat_rx: mpsc::Receiver<OverlayChatDatagram>,
     transport_watch: watch::Receiver<Option<Arc<dyn ChatTransport>>>,
-) -> ChatWorkerHandle {
-    let (command_tx, command_rx) = mpsc::channel(64);
-    #[cfg(test)]
-    let probe = Arc::new(WorkerProbe::default());
-    let worker = Worker {
-        app,
-        engine: None,
-        engine_route: None,
-        engine_snapshot: None,
-        transport: None,
-        generation: Arc::new(AtomicU64::new(0)),
-        connect_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
-        #[cfg(test)]
-        probe: Arc::clone(&probe),
-    };
-    tokio::spawn(worker.run(chat_rx, transport_watch, command_rx));
-    ChatWorkerHandle {
-        tx: command_tx,
-        #[cfg(test)]
-        probe,
-    }
+) -> ChatRuntimeHandle {
+    vtorrent_chat_runtime::spawn_chat_runtime(
+        Arc::new(TauriChatHost::new(app.clone())),
+        chat_rx,
+        transport_watch,
+        Arc::new(TauriEventSink::new(app)),
+    )
 }
-
-struct Outbound {
-    to_node_id: String,
-    payload: Vec<u8>,
-    endpoint: Option<SocketAddr>,
-    endpoint_confirmed: bool,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct WalletSnapshot {
-    wallet_path: Option<PathBuf>,
-    profile_id: Option<String>,
-}
-
-fn current_wallet_snapshot(state: &AppState, network: ChatNetwork) -> WalletSnapshot {
-    let wallet_path = state.wallet_path.lock().ok().and_then(|path| path.clone());
-    let profile_id = state.wallet.lock().ok().and_then(|wallet| {
-        wallet.as_ref().and_then(|wallet| {
-            wallet
-                .chat_secrets(network)
-                .map(|secrets| secrets.profile_id.clone())
-        })
-    });
-    WalletSnapshot {
-        wallet_path,
-        profile_id,
-    }
-}
-
-fn offline_error() -> TauriError {
-    TauriError::Chat("chat is offline/unavailable".into())
-}
-
-fn contact_can_exchange(contact: &ChatContactView) -> bool {
-    match (contact.outgoing_request, contact.incoming_request) {
-        (true, true) => contact.accepted_incoming && contact.accepted_outgoing,
-        (true, false) => contact.accepted_outgoing,
-        (false, true) => contact.accepted_incoming,
-        (false, false) => false,
-    }
-}
-
-fn validate_proof_address(address: &str) -> Result<()> {
-    if address.is_empty()
-        || address.len() > 128
-        || address.chars().any(char::is_control)
-        || vtorrent_core::address::Address::parse(address).is_err()
-    {
-        return Err(TauriError::from(ChatError::Serialization(
-            "invalid chat proof address".into(),
-        )));
-    }
-    Ok(())
-}
-
-fn decode_proof_challenge(challenge_hex: &str) -> Result<[u8; 16]> {
-    if challenge_hex.len() != 32 {
-        return Err(TauriError::from(ChatError::Serialization(
-            "address proof challenge must be 32 hex characters".into(),
-        )));
-    }
-    let bytes = hex::decode(challenge_hex).map_err(|_| {
-        TauriError::from(ChatError::Serialization(
-            "address proof challenge must be 32 hex characters".into(),
-        ))
-    })?;
-    bytes.try_into().map_err(|_| {
-        TauriError::from(ChatError::Serialization(
-            "address proof challenge must be 32 hex characters".into(),
-        ))
-    })
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-struct Worker<R: Runtime + 'static> {
-    app: AppHandle<R>,
-    engine: Option<ChatEngine>,
-    engine_route: Option<ChatRoute>,
-    engine_snapshot: Option<WalletSnapshot>,
-    transport: Option<Arc<dyn ChatTransport>>,
-    generation: Arc<AtomicU64>,
-    connect_guards: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    #[cfg(test)]
-    probe: Arc<WorkerProbe>,
-}
-
-impl<R: Runtime + 'static> Worker<R> {
-    async fn run(
-        mut self,
-        mut chat_rx: mpsc::Receiver<OverlayChatDatagram>,
-        mut transport_watch: watch::Receiver<Option<Arc<dyn ChatTransport>>>,
-        mut command_rx: mpsc::Receiver<ChatCommand>,
-    ) {
-        self.transport = transport_watch.borrow_and_update().clone();
-        let mut tick = interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut revalidate = interval(Duration::from_secs(2));
-        revalidate.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut chat_closed = false;
-        let mut transport_closed = false;
-        loop {
-            tokio::select! {
-                command = command_rx.recv() => {
-                    let Some(command) = command else { break; };
-                    let stop = matches!(command, ChatCommand::Stop);
-                    self.handle_command(command, unix_now()).await;
-                    if stop { break; }
-                }
-                ingress = chat_rx.recv(), if !chat_closed => {
-                    match ingress {
-                        Some(datagram) => self.handle_ingress(datagram, unix_now()).await,
-                        None => chat_closed = true,
-                    }
-                }
-                changed = transport_watch.changed(), if !transport_closed => {
-                    match changed {
-                        Ok(()) => {
-                            self.transport = transport_watch.borrow_and_update().clone();
-                            self.revalidate(unix_now()).await;
-                        }
-                        Err(_) => {
-                            transport_closed = true;
-                            self.transport = None;
-                            self.revalidate(unix_now()).await;
-                        }
-                    }
-                }
-                _ = tick.tick() => self.tick_engine(unix_now()).await,
-                _ = revalidate.tick() => self.revalidate(unix_now()).await,
-            }
-        }
-        self.drop_engine();
-    }
-
-    fn drop_engine(&mut self) {
-        if self.engine.take().is_some() {
-            self.generation.fetch_add(1, Ordering::SeqCst);
-        }
-        self.engine_route = None;
-        self.engine_snapshot = None;
-        self.refresh_probe();
-    }
-
-    fn refresh_probe(&self) {
-        #[cfg(test)]
-        {
-            self.probe
-                .active
-                .store(self.engine.is_some(), Ordering::SeqCst);
-            self.probe.sessions.store(
-                self.engine
-                    .as_ref()
-                    .map(|engine| engine.stats().sessions)
-                    .unwrap_or(0),
-                Ordering::SeqCst,
-            );
-        }
-    }
-
-    fn current_route(&self) -> Option<ChatRoute> {
-        let transport = self.transport.as_ref()?;
-        let overlay_node_id: [u8; 32] = hex::decode(transport.node_id()).ok()?.try_into().ok()?;
-        Some(ChatRoute {
-            overlay_node_id,
-            endpoint: transport.endpoint(),
-        })
-    }
-
-    async fn prepare(
-        &mut self,
-        state: &AppState,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatAccess> {
-        let access = match chat_access(state).await {
-            Ok(access) => access,
-            Err(error) => {
-                self.drop_engine();
-                return Err(error);
-            }
-        };
-        let snapshot = current_wallet_snapshot(state, access.network);
-        if self.engine.is_some() && self.engine_snapshot.as_ref() != Some(&snapshot) {
-            self.drop_engine();
-        }
-        let route = self.current_route();
-        if self.engine.is_some()
-            && (route.is_none() || self.engine_route.as_ref() != route.as_ref())
-        {
-            self.drop_engine();
-        }
-        if let Some(engine) = self.engine.as_ref() {
-            match engine.profile(now) {
-                Ok(_) => {}
-                Err(ChatError::Disabled) => self.drop_engine(),
-                Err(error) => {
-                    self.drop_engine();
-                    return Err(error.into());
-                }
-            }
-        }
-        if self.engine.is_none() {
-            if let Some(route) = route {
-                match build_chat_service_for_access(state, &access, now, false, Some(route)) {
-                    Ok(service) => match service.profile(now) {
-                        Ok(_) => {
-                            let mut engine = ChatEngine::from_service(service, route);
-                            let output = match engine.tick(now) {
-                                Ok(output) => output,
-                                Err(error) => {
-                                    self.drop_engine();
-                                    return Err(error.into());
-                                }
-                            };
-                            self.engine_route = Some(route);
-                            self.engine_snapshot = Some(snapshot);
-                            self.engine = Some(engine);
-                            self.enqueue_engine_datagrams(output.datagrams, outbox);
-                            events.extend(output.events);
-                        }
-                        Err(ChatError::Disabled) => {}
-                        Err(error) => return Err(error.into()),
-                    },
-                    Err(TauriError::Chat(message))
-                        if message == ChatError::Disabled.to_string() => {}
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        self.refresh_probe();
-        Ok(access)
-    }
-
-    fn enqueue_engine_datagrams(&self, datagrams: Vec<ChatDatagram>, outbox: &mut Vec<Outbound>) {
-        for datagram in datagrams {
-            let endpoint_info = self
-                .engine
-                .as_ref()
-                .and_then(|engine| engine.peer_endpoint_info(&datagram.to_node_id));
-            let endpoint = endpoint_info.and_then(|info| info.endpoint);
-            let endpoint_confirmed = endpoint_info.map(|info| info.confirmed).unwrap_or(true);
-            outbox.push(Outbound {
-                to_node_id: datagram.to_node_id,
-                payload: datagram.payload,
-                endpoint,
-                endpoint_confirmed,
-            });
-        }
-    }
-
-    fn require_route(&self) -> Result<ChatRoute> {
-        self.current_route().ok_or_else(offline_error)
-    }
-
-    fn connect_guard(&self, node_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut guards = self
-            .connect_guards
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        guards
-            .entry(node_id.to_string())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    }
-
-    fn dispatch(&self, outbox: Vec<Outbound>) {
-        if outbox.is_empty() {
-            return;
-        }
-        let Some(transport) = self.transport.clone() else {
-            return;
-        };
-        let generation = Arc::clone(&self.generation);
-        let current_generation = generation.load(Ordering::SeqCst);
-        for outbound in outbox {
-            let transport = Arc::clone(&transport);
-            let generation = Arc::clone(&generation);
-            let connect_guard = self.connect_guard(&outbound.to_node_id);
-            tokio::spawn(async move {
-                if generation.load(Ordering::SeqCst) != current_generation {
-                    return;
-                }
-                let connect_lock = connect_guard.lock().await;
-                if generation.load(Ordering::SeqCst) != current_generation {
-                    return;
-                }
-                if outbound.endpoint.is_some_and(|endpoint| {
-                    !is_global_endpoint(endpoint) && !outbound.endpoint_confirmed
-                }) {
-                    return;
-                }
-                let already_connected = timeout(
-                    CONNECT_TIMEOUT,
-                    transport.is_connected(&outbound.to_node_id),
-                )
-                .await
-                .is_ok_and(|result| matches!(result, Ok(true)));
-                if !already_connected {
-                    let mut connected = false;
-                    if let Some(endpoint) = outbound.endpoint {
-                        connected = timeout(
-                            CONNECT_TIMEOUT,
-                            transport.connect(&outbound.to_node_id, endpoint),
-                        )
-                        .await
-                        .is_ok_and(|result| result.is_ok());
-                    }
-                    if !connected {
-                        let known = timeout(
-                            CONNECT_TIMEOUT,
-                            transport.known_endpoint(&outbound.to_node_id),
-                        )
-                        .await
-                        .ok()
-                        .flatten();
-                        let known_allowed = match known {
-                            Some(endpoint) => {
-                                outbound.endpoint_confirmed || is_global_endpoint(endpoint)
-                            }
-                            None => outbound.endpoint_confirmed,
-                        };
-                        if !known_allowed {
-                            return;
-                        }
-                        connected = timeout(
-                            CONNECT_TIMEOUT,
-                            transport.connect_known(&outbound.to_node_id),
-                        )
-                        .await
-                        .is_ok_and(|result| matches!(result, Ok(true)));
-                    }
-                    if !connected || generation.load(Ordering::SeqCst) != current_generation {
-                        return;
-                    }
-                }
-                drop(connect_lock);
-                if generation.load(Ordering::SeqCst) != current_generation {
-                    return;
-                }
-                let _ = timeout(
-                    SEND_TIMEOUT,
-                    transport.send(&outbound.to_node_id, outbound.payload),
-                )
-                .await;
-            });
-        }
-    }
-
-    fn emit_events(&self, events: Vec<ChatEvent>, now: u64) {
-        for event in events {
-            match event {
-                ChatEvent::Unread {
-                    contact_signing_key,
-                } => {
-                    let Some(contact) = self
-                        .engine
-                        .as_ref()
-                        .and_then(|engine| engine.profile(now).ok())
-                        .and_then(|profile| {
-                            profile
-                                .contacts
-                                .into_iter()
-                                .find(|contact| contact.signing_key == contact_signing_key)
-                        })
-                    else {
-                        continue;
-                    };
-                    if contact.muted {
-                        continue;
-                    }
-                    let payload = serde_json::json!({
-                        "contact_signing_key": contact_signing_key,
-                        "alias": contact.alias,
-                        "count": 1,
-                    });
-                    let _ = self.app.emit("chat-unread", payload);
-                }
-                ChatEvent::AddressProof {
-                    contact_signing_key,
-                    address,
-                    verified_at,
-                } => {
-                    let payload = serde_json::json!({
-                        "kind": "address_proof",
-                        "contact_signing_key": contact_signing_key,
-                        "address": address,
-                        "verified_at": verified_at,
-                    });
-                    let _ = self.app.emit("chat-event", payload);
-                }
-            }
-        }
-    }
-
-    async fn require_engine(
-        &mut self,
-        state: &AppState,
-        access: &ChatAccess,
-        now: u64,
-    ) -> Result<&mut ChatEngine> {
-        if self.engine.is_none() {
-            let enabled = match build_chat_service_for_access(state, access, now, false, None) {
-                Ok(service) => match service.profile(now) {
-                    Ok(_) => true,
-                    Err(ChatError::Disabled) => false,
-                    Err(error) => return Err(error.into()),
-                },
-                Err(TauriError::Chat(message)) if message == ChatError::Disabled.to_string() => {
-                    false
-                }
-                Err(error) => return Err(error),
-            };
-            if !enabled {
-                return Err(TauriError::from(ChatError::Disabled));
-            }
-            return Err(offline_error());
-        }
-        Ok(self.engine.as_mut().expect("engine is present"))
-    }
-
-    async fn handle_command(&mut self, command: ChatCommand, now: u64) {
-        if matches!(command, ChatCommand::Stop) {
-            self.drop_engine();
-            return;
-        }
-        let app = self.app.clone();
-        let state = app.state::<AppState>();
-        let mut outbox = Vec::new();
-        let mut events = Vec::new();
-        let guard = state.chat_lock.lock().await;
-        match command {
-            ChatCommand::Stop => unreachable!("stop is handled before locking"),
-            ChatCommand::Enable { reply } => {
-                let result = self
-                    .cmd_enable(state.inner(), now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::Disable { reply } => {
-                self.drop_engine();
-                let result = disable_chat_locked(state.inner(), now).await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::Profile { reply } => {
-                let result = self
-                    .cmd_profile(state.inner(), now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::RotateInvitation { reply } => {
-                let result = self
-                    .cmd_rotate(state.inner(), now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::ImportContact {
-                qr,
-                alias,
-                replace,
-                reply,
-            } => {
-                let result = self
-                    .cmd_import(
-                        state.inner(),
-                        &qr,
-                        alias.as_deref(),
-                        replace,
-                        now,
-                        &mut outbox,
-                        &mut events,
-                    )
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::ConfirmEndpoint { signing_key, reply } => {
-                let result = self
-                    .cmd_confirm_endpoint(
-                        state.inner(),
-                        &signing_key,
-                        now,
-                        &mut outbox,
-                        &mut events,
-                    )
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::RemoveContact { signing_key, reply } => {
-                let result = self
-                    .cmd_remove(state.inner(), &signing_key, now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::Block { signing_key, reply } => {
-                let result = self
-                    .cmd_block(state.inner(), &signing_key, now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::Unblock { signing_key, reply } => {
-                let result = self
-                    .cmd_unblock(state.inner(), &signing_key, now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::Request { signing_key, reply } => {
-                let result = self
-                    .cmd_request(state.inner(), &signing_key, now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::Accept { signing_key, reply } => {
-                let result = self
-                    .cmd_accept(state.inner(), &signing_key, now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::Decline { signing_key, reply } => {
-                let result = self
-                    .cmd_decline(state.inner(), &signing_key, now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::Send {
-                signing_key,
-                body,
-                thread,
-                magnet,
-                reply,
-            } => {
-                let result = self
-                    .cmd_send(
-                        state.inner(),
-                        &signing_key,
-                        &body,
-                        thread,
-                        magnet,
-                        now,
-                        &mut outbox,
-                        &mut events,
-                    )
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::List {
-                signing_key,
-                limit,
-                before,
-                filter,
-                reply,
-            } => {
-                let result = self
-                    .cmd_list(
-                        state.inner(),
-                        &signing_key,
-                        limit,
-                        before,
-                        filter,
-                        now,
-                        &mut outbox,
-                        &mut events,
-                    )
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::ListThreads { signing_key, reply } => {
-                let result = self
-                    .cmd_list_threads(state.inner(), &signing_key, now, &mut outbox, &mut events)
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::SetMuted {
-                signing_key,
-                muted,
-                reply,
-            } => {
-                let result = self
-                    .cmd_set_muted(
-                        state.inner(),
-                        &signing_key,
-                        muted,
-                        now,
-                        &mut outbox,
-                        &mut events,
-                    )
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::SetPresence {
-                signing_key,
-                enabled,
-                reply,
-            } => {
-                let result = self
-                    .cmd_set_presence(
-                        state.inner(),
-                        &signing_key,
-                        enabled,
-                        now,
-                        &mut outbox,
-                        &mut events,
-                    )
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::PrepareProof {
-                contact_signing_key,
-                address,
-                reply,
-            } => {
-                let result = self
-                    .cmd_prepare_proof(
-                        state.inner(),
-                        &contact_signing_key,
-                        &address,
-                        now,
-                        &mut outbox,
-                        &mut events,
-                    )
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::ProofMessage {
-                contact_signing_key,
-                address,
-                challenge_hex,
-                issued_at,
-                expires_at,
-                reply,
-            } => {
-                let result = self
-                    .cmd_proof_message(
-                        state.inner(),
-                        &contact_signing_key,
-                        &address,
-                        &challenge_hex,
-                        issued_at,
-                        expires_at,
-                        now,
-                        &mut outbox,
-                        &mut events,
-                    )
-                    .await;
-                let _ = reply.send(result);
-            }
-            ChatCommand::SendProof {
-                contact_signing_key,
-                payload,
-                reply,
-            } => {
-                let result = self
-                    .cmd_send_proof(
-                        state.inner(),
-                        &contact_signing_key,
-                        payload,
-                        now,
-                        &mut outbox,
-                        &mut events,
-                    )
-                    .await;
-                let _ = reply.send(result);
-            }
-        }
-        drop(guard);
-        self.dispatch(outbox);
-        self.emit_events(events, now);
-    }
-
-    async fn cmd_enable(
-        &mut self,
-        state: &AppState,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if self.engine.is_some() {
-            let (profile, datagrams) = {
-                let engine = self.engine.as_mut().expect("engine is present");
-                engine.enable(now)?
-            };
-            self.enqueue_engine_datagrams(datagrams, outbox);
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, true, Some(route))?;
-        let profile = service.enable(now).map_err(TauriError::from)?;
-        let mut engine = ChatEngine::from_service(service, route);
-        let output = engine.tick(now).map_err(TauriError::from)?;
-        self.engine_route = Some(route);
-        self.engine_snapshot = Some(current_wallet_snapshot(state, access.network));
-        self.engine = Some(engine);
-        self.enqueue_engine_datagrams(output.datagrams, outbox);
-        events.extend(output.events);
-        self.refresh_probe();
-        Ok(profile)
-    }
-
-    async fn cmd_profile(
-        &mut self,
-        state: &AppState,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if let Some(engine) = self.engine.as_ref() {
-            let profile = engine.profile(now)?;
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
-        let profile = service.profile(now).map_err(TauriError::from)?;
-        Ok(profile)
-    }
-
-    async fn cmd_rotate(
-        &mut self,
-        state: &AppState,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if let Some(engine) = self.engine.as_ref() {
-            let profile = engine.rotate_invitation(now)?;
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
-        service.profile(now).map_err(TauriError::from)?;
-        service.rotate_invitation(now).map_err(TauriError::from)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_import(
-        &mut self,
-        state: &AppState,
-        qr: &str,
-        alias: Option<&str>,
-        replace: bool,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if let Some(engine) = self.engine.as_ref() {
-            let profile = engine.import_contact(qr, alias, replace, now)?;
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
-        service.profile(now).map_err(TauriError::from)?;
-        service
-            .import_contact(qr, alias, replace, now)
-            .map_err(TauriError::from)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_confirm_endpoint(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if let Some(engine) = self.engine.as_ref() {
-            let profile = engine.confirm_endpoint(signing_key, now)?;
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
-        service.profile(now).map_err(TauriError::from)?;
-        service
-            .confirm_endpoint(signing_key, now)
-            .map_err(TauriError::from)
-    }
-
-    async fn cmd_remove(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if self.engine.is_some() {
-            let profile = {
-                let engine = self.engine.as_mut().expect("engine is present");
-                engine.remove_contact(signing_key, now)?
-            };
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
-        service.profile(now).map_err(TauriError::from)?;
-        service
-            .remove_contact(signing_key, now)
-            .map_err(TauriError::from)
-    }
-
-    async fn cmd_block(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if self.engine.is_some() {
-            let profile = {
-                let engine = self.engine.as_mut().expect("engine is present");
-                engine.block(signing_key, now)?
-            };
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
-        service.profile(now).map_err(TauriError::from)?;
-        service.block(signing_key, now).map_err(TauriError::from)
-    }
-
-    async fn cmd_unblock(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if self.engine.is_some() {
-            let profile = {
-                let engine = self.engine.as_mut().expect("engine is present");
-                engine.unblock(signing_key, now)?
-            };
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
-        service.profile(now).map_err(TauriError::from)?;
-        service.unblock(signing_key, now).map_err(TauriError::from)
-    }
-
-    async fn cmd_request(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        self.require_route()?;
-        let (profile, datagrams) = {
-            let engine = self.require_engine(state, &access, now).await?;
-            let datagrams = engine.request_contact(signing_key, now)?;
-            let profile = engine.profile(now)?;
-            (profile, datagrams)
-        };
-        self.enqueue_engine_datagrams(datagrams, outbox);
-        self.refresh_probe();
-        Ok(profile)
-    }
-
-    async fn cmd_accept(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        self.require_route()?;
-        let (profile, datagrams) = {
-            let engine = self.require_engine(state, &access, now).await?;
-            let datagrams = engine.accept_contact(signing_key, now)?;
-            let profile = engine.profile(now)?;
-            (profile, datagrams)
-        };
-        self.enqueue_engine_datagrams(datagrams, outbox);
-        self.refresh_probe();
-        Ok(profile)
-    }
-
-    async fn cmd_decline(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        self.require_route()?;
-        let (profile, datagrams) = {
-            let engine = self.require_engine(state, &access, now).await?;
-            let datagrams = engine.decline_contact(signing_key, now)?;
-            let profile = engine.profile(now)?;
-            (profile, datagrams)
-        };
-        self.enqueue_engine_datagrams(datagrams, outbox);
-        self.refresh_probe();
-        Ok(profile)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_send(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        body: &str,
-        thread: Option<ThreadRef>,
-        magnet: Option<MagnetCard>,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<StoredMessage> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        self.require_route()?;
-        let (stored, datagrams) = {
-            let engine = self.require_engine(state, &access, now).await?;
-            let (stored, datagrams) = if thread.is_some() || magnet.is_some() {
-                engine.queue_structured_message(signing_key, body, thread, magnet, now)?
-            } else {
-                engine.queue_message(signing_key, body, now)?
-            };
-            (stored, datagrams)
-        };
-        self.enqueue_engine_datagrams(datagrams, outbox);
-        self.refresh_probe();
-        Ok(stored)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_list(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        limit: usize,
-        before: Option<u64>,
-        filter: ThreadFilter,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<Vec<StoredMessage>> {
-        let limit = limit.clamp(1, vtorrent_chat::MAX_MESSAGES_PER_CONTACT);
-        let access = self.prepare(state, now, outbox, events).await?;
-        if let Some(engine) = self.engine.as_ref() {
-            let messages = engine
-                .list_messages(signing_key, limit, before, filter)
-                .map_err(TauriError::from)?;
-            self.refresh_probe();
-            return Ok(messages);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
-        service.profile(now).map_err(TauriError::from)?;
-        service
-            .list_messages(signing_key, limit, before, filter)
-            .map_err(TauriError::from)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_list_threads(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<Vec<ThreadSummary>> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        if let Some(engine) = self.engine.as_ref() {
-            let threads = engine.list_threads(signing_key).map_err(TauriError::from)?;
-            self.refresh_probe();
-            return Ok(threads);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, None)?;
-        service.profile(now).map_err(TauriError::from)?;
-        service.list_threads(signing_key).map_err(TauriError::from)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_set_muted(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        muted: bool,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if let Some(engine) = self.engine.as_ref() {
-            engine.set_muted(signing_key, muted, now)?;
-            let profile = engine.profile(now)?;
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
-        service.profile(now).map_err(TauriError::from)?;
-        service
-            .set_muted(signing_key, muted, now)
-            .map_err(TauriError::from)?;
-        service.profile(now).map_err(TauriError::from)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_set_presence(
-        &mut self,
-        state: &AppState,
-        signing_key: &str,
-        enabled: bool,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<ChatProfile> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        let route = self.require_route()?;
-        if let Some(engine) = self.engine.as_ref() {
-            engine.set_presence_enabled(signing_key, enabled, now)?;
-            let profile = engine.profile(now)?;
-            self.refresh_probe();
-            return Ok(profile);
-        }
-        let service = build_chat_service_for_access(state, &access, now, false, Some(route))?;
-        service.profile(now).map_err(TauriError::from)?;
-        service
-            .set_presence_enabled(signing_key, enabled, now)
-            .map_err(TauriError::from)?;
-        service.profile(now).map_err(TauriError::from)
-    }
-
-    async fn proof_parties(
-        &mut self,
-        state: &AppState,
-        contact_signing_key: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<(ChatNetwork, [u8; 33], [u8; 33])> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        self.require_route()?;
-        let profile = {
-            let engine = self.require_engine(state, &access, now).await?;
-            engine.profile(now)?
-        };
-        let contact_bytes: [u8; 33] = hex::decode(contact_signing_key)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| {
-                TauriError::from(ChatError::Ineligible("invalid contact signing key".into()))
-            })?;
-        let normalized_contact = hex::encode(contact_bytes);
-        let accepted = profile.contacts.iter().any(|contact| {
-            contact.signing_key == normalized_contact && contact_can_exchange(contact)
-        });
-        if !accepted {
-            return Err(TauriError::from(ChatError::Ineligible(
-                "contact is not accepted for messaging".into(),
-            )));
-        }
-        let sender_bytes: [u8; 33] = hex::decode(&profile.signing_key)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| {
-                TauriError::from(ChatError::Corrupt("invalid chat signing key".into()))
-            })?;
-        Ok((access.network, sender_bytes, contact_bytes))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_prepare_proof(
-        &mut self,
-        state: &AppState,
-        contact_signing_key: &str,
-        address: &str,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<AddressProofPreview> {
-        let (network, from, to) = self
-            .proof_parties(state, contact_signing_key, now, outbox, events)
-            .await?;
-        validate_proof_address(address)?;
-        let challenge: [u8; 16] = rand::random();
-        let issued_at = now;
-        let expires_at = now.saturating_add(3_600);
-        let message = vtorrent_chat::address_proof_message(
-            network, &from, &to, address, &challenge, issued_at, expires_at,
-        );
-        Ok(AddressProofPreview {
-            challenge_hex: hex::encode(challenge),
-            issued_at,
-            expires_at,
-            message,
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_proof_message(
-        &mut self,
-        state: &AppState,
-        contact_signing_key: &str,
-        address: &str,
-        challenge_hex: &str,
-        issued_at: u64,
-        expires_at: u64,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<AddressProofMessage> {
-        let (network, from, to) = self
-            .proof_parties(state, contact_signing_key, now, outbox, events)
-            .await?;
-        validate_proof_address(address)?;
-        let challenge = decode_proof_challenge(challenge_hex)?;
-        vtorrent_chat::validate_address_proof_window(issued_at, expires_at, now)?;
-        let message = vtorrent_chat::address_proof_message(
-            network, &from, &to, address, &challenge, issued_at, expires_at,
-        );
-        Ok(AddressProofMessage {
-            message,
-            sender_signing_key: from,
-            network,
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn cmd_send_proof(
-        &mut self,
-        state: &AppState,
-        contact_signing_key: &str,
-        payload: Vec<u8>,
-        now: u64,
-        outbox: &mut Vec<Outbound>,
-        events: &mut Vec<ChatEvent>,
-    ) -> Result<()> {
-        let access = self.prepare(state, now, outbox, events).await?;
-        self.require_route()?;
-        let datagrams = {
-            let engine = self.require_engine(state, &access, now).await?;
-            engine.send_proof(contact_signing_key, payload, now)?
-        };
-        self.enqueue_engine_datagrams(datagrams, outbox);
-        self.refresh_probe();
-        Ok(())
-    }
-
-    async fn handle_ingress(&mut self, datagram: OverlayChatDatagram, now: u64) {
-        let app = self.app.clone();
-        let state = app.state::<AppState>();
-        let mut outbox = Vec::new();
-        let mut events = Vec::new();
-        let guard = state.chat_lock.lock().await;
-        match self
-            .prepare(state.inner(), now, &mut outbox, &mut events)
-            .await
-        {
-            Ok(_) => {
-                let handling = match self.engine.as_mut() {
-                    Some(engine) => {
-                        engine.handle_datagram(&datagram.from_node_id, &datagram.payload, now)
-                    }
-                    None => Ok(Default::default()),
-                };
-                match handling {
-                    Ok(output) => {
-                        self.enqueue_engine_datagrams(output.datagrams, &mut outbox);
-                        events.extend(output.events);
-                    }
-                    Err(error) => {
-                        tracing::debug!("chat ingress dropped: {}", error);
-                        if matches!(error, ChatError::Disabled) {
-                            self.drop_engine();
-                        }
-                    }
-                }
-            }
-            Err(error) => tracing::debug!("chat ingress dropped: {}", error),
-        }
-        self.refresh_probe();
-        drop(guard);
-        self.dispatch(outbox);
-        self.emit_events(events, now);
-    }
-
-    async fn tick_engine(&mut self, now: u64) {
-        if self.engine.is_none() {
-            return;
-        }
-        let app = self.app.clone();
-        let state = app.state::<AppState>();
-        let mut outbox = Vec::new();
-        let mut events = Vec::new();
-        let guard = state.chat_lock.lock().await;
-        if let Err(error) = chat_access(state.inner()).await {
-            tracing::debug!("chat tick access check failed: {}", error);
-            self.drop_engine();
-            self.refresh_probe();
-            drop(guard);
-            self.emit_events(events, now);
-            return;
-        }
-        let result = match self.engine.as_mut() {
-            Some(engine) => engine.tick(now),
-            None => Ok(Default::default()),
-        };
-        match result {
-            Ok(output) => {
-                self.enqueue_engine_datagrams(output.datagrams, &mut outbox);
-                events.extend(output.events);
-            }
-            Err(error) => {
-                tracing::debug!("chat tick failed: {}", error);
-                if matches!(error, ChatError::Disabled) {
-                    self.drop_engine();
-                }
-            }
-        }
-        self.refresh_probe();
-        drop(guard);
-        self.dispatch(outbox);
-        self.emit_events(events, now);
-    }
-
-    async fn revalidate(&mut self, now: u64) {
-        let app = self.app.clone();
-        let state = app.state::<AppState>();
-        let mut outbox = Vec::new();
-        let mut events = Vec::new();
-        let guard = state.chat_lock.lock().await;
-        if let Err(error) = self
-            .prepare(state.inner(), now, &mut outbox, &mut events)
-            .await
-        {
-            tracing::debug!("chat access revalidation failed: {}", error);
-        }
-        self.refresh_probe();
-        drop(guard);
-        self.dispatch(outbox);
-        self.emit_events(events, now);
-    }
-}
-
 #[cfg(test)]
 pub struct ChannelTransport {
     node_id: String,
@@ -1721,6 +279,7 @@ mod tests {
     };
     use crate::state::{AppState, NodeHandle};
     use tauri::Listener;
+    use vtorrent_chat::{ChatEvent, MagnetCard, ThreadFilter, ThreadRef};
 
     fn unix_now() -> u64 {
         SystemTime::now()
@@ -1824,7 +383,12 @@ mod tests {
     ) {
         let (chat_tx, chat_rx) = mpsc::channel(16);
         let (transport_tx, transport_rx) = watch::channel(transport);
-        let handle = spawn_chat_worker(app.handle().clone(), chat_rx, transport_rx);
+        let handle = vtorrent_chat_runtime::spawn_chat_runtime(
+            Arc::new(TauriChatHost::new(app.handle().clone())),
+            chat_rx,
+            transport_rx,
+            Arc::new(TauriEventSink::new(app.handle().clone())),
+        );
         *app.state::<AppState>().chat_worker.lock().await = Some(handle.clone());
         (handle, chat_tx, transport_tx)
     }
@@ -1857,7 +421,7 @@ mod tests {
             })
             .await
             .unwrap();
-        rx.await.unwrap()
+        rx.await.unwrap().map_err(crate::error::TauriError::from)
     }
 
     async fn worker_accept(
@@ -1873,7 +437,7 @@ mod tests {
             })
             .await
             .unwrap();
-        rx.await.unwrap()
+        rx.await.unwrap().map_err(crate::error::TauriError::from)
     }
 
     struct AcceptedWorker {

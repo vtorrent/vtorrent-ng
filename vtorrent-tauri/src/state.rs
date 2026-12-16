@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tokio::sync::Mutex as TokioMutex;
+use vtorrent_chat_runtime::ChatRuntimeHandle;
 use vtorrent_rpc::state::AppState as RpcAppState;
 use vtorrent_wallet::wallet::{Wallet, WalletFile};
 
@@ -148,7 +149,7 @@ pub struct AppState {
     /// Serializes chat store read-modify-write operations.
     pub chat_lock: TokioMutex<()>,
     /// Running chat worker for the embedded node, if any.
-    pub chat_worker: TokioMutex<Option<crate::chat_runtime::ChatWorkerHandle>>,
+    pub chat_worker: TokioMutex<Option<ChatRuntimeHandle>>,
     /// Test-only hook between chat key generation and the wallet save.
     #[cfg(test)]
     pub(crate) chat_secret_save_probe: Mutex<Option<Box<dyn Fn() + Send>>>,
