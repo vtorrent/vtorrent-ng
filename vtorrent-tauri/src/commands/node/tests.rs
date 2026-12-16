@@ -506,9 +506,18 @@ fn testnet_profile_uses_vtrp_and_is_unisolated() {
     assert!(!config.isolated);
     assert!(!config.use_dht);
     assert!(!config.bootstrap_enabled);
-    assert!(!config.use_overlay);
+    assert!(config.use_overlay);
     assert_eq!(config.data_dir, base.join("testnet"));
     assert_eq!(config.extra_seeds, vec!["seed.example:22526"]);
+}
+
+#[test]
+fn public_testnet_profile_enables_overlay() {
+    let mut config = vtorrent_node::node::NodeConfig::default();
+    apply_testnet_profile(&mut config, Vec::new());
+    assert!(config.public_testnet);
+    assert!(!config.isolated);
+    assert!(config.use_overlay);
 }
 
 #[test]

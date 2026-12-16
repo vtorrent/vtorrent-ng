@@ -56,7 +56,7 @@ pub(crate) fn apply_testnet_profile(
     config.isolated = false;
     config.use_dht = false;
     config.bootstrap_enabled = false;
-    config.use_overlay = false;
+    config.use_overlay = true;
     config.data_dir = config.data_dir.join("testnet");
     config.extra_seeds = if seeds.is_empty() {
         DEFAULT_TESTNET_SEEDS

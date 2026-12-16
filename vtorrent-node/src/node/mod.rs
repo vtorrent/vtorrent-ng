@@ -10,6 +10,7 @@
 /// - Mempool (vtorrent-node)
 pub mod bootstrap;
 pub mod chain;
+pub mod chat;
 pub(crate) mod handler;
 pub mod overlay;
 pub(crate) mod overlay_discovery;
@@ -20,6 +21,7 @@ pub(crate) mod proof_service;
 pub(crate) mod staking_loop;
 
 pub use chain::handle_block;
+pub use chat::{ChatOverlay, OverlayChatDatagram};
 pub use p2p::handle_peer_event;
 
 use std::{
@@ -27,7 +29,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
 };
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{mpsc, watch, Mutex, RwLock};
 use tokio::time::{interval, interval_at, Duration, Instant};
 
 use std::path::PathBuf;
@@ -431,6 +433,10 @@ pub struct Node {
     /// Authenticated overlay events awaiting centralized P2P dispatch.
     overlay_rx: mpsc::Receiver<OverlayIngress>,
     overlay_tx: mpsc::Sender<OverlayIngress>,
+    /// Bounded ingress for authenticated overlay chat datagrams.
+    chat_tx: Option<mpsc::Sender<OverlayChatDatagram>>,
+    /// Publishes the overlay transport handle once overlay startup settles.
+    chat_overlay_tx: Option<watch::Sender<Option<ChatOverlay>>>,
     /// Candidate sender for the overlay discovery scheduler.
     pub(crate) overlay_candidate_tx:
         Option<mpsc::Sender<crate::node::overlay_discovery::OverlayCandidate>>,
@@ -593,6 +599,8 @@ impl Node {
             overlay: None,
             overlay_rx,
             overlay_tx,
+            chat_tx: None,
+            chat_overlay_tx: None,
             overlay_candidate_tx: None,
             overlay_tasks: Vec::new(),
             overlay_peers: HashMap::new(),
@@ -684,6 +692,8 @@ impl Node {
             overlay: None,
             overlay_rx,
             overlay_tx,
+            chat_tx: None,
+            chat_overlay_tx: None,
             overlay_candidate_tx: None,
             overlay_tasks: Vec::new(),
             overlay_peers: HashMap::new(),
@@ -784,6 +794,30 @@ impl Node {
     /// the node event channel to the RPC WebSocket broadcaster.
     pub fn set_event_sender(&mut self, tx: EventSender) {
         self.event_tx = Some(tx);
+    }
+
+    /// Enable overlay chat ingress and publish the overlay transport handle.
+    ///
+    /// Call before `start()`: the returned receiver drains authenticated
+    /// `"chat"` overlay datagrams and the watch resolves to `Some` when the
+    /// overlay is running or `None` if it is disabled or fails to start.
+    pub fn enable_chat(
+        &mut self,
+    ) -> (
+        mpsc::Receiver<OverlayChatDatagram>,
+        watch::Receiver<Option<ChatOverlay>>,
+    ) {
+        let (chat_tx, chat_rx) = mpsc::channel(chat::CHAT_INGRESS_CAPACITY);
+        let (chat_overlay_tx, chat_overlay_rx) = watch::channel(None);
+        self.chat_tx = Some(chat_tx);
+        self.chat_overlay_tx = Some(chat_overlay_tx);
+        (chat_rx, chat_overlay_rx)
+    }
+
+    fn publish_chat_overlay(&self, overlay: Option<ChatOverlay>) {
+        if let Some(tx) = &self.chat_overlay_tx {
+            let _ = tx.send(overlay);
+        }
     }
 
     /// Attach the shared DEX order book so the node can gossip orders.
@@ -909,14 +943,16 @@ impl Node {
         }
 
         // Start P2P listener
-        self.peer_manager
-            .start()
-            .await
-            .map_err(|e| NodeError::Chain(format!("P2P start failed: {}", e)))?;
+        if let Err(e) = self.peer_manager.start().await {
+            self.publish_chat_overlay(None);
+            return Err(NodeError::Chain(format!("P2P start failed: {}", e)));
+        }
 
         // ── Stage 0.5: Start the overlay NAT traversal layer ─────────────────
         if self.config.use_overlay && !self.config.isolated {
             self.start_overlay().await;
+        } else {
+            self.publish_chat_overlay(None);
         }
 
         // ── Stage 1: DHT + Cloudflare DoH in parallel (decentralized) ────────
@@ -1393,9 +1429,12 @@ impl Node {
                     self.overlay_tasks.push(dht_handle);
                 }
 
+                let chat_overlay = ChatOverlay::new(overlay.clone());
                 self.overlay = Some(overlay);
+                self.publish_chat_overlay(Some(chat_overlay));
 
                 let overlay_ingress_tx = self.overlay_tx.clone();
+                let chat_tx = self.chat_tx.clone();
 
                 // Convert authenticated overlay events into virtual P2P peer events.
                 // The node event loop owns protocol state and handles them alongside
@@ -1421,10 +1460,16 @@ impl Node {
                                 from_node_id,
                                 payload,
                             } => match decode_overlay_message(&payload) {
-                                Ok(msg) => OverlayIngress::Message {
-                                    node_id: from_node_id,
-                                    msg,
-                                },
+                                Ok(msg) => {
+                                    chat::route_overlay_message(
+                                        msg,
+                                        from_node_id,
+                                        chat_tx.as_ref(),
+                                        &overlay_ingress_tx,
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 Err(e) => {
                                     tracing::debug!(
                                         "Discarding malformed overlay P2P envelope: {}",
@@ -1444,6 +1489,7 @@ impl Node {
             }
             Err(e) => {
                 tracing::warn!("Overlay failed to start (non-fatal): {}", e);
+                self.publish_chat_overlay(None);
             }
         }
     }
@@ -1545,6 +1591,193 @@ mod tests {
         let decoded = decode_overlay_message(&encoded).expect("valid overlay envelope");
         assert_eq!(decoded.command_str(), "ping");
         assert_eq!(decoded.payload, vec![1, 2, 3, 4]);
+    }
+
+    #[tokio::test]
+    async fn chat_overlay_command_is_routed_and_not_chain_dispatched() {
+        let (chat_tx, mut chat_rx) = mpsc::channel(4);
+        let (chain_tx, mut chain_rx) = mpsc::channel(4);
+        let peer = "ab".repeat(32);
+
+        let route = chat::route_overlay_message(
+            NetMessage::new("chat", vec![1, 2, 3]),
+            peer.clone(),
+            Some(&chat_tx),
+            &chain_tx,
+        )
+        .await;
+        assert_eq!(route, chat::OverlayMessageRoute::Chat);
+        let datagram = chat_rx.try_recv().expect("chat datagram queued");
+        assert_eq!(datagram.from_node_id, peer);
+        assert_eq!(datagram.payload, vec![1, 2, 3]);
+        assert!(
+            chain_rx.try_recv().is_err(),
+            "chat must not enter chain dispatch"
+        );
+
+        let route = chat::route_overlay_message(
+            NetMessage::new("ping", vec![9]),
+            peer.clone(),
+            Some(&chat_tx),
+            &chain_tx,
+        )
+        .await;
+        assert_eq!(route, chat::OverlayMessageRoute::Chain);
+        match chain_rx.try_recv().expect("ping queued for chain") {
+            OverlayIngress::Message { node_id, msg } => {
+                assert_eq!(node_id, peer);
+                assert_eq!(msg.command_str(), "ping");
+                assert_eq!(msg.payload, vec![9]);
+            }
+            _ => panic!("expected chain Message ingress"),
+        }
+        assert!(chat_rx.try_recv().is_err(), "ping must not enter chat");
+    }
+
+    #[tokio::test]
+    async fn chat_ingress_drops_oversize_and_full_queue_without_blocking() {
+        let (chat_tx, mut chat_rx) = mpsc::channel(chat::CHAT_INGRESS_CAPACITY);
+        let (chain_tx, mut chain_rx) = mpsc::channel(4);
+        let peer = "cd".repeat(32);
+
+        let oversize = vec![0u8; chat::MAX_CHAT_FRAME + 1];
+        let route = chat::route_overlay_message(
+            NetMessage::new("chat", oversize),
+            peer.clone(),
+            Some(&chat_tx),
+            &chain_tx,
+        )
+        .await;
+        assert_eq!(route, chat::OverlayMessageRoute::Chat);
+        assert!(chat_rx.try_recv().is_err(), "oversize chat frame dropped");
+        assert!(
+            chain_rx.try_recv().is_err(),
+            "oversize chat frame must not enter chain dispatch"
+        );
+
+        let max_frame = vec![7u8; chat::MAX_CHAT_FRAME];
+        let route = chat::route_overlay_message(
+            NetMessage::new("chat", max_frame),
+            peer.clone(),
+            Some(&chat_tx),
+            &chain_tx,
+        )
+        .await;
+        assert_eq!(route, chat::OverlayMessageRoute::Chat);
+        let accepted = chat_rx.try_recv().expect("exact max frame accepted");
+        assert_eq!(accepted.payload.len(), chat::MAX_CHAT_FRAME);
+
+        for i in 0..chat::CHAT_INGRESS_CAPACITY {
+            let route = chat::route_overlay_message(
+                NetMessage::new("chat", vec![i as u8]),
+                peer.clone(),
+                Some(&chat_tx),
+                &chain_tx,
+            )
+            .await;
+            assert_eq!(route, chat::OverlayMessageRoute::Chat);
+        }
+
+        let overflow = vec![0xaa, 0xbb];
+        let route = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            chat::route_overlay_message(
+                NetMessage::new("chat", overflow.clone()),
+                peer.clone(),
+                Some(&chat_tx),
+                &chain_tx,
+            ),
+        )
+        .await
+        .expect("full chat queue must drop without blocking");
+        assert_eq!(route, chat::OverlayMessageRoute::Chat);
+
+        let mut drained = Vec::new();
+        while let Ok(datagram) = chat_rx.try_recv() {
+            drained.push(datagram.payload);
+        }
+        assert_eq!(drained.len(), chat::CHAT_INGRESS_CAPACITY);
+        assert!(
+            !drained.contains(&overflow),
+            "the overflow datagram must be dropped"
+        );
+        assert!(chain_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn chat_overlay_handle_exposes_node_id_and_advertised_endpoint() {
+        fn assert_send_sync_clone<T: Send + Sync + Clone>() {}
+        assert_send_sync_clone::<ChatOverlay>();
+
+        let dir = tempfile::tempdir().unwrap();
+        let advertised: std::net::SocketAddr = "127.0.0.1:22526".parse().unwrap();
+        let mut node = Node::new(NodeConfig {
+            listen_addr: "127.0.0.1:0".to_string(),
+            data_dir: dir.path().to_path_buf(),
+            regtest: true,
+            use_overlay: true,
+            use_dht: false,
+            bootstrap_enabled: false,
+            overlay_port: 0,
+            overlay_advertised_addr: Some(advertised),
+            ..NodeConfig::default()
+        })
+        .expect("node init failed");
+        let (_chat_rx, mut overlay_rx) = node.enable_chat();
+        node.start_overlay().await;
+
+        let handle = {
+            let value = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                overlay_rx.wait_for(Option::is_some),
+            )
+            .await
+            .expect("overlay watch must resolve")
+            .expect("watch must stay open");
+            value.as_ref().cloned().expect("overlay handle available")
+        };
+
+        let expected_id = node.overlay.as_ref().unwrap().keypair.node_id();
+        assert_eq!(handle.node_id(), expected_id);
+        assert_eq!(handle.endpoint(), Some(advertised));
+
+        let unknown_peer = "ff".repeat(32);
+        assert!(!handle.is_connected(&unknown_peer).await);
+        assert!(handle.send(&unknown_peer, b"chat-frame").await.is_err());
+        assert!(handle.known_endpoint(&unknown_peer).await.is_none());
+        assert!(!handle.connect_known(&unknown_peer).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn chat_overlay_watch_resolves_none_when_overlay_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = Node::new(NodeConfig {
+            listen_addr: "127.0.0.1:0".to_string(),
+            data_dir: dir.path().to_path_buf(),
+            regtest: true,
+            use_overlay: false,
+            use_dht: false,
+            bootstrap_enabled: false,
+            isolated: true,
+            ..NodeConfig::default()
+        })
+        .expect("node init failed");
+        let (_chat_rx, mut overlay_rx) = node.enable_chat();
+        let stop = node.stop_handle();
+        let task = tokio::spawn(async move {
+            let _ = node.start().await;
+        });
+
+        let resolved = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            overlay_rx.changed().await.expect("watch must stay open");
+            overlay_rx.borrow().clone()
+        })
+        .await
+        .expect("overlay watch must not hang when overlay is disabled");
+        assert!(resolved.is_none());
+
+        let _ = stop.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
     }
 
     #[test]
