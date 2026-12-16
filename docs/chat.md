@@ -6,7 +6,7 @@ Status: Phase 2A implemented. Desktop clients exchange online, direct, end-to-en
 
 - Each wallet has an independent chat identity per network: a secp256k1 contact-signing key, an X25519 Noise key, and a random history key. None derive from the wallet seed or a spending key.
 - Chat is disabled by default. Enabling it requires an unlocked wallet and the same holding policy as torrent downloads: 100 VTR on public testnet and mainnet, zero on local regtest. The VTR is not spent.
-- A contact code is a private `vtrchat1:` invitation that expires after 24 hours and can be rotated or revoked by disabling chat. Phase 2A codes include the overlay node ID and an endpoint when the overlay exposes one.
+- A contact code is a private `vtrchat1:` invitation that expires after 24 hours and can be rotated or revoked by disabling chat. Phase 2A codes include the overlay node ID and an endpoint when the overlay exposes one. The raw invitation token is never returned separately or logged. A changed key for an existing contact requires explicit replacement confirmation.
 - Scanning a code saves a preview. Choosing **Send request** starts the encrypted handshake and presents the token. The recipient must explicitly accept before either side can send text. Crossed requests require acceptance on both sides. Declining consumes the invitation.
 - Messages use `Noise_IK_25519_ChaChaPoly_SHA256` over the existing overlay UDP sessions, with stateless nonces, a replay window, authenticated frame metadata, and bounded reassembly. There is no TCP or plaintext fallback.
 - Texts are limited to 8 KiB UTF-8, split into at most 9 fragments of 960 bytes. The sender retries at 1, 2, 4, and 8 seconds with the same message ID and fresh transport nonces, then shows **Unconfirmed**. Recipients store the message and dedupe entry atomically before sending an Ack; duplicates are re-acknowledged without storing twice. There are no read receipts.
@@ -49,7 +49,7 @@ If chat data exists for a different profile, including when this wallet has its 
 ## Manual test
 
 1. Start two desktop clients with separate app profiles or data directories on the public testnet, unlock each wallet with at least 100 VTR, and ensure each node is running with the overlay enabled.
-2. On both clients open **Chat** and enable it. Confirm each invitation QR shows its route hint and expiry.
+2. On both clients open **Chat** and enable it. Confirm each invitation QR includes its route hint and expiry.
 3. Copy client B's contact code into client A. Confirm a preview appears, then choose **Send request**.
 4. On client B accept the incoming request. Client A should show the contact as accepted.
 5. Send a message from A. Confirm it appears as Pending, then Delivered, and arrives on B. Send a reply from B.

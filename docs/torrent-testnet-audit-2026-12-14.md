@@ -46,8 +46,8 @@ interoperability testing, a security review, or a soak on the final image.
 | Earnings | Strong | Lifetime totals, average yield, and CSV export; add payment-failure explanations |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Partial | Provide a shared BTC test environment |
-| Messaging | Missing | New subsystem, start after torrent P0 |
-| Access policy | Verified | Configurable 100 VTR hold for add and resume; chat will reuse it |
+| Messaging | Implemented (Phase 2A desktop) | Noise IK messaging, requests, presence, address proof, and notifications landed | HTTP RPC/daemon chat (Phase 2B); public internet and NAT field validation |
+| Access policy | Verified | Configurable 100 VTR hold for add and resume; chat reuses it |
 
 ## 1. Download management
 
@@ -208,13 +208,13 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 ### P1: before the testnet is called complete
 
 The queue, per-torrent limits, ETA, peer/tracker diagnostics, sequential
-download, verified file moves, and earnings export landed. The remaining items
-are still open.
+download, verified file moves, earnings export, and Phase 2A chat landed. The
+remaining P1 items are still open.
 
 | Item | Size | Why |
 |---|---|---|
 | Per-session payment failure mapping | S | Remaining earnings explainability |
-| Chat MVP: direct messages, contacts, blocking | XL | New product surface |
+| Chat Phase 2B: HTTP RPC/daemon, magnet sharing, torrent and trade threads | L | Remaining chat surface |
 
 ### P2: after testnet feedback
 
