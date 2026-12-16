@@ -1,0 +1,23 @@
+[package]
+name = "vtorrent-chat-runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared async chat runtime for desktop and daemon clients"
+
+[dependencies]
+vtorrent-chat = { path = "../vtorrent-chat" }
+vtorrent-core = { path = "../vtorrent-core" }
+vtorrent-node = { path = "../vtorrent-node" }
+tokio = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }
