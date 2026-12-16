@@ -14,7 +14,7 @@ use tokio::time::{interval, timeout, MissedTickBehavior};
 
 use vtorrent_chat::{
     is_global_endpoint, ChatContactView, ChatDatagram, ChatEngine, ChatError, ChatEvent,
-    ChatNetwork, ChatProfile, ChatRoute, StoredMessage,
+    ChatNetwork, ChatProfile, ChatRoute, StoredMessage, ThreadFilter,
 };
 use vtorrent_node::node::{ChatOverlay, OverlayChatDatagram};
 
@@ -1281,7 +1281,7 @@ impl<R: Runtime + 'static> Worker<R> {
         let access = self.prepare(state, now, outbox, events).await?;
         if let Some(engine) = self.engine.as_ref() {
             let messages = engine
-                .list_messages(signing_key, limit, before)
+                .list_messages(signing_key, limit, before, ThreadFilter::All)
                 .map_err(TauriError::from)?;
             self.refresh_probe();
             return Ok(messages);
@@ -1289,7 +1289,7 @@ impl<R: Runtime + 'static> Worker<R> {
         let service = build_chat_service_for_access(state, &access, now, false, None)?;
         service.profile(now).map_err(TauriError::from)?;
         service
-            .list_messages(signing_key, limit, before)
+            .list_messages(signing_key, limit, before, ThreadFilter::All)
             .map_err(TauriError::from)
     }
 
@@ -2052,7 +2052,7 @@ mod tests {
         assert_eq!(contact.verified_at, Some(handled_at));
         assert!(fixture
             .b_engine
-            .list_messages(&fixture.worker_key, 50, None)
+            .list_messages(&fixture.worker_key, 50, None, ThreadFilter::All)
             .unwrap()
             .is_empty());
     }

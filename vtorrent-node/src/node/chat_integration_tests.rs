@@ -5,6 +5,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use vtorrent_chat::{
     ChatDatagram, ChatEngine, ChatIdentity, ChatNetwork, ChatRoute, ChatSecrets, ChatStore,
+    ThreadFilter,
 };
 use vtorrent_overlay::{OverlayConfig, OverlayEvent};
 
@@ -140,14 +141,14 @@ async fn request_accept_and_message_cross_a_real_overlay() {
     let _ = exchange(&chat_b, &mut events_a, &mut engine_a, acks, now + 1).await;
 
     let received = engine_b
-        .list_messages(&a_signing, 10, None)
+        .list_messages(&a_signing, 10, None, ThreadFilter::All)
         .expect("B history");
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].body, "hello through the overlay");
     assert_eq!(received[0].message_id, message.message_id);
 
     let sent = engine_a
-        .list_messages(&b_signing, 10, None)
+        .list_messages(&b_signing, 10, None, ThreadFilter::All)
         .expect("A history");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].state, vtorrent_chat::DeliveryState::Delivered);
@@ -157,7 +158,7 @@ async fn request_accept_and_message_cross_a_real_overlay() {
     assert_eq!(blocked.blocks.len(), 1);
     assert_eq!(
         engine_b
-            .list_messages(&a_signing, 10, None)
+            .list_messages(&a_signing, 10, None, ThreadFilter::All)
             .expect("local history survives blocking")
             .len(),
         1

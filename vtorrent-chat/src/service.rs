@@ -12,6 +12,9 @@ use crate::model::{
     SeenMessageId, SeenProof, StoredMessage, MAX_BLOCKS, MAX_CONTACTS, MAX_MESSAGES_PER_CONTACT,
 };
 use crate::store::ChatStore;
+use crate::structured::{
+    MagnetCard, StructuredMessage, ThreadFilter, ThreadKey, ThreadRef, ThreadSummary,
+};
 use crate::wire::{ChatIdentityAssertion, MAX_CLOCK_SKEW_SECS, MAX_MESSAGE_BODY};
 
 /// Maximum pending incoming contact requests before new requests are rejected.
@@ -630,16 +633,19 @@ impl ChatService {
     }
 
     /// Queue an outgoing message in the pending state.
+    #[allow(clippy::too_many_arguments)]
     pub fn queue_outgoing_message(
         &self,
         signing_key: &str,
         message_id: [u8; 16],
         body: &str,
+        thread: Option<ThreadRef>,
+        magnet: Option<MagnetCard>,
         timestamp: u64,
         now: u64,
     ) -> Result<StoredMessage> {
         let signing_key = validate_signing_key(signing_key)?;
-        validate_message_body(body)?;
+        validate_message_payload(body, thread.as_ref(), magnet.as_ref())?;
         validate_message_timestamp(timestamp, now)?;
         let mut state = self.store.load(now)?;
         if state
@@ -682,8 +688,8 @@ impl ChatService {
             next_retry_at: None,
             created_at: now,
             updated_at: now,
-            thread: None,
-            magnet: None,
+            thread,
+            magnet,
         };
         state.messages.push(message.clone());
         state.touch(now);
@@ -692,16 +698,19 @@ impl ChatService {
     }
 
     /// Validate and store an incoming message with deduplication.
+    #[allow(clippy::too_many_arguments)]
     pub fn store_incoming_message(
         &self,
         signing_key: &str,
         message_id: [u8; 16],
         body: &str,
+        thread: Option<ThreadRef>,
+        magnet: Option<MagnetCard>,
         timestamp: u64,
         now: u64,
     ) -> Result<IncomingMessageOutcome> {
         let signing_key = validate_signing_key(signing_key)?;
-        validate_message_body(body)?;
+        validate_message_payload(body, thread.as_ref(), magnet.as_ref())?;
         validate_message_timestamp(timestamp, now)?;
         let mut state = self.store.load(now)?;
         if state
@@ -744,8 +753,8 @@ impl ChatService {
             next_retry_at: None,
             created_at: now,
             updated_at: now,
-            thread: None,
-            magnet: None,
+            thread,
+            magnet,
         });
         state.seen.push(SeenMessageId {
             message_id: message_id_hex,
@@ -835,7 +844,9 @@ impl ChatService {
         signing_key: &str,
         limit: usize,
         before_timestamp: Option<u64>,
+        filter: ThreadFilter,
     ) -> Result<Vec<StoredMessage>> {
+        filter.validate()?;
         let signing_key = validate_signing_key(signing_key)?;
         let state = self.store.load(0)?;
         let mut messages: Vec<StoredMessage> = state
@@ -843,6 +854,7 @@ impl ChatService {
             .iter()
             .filter(|message| {
                 message.contact_signing_key == signing_key
+                    && filter.matches(message.thread.as_ref())
                     && before_timestamp.is_none_or(|before| message.timestamp < before)
             })
             .cloned()
@@ -857,6 +869,72 @@ impl ChatService {
         let limit = limit.min(MAX_MESSAGES_PER_CONTACT);
         messages.truncate(limit);
         Ok(messages)
+    }
+
+    /// Summarize a contact's threads newest first, without any message bodies.
+    pub fn list_threads(&self, signing_key: &str) -> Result<Vec<ThreadSummary>> {
+        let signing_key = validate_signing_key(signing_key)?;
+        let state = self.store.load(0)?;
+
+        struct Group {
+            key: ThreadKey,
+            last_message_at: u64,
+            label: Option<(u64, u64, String)>,
+        }
+
+        let mut groups: Vec<Group> = Vec::new();
+        for message in state
+            .messages
+            .iter()
+            .filter(|message| message.contact_signing_key == signing_key)
+        {
+            let Some(thread) = message.thread.as_ref() else {
+                continue;
+            };
+            let key = thread.key();
+            let label = thread.label().filter(|label| !label.is_empty());
+            match groups.iter().position(|group| group.key == key) {
+                Some(index) => {
+                    let group = &mut groups[index];
+                    group.last_message_at = group.last_message_at.max(message.timestamp);
+                    if let Some(label) = label {
+                        let candidate = (message.timestamp, message.created_at, label.to_string());
+                        if group.label.as_ref().is_none_or(|(at, created_at, _)| {
+                            candidate.0 > *at || (candidate.0 == *at && candidate.1 > *created_at)
+                        }) {
+                            group.label = Some(candidate);
+                        }
+                    }
+                }
+                None => {
+                    groups.push(Group {
+                        key,
+                        last_message_at: message.timestamp,
+                        label: label.map(|label| {
+                            (message.timestamp, message.created_at, label.to_string())
+                        }),
+                    });
+                }
+            }
+        }
+
+        let mut summaries: Vec<ThreadSummary> = groups
+            .into_iter()
+            .map(|group| ThreadSummary {
+                thread: thread_ref_from_key(&group.key, group.label.map(|(_, _, label)| label)),
+                last_message_at: group.last_message_at,
+            })
+            .collect();
+
+        summaries.sort_by(|left, right| {
+            right
+                .last_message_at
+                .cmp(&left.last_message_at)
+                .then_with(|| thread_kind_rank(&left.thread).cmp(&thread_kind_rank(&right.thread)))
+                .then_with(|| left.thread.identifier().cmp(right.thread.identifier()))
+        });
+
+        Ok(summaries)
     }
 
     /// Mute or unmute notifications for a contact.
@@ -1297,6 +1375,40 @@ fn validate_message_body(body: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_message_payload(
+    body: &str,
+    thread: Option<&ThreadRef>,
+    magnet: Option<&MagnetCard>,
+) -> Result<()> {
+    if thread.is_none() && magnet.is_none() {
+        return validate_message_body(body);
+    }
+    let message = StructuredMessage::new(body, thread.cloned(), magnet.cloned());
+    message.validate()?;
+    message.encode()?;
+    Ok(())
+}
+
+fn thread_ref_from_key(key: &ThreadKey, label: Option<String>) -> ThreadRef {
+    match key {
+        ThreadKey::Torrent(info_hash) => ThreadRef::Torrent {
+            info_hash: info_hash.clone(),
+            name: label,
+        },
+        ThreadKey::Trade(reference) => ThreadRef::Trade {
+            reference: reference.clone(),
+            label,
+        },
+    }
+}
+
+fn thread_kind_rank(thread: &ThreadRef) -> u8 {
+    match thread {
+        ThreadRef::Torrent { .. } => 0,
+        ThreadRef::Trade { .. } => 1,
+    }
+}
+
 fn validate_message_timestamp(timestamp: u64, now: u64) -> Result<()> {
     if timestamp.abs_diff(now) > MAX_CLOCK_SKEW_SECS {
         return Err(ChatError::Serialization(
@@ -1366,6 +1478,7 @@ mod tests {
         ChatContact, DeliveryState, Direction, MAX_CONTACTS, MAX_MESSAGES_PER_CONTACT,
     };
     use crate::store::ChatStore;
+    use crate::structured::{MagnetCard, ThreadFilter, ThreadRef, MAX_THREAD_LABEL_BYTES};
     use crate::wire::{ChatIdentityAssertion, MAX_MESSAGE_BODY};
     use vtorrent_core::address::Address;
 
@@ -1710,7 +1823,7 @@ mod tests {
         let start = NOW + 5;
         assert_eq!(
             bob.service
-                .store_incoming_message(&alice.key, message_id, "hello", start, start)
+                .store_incoming_message(&alice.key, message_id, "hello", None, None, start, start)
                 .unwrap(),
             IncomingMessageOutcome::Stored
         );
@@ -1721,7 +1834,7 @@ mod tests {
         assert_eq!(state.messages.len(), 1);
         assert_eq!(
             bob.service
-                .store_incoming_message(&alice.key, message_id, "hello", future, future)
+                .store_incoming_message(&alice.key, message_id, "hello", None, None, future, future)
                 .unwrap(),
             IncomingMessageOutcome::Duplicate
         );
@@ -2404,13 +2517,29 @@ mod tests {
         let message_id = [0x42; 16];
         assert_eq!(
             bob.service
-                .store_incoming_message(&alice.key, message_id, "hello", NOW + 5, NOW + 5)
+                .store_incoming_message(
+                    &alice.key,
+                    message_id,
+                    "hello",
+                    None,
+                    None,
+                    NOW + 5,
+                    NOW + 5
+                )
                 .unwrap(),
             IncomingMessageOutcome::Stored
         );
         assert_eq!(
             bob.service
-                .store_incoming_message(&alice.key, message_id, "hello", NOW + 5, NOW + 5)
+                .store_incoming_message(
+                    &alice.key,
+                    message_id,
+                    "hello",
+                    None,
+                    None,
+                    NOW + 5,
+                    NOW + 5
+                )
                 .unwrap(),
             IncomingMessageOutcome::Duplicate
         );
@@ -2431,32 +2560,72 @@ mod tests {
 
         assert!(bob
             .service
-            .store_incoming_message(&alice.key, [0x43; 16], "", NOW + 5, NOW + 5)
+            .store_incoming_message(&alice.key, [0x43; 16], "", None, None, NOW + 5, NOW + 5)
             .is_err());
         let oversize = "x".repeat(MAX_MESSAGE_BODY + 1);
         assert!(bob
             .service
-            .store_incoming_message(&alice.key, [0x43; 16], &oversize, NOW + 5, NOW + 5)
+            .store_incoming_message(
+                &alice.key,
+                [0x43; 16],
+                &oversize,
+                None,
+                None,
+                NOW + 5,
+                NOW + 5
+            )
             .is_err());
         assert_eq!(bob.service.store.load(NOW + 5).unwrap().messages.len(), 1);
         let max_body = "y".repeat(MAX_MESSAGE_BODY);
         assert_eq!(
             bob.service
-                .store_incoming_message(&alice.key, [0x44; 16], &max_body, NOW + 5, NOW + 5)
+                .store_incoming_message(
+                    &alice.key,
+                    [0x44; 16],
+                    &max_body,
+                    None,
+                    None,
+                    NOW + 5,
+                    NOW + 5
+                )
                 .unwrap(),
             IncomingMessageOutcome::Stored
         );
         assert!(bob
             .service
-            .store_incoming_message(&alice.key, [0x45; 16], "stale", NOW + 5, NOW + 5 + 301)
+            .store_incoming_message(
+                &alice.key,
+                [0x45; 16],
+                "stale",
+                None,
+                None,
+                NOW + 5,
+                NOW + 5 + 301
+            )
             .is_err());
         assert!(bob
             .service
-            .store_incoming_message(&alice.key, [0x46; 16], "future", NOW + 5 + 301, NOW + 5)
+            .store_incoming_message(
+                &alice.key,
+                [0x46; 16],
+                "future",
+                None,
+                None,
+                NOW + 5 + 301,
+                NOW + 5
+            )
             .is_err());
         assert_eq!(
             bob.service
-                .store_incoming_message(&alice.key, [0x47; 16], "boundary", NOW + 5 + 300, NOW + 5)
+                .store_incoming_message(
+                    &alice.key,
+                    [0x47; 16],
+                    "boundary",
+                    None,
+                    None,
+                    NOW + 5 + 300,
+                    NOW + 5
+                )
                 .unwrap(),
             IncomingMessageOutcome::Stored
         );
@@ -2470,7 +2639,15 @@ mod tests {
         let before = bob.service.store.load(NOW + 5).unwrap().messages.len();
         assert!(bob
             .service
-            .store_incoming_message(&charlie.key, [0x48; 16], "nope", NOW + 5, NOW + 5)
+            .store_incoming_message(
+                &charlie.key,
+                [0x48; 16],
+                "nope",
+                None,
+                None,
+                NOW + 5,
+                NOW + 5
+            )
             .is_err());
         assert_eq!(
             bob.service.store.load(NOW + 5).unwrap().messages.len(),
@@ -2484,7 +2661,7 @@ mod tests {
         let message_id = [0x51; 16];
         let queued = alice
             .service
-            .queue_outgoing_message(&bob.key, message_id, "first", NOW + 5, NOW + 5)
+            .queue_outgoing_message(&bob.key, message_id, "first", None, None, NOW + 5, NOW + 5)
             .unwrap();
         assert_eq!(queued.message_id, hex::encode(message_id));
         assert_eq!(queued.contact_signing_key, bob.key);
@@ -2549,7 +2726,7 @@ mod tests {
 
         let second = alice
             .service
-            .queue_outgoing_message(&bob.key, [0x52; 16], "second", NOW + 7, NOW + 7)
+            .queue_outgoing_message(&bob.key, [0x52; 16], "second", None, None, NOW + 7, NOW + 7)
             .unwrap();
         alice
             .service
@@ -2572,20 +2749,44 @@ mod tests {
 
         assert!(alice
             .service
-            .queue_outgoing_message(&bob.key, [0x53; 16], "", NOW + 5, NOW + 5)
+            .queue_outgoing_message(&bob.key, [0x53; 16], "", None, None, NOW + 5, NOW + 5)
             .is_err());
         let oversize = "x".repeat(MAX_MESSAGE_BODY + 1);
         assert!(alice
             .service
-            .queue_outgoing_message(&bob.key, [0x53; 16], &oversize, NOW + 5, NOW + 5)
+            .queue_outgoing_message(
+                &bob.key,
+                [0x53; 16],
+                &oversize,
+                None,
+                None,
+                NOW + 5,
+                NOW + 5
+            )
             .is_err());
         assert!(alice
             .service
-            .queue_outgoing_message(&bob.key, [0x53; 16], "stale", NOW + 5, NOW + 5 + 301)
+            .queue_outgoing_message(
+                &bob.key,
+                [0x53; 16],
+                "stale",
+                None,
+                None,
+                NOW + 5,
+                NOW + 5 + 301
+            )
             .is_err());
         assert!(alice
             .service
-            .queue_outgoing_message(&bob.key, [0x53; 16], "future", NOW + 5 + 301, NOW + 5)
+            .queue_outgoing_message(
+                &bob.key,
+                [0x53; 16],
+                "future",
+                None,
+                None,
+                NOW + 5 + 301,
+                NOW + 5
+            )
             .is_err());
 
         let charlie = peer(0x91, [0xcc; 32], None);
@@ -2595,7 +2796,7 @@ mod tests {
             .unwrap();
         assert!(alice
             .service
-            .queue_outgoing_message(&charlie.key, [0x54; 16], "hi", NOW + 7, NOW + 7)
+            .queue_outgoing_message(&charlie.key, [0x54; 16], "hi", None, None, NOW + 7, NOW + 7)
             .is_err());
     }
 
@@ -2604,7 +2805,7 @@ mod tests {
         let (alice, bob) = accepted_pair(NOW);
         let queued = alice
             .service
-            .queue_outgoing_message(&bob.key, [0x81; 16], "hello", NOW + 5, NOW + 5)
+            .queue_outgoing_message(&bob.key, [0x81; 16], "hello", None, None, NOW + 5, NOW + 5)
             .unwrap();
         alice
             .service
@@ -2645,19 +2846,27 @@ mod tests {
                     &bob.key,
                     [id; 16],
                     &format!("m{index}"),
+                    None,
+                    None,
                     timestamp,
                     NOW + 50,
                 )
                 .unwrap();
         }
-        let all = alice.service.list_messages(&bob.key, 10, None).unwrap();
+        let all = alice
+            .service
+            .list_messages(&bob.key, 10, None, ThreadFilter::All)
+            .unwrap();
         assert_eq!(
             all.iter()
                 .map(|message| message.timestamp)
                 .collect::<Vec<_>>(),
             vec![NOW + 40, NOW + 30, NOW + 20, NOW + 10]
         );
-        let page = alice.service.list_messages(&bob.key, 2, None).unwrap();
+        let page = alice
+            .service
+            .list_messages(&bob.key, 2, None, ThreadFilter::All)
+            .unwrap();
         assert_eq!(
             page.iter()
                 .map(|message| message.timestamp)
@@ -2666,7 +2875,7 @@ mod tests {
         );
         let next = alice
             .service
-            .list_messages(&bob.key, 2, Some(NOW + 30))
+            .list_messages(&bob.key, 2, Some(NOW + 30), ThreadFilter::All)
             .unwrap();
         assert_eq!(
             next.iter()
@@ -2676,23 +2885,26 @@ mod tests {
         );
         let last = alice
             .service
-            .list_messages(&bob.key, 2, Some(NOW + 10))
+            .list_messages(&bob.key, 2, Some(NOW + 10), ThreadFilter::All)
             .unwrap();
         assert!(last.is_empty());
         assert!(alice
             .service
-            .list_messages(&bob.key, 0, None)
+            .list_messages(&bob.key, 0, None, ThreadFilter::All)
             .unwrap()
             .is_empty());
         assert!(
             alice
                 .service
-                .list_messages(&bob.key, usize::MAX, None)
+                .list_messages(&bob.key, usize::MAX, None, ThreadFilter::All)
                 .unwrap()
                 .len()
                 <= MAX_MESSAGES_PER_CONTACT
         );
-        assert!(alice.service.list_messages("not-hex", 10, None).is_err());
+        assert!(alice
+            .service
+            .list_messages("not-hex", 10, None, ThreadFilter::All)
+            .is_err());
     }
 
     #[test]
@@ -2959,14 +3171,22 @@ mod tests {
             message_id[..8].copy_from_slice(&(index as u64).to_be_bytes());
             let message = alice
                 .service
-                .queue_outgoing_message(&bob.key, message_id, &format!("m{index}"), start, start)
+                .queue_outgoing_message(
+                    &bob.key,
+                    message_id,
+                    &format!("m{index}"),
+                    None,
+                    None,
+                    start,
+                    start,
+                )
                 .unwrap();
             assert_eq!(message.state, DeliveryState::Pending);
         }
         assert!(matches!(
             alice
                 .service
-                .queue_outgoing_message(&bob.key, [0xAA; 16], "too many", start, start),
+                .queue_outgoing_message(&bob.key, [0xAA; 16], "too many", None, None, start, start),
             Err(ChatError::RateLimited)
         ));
         assert!(matches!(
@@ -2974,6 +3194,8 @@ mod tests {
                 &bob.key,
                 [0xAB; 16],
                 "incoming also limited",
+                None,
+                None,
                 start,
                 start
             ),
@@ -2981,7 +3203,15 @@ mod tests {
         ));
         alice
             .service
-            .queue_outgoing_message(&bob.key, [0xAA; 16], "after reset", start + 60, start + 60)
+            .queue_outgoing_message(
+                &bob.key,
+                [0xAA; 16],
+                "after reset",
+                None,
+                None,
+                start + 60,
+                start + 60,
+            )
             .unwrap();
         assert_eq!(
             alice
@@ -2990,6 +3220,8 @@ mod tests {
                     &bob.key,
                     [0xAB; 16],
                     "incoming after reset",
+                    None,
+                    None,
                     start + 60,
                     start + 60
                 )
@@ -3005,6 +3237,8 @@ mod tests {
                     &alice.key,
                     [0x33; 16],
                     "repeat",
+                    None,
+                    None,
                     incoming_start,
                     incoming_start,
                 )
@@ -3032,6 +3266,8 @@ mod tests {
                         &alice.key,
                         message_id,
                         &format!("in{index}"),
+                        None,
+                        None,
                         incoming_start,
                         incoming_start
                     )
@@ -3054,6 +3290,8 @@ mod tests {
                     &alice.key,
                     [0x99; 16],
                     "over limit",
+                    None,
+                    None,
                     incoming_start,
                     incoming_start
                 )
@@ -3066,6 +3304,8 @@ mod tests {
                     &alice.key,
                     [0x33; 16],
                     "repeat",
+                    None,
+                    None,
                     incoming_start,
                     incoming_start
                 )
@@ -3078,11 +3318,443 @@ mod tests {
                     &alice.key,
                     [0x9A; 16],
                     "reset",
+                    None,
+                    None,
                     incoming_start + 60,
                     incoming_start + 60
                 )
                 .unwrap(),
             IncomingMessageOutcome::Stored
         );
+    }
+
+    fn torrent_thread(hash: &str, label: Option<&str>) -> ThreadRef {
+        ThreadRef::Torrent {
+            info_hash: hash.to_string(),
+            name: label.map(str::to_string),
+        }
+    }
+
+    fn magnet_card(info_hash: &str, name: &str) -> MagnetCard {
+        MagnetCard {
+            info_hash: info_hash.to_string(),
+            name: name.to_string(),
+            total_size: Some(1234),
+            magnet: format!("magnet:?xt=urn:btih:{info_hash}&dn=Linux%20ISO"),
+        }
+    }
+
+    #[test]
+    fn queue_and_store_structured_message_round_trip() {
+        let (alice, bob) = accepted_pair(NOW);
+        let hash = "ab".repeat(20);
+        let thread = torrent_thread(&hash, Some("Linux ISOs"));
+        let magnet = magnet_card(&hash, "Linux ISO");
+
+        let queued = alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xA1; 16],
+                "check this out",
+                Some(thread.clone()),
+                Some(magnet.clone()),
+                NOW + 5,
+                NOW + 5,
+            )
+            .unwrap();
+        assert_eq!(queued.body, "check this out");
+        assert_eq!(queued.thread.as_ref(), Some(&thread));
+        assert_eq!(queued.magnet.as_ref(), Some(&magnet));
+        assert_eq!(queued.state, DeliveryState::Pending);
+
+        assert_eq!(
+            bob.service
+                .store_incoming_message(
+                    &alice.key,
+                    [0xA1; 16],
+                    "check this out",
+                    Some(thread.clone()),
+                    Some(magnet.clone()),
+                    NOW + 5,
+                    NOW + 5,
+                )
+                .unwrap(),
+            IncomingMessageOutcome::Stored
+        );
+        let state = bob.service.store.load(NOW + 5).unwrap();
+        assert_eq!(state.messages.len(), 1);
+        let stored = &state.messages[0];
+        assert_eq!(stored.body, "check this out");
+        assert_eq!(stored.thread.as_ref(), Some(&thread));
+        assert_eq!(stored.magnet.as_ref(), Some(&magnet));
+
+        assert_eq!(
+            bob.service
+                .store_incoming_message(
+                    &alice.key,
+                    [0xA1; 16],
+                    "check this out",
+                    Some(thread.clone()),
+                    Some(magnet.clone()),
+                    NOW + 5,
+                    NOW + 5,
+                )
+                .unwrap(),
+            IncomingMessageOutcome::Duplicate
+        );
+
+        assert_eq!(
+            bob.service
+                .store_incoming_message(
+                    &alice.key,
+                    [0xA2; 16],
+                    "",
+                    None,
+                    Some(magnet),
+                    NOW + 6,
+                    NOW + 6
+                )
+                .unwrap(),
+            IncomingMessageOutcome::Stored
+        );
+    }
+
+    #[test]
+    fn structured_payload_is_validated_and_rate_limited_as_one() {
+        let (alice, bob) = accepted_pair(NOW);
+        let hash = "ab".repeat(20);
+        let other_hash = "cd".repeat(20);
+
+        let mismatch_thread = torrent_thread(&hash, None);
+        let mismatch_magnet = magnet_card(&other_hash, "x");
+        assert!(alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xB1; 16],
+                "mismatch",
+                Some(mismatch_thread),
+                Some(mismatch_magnet),
+                NOW + 5,
+                NOW + 5,
+            )
+            .is_err());
+
+        let bad_thread = torrent_thread("not-hex", None);
+        assert!(alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xB2; 16],
+                "bad thread",
+                Some(bad_thread),
+                None,
+                NOW + 5,
+                NOW + 5,
+            )
+            .is_err());
+
+        let bad_magnet = MagnetCard {
+            info_hash: hash.clone(),
+            name: String::new(),
+            total_size: None,
+            magnet: format!("magnet:?xt=urn:btih:{hash}&dn=x"),
+        };
+        assert!(alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xB3; 16],
+                "bad magnet",
+                None,
+                Some(bad_magnet),
+                NOW + 5,
+                NOW + 5,
+            )
+            .is_err());
+
+        let oversize_thread = ThreadRef::Trade {
+            reference: "ref".to_string(),
+            label: Some("l".repeat(MAX_THREAD_LABEL_BYTES)),
+        };
+        let big_body = "x".repeat(MAX_MESSAGE_BODY);
+        assert!(alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xB4; 16],
+                &big_body,
+                Some(oversize_thread),
+                None,
+                NOW + 5,
+                NOW + 5,
+            )
+            .is_err());
+
+        assert!(alice
+            .service
+            .store
+            .load(NOW + 5)
+            .unwrap()
+            .messages
+            .is_empty());
+
+        let start = NOW + 10;
+        let thread = torrent_thread(&hash, None);
+        for index in 0..MAX_MESSAGES_PER_MINUTE_PER_CONTACT {
+            let mut message_id = [0u8; 16];
+            message_id[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            alice
+                .service
+                .queue_outgoing_message(
+                    &bob.key,
+                    message_id,
+                    "m",
+                    Some(thread.clone()),
+                    None,
+                    start,
+                    start,
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            alice.service.queue_outgoing_message(
+                &bob.key,
+                [0xBB; 16],
+                "overflow",
+                Some(thread),
+                None,
+                start,
+                start,
+            ),
+            Err(ChatError::RateLimited)
+        ));
+    }
+
+    #[test]
+    fn list_messages_filters_all_main_and_thread_ignoring_labels() {
+        let (alice, bob) = accepted_pair(NOW);
+        let hash = "ab".repeat(20);
+
+        alice
+            .service
+            .queue_outgoing_message(&bob.key, [0xC1; 16], "main", None, None, NOW + 10, NOW + 50)
+            .unwrap();
+        alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xC2; 16],
+                "t1",
+                Some(torrent_thread(&hash, Some("A"))),
+                None,
+                NOW + 20,
+                NOW + 50,
+            )
+            .unwrap();
+        alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xC3; 16],
+                "t2",
+                Some(torrent_thread(&hash, Some("B"))),
+                None,
+                NOW + 30,
+                NOW + 50,
+            )
+            .unwrap();
+        alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xC4; 16],
+                "trade",
+                Some(ThreadRef::Trade {
+                    reference: "trade-1".to_string(),
+                    label: Some("Deal".to_string()),
+                }),
+                None,
+                NOW + 40,
+                NOW + 50,
+            )
+            .unwrap();
+
+        let all = alice
+            .service
+            .list_messages(&bob.key, 100, None, ThreadFilter::All)
+            .unwrap();
+        assert_eq!(all.len(), 4);
+
+        let main = alice
+            .service
+            .list_messages(&bob.key, 100, None, ThreadFilter::Main)
+            .unwrap();
+        assert_eq!(main.len(), 1);
+        assert_eq!(main[0].body, "main");
+
+        let torrent = alice
+            .service
+            .list_messages(
+                &bob.key,
+                100,
+                None,
+                ThreadFilter::Thread {
+                    thread: torrent_thread(&hash, Some("C")),
+                },
+            )
+            .unwrap();
+        assert_eq!(torrent.len(), 2);
+
+        let other = alice
+            .service
+            .list_messages(
+                &bob.key,
+                100,
+                None,
+                ThreadFilter::Thread {
+                    thread: torrent_thread(&"cd".repeat(20), None),
+                },
+            )
+            .unwrap();
+        assert!(other.is_empty());
+    }
+
+    #[test]
+    fn list_threads_returns_newest_label_and_newest_first() {
+        let (alice, bob) = accepted_pair(NOW);
+        let hash = "ab".repeat(20);
+
+        let charlie = peer(0x91, [0xcc; 32], None);
+        alice
+            .service
+            .import_contact(&charlie.qr, Some("Charlie"), false, NOW + 1)
+            .unwrap();
+        alice
+            .service
+            .prepare_outgoing_request(&charlie.key, [0x02; 16], NOW + 2)
+            .unwrap();
+        let alice_assertion = assertion_for(&alice.identity, alice.overlay, NOW);
+        assert_eq!(
+            charlie
+                .service
+                .record_incoming_request(&alice_assertion, Some(charlie.token), [0x02; 16], NOW + 3)
+                .unwrap(),
+            IncomingRequestOutcome::Created
+        );
+        charlie
+            .service
+            .accept_incoming(&alice.key, NOW + 4)
+            .unwrap();
+        alice.service.record_accept(&charlie.key, NOW + 4).unwrap();
+
+        // Torrent thread: label "First" then a newer label-less message.
+        alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xD1; 16],
+                "torrent body one",
+                Some(torrent_thread(&hash, Some("First"))),
+                None,
+                NOW + 10,
+                NOW + 50,
+            )
+            .unwrap();
+        alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xD2; 16],
+                "torrent body two",
+                Some(torrent_thread(&hash, None)),
+                None,
+                NOW + 30,
+                NOW + 50,
+            )
+            .unwrap();
+
+        // Trade thread with a newer label.
+        alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xD3; 16],
+                "trade body one",
+                Some(ThreadRef::Trade {
+                    reference: "trade-1".to_string(),
+                    label: Some("Deal".to_string()),
+                }),
+                None,
+                NOW + 20,
+                NOW + 50,
+            )
+            .unwrap();
+        alice
+            .service
+            .queue_outgoing_message(
+                &bob.key,
+                [0xD4; 16],
+                "trade body two",
+                Some(ThreadRef::Trade {
+                    reference: "trade-1".to_string(),
+                    label: Some("Final".to_string()),
+                }),
+                None,
+                NOW + 40,
+                NOW + 50,
+            )
+            .unwrap();
+
+        // A third contact's thread must not leak into bob's list.
+        alice
+            .service
+            .queue_outgoing_message(
+                &charlie.key,
+                [0xD5; 16],
+                "charlie body",
+                Some(ThreadRef::Trade {
+                    reference: "charlie-trade".to_string(),
+                    label: Some("Charlie Deal".to_string()),
+                }),
+                None,
+                NOW + 45,
+                NOW + 50,
+            )
+            .unwrap();
+
+        let summaries = alice.service.list_threads(&bob.key).unwrap();
+        assert_eq!(summaries.len(), 2);
+
+        // Newest first: trade (NOW+40), then torrent (NOW+30).
+        let trade = &summaries[0];
+        assert_eq!(trade.last_message_at, NOW + 40);
+        match &trade.thread {
+            ThreadRef::Trade { reference, label } => {
+                assert_eq!(reference, "trade-1");
+                assert_eq!(label.as_deref(), Some("Final"));
+            }
+            _ => panic!("expected trade thread"),
+        }
+
+        let torrent = &summaries[1];
+        assert_eq!(torrent.last_message_at, NOW + 30);
+        match &torrent.thread {
+            ThreadRef::Torrent { info_hash, name } => {
+                assert_eq!(info_hash, &hash);
+                assert_eq!(name.as_deref(), Some("First"));
+            }
+            _ => panic!("expected torrent thread"),
+        }
+
+        let charlie_summaries = alice.service.list_threads(&charlie.key).unwrap();
+        assert_eq!(charlie_summaries.len(), 1);
+        assert_eq!(charlie_summaries[0].last_message_at, NOW + 45);
+
+        let serialized = serde_json::to_string(&summaries).unwrap();
+        assert!(!serialized.contains("torrent body"));
+        assert!(!serialized.contains("trade body"));
+        assert!(!serialized.contains("charlie body"));
     }
 }

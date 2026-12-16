@@ -6,7 +6,7 @@ use tokio::sync::oneshot;
 
 use vtorrent_chat::{
     existing_profiles, ChatError, ChatIdentity, ChatNetwork, ChatProfile, ChatProofPayload,
-    ChatRoute, ChatService, ChatStore, StoredMessage, CHAT_PROOF_VERSION,
+    ChatRoute, ChatService, ChatStore, StoredMessage, ThreadFilter, CHAT_PROOF_VERSION,
 };
 use vtorrent_core::keys::PrivateKey;
 use vtorrent_rpc::handlers::wallet::{qualifying_vtr_balance, require_vtr_holding};
@@ -682,7 +682,7 @@ async fn list_chat_messages_impl(
     let service = chat_service(state, now, false).await?;
     service.profile(now).map_err(TauriError::from)?;
     service
-        .list_messages(signing_key, limit, before)
+        .list_messages(signing_key, limit, before, ThreadFilter::All)
         .map_err(TauriError::from)
 }
 

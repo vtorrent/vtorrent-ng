@@ -14,6 +14,7 @@ use crate::service::{
 };
 use crate::session::Session;
 use crate::store::ChatStore;
+use crate::structured::ThreadFilter;
 use crate::wire::{
     ChatIdentityAssertion, HandshakePayload, OuterFrame, TransportFrame, TransportKind,
     CHAT_WIRE_VERSION, MAX_CLOCK_SKEW_SECS, MAX_FRAGMENT_BODY,
@@ -550,9 +551,15 @@ impl ChatEngine {
         }
         let peer = self.require_peer(signing_key)?;
         let message_id = random_id::<16>();
-        let stored =
-            self.service
-                .queue_outgoing_message(&peer.signing_key, message_id, body, now, now)?;
+        let stored = self.service.queue_outgoing_message(
+            &peer.signing_key,
+            message_id,
+            body,
+            None,
+            None,
+            now,
+            now,
+        )?;
         if let Some(session_id) = self.select_outbound_session_id(peer.overlay_node_id, now) {
             let datagrams = self.send_message_on_session(session_id, &stored, now)?;
             self.service.mark_retry(
@@ -629,9 +636,10 @@ impl ChatEngine {
         signing_key: &str,
         limit: usize,
         before_timestamp: Option<u64>,
+        filter: ThreadFilter,
     ) -> Result<Vec<StoredMessage>> {
         self.service
-            .list_messages(signing_key, limit, before_timestamp)
+            .list_messages(signing_key, limit, before_timestamp, filter)
     }
 
     /// Handle one inbound inner chat frame from an authenticated overlay source.
@@ -693,6 +701,7 @@ impl ChatEngine {
                     &peer.signing_key,
                     MAX_MESSAGES_PER_CONTACT,
                     None,
+                    ThreadFilter::All,
                 )?;
                 let mut has_undelivered = false;
                 for message in peer_messages {
@@ -1419,9 +1428,12 @@ impl ChatEngine {
         signing_key: &str,
         message_id: &str,
     ) -> Result<Option<StoredMessage>> {
-        let messages = self
-            .service
-            .list_messages(signing_key, MAX_MESSAGES_PER_CONTACT, None)?;
+        let messages = self.service.list_messages(
+            signing_key,
+            MAX_MESSAGES_PER_CONTACT,
+            None,
+            ThreadFilter::All,
+        )?;
         Ok(messages
             .into_iter()
             .find(|message| message.message_id == message_id))
@@ -1731,6 +1743,8 @@ impl ChatEngine {
                             &peer_signing_key,
                             message_id,
                             &text,
+                            None,
+                            None,
                             frame.timestamp,
                             now,
                         ) {
@@ -1780,6 +1794,7 @@ impl ChatEngine {
                     &peer_signing_key,
                     MAX_MESSAGES_PER_CONTACT,
                     None,
+                    ThreadFilter::All,
                 )?;
                 let owned = messages.iter().any(|message| {
                     message.message_id == message_id_hex && message.direction == Direction::Outgoing
@@ -2134,7 +2149,9 @@ mod tests {
     }
 
     fn messages(node: &Node, contact_key: &str) -> Vec<StoredMessage> {
-        node.engine.list_messages(contact_key, 100, None).unwrap()
+        node.engine
+            .list_messages(contact_key, 100, None, ThreadFilter::All)
+            .unwrap()
     }
 
     fn establish_pair(now: u64) -> (Node, Node) {
