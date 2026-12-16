@@ -436,17 +436,21 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use tokio::sync::{mpsc, watch};
+    use tokio::sync::{mpsc, oneshot, watch};
     use tower::ServiceExt;
 
     use vtorrent_chat::{
-        ChatContact, ChatEngine, ChatEvent, ChatIdentity, ChatNetwork, ChatRoute, ChatSecrets,
-        ChatStore, DeliveryState, Direction, StoredMessage,
+        ChatContact, ChatEngine, ChatError, ChatEvent, ChatIdentity, ChatNetwork, ChatProfile,
+        ChatRoute, ChatSecrets, ChatStore, DeliveryState, Direction, MagnetCard, StoredMessage,
+        ThreadFilter, ThreadRef, ThreadSummary,
     };
     use vtorrent_chat_runtime::{
-        spawn_chat_runtime, BoxFuture, ChatCommand, ChatRuntimeHandle, ChatTransport, NoopEventSink,
+        spawn_chat_runtime, start_chat_runtime, BoxFuture, ChatCommand, ChatRuntimeError,
+        ChatRuntimeHandle, ChatTransport, NoopEventSink,
     };
     use vtorrent_core::keys::PrivateKey;
+    use vtorrent_node::node::{decode_chat_netmessage, ChatOverlay, OverlayChatDatagram};
+    use vtorrent_overlay::{Overlay, OverlayConfig, OverlayEvent};
     use zeroize::Zeroizing;
 
     use crate::chat_host::RpcChatHost;
@@ -1774,5 +1778,560 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
             assert_eq!(body["message"], "chat is offline/unavailable", "{uri}");
         }
+    }
+
+    macro_rules! wait_until {
+        ($label:expr, $cond:expr) => {{
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+            loop {
+                if $cond {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for {}",
+                    $label
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }};
+    }
+
+    fn free_udp_port() -> u16 {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind ephemeral UDP port");
+        socket.local_addr().expect("local UDP address").port()
+    }
+
+    async fn client_wallet_state(dir: &Path, seed: u8) -> AppState {
+        let mut state = AppState::new();
+        state.chat_data_dir = Some(dir.to_path_buf());
+        state.chat_network = Some(NETWORK);
+        state.vtr_min_holding_sats = 0;
+        state.vtr_min_holding_age_secs = 0;
+        state.wallet_path = Some(dir.join("wallet.json"));
+        state.download_dir = Arc::new(tokio::sync::RwLock::new(dir.join("downloads")));
+        let key = PrivateKey::from_bytes([seed; 32], true).unwrap();
+        let wif = key.to_wif(198);
+        let data = HotWalletData {
+            version: 3,
+            wif: Zeroizing::new(wif.clone()),
+            pq_seed: Some(Zeroizing::new(hex::encode(
+                crate::handlers::derive_hot_wallet_pq_seed(&wif),
+            ))),
+            otp_secret: None,
+            last_totp_step: None,
+            chat_secrets: BTreeMap::new(),
+        };
+        let plaintext = Zeroizing::new(serde_json::to_vec(&data).unwrap());
+        *state.wallet_encrypted.write().await =
+            Some(vtorrent_wallet::encryption::encrypt_wallet(&plaintext, PASS).unwrap());
+        unlock_with_passphrase(&state, PASS, None, 0).await.unwrap();
+        state
+    }
+
+    struct TestClient {
+        state: AppState,
+        runtime: ChatRuntimeHandle,
+        overlay_tx: watch::Sender<Option<ChatOverlay>>,
+        chat_overlay: ChatOverlay,
+        overlay: Overlay,
+        forward_task: tokio::task::JoinHandle<()>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Drop for TestClient {
+        fn drop(&mut self) {
+            let _ = self.runtime.sender().try_send(ChatCommand::Stop);
+            self.forward_task.abort();
+            self.overlay.shutdown();
+        }
+    }
+
+    async fn start_client(name: &str, seed: u8) -> TestClient {
+        let dir = tempfile::tempdir().unwrap();
+        let state = client_wallet_state(dir.path(), seed).await;
+        let port = free_udp_port();
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let config = OverlayConfig {
+            listen_port: port,
+            advertised_addr: Some(addr),
+            key_file: Some(dir.path().join(format!("{name}.overlay.key"))),
+            ..OverlayConfig::default()
+        };
+        let (overlay, mut events) = Overlay::start(config).await.expect("overlay starts");
+        let chat_overlay = ChatOverlay::new(overlay.clone());
+        let (chat_tx, chat_rx) = mpsc::channel(64);
+        let (overlay_tx, overlay_rx) = watch::channel(Some(chat_overlay.clone()));
+        let runtime = start_chat_runtime(
+            Arc::new(RpcChatHost::new(&state)),
+            chat_rx,
+            overlay_rx,
+            Arc::new(NoopEventSink),
+        );
+        *state.chat_runtime.write().await = Some(runtime.clone());
+        let forward_task = tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let OverlayEvent::DataReceived {
+                    from_node_id,
+                    payload,
+                } = event
+                {
+                    let Some(inner) = decode_chat_netmessage(&payload) else {
+                        continue;
+                    };
+                    if chat_tx
+                        .send(OverlayChatDatagram {
+                            from_node_id,
+                            payload: inner,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        TestClient {
+            state,
+            runtime,
+            overlay_tx,
+            chat_overlay,
+            overlay,
+            forward_task,
+            _dir: dir,
+        }
+    }
+
+    async fn runtime_command<T>(
+        handle: &ChatRuntimeHandle,
+        make: impl FnOnce(oneshot::Sender<vtorrent_chat_runtime::Result<T>>) -> ChatCommand,
+    ) -> vtorrent_chat_runtime::Result<T> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (reply, reply_rx) = oneshot::channel();
+            handle
+                .sender()
+                .send(make(reply))
+                .await
+                .expect("runtime command channel open");
+            reply_rx.await.expect("runtime reply channel open")
+        })
+        .await
+        .expect("runtime command timed out")
+    }
+
+    async fn enable_client(client: &TestClient) -> ChatProfile {
+        let profile = runtime_command(&client.runtime, |reply| ChatCommand::Enable { reply })
+            .await
+            .expect("enable chat");
+        assert!(profile.enabled);
+        assert!(client.runtime.engine_active_for_test());
+        profile
+    }
+
+    async fn current_profile(client: &TestClient) -> ChatProfile {
+        runtime_command(&client.runtime, |reply| ChatCommand::Profile { reply })
+            .await
+            .expect("chat profile")
+    }
+
+    async fn client_messages(
+        client: &TestClient,
+        signing_key: &str,
+        filter: ThreadFilter,
+    ) -> Vec<StoredMessage> {
+        runtime_command(&client.runtime, |reply| ChatCommand::List {
+            signing_key: signing_key.to_string(),
+            limit: 100,
+            before: None,
+            filter,
+            reply,
+        })
+        .await
+        .expect("list messages")
+    }
+
+    async fn client_threads(client: &TestClient, signing_key: &str) -> Vec<ThreadSummary> {
+        runtime_command(&client.runtime, |reply| ChatCommand::ListThreads {
+            signing_key: signing_key.to_string(),
+            reply,
+        })
+        .await
+        .expect("list threads")
+    }
+
+    struct ConnectedPair {
+        a: TestClient,
+        b: TestClient,
+        a_key: String,
+        b_key: String,
+    }
+
+    async fn connected_pair() -> ConnectedPair {
+        let a = start_client("a", 0x42).await;
+        let b = start_client("b", 0x55).await;
+        let profile_a = enable_client(&a).await;
+        let profile_b = enable_client(&b).await;
+        assert!(profile_a.qr.is_some());
+        let b_qr = profile_b.qr.clone().expect("B invitation QR");
+        let a_key = profile_a.signing_key.clone();
+        let b_key = profile_b.signing_key.clone();
+
+        let imported = runtime_command(&a.runtime, |reply| ChatCommand::ImportContact {
+            qr: b_qr,
+            alias: Some("B".into()),
+            replace: false,
+            reply,
+        })
+        .await
+        .expect("A imports B QR");
+        let contact = imported
+            .contacts
+            .iter()
+            .find(|contact| contact.signing_key == b_key)
+            .expect("B contact");
+        assert_eq!(contact.alias.as_deref(), Some("B"));
+        assert!(
+            !contact.endpoint_confirmed,
+            "local endpoint requires explicit confirmation"
+        );
+
+        let confirmed = runtime_command(&a.runtime, |reply| ChatCommand::ConfirmEndpoint {
+            signing_key: b_key.clone(),
+            reply,
+        })
+        .await
+        .expect("A confirms B endpoint");
+        assert!(confirmed
+            .contacts
+            .iter()
+            .any(|contact| contact.signing_key == b_key && contact.endpoint_confirmed));
+
+        runtime_command(&a.runtime, |reply| ChatCommand::Request {
+            signing_key: b_key.clone(),
+            reply,
+        })
+        .await
+        .expect("A requests B");
+
+        wait_until!(
+            "B sees incoming request",
+            current_profile(&b)
+                .await
+                .contacts
+                .iter()
+                .any(|contact| contact.signing_key == a_key && contact.incoming_request)
+        );
+
+        runtime_command(&b.runtime, |reply| ChatCommand::Accept {
+            signing_key: a_key.clone(),
+            reply,
+        })
+        .await
+        .expect("B accepts A");
+
+        wait_until!(
+            "A sees accepted request",
+            current_profile(&a)
+                .await
+                .contacts
+                .iter()
+                .any(|contact| contact.signing_key == b_key && contact.accepted_outgoing)
+        );
+
+        ConnectedPair { a, b, a_key, b_key }
+    }
+
+    #[tokio::test]
+    async fn shared_runtime_two_clients_exchange_structured_thread_over_real_overlay() {
+        let pair = connected_pair().await;
+        let info_hash = "ab".repeat(20);
+        let body = "magnet for you";
+        let magnet = format!("magnet:?xt=urn:btih:{info_hash}&dn=Linux%20ISO");
+        let thread = ThreadRef::Torrent {
+            info_hash: info_hash.clone(),
+            name: Some("Linux ISO".into()),
+        };
+        let card = MagnetCard {
+            info_hash: info_hash.clone(),
+            name: "Linux ISO".into(),
+            total_size: Some(1234),
+            magnet: magnet.clone(),
+        };
+
+        let stored = runtime_command(&pair.a.runtime, |reply| ChatCommand::Send {
+            signing_key: pair.b_key.clone(),
+            body: body.into(),
+            thread: Some(thread),
+            magnet: Some(card),
+            reply,
+        })
+        .await
+        .expect("A sends structured message");
+        assert_eq!(stored.body, body);
+
+        let filter = ThreadFilter::Thread {
+            thread: ThreadRef::Torrent {
+                info_hash: info_hash.clone(),
+                name: Some("different label".into()),
+            },
+        };
+        wait_until!(
+            "B receives structured message",
+            !client_messages(&pair.b, &pair.a_key, filter.clone())
+                .await
+                .is_empty()
+        );
+
+        let received = client_messages(&pair.b, &pair.a_key, filter).await;
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].message_id, stored.message_id);
+        assert_eq!(received[0].body, body);
+        match received[0].thread.as_ref().expect("torrent thread") {
+            ThreadRef::Torrent {
+                info_hash: got,
+                name,
+            } => {
+                assert_eq!(got, &info_hash);
+                assert_eq!(name.as_deref(), Some("Linux ISO"));
+            }
+            other => panic!("unexpected thread: {other:?}"),
+        }
+        let got_card = received[0].magnet.as_ref().expect("magnet card");
+        assert_eq!(got_card.info_hash, info_hash);
+        assert_eq!(got_card.name, "Linux ISO");
+        assert_eq!(got_card.total_size, Some(1234));
+        assert_eq!(got_card.magnet, magnet);
+
+        wait_until!(
+            "A sees delivered message",
+            client_messages(&pair.a, &pair.b_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| {
+                    message.message_id == stored.message_id
+                        && message.state == DeliveryState::Delivered
+                })
+        );
+
+        for (client, contact_key) in [(&pair.a, &pair.b_key), (&pair.b, &pair.a_key)] {
+            let threads = client_threads(client, contact_key).await;
+            assert_eq!(threads.len(), 1);
+            match &threads[0].thread {
+                ThreadRef::Torrent { info_hash: got, .. } => assert_eq!(got, &info_hash),
+                other => panic!("unexpected summary thread: {other:?}"),
+            }
+            let json = serde_json::to_string(&threads).unwrap();
+            assert!(json.contains(&info_hash));
+            assert!(!json.contains(body));
+        }
+    }
+
+    #[tokio::test]
+    async fn lock_disable_and_offline_recovery() {
+        let pair = connected_pair().await;
+        let baseline = runtime_command(&pair.a.runtime, |reply| ChatCommand::Send {
+            signing_key: pair.b_key.clone(),
+            body: "before lifecycle".into(),
+            thread: None,
+            magnet: None,
+            reply,
+        })
+        .await
+        .expect("A sends baseline");
+        wait_until!(
+            "B receives baseline",
+            client_messages(&pair.b, &pair.a_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| message.message_id == baseline.message_id)
+        );
+        wait_until!(
+            "A baseline delivered",
+            client_messages(&pair.a, &pair.b_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| {
+                    message.message_id == baseline.message_id
+                        && message.state == DeliveryState::Delivered
+                })
+        );
+
+        pair.a.state.lock_wallet().await;
+        wait_until!(
+            "A engine drops after lock",
+            !pair.a.runtime.engine_active_for_test()
+        );
+        let profile: vtorrent_chat_runtime::Result<ChatProfile> =
+            runtime_command(&pair.a.runtime, |reply| ChatCommand::Profile { reply }).await;
+        assert!(
+            matches!(profile, Err(ChatRuntimeError::Locked)),
+            "{profile:?}"
+        );
+        let listed: vtorrent_chat_runtime::Result<Vec<StoredMessage>> =
+            runtime_command(&pair.a.runtime, |reply| ChatCommand::List {
+                signing_key: pair.b_key.clone(),
+                limit: 50,
+                before: None,
+                filter: ThreadFilter::All,
+                reply,
+            })
+            .await;
+        assert!(
+            matches!(listed, Err(ChatRuntimeError::Locked)),
+            "{listed:?}"
+        );
+
+        unlock_with_passphrase(&pair.a.state, PASS, None, 0)
+            .await
+            .unwrap();
+        let resumed = current_profile(&pair.a).await;
+        assert!(resumed.enabled);
+        assert!(pair.a.runtime.engine_active_for_test());
+
+        pair.b.overlay_tx.send(None).unwrap();
+        wait_until!(
+            "B engine drops without transport",
+            !pair.b.runtime.engine_active_for_test()
+        );
+        let offline_profile: vtorrent_chat_runtime::Result<ChatProfile> =
+            runtime_command(&pair.b.runtime, |reply| ChatCommand::Profile { reply }).await;
+        assert!(
+            matches!(offline_profile, Err(ChatRuntimeError::Offline)),
+            "{offline_profile:?}"
+        );
+        let offline_history = client_messages(&pair.b, &pair.a_key, ThreadFilter::All).await;
+        assert_eq!(offline_history.len(), 1);
+        assert_eq!(offline_history[0].body, "before lifecycle");
+
+        let offline_message = runtime_command(&pair.a.runtime, |reply| ChatCommand::Send {
+            signing_key: pair.b_key.clone(),
+            body: "while B offline".into(),
+            thread: None,
+            magnet: None,
+            reply,
+        })
+        .await
+        .expect("A queues offline message");
+        assert_eq!(offline_message.state, DeliveryState::Pending);
+        assert!(client_messages(&pair.a, &pair.b_key, ThreadFilter::All)
+            .await
+            .iter()
+            .any(|message| message.message_id == offline_message.message_id
+                && message.state == DeliveryState::Pending));
+
+        pair.b
+            .overlay_tx
+            .send(Some(pair.b.chat_overlay.clone()))
+            .unwrap();
+        wait_until!(
+            "B engine resumes with transport",
+            pair.b.runtime.engine_active_for_test()
+        );
+        wait_until!(
+            "B receives offline message after retry",
+            client_messages(&pair.b, &pair.a_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| message.message_id == offline_message.message_id)
+        );
+        wait_until!(
+            "A sees offline message delivered",
+            client_messages(&pair.a, &pair.b_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| {
+                    message.message_id == offline_message.message_id
+                        && message.state == DeliveryState::Delivered
+                })
+        );
+        let history = client_messages(&pair.b, &pair.a_key, ThreadFilter::All).await;
+        assert_eq!(
+            history
+                .iter()
+                .filter(|message| message.body == "while B offline")
+                .count(),
+            1,
+            "retry must deliver exactly once"
+        );
+        assert_eq!(history.len(), 2);
+
+        runtime_command::<()>(&pair.b.runtime, |reply| ChatCommand::Disable { reply })
+            .await
+            .expect("B disables chat");
+        assert!(!pair.b.runtime.engine_active_for_test());
+        let store = ChatStore::new(
+            pair.b.state.chat_data_dir.as_ref().unwrap(),
+            NETWORK,
+            &pair
+                .b
+                .state
+                .chat_secrets
+                .read()
+                .await
+                .get(NETWORK.as_str())
+                .cloned()
+                .expect("B chat secrets"),
+        )
+        .unwrap();
+        assert!(!store.load(unix_now()).unwrap().enabled);
+        let disabled_profile: vtorrent_chat_runtime::Result<ChatProfile> =
+            runtime_command(&pair.b.runtime, |reply| ChatCommand::Profile { reply }).await;
+        assert!(
+            matches!(
+                disabled_profile,
+                Err(ChatRuntimeError::Chat(ChatError::Disabled))
+            ),
+            "{disabled_profile:?}"
+        );
+        let disabled_send: vtorrent_chat_runtime::Result<StoredMessage> =
+            runtime_command(&pair.b.runtime, |reply| ChatCommand::Send {
+                signing_key: pair.a_key.clone(),
+                body: "should fail".into(),
+                thread: None,
+                magnet: None,
+                reply,
+            })
+            .await;
+        assert!(
+            matches!(
+                disabled_send,
+                Err(ChatRuntimeError::Chat(ChatError::Disabled))
+            ),
+            "{disabled_send:?}"
+        );
+
+        let after_disable = runtime_command(&pair.a.runtime, |reply| ChatCommand::Send {
+            signing_key: pair.b_key.clone(),
+            body: "after disable".into(),
+            thread: None,
+            magnet: None,
+            reply,
+        })
+        .await
+        .expect("A queues message after B disable");
+        wait_until!(
+            "A after-disable message attempted",
+            client_messages(&pair.a, &pair.b_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| message.message_id == after_disable.message_id
+                    && message.attempts >= 1)
+        );
+        let stored = store.load(unix_now()).unwrap();
+        let from_a: Vec<_> = stored
+            .messages
+            .into_iter()
+            .filter(|message| message.contact_signing_key == pair.a_key)
+            .collect();
+        assert_eq!(from_a.len(), 2);
+        assert!(from_a.iter().all(|message| message.body != "after disable"));
+        assert_eq!(
+            from_a
+                .iter()
+                .filter(|message| message.body == "while B offline")
+                .count(),
+            1
+        );
     }
 }

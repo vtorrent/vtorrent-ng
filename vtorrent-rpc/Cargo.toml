@@ -57,5 +57,6 @@ tracing = "0.1"
 sha1 = "0.10"
 tokio-tungstenite = "0.24"
 vtorrent-node = { path = "../vtorrent-node", features = ["test-util"] }
+vtorrent-overlay = { path = "../vtorrent-overlay" }
 tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.4", features = ["util"] }

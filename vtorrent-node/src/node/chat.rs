@@ -28,6 +28,12 @@ pub fn encode_chat_netmessage(frame: &[u8]) -> Vec<u8> {
     super::overlay::encode_overlay_message(&NetMessage::new("chat", frame.to_vec()))
 }
 
+/// Unwrap an inner chat frame from an overlay `"chat"` NetMessage envelope.
+pub fn decode_chat_netmessage(bytes: &[u8]) -> Option<Vec<u8>> {
+    let message = super::overlay::decode_overlay_message(bytes).ok()?;
+    is_chat_command(&message).then_some(message.payload)
+}
+
 /// Overlay transport handle exposed to the chat worker.
 #[derive(Clone)]
 pub struct ChatOverlay {
@@ -36,7 +42,7 @@ pub struct ChatOverlay {
 }
 
 impl ChatOverlay {
-    pub(crate) fn new(overlay: Overlay) -> Self {
+    pub fn new(overlay: Overlay) -> Self {
         let node_id = overlay.keypair.node_id();
         Self { overlay, node_id }
     }

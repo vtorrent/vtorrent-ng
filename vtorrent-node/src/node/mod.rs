@@ -21,7 +21,7 @@ pub(crate) mod proof_service;
 pub(crate) mod staking_loop;
 
 pub use chain::handle_block;
-pub use chat::{encode_chat_netmessage, ChatOverlay, OverlayChatDatagram};
+pub use chat::{decode_chat_netmessage, encode_chat_netmessage, ChatOverlay, OverlayChatDatagram};
 pub use p2p::handle_peer_event;
 
 use std::{
