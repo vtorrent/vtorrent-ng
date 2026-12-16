@@ -1,6 +1,7 @@
 //! Encrypted peer-to-peer chat identity, contact records, and local storage.
 
 pub mod contact;
+pub mod engine;
 pub mod error;
 pub mod identity;
 pub mod model;
@@ -15,6 +16,7 @@ pub use contact::{
     invitation_digest, parse_contact_qr, ContactRecord, VerifiedContact, CLOCK_SKEW_SECS,
     CONTACT_DOMAIN, CONTACT_QR_PREFIX, INVITATION_TTL_SECS, MAX_QR_LEN,
 };
+pub use engine::{ChatDatagram, ChatEngine, ChatEngineOutput, ChatEvent, EngineStats};
 pub use error::{ChatError, Result};
 pub use identity::{ChatIdentity, ChatNetwork, ChatSecrets, MAX_ALIAS_BYTES};
 pub use model::{
@@ -26,7 +28,7 @@ pub use model::{
 pub use noise::{validate_x25519_public, Handshake};
 pub use reassembly::{Reassembler, ReassemblyOutcome};
 pub use service::{
-    ChatContactView, ChatProfile, ChatRoute, ChatService, IncomingMessageOutcome,
+    ChatContactView, ChatPeer, ChatProfile, ChatRoute, ChatService, IncomingMessageOutcome,
     IncomingRequestOutcome,
 };
 pub use session::{ReplayWindow, Session};

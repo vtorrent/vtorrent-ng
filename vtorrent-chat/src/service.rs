@@ -99,6 +99,47 @@ pub struct ChatRoute {
     pub endpoint: Option<SocketAddr>,
 }
 
+/// Internal engine view of a pinned contact, including its pending invitation token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChatPeer {
+    pub signing_key: String,
+    pub noise_key: [u8; 32],
+    pub overlay_node_id: [u8; 32],
+    pub endpoint: Option<SocketAddr>,
+    pub invitation_token: Option<[u8; 32]>,
+    pub alias: Option<String>,
+    pub outgoing_request: bool,
+    pub incoming_request: bool,
+    pub accepted_incoming: bool,
+    pub accepted_outgoing: bool,
+    pub request_id: Option<[u8; 16]>,
+    pub muted: bool,
+    pub presence_enabled: bool,
+}
+
+impl std::fmt::Debug for ChatPeer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatPeer")
+            .field("signing_key", &self.signing_key)
+            .field("noise_key", &self.noise_key)
+            .field("overlay_node_id", &self.overlay_node_id)
+            .field("endpoint", &self.endpoint)
+            .field(
+                "invitation_token",
+                &self.invitation_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("alias", &self.alias)
+            .field("outgoing_request", &self.outgoing_request)
+            .field("incoming_request", &self.incoming_request)
+            .field("accepted_incoming", &self.accepted_incoming)
+            .field("accepted_outgoing", &self.accepted_outgoing)
+            .field("request_id", &self.request_id)
+            .field("muted", &self.muted)
+            .field("presence_enabled", &self.presence_enabled)
+            .finish()
+    }
+}
+
 /// Outcome of processing an incoming contact request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IncomingRequestOutcome {
@@ -144,6 +185,21 @@ impl ChatService {
     /// Network this service belongs to.
     pub fn network(&self) -> ChatNetwork {
         self.store.network()
+    }
+
+    pub(crate) fn identity(&self) -> &ChatIdentity {
+        &self.identity
+    }
+
+    pub(crate) fn all_peers(&self) -> Result<Vec<ChatPeer>> {
+        let state = self.store.load(0)?;
+        let mut peers = Vec::new();
+        for contact in &state.contacts {
+            if let Some(peer) = contact_to_peer(contact)? {
+                peers.push(peer);
+            }
+        }
+        Ok(peers)
     }
 
     /// Return the enabled profile, creating an invitation when needed.
@@ -829,6 +885,18 @@ impl ChatService {
         &self,
         signing_key: &str,
     ) -> Result<Option<(String, [u8; 32], Option<SocketAddr>, Option<[u8; 32]>)>> {
+        Ok(self.contact_peer(signing_key)?.map(|peer| {
+            (
+                peer.signing_key,
+                peer.overlay_node_id,
+                peer.endpoint,
+                peer.invitation_token,
+            )
+        }))
+    }
+
+    /// Look up the pinned peer keys, route, pending token, and request state for an engine.
+    pub fn contact_peer(&self, signing_key: &str) -> Result<Option<ChatPeer>> {
         let signing_key = validate_signing_key(signing_key)?;
         let state = self.store.load(0)?;
         let Some(contact) = state
@@ -838,23 +906,7 @@ impl ChatService {
         else {
             return Ok(None);
         };
-        let Some(overlay_node_id) = contact.overlay_node_id.as_deref() else {
-            return Ok(None);
-        };
-        let overlay_node_id = decode_hex_fixed::<32>(overlay_node_id, "overlay node id")?;
-        let endpoint = match contact.endpoint.as_deref() {
-            Some(endpoint) => Some(
-                endpoint
-                    .parse::<SocketAddr>()
-                    .map_err(|_| ChatError::Corrupt("invalid contact endpoint".into()))?,
-            ),
-            None => None,
-        };
-        let token = match contact.invitation_token.as_deref() {
-            Some(token) => Some(decode_hex_fixed::<32>(token, "invitation token")?),
-            None => None,
-        };
-        Ok(Some((signing_key, overlay_node_id, endpoint, token)))
+        contact_to_peer(contact)
     }
 
     /// Remove a saved contact.
@@ -970,6 +1022,45 @@ fn contact_can_exchange(contact: &ChatContact) -> bool {
         (false, true) => contact.accepted_incoming,
         (false, false) => false,
     }
+}
+
+fn contact_to_peer(contact: &ChatContact) -> Result<Option<ChatPeer>> {
+    let Some(overlay_node_id) = contact.overlay_node_id.as_deref() else {
+        return Ok(None);
+    };
+    let overlay_node_id = decode_hex_fixed::<32>(overlay_node_id, "overlay node id")?;
+    let noise_key = decode_hex_fixed::<32>(&contact.noise_key, "noise key")?;
+    let endpoint = match contact.endpoint.as_deref() {
+        Some(endpoint) => Some(
+            endpoint
+                .parse::<SocketAddr>()
+                .map_err(|_| ChatError::Corrupt("invalid contact endpoint".into()))?,
+        ),
+        None => None,
+    };
+    let invitation_token = match contact.invitation_token.as_deref() {
+        Some(token) => Some(decode_hex_fixed::<32>(token, "invitation token")?),
+        None => None,
+    };
+    let request_id = match contact.request_id.as_deref() {
+        Some(request_id) => Some(decode_hex_fixed::<16>(request_id, "request id")?),
+        None => None,
+    };
+    Ok(Some(ChatPeer {
+        signing_key: contact.signing_key.clone(),
+        noise_key,
+        overlay_node_id,
+        endpoint,
+        invitation_token,
+        alias: contact.alias.clone(),
+        outgoing_request: contact.outgoing_request,
+        incoming_request: contact.incoming_request,
+        accepted_incoming: contact.accepted_incoming,
+        accepted_outgoing: contact.accepted_outgoing,
+        request_id,
+        muted: contact.muted,
+        presence_enabled: contact.presence_enabled,
+    }))
 }
 
 fn redeem_invitation(
