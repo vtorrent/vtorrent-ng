@@ -29,7 +29,7 @@ NetMessage:         command[12] = "chat" | payload_len u32 LE | chat frame
 
 Direct and relay-forward headers are 33 bytes plus the 4-byte counter and 16-byte tag.
 The total overlay UDP payload is capped at 1,200 bytes. `NetMessage` adds 16 bytes, so
-the chat frame is capped at `MAX_CHAT_FRAME = 1,100` bytes.
+the chat frame is capped at `MAX_CHAT_FRAME = 1,131` bytes.
 
 ## Outer chat frame
 
