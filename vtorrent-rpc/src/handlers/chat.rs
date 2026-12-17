@@ -466,6 +466,7 @@ mod tests {
     use std::collections::{BTreeMap, HashSet};
     use std::net::SocketAddr;
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -481,7 +482,7 @@ mod tests {
     };
     use vtorrent_chat_runtime::{
         spawn_chat_runtime, start_chat_runtime, BoxFuture, ChatCommand, ChatHost, ChatRuntimeError,
-        ChatRuntimeHandle, ChatTransport, NoopEventSink,
+        ChatRuntimeHandle, ChatTransport, NoopEventSink, OverlayTransport,
     };
     use vtorrent_core::keys::PrivateKey;
     use vtorrent_node::node::{decode_chat_netmessage, ChatOverlay, OverlayChatDatagram};
@@ -2159,27 +2160,37 @@ mod tests {
         .expect("runtime command timed out")
     }
 
-    async fn enable_client(client: &TestClient) -> ChatProfile {
-        let profile = runtime_command(&client.runtime, |reply| ChatCommand::Enable { reply })
+    trait RuntimeClient {
+        fn runtime(&self) -> &ChatRuntimeHandle;
+    }
+
+    impl RuntimeClient for TestClient {
+        fn runtime(&self) -> &ChatRuntimeHandle {
+            &self.runtime
+        }
+    }
+
+    async fn enable_client<C: RuntimeClient>(client: &C) -> ChatProfile {
+        let profile = runtime_command(client.runtime(), |reply| ChatCommand::Enable { reply })
             .await
             .expect("enable chat");
         assert!(profile.enabled);
-        assert!(client.runtime.engine_active_for_test());
+        assert!(client.runtime().engine_active_for_test());
         profile
     }
 
-    async fn current_profile(client: &TestClient) -> ChatProfile {
-        runtime_command(&client.runtime, |reply| ChatCommand::Profile { reply })
+    async fn current_profile<C: RuntimeClient>(client: &C) -> ChatProfile {
+        runtime_command(client.runtime(), |reply| ChatCommand::Profile { reply })
             .await
             .expect("chat profile")
     }
 
-    async fn client_messages(
-        client: &TestClient,
+    async fn client_messages<C: RuntimeClient>(
+        client: &C,
         signing_key: &str,
         filter: ThreadFilter,
     ) -> Vec<StoredMessage> {
-        runtime_command(&client.runtime, |reply| ChatCommand::List {
+        runtime_command(client.runtime(), |reply| ChatCommand::List {
             signing_key: signing_key.to_string(),
             limit: 100,
             before: None,
@@ -2190,8 +2201,8 @@ mod tests {
         .expect("list messages")
     }
 
-    async fn client_threads(client: &TestClient, signing_key: &str) -> Vec<ThreadSummary> {
-        runtime_command(&client.runtime, |reply| ChatCommand::ListThreads {
+    async fn client_threads<C: RuntimeClient>(client: &C, signing_key: &str) -> Vec<ThreadSummary> {
+        runtime_command(client.runtime(), |reply| ChatCommand::ListThreads {
             signing_key: signing_key.to_string(),
             reply,
         })
@@ -2206,17 +2217,18 @@ mod tests {
         b_key: String,
     }
 
-    async fn connected_pair() -> ConnectedPair {
-        let a = start_client("a", 0x42).await;
-        let b = start_client("b", 0x55).await;
-        let profile_a = enable_client(&a).await;
-        let profile_b = enable_client(&b).await;
+    async fn establish_contact<A: RuntimeClient, B: RuntimeClient>(
+        a: &A,
+        b: &B,
+    ) -> (String, String) {
+        let profile_a = enable_client(a).await;
+        let profile_b = enable_client(b).await;
         assert!(profile_a.qr.is_some());
         let b_qr = profile_b.qr.clone().expect("B invitation QR");
         let a_key = profile_a.signing_key.clone();
         let b_key = profile_b.signing_key.clone();
 
-        let imported = runtime_command(&a.runtime, |reply| ChatCommand::ImportContact {
+        let imported = runtime_command(a.runtime(), |reply| ChatCommand::ImportContact {
             qr: b_qr,
             alias: Some("B".into()),
             replace: false,
@@ -2235,7 +2247,7 @@ mod tests {
             "local endpoint requires explicit confirmation"
         );
 
-        let confirmed = runtime_command(&a.runtime, |reply| ChatCommand::ConfirmEndpoint {
+        let confirmed = runtime_command(a.runtime(), |reply| ChatCommand::ConfirmEndpoint {
             signing_key: b_key.clone(),
             reply,
         })
@@ -2246,7 +2258,7 @@ mod tests {
             .iter()
             .any(|contact| contact.signing_key == b_key && contact.endpoint_confirmed));
 
-        runtime_command(&a.runtime, |reply| ChatCommand::Request {
+        runtime_command(a.runtime(), |reply| ChatCommand::Request {
             signing_key: b_key.clone(),
             reply,
         })
@@ -2255,14 +2267,14 @@ mod tests {
 
         wait_until!(
             "B sees incoming request",
-            current_profile(&b)
+            current_profile(b)
                 .await
                 .contacts
                 .iter()
                 .any(|contact| contact.signing_key == a_key && contact.incoming_request)
         );
 
-        runtime_command(&b.runtime, |reply| ChatCommand::Accept {
+        runtime_command(b.runtime(), |reply| ChatCommand::Accept {
             signing_key: a_key.clone(),
             reply,
         })
@@ -2271,14 +2283,284 @@ mod tests {
 
         wait_until!(
             "A sees accepted request",
-            current_profile(&a)
+            current_profile(a)
                 .await
                 .contacts
                 .iter()
                 .any(|contact| contact.signing_key == b_key && contact.accepted_outgoing)
         );
 
+        (a_key, b_key)
+    }
+
+    async fn connected_pair() -> ConnectedPair {
+        let a = start_client("a", 0x42).await;
+        let b = start_client("b", 0x55).await;
+        let (a_key, b_key) = establish_contact(&a, &b).await;
         ConnectedPair { a, b, a_key, b_key }
+    }
+
+    #[derive(Default)]
+    struct TransportStats {
+        direct_sends: AtomicUsize,
+        blocked_direct_ops: AtomicUsize,
+        relay_calls: AtomicUsize,
+        relay_accepted: AtomicUsize,
+    }
+
+    struct DirectBlockedTransport {
+        inner: OverlayTransport,
+        blocked_peer: Mutex<Option<String>>,
+        relay_enabled: AtomicBool,
+        stats: Arc<TransportStats>,
+    }
+
+    impl DirectBlockedTransport {
+        fn set_blocked_peer(&self, node_id: &str) {
+            *self.blocked_peer.lock().unwrap() = Some(node_id.to_string());
+        }
+
+        fn set_relay_enabled(&self, enabled: bool) {
+            self.relay_enabled.store(enabled, Ordering::SeqCst);
+        }
+
+        fn is_blocked(&self, node_id: &str) -> bool {
+            self.blocked_peer.lock().unwrap().as_deref() == Some(node_id)
+        }
+    }
+
+    impl ChatTransport for DirectBlockedTransport {
+        fn node_id(&self) -> String {
+            self.inner.node_id()
+        }
+
+        fn endpoint(&self) -> Option<SocketAddr> {
+            self.inner.endpoint()
+        }
+
+        fn is_connected<'a>(
+            &'a self,
+            node_id: &'a str,
+        ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+            if self.is_blocked(node_id) {
+                self.stats.blocked_direct_ops.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { Ok(false) });
+            }
+            self.inner.is_connected(node_id)
+        }
+
+        fn send<'a>(
+            &'a self,
+            node_id: &'a str,
+            payload: Vec<u8>,
+        ) -> BoxFuture<'a, std::result::Result<(), String>> {
+            if self.is_blocked(node_id) {
+                self.stats.blocked_direct_ops.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { Err("direct chat blocked in relay test".into()) });
+            }
+            self.stats.direct_sends.fetch_add(1, Ordering::SeqCst);
+            self.inner.send(node_id, payload)
+        }
+
+        fn send_relayed<'a>(
+            &'a self,
+            target_node_id: &'a str,
+            payload: Vec<u8>,
+        ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+            self.stats.relay_calls.fetch_add(1, Ordering::SeqCst);
+            if self.is_blocked(target_node_id) && !self.relay_enabled.load(Ordering::SeqCst) {
+                return Box::pin(async { Ok(false) });
+            }
+            let future = self.inner.send_relayed(target_node_id, payload);
+            let stats = Arc::clone(&self.stats);
+            Box::pin(async move {
+                let result = future.await;
+                if matches!(result, Ok(true)) {
+                    stats.relay_accepted.fetch_add(1, Ordering::SeqCst);
+                }
+                result
+            })
+        }
+
+        fn connect<'a>(
+            &'a self,
+            node_id: &'a str,
+            endpoint: SocketAddr,
+        ) -> BoxFuture<'a, std::result::Result<(), String>> {
+            if self.is_blocked(node_id) {
+                self.stats.blocked_direct_ops.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { Err("direct chat blocked in relay test".into()) });
+            }
+            self.inner.connect(node_id, endpoint)
+        }
+
+        fn connect_known<'a>(
+            &'a self,
+            node_id: &'a str,
+        ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+            if self.is_blocked(node_id) {
+                self.stats.blocked_direct_ops.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { Err("direct chat blocked in relay test".into()) });
+            }
+            self.inner.connect_known(node_id)
+        }
+
+        fn known_endpoint<'a>(&'a self, node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
+            if self.is_blocked(node_id) {
+                return Box::pin(async { None });
+            }
+            self.inner.known_endpoint(node_id)
+        }
+    }
+
+    struct RelayClient {
+        _state: AppState,
+        runtime: ChatRuntimeHandle,
+        _transport_tx: watch::Sender<Option<Arc<dyn ChatTransport>>>,
+        transport: Arc<DirectBlockedTransport>,
+        overlay: Overlay,
+        chat_overlay: ChatOverlay,
+        relayed_frames: Arc<Mutex<Vec<Vec<u8>>>>,
+        forward_task: tokio::task::JoinHandle<()>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl RuntimeClient for RelayClient {
+        fn runtime(&self) -> &ChatRuntimeHandle {
+            &self.runtime
+        }
+    }
+
+    impl Drop for RelayClient {
+        fn drop(&mut self) {
+            let _ = self.runtime.sender().try_send(ChatCommand::Stop);
+            self.forward_task.abort();
+            self.overlay.shutdown();
+        }
+    }
+
+    async fn start_relay_client(name: &str, seed: u8) -> RelayClient {
+        let dir = tempfile::tempdir().unwrap();
+        let state = client_wallet_state(dir.path(), seed).await;
+        let port = free_udp_port();
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let config = OverlayConfig {
+            listen_port: port,
+            advertised_addr: Some(addr),
+            key_file: Some(dir.path().join(format!("{name}.overlay.key"))),
+            ..OverlayConfig::default()
+        };
+        let (overlay, mut events) = Overlay::start(config).await.expect("overlay starts");
+        let chat_overlay = ChatOverlay::new(overlay.clone());
+        let transport = Arc::new(DirectBlockedTransport {
+            inner: OverlayTransport::new(chat_overlay.clone()),
+            blocked_peer: Mutex::new(None),
+            relay_enabled: AtomicBool::new(true),
+            stats: Arc::new(TransportStats::default()),
+        });
+        let (chat_tx, chat_rx) = mpsc::channel(64);
+        let dyn_transport: Arc<dyn ChatTransport> = transport.clone();
+        let (transport_tx, transport_rx) = watch::channel(Some(dyn_transport));
+        let runtime = spawn_chat_runtime(
+            Arc::new(RpcChatHost::new(&state)),
+            chat_rx,
+            transport_rx,
+            Arc::new(NoopEventSink),
+        );
+        *state.chat_runtime.write().await = Some(runtime.clone());
+        let relayed_frames = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&relayed_frames);
+        let forward_task = tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                let (from_node_id, payload) = match event {
+                    OverlayEvent::DataReceived {
+                        from_node_id,
+                        payload,
+                    } => {
+                        let Some(inner) = decode_chat_netmessage(&payload) else {
+                            continue;
+                        };
+                        (from_node_id, inner)
+                    }
+                    OverlayEvent::RelayedChat {
+                        from_node_id,
+                        payload,
+                    } => {
+                        captured.lock().unwrap().push(payload.clone());
+                        (from_node_id, payload)
+                    }
+                    _ => continue,
+                };
+                if chat_tx
+                    .send(OverlayChatDatagram {
+                        from_node_id,
+                        payload,
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        RelayClient {
+            _state: state,
+            runtime,
+            _transport_tx: transport_tx,
+            transport,
+            overlay,
+            chat_overlay,
+            relayed_frames,
+            forward_task,
+            _dir: dir,
+        }
+    }
+
+    struct RelayOverlay {
+        overlay: Overlay,
+        chat_overlay: ChatOverlay,
+        node_id: String,
+        addr: SocketAddr,
+        drain_task: tokio::task::JoinHandle<()>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Drop for RelayOverlay {
+        fn drop(&mut self) {
+            self.overlay.shutdown();
+            self.drain_task.abort();
+        }
+    }
+
+    async fn start_relay_overlay(name: &str) -> RelayOverlay {
+        let dir = tempfile::tempdir().unwrap();
+        let port = free_udp_port();
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let config = OverlayConfig {
+            listen_port: port,
+            advertised_addr: Some(addr),
+            key_file: Some(dir.path().join(format!("{name}.overlay.key"))),
+            ..OverlayConfig::default()
+        };
+        let (overlay, mut events) = Overlay::start(config).await.expect("overlay starts");
+        let chat_overlay = ChatOverlay::new(overlay.clone());
+        let node_id = chat_overlay.node_id().to_string();
+        let drain_task = tokio::spawn(async move { while events.recv().await.is_some() {} });
+        RelayOverlay {
+            overlay,
+            chat_overlay,
+            node_id,
+            addr,
+            drain_task,
+            _dir: dir,
+        }
+    }
+
+    fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty()
+            && haystack
+                .windows(needle.len())
+                .any(|window| window == needle)
     }
 
     #[tokio::test]
@@ -2364,6 +2646,314 @@ mod tests {
             assert!(json.contains(&info_hash));
             assert!(!json.contains(body));
         }
+    }
+
+    #[tokio::test]
+    async fn shared_runtime_two_clients_relay_structured_thread_through_third_overlay() {
+        let relay = start_relay_overlay("relay").await;
+        let a = start_relay_client("a", 0x42).await;
+        let b = start_relay_client("b", 0x55).await;
+        let a_id = a.chat_overlay.node_id().to_string();
+        let b_id = b.chat_overlay.node_id().to_string();
+        a.transport.set_blocked_peer(&b_id);
+        b.transport.set_blocked_peer(&a_id);
+
+        a.chat_overlay
+            .connect(&relay.node_id, relay.addr)
+            .await
+            .expect("A connects relay");
+        wait_until!(
+            "A sees relay session",
+            a.overlay.is_connected(&relay.node_id).await
+        );
+        wait_until!(
+            "relay sees A session",
+            relay.overlay.is_connected(&a_id).await
+        );
+        let b_addr = b.chat_overlay.endpoint().expect("B endpoint");
+        relay
+            .chat_overlay
+            .connect(&b_id, b_addr)
+            .await
+            .expect("relay connects B");
+        wait_until!(
+            "relay sees B session",
+            relay.overlay.is_connected(&b_id).await
+        );
+        wait_until!(
+            "B sees relay session",
+            b.overlay.is_connected(&relay.node_id).await
+        );
+        assert!(
+            !a.overlay.is_connected(&b_id).await,
+            "A and B must not share a direct overlay session"
+        );
+        assert!(
+            !b.overlay.is_connected(&a_id).await,
+            "A and B must not share a direct overlay session"
+        );
+
+        let (a_key, b_key) = establish_contact(&a, &b).await;
+
+        let info_hash = "ab".repeat(20);
+        let body = "magnet for you";
+        let thread_label = "Linux ISO";
+        let magnet = format!("magnet:?xt=urn:btih:{info_hash}&dn=Linux%20ISO");
+        let thread = ThreadRef::Torrent {
+            info_hash: info_hash.clone(),
+            name: Some(thread_label.into()),
+        };
+        let card = MagnetCard {
+            info_hash: info_hash.clone(),
+            name: thread_label.into(),
+            total_size: Some(1234),
+            magnet: magnet.clone(),
+        };
+        let stored = runtime_command(&a.runtime, |reply| ChatCommand::Send {
+            signing_key: b_key.clone(),
+            body: body.into(),
+            thread: Some(thread),
+            magnet: Some(card),
+            reply,
+        })
+        .await
+        .expect("A sends structured message through relay");
+        assert_eq!(stored.body, body);
+
+        let filter = ThreadFilter::Thread {
+            thread: ThreadRef::Torrent {
+                info_hash: info_hash.clone(),
+                name: Some("different label".into()),
+            },
+        };
+        wait_until!(
+            "B receives structured message through relay",
+            !client_messages(&b, &a_key, filter.clone()).await.is_empty()
+        );
+        let received = client_messages(&b, &a_key, filter).await;
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].message_id, stored.message_id);
+        assert_eq!(received[0].body, body);
+        match received[0].thread.as_ref().expect("torrent thread") {
+            ThreadRef::Torrent {
+                info_hash: got,
+                name,
+            } => {
+                assert_eq!(got, &info_hash);
+                assert_eq!(name.as_deref(), Some(thread_label));
+            }
+            other => panic!("unexpected thread: {other:?}"),
+        }
+        let got_card = received[0].magnet.as_ref().expect("magnet card");
+        assert_eq!(got_card.info_hash, info_hash);
+        assert_eq!(got_card.name, thread_label);
+        assert_eq!(got_card.total_size, Some(1234));
+        assert_eq!(got_card.magnet, magnet);
+
+        wait_until!(
+            "A sees delivered message through relay",
+            client_messages(&a, &b_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| {
+                    message.message_id == stored.message_id
+                        && message.state == DeliveryState::Delivered
+                })
+        );
+        for (client, contact_key) in [(&a, &b_key), (&b, &a_key)] {
+            let threads = client_threads(client, contact_key).await;
+            assert_eq!(threads.len(), 1);
+            match &threads[0].thread {
+                ThreadRef::Torrent { info_hash: got, .. } => assert_eq!(got, &info_hash),
+                other => panic!("unexpected summary thread: {other:?}"),
+            }
+            let json = serde_json::to_string(&threads).unwrap();
+            assert!(json.contains(&info_hash));
+            assert!(!json.contains(body));
+        }
+
+        let reply_body = "reply through learned relay route";
+        let reply = runtime_command(&b.runtime, |reply_tx| ChatCommand::Send {
+            signing_key: a_key.clone(),
+            body: reply_body.into(),
+            thread: None,
+            magnet: None,
+            reply: reply_tx,
+        })
+        .await
+        .expect("B replies through learned relay route");
+        wait_until!(
+            "A receives B reply through relay",
+            client_messages(&a, &b_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| {
+                    message.message_id == reply.message_id && message.body == reply_body
+                })
+        );
+        wait_until!(
+            "B sees reply delivered through relay",
+            client_messages(&b, &a_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| {
+                    message.message_id == reply.message_id
+                        && message.state == DeliveryState::Delivered
+                })
+        );
+
+        let b_history = client_messages(&b, &a_key, ThreadFilter::All).await;
+        assert_eq!(
+            b_history
+                .iter()
+                .filter(|message| message.message_id == stored.message_id)
+                .count(),
+            1,
+            "relayed message must be stored exactly once"
+        );
+        assert_eq!(
+            b_history
+                .iter()
+                .filter(|message| message.body == body)
+                .count(),
+            1,
+            "relayed message body must not be duplicated"
+        );
+        let a_history = client_messages(&a, &b_key, ThreadFilter::All).await;
+        assert_eq!(
+            a_history
+                .iter()
+                .filter(|message| message.message_id == stored.message_id)
+                .count(),
+            1
+        );
+
+        assert!(a.transport.stats.blocked_direct_ops.load(Ordering::SeqCst) > 0);
+        assert!(b.transport.stats.blocked_direct_ops.load(Ordering::SeqCst) > 0);
+        assert!(a.transport.stats.relay_calls.load(Ordering::SeqCst) > 0);
+        assert!(a.transport.stats.relay_accepted.load(Ordering::SeqCst) > 0);
+        assert!(b.transport.stats.relay_calls.load(Ordering::SeqCst) > 0);
+        assert!(b.transport.stats.relay_accepted.load(Ordering::SeqCst) > 0);
+
+        let a_frames = a.relayed_frames.lock().unwrap().clone();
+        let b_frames = b.relayed_frames.lock().unwrap().clone();
+        assert!(!a_frames.is_empty(), "A must observe relayed frames from B");
+        assert!(!b_frames.is_empty(), "B must observe relayed frames from A");
+        for frames in [&a_frames, &b_frames] {
+            for frame in frames {
+                assert!(!frame.is_empty());
+                for marker in [
+                    body.as_bytes(),
+                    thread_label.as_bytes(),
+                    magnet.as_bytes(),
+                    info_hash.as_bytes(),
+                ] {
+                    assert!(
+                        !contains_subslice(frame, marker),
+                        "relayed chat frame leaked plaintext marker {:?}",
+                        String::from_utf8_lossy(marker)
+                    );
+                }
+            }
+        }
+
+        let relay_calls_before = a.transport.stats.relay_calls.load(Ordering::SeqCst);
+        a.transport.set_relay_enabled(false);
+        let pending_body = "relay unavailable message";
+        let pending = runtime_command(&a.runtime, |reply_tx| ChatCommand::Send {
+            signing_key: b_key.clone(),
+            body: pending_body.into(),
+            thread: None,
+            magnet: None,
+            reply: reply_tx,
+        })
+        .await
+        .expect("A queues message while relay unavailable");
+        assert_eq!(pending.state, DeliveryState::Pending);
+        wait_until!(
+            "A attempts relay while relay unavailable",
+            a.transport.stats.relay_calls.load(Ordering::SeqCst) > relay_calls_before
+        );
+        let observe_deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+        while tokio::time::Instant::now() < observe_deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let messages = client_messages(&a, &b_key, ThreadFilter::All).await;
+            let pending_now = messages
+                .iter()
+                .find(|message| message.message_id == pending.message_id)
+                .expect("pending message stored");
+            assert_eq!(
+                pending_now.state,
+                DeliveryState::Pending,
+                "unavailable relay must not produce false delivery"
+            );
+        }
+        assert!(client_messages(&b, &a_key, ThreadFilter::All)
+            .await
+            .iter()
+            .all(|message| message.body != pending_body));
+    }
+
+    #[tokio::test]
+    async fn shared_runtime_direct_send_takes_priority_over_relay_through_wrapper() {
+        let a = start_relay_client("direct-a", 0x42).await;
+        let b = start_relay_client("direct-b", 0x55).await;
+        let a_id = a.chat_overlay.node_id().to_string();
+        let b_id = b.chat_overlay.node_id().to_string();
+        let b_addr = b.chat_overlay.endpoint().expect("B endpoint");
+        a.chat_overlay
+            .connect(&b_id, b_addr)
+            .await
+            .expect("A connects B directly");
+        wait_until!(
+            "A direct session with B",
+            a.overlay.is_connected(&b_id).await
+        );
+        wait_until!(
+            "B direct session with A",
+            b.overlay.is_connected(&a_id).await
+        );
+
+        let (a_key, b_key) = establish_contact(&a, &b).await;
+        let stored = runtime_command(&a.runtime, |reply_tx| ChatCommand::Send {
+            signing_key: b_key.clone(),
+            body: "direct priority".into(),
+            thread: None,
+            magnet: None,
+            reply: reply_tx,
+        })
+        .await
+        .expect("A sends direct priority message");
+        wait_until!(
+            "B receives direct priority message",
+            client_messages(&b, &a_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| message.message_id == stored.message_id)
+        );
+        wait_until!(
+            "A sees direct priority message delivered",
+            client_messages(&a, &b_key, ThreadFilter::All)
+                .await
+                .iter()
+                .any(|message| {
+                    message.message_id == stored.message_id
+                        && message.state == DeliveryState::Delivered
+                })
+        );
+
+        assert!(a.transport.stats.direct_sends.load(Ordering::SeqCst) > 0);
+        assert!(b.transport.stats.direct_sends.load(Ordering::SeqCst) > 0);
+        assert_eq!(a.transport.stats.relay_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(b.transport.stats.relay_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            a.transport.stats.blocked_direct_ops.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            b.transport.stats.blocked_direct_ops.load(Ordering::SeqCst),
+            0
+        );
     }
 
     #[tokio::test]
