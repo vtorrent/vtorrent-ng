@@ -50,6 +50,11 @@ impl IncentiveDebt {
         self.next_attempt_at = 0;
     }
 
+    /// Whether enough time has passed to retry a failed payment.
+    pub fn retry_ready(&self, now: u64) -> bool {
+        now >= self.next_attempt_at
+    }
+
     #[cfg(test)]
     pub fn has_outstanding(&self) -> bool {
         self.unpaid_satoshis > 0 || self.pending_txid.is_some() || self.payment_in_flight
@@ -404,6 +409,31 @@ mod tests {
         debt.confirm_payment(400);
         assert_eq!(debt.last_error, None);
         assert_eq!(debt.next_attempt_at, 0);
+    }
+
+    #[test]
+    fn retry_ready_waits_for_backoff_and_resets() {
+        let mut debt = IncentiveDebt {
+            id: 1,
+            key: "key".into(),
+            peer_address: "VPeer".into(),
+            unpaid_satoshis: MIN_PAYMENT_SATS,
+            pending_txid: None,
+            pending_satoshis: 0,
+            payment_in_flight: false,
+            last_error: Some("insufficient funds".into()),
+            last_attempt_at: 100,
+            next_attempt_at: 105,
+        };
+        assert!(!debt.retry_ready(104));
+        assert!(debt.retry_ready(105));
+        assert!(debt.retry_ready(106));
+        debt.next_attempt_at = 0;
+        assert!(debt.retry_ready(0));
+        debt.next_attempt_at = 200;
+        debt.confirm_payment(MIN_PAYMENT_SATS);
+        assert_eq!(debt.next_attempt_at, 0);
+        assert!(debt.retry_ready(0));
     }
 
     #[test]

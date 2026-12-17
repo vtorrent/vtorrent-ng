@@ -533,34 +533,14 @@ pub async fn start(
             }
 
             // Pay surviving ledger debts from the previous process.
-            let mut due_ledger_payments = Vec::new();
-            for debt in &mut ledger.debts {
-                if debt.pending_txid.is_some()
-                    || debt.payment_in_flight
-                    || debt.unpaid_satoshis == 0
-                {
-                    continue;
-                }
-                let amount = capped_payment_amount(
-                    debt.unpaid_satoshis,
-                    incentive_payment_cap_sats,
-                    incentive_budget_sats.saturating_sub(emitted_total),
-                );
-                if amount < MIN_PAYMENT_SATS {
-                    continue;
-                }
-                debt.payment_in_flight = true;
-                emitted_total = emitted_total.saturating_add(amount);
-                let (info_hash, receipt_epoch) = incentive_debt_identity(&debt.key);
-                due_ledger_payments.push(PaymentDue {
-                    peer_address: debt.peer_address.clone(),
-                    amount_satoshis: amount,
-                    account_key: format!("ledger\u{0}{}", debt.id),
-                    info_hash,
-                    receipt_epoch,
-                });
-                ledger_changed = true;
-            }
+            let (due_ledger_payments, due_ledger_changed) = select_due_ledger_payments(
+                &mut ledger,
+                now,
+                incentive_payment_cap_sats,
+                incentive_budget_sats,
+                &mut emitted_total,
+            );
+            ledger_changed |= due_ledger_changed;
             let mut ledger_durable = true;
             if ledger_changed {
                 ledger.emitted_total = emitted_total;
@@ -798,6 +778,46 @@ pub async fn start(
         }
     });
     Ok(ledger_tx)
+}
+
+fn select_due_ledger_payments(
+    ledger: &mut IncentiveLedger,
+    now: u64,
+    per_payment_cap: u64,
+    budget: u64,
+    emitted_total: &mut u64,
+) -> (Vec<PaymentDue>, bool) {
+    let mut due_payments = Vec::new();
+    let mut changed = false;
+    for debt in &mut ledger.debts {
+        if debt.pending_txid.is_some()
+            || debt.payment_in_flight
+            || debt.unpaid_satoshis == 0
+            || !debt.retry_ready(now)
+        {
+            continue;
+        }
+        let amount = capped_payment_amount(
+            debt.unpaid_satoshis,
+            per_payment_cap,
+            budget.saturating_sub(*emitted_total),
+        );
+        if amount < MIN_PAYMENT_SATS {
+            continue;
+        }
+        debt.payment_in_flight = true;
+        *emitted_total = (*emitted_total).saturating_add(amount);
+        let (info_hash, receipt_epoch) = incentive_debt_identity(&debt.key);
+        due_payments.push(PaymentDue {
+            peer_address: debt.peer_address.clone(),
+            amount_satoshis: amount,
+            account_key: format!("ledger\u{0}{}", debt.id),
+            info_hash,
+            receipt_epoch,
+        });
+        changed = true;
+    }
+    (due_payments, changed)
 }
 
 fn apply_ledger_payment_results(
@@ -1541,6 +1561,109 @@ mod tests {
             assert_eq!(updates.len(), 1);
         }
         shutdown(worker).await;
+    }
+
+    #[test]
+    fn desktop_ledger_due_selection_honors_retry_backoff() {
+        let now = 1_700_000_000;
+        let next_attempt_at = now + 300;
+        let mut ledger = IncentiveLedger {
+            next_id: 8,
+            emitted_total: 0,
+            debts: vec![IncentiveDebt {
+                id: 7,
+                key: format!("{}:VPeer:1", hex::encode([3u8; 20])),
+                peer_address: "VPeer".into(),
+                unpaid_satoshis: MIN_PAYMENT_SATS,
+                pending_txid: None,
+                pending_satoshis: 0,
+                payment_in_flight: false,
+                last_error: Some("insufficient funds".into()),
+                last_attempt_at: now,
+                next_attempt_at,
+            }],
+        };
+        let cap = MIN_PAYMENT_SATS;
+        let budget = 10 * MIN_PAYMENT_SATS;
+        let mut emitted_total = 0;
+
+        let (due, changed) =
+            select_due_ledger_payments(&mut ledger, now, cap, budget, &mut emitted_total);
+        assert!(due.is_empty());
+        assert!(!changed);
+        assert_eq!(emitted_total, 0);
+        assert_eq!(ledger.emitted_total, 0);
+        let debt = ledger.debt_mut(7).unwrap();
+        assert!(!debt.payment_in_flight);
+        assert_eq!(debt.last_error.as_deref(), Some("insufficient funds"));
+        assert_eq!(debt.next_attempt_at, next_attempt_at);
+
+        let (due, changed) = select_due_ledger_payments(
+            &mut ledger,
+            next_attempt_at - 1,
+            cap,
+            budget,
+            &mut emitted_total,
+        );
+        assert!(due.is_empty());
+        assert!(!changed);
+        assert!(!ledger.debt_mut(7).unwrap().payment_in_flight);
+        assert_eq!(emitted_total, 0);
+
+        let (due, changed) = select_due_ledger_payments(
+            &mut ledger,
+            next_attempt_at,
+            cap,
+            budget,
+            &mut emitted_total,
+        );
+        assert!(changed);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].account_key, "ledger\u{0}7");
+        assert_eq!(due[0].amount_satoshis, MIN_PAYMENT_SATS);
+        assert_eq!(emitted_total, MIN_PAYMENT_SATS);
+        assert!(ledger.debt_mut(7).unwrap().payment_in_flight);
+    }
+
+    #[test]
+    fn desktop_ledger_retry_reset_is_eligible_in_same_pass() {
+        let now = 1_700_000_000;
+        let mut ledger = IncentiveLedger {
+            next_id: 8,
+            emitted_total: 0,
+            debts: vec![IncentiveDebt {
+                id: 7,
+                key: format!("{}:VPeer:1", hex::encode([3u8; 20])),
+                peer_address: "VPeer".into(),
+                unpaid_satoshis: MIN_PAYMENT_SATS,
+                pending_txid: None,
+                pending_satoshis: 0,
+                payment_in_flight: false,
+                last_error: Some("insufficient funds".into()),
+                last_attempt_at: now,
+                next_attempt_at: now + 300,
+            }],
+        };
+        let cap = MIN_PAYMENT_SATS;
+        let budget = 10 * MIN_PAYMENT_SATS;
+        let mut emitted_total = 0;
+
+        let (due, changed) =
+            select_due_ledger_payments(&mut ledger, now, cap, budget, &mut emitted_total);
+        assert!(due.is_empty());
+        assert!(!changed);
+        assert!(!ledger.debt_mut(7).unwrap().payment_in_flight);
+
+        let debt = ledger.debt_mut(7).unwrap();
+        debt.last_error = None;
+        debt.next_attempt_at = 0;
+        let (due, changed) =
+            select_due_ledger_payments(&mut ledger, now, cap, budget, &mut emitted_total);
+        assert!(changed);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].account_key, "ledger\u{0}7");
+        assert_eq!(emitted_total, MIN_PAYMENT_SATS);
+        assert!(ledger.debt_mut(7).unwrap().payment_in_flight);
     }
 
     #[tokio::test]

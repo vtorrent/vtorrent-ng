@@ -123,7 +123,8 @@ fn settlement_status(state: &AppState) -> (Option<String>, u64, usize) {
     let last_error = failed
         .iter()
         .max_by_key(|debt| debt.last_attempt_at)
-        .and_then(|debt| debt.last_error.clone());
+        .and_then(|debt| debt.last_error.as_deref())
+        .map(|error| vtorrent_torrent::incentive::sanitize_payment_error(Some(error)));
     let next_attempt_at = failed
         .iter()
         .map(|debt| debt.next_attempt_at)
@@ -952,6 +953,90 @@ mod tests {
             Some("203.0.113.5")
         );
         assert!(settings.port_mapping_enabled);
+    }
+
+    #[tokio::test]
+    async fn settlement_status_sanitizes_stored_ledger_error_on_read() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let dir = tempfile::tempdir().unwrap();
+        state.set_app_data_dir(dir.path().to_path_buf());
+        let stored_error = format!("  insufficient\n\tfunds\u{0001} {}", "x".repeat(400));
+        std::fs::write(
+            dir.path().join("incentive-ledger.json"),
+            serde_json::json!({
+                "next_id": 2,
+                "emitted_total": 0,
+                "debts": [{
+                    "id": 1,
+                    "key": "aa:Vtest:1",
+                    "peer_address": "Vtest",
+                    "unpaid_satoshis": 10_000,
+                    "pending_txid": null,
+                    "pending_satoshis": 0,
+                    "payment_in_flight": false,
+                    "last_error": stored_error,
+                    "last_attempt_at": 100,
+                    "next_attempt_at": 200
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: vtorrent_rpc::state::AppState::new(),
+            network: "vtorrent-mainnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
+        });
+
+        let settings = get_torrent_settings(state).await.unwrap();
+        let error = settings
+            .settlement_last_error
+            .as_deref()
+            .expect("stored ledger error must still surface");
+        assert!(error.starts_with("insufficient funds "), "got: {error:?}");
+        assert!(error.len() <= vtorrent_torrent::incentive::MAX_PAYMENT_ERROR_BYTES);
+        assert!(!error.chars().any(|ch| ch.is_control()));
+        assert_eq!(settings.settlement_next_attempt_at, 200);
+        assert_eq!(settings.settlement_failed_debts, 1);
+    }
+
+    #[test]
+    fn settlement_status_keeps_a_null_ledger_error_as_none() {
+        let state = AppState::new();
+        let dir = tempfile::tempdir().unwrap();
+        state.set_app_data_dir(dir.path().to_path_buf());
+        std::fs::write(
+            dir.path().join("incentive-ledger.json"),
+            serde_json::json!({
+                "next_id": 1,
+                "emitted_total": 0,
+                "debts": [{
+                    "id": 0,
+                    "key": "aa:Vtest:1",
+                    "peer_address": "Vtest",
+                    "unpaid_satoshis": 10_000,
+                    "pending_txid": null,
+                    "pending_satoshis": 0,
+                    "payment_in_flight": false,
+                    "last_error": null,
+                    "last_attempt_at": 100,
+                    "next_attempt_at": 200
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(settlement_status(&state), (None, 0, 0));
     }
 
     #[test]
