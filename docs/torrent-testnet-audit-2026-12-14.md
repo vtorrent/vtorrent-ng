@@ -31,12 +31,15 @@ interoperability testing, a security review, or a soak on the final image.
   search, and category filters. The UI suite passes 125 tests.
 - The live-swarm test runs a real seeder listener, a local HTTP tracker, and the
   real engine over TCP. It downloads, verifies, and seeds a 50,000-byte torrent.
-- The last full release gate passed on `1425db98`. The queue, limit, ETA, and
-  diagnostics changes have targeted tests and Clippy, not a new full gate.
+- A full release gate (`RUN_DESKTOP_E2E=1 scripts/release-check.sh`) passed
+  after the queue, limit, ETA, diagnostics, and per-session payment-failure
+  changes. It covered workspace, frontend, and torrent-tools tests, desktop
+  WebDriver E2E, and the `.deb` package build and verification.
 - Per-session incentive payment failures and retry landed on
   `feat/incentive-failure-mapping` (`e572fe60`) with targeted Rust and frontend
-  tests. `PeerBandwidthAccount` stores the sanitized bounded reason and failure
-  time; `IncentiveSummary` aggregates failed peers, latest error, and earliest
+  tests and the full release gate above. `PeerBandwidthAccount` stores the
+  sanitized bounded reason and failure time; `IncentiveSummary` aggregates
+  failed peers, latest error, and earliest
   retry; desktop and daemon workers record failures, clear them on success, and
   drain a deduplicated bounded retry queue; session responses merge live
   failures with ledger debts by info hash; Torrent rows show the notice and

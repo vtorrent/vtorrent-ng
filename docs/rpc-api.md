@@ -532,12 +532,13 @@ incentive totals plus payment-failure state:
 }
 ```
 
-- `vtr_failed_payment_peers`: number of peers whose incentive payment failed or
-  awaits retry (`0` when healthy).
-- `vtr_last_payment_error`: latest sanitized failure reason, or `null` when
-  none. Text is bounded to 256 UTF-8 bytes with whitespace and control
-  characters collapsed; absent or unusable reasons fall back to
-  `"incentive payment failed"`.
+- `vtr_failed_payment_peers`: number of peers counted as failed (`failures > 0`
+  or a stored `last_payment_error`) or awaiting retry (`0` when healthy).
+- `vtr_last_payment_error`: latest failure reason, or `null` when none. Newly
+  recorded reasons are sanitized and bounded to 256 UTF-8 bytes with whitespace
+  and control characters collapsed, and fall back to `"incentive payment
+  failed"` when absent or unusable. Legacy failed entries with only a failure
+  counter and no stored reason may return `null`.
 - `vtr_next_payment_retry_at`: earliest Unix timestamp for the next payment
   retry, or `0` when none is scheduled.
 
