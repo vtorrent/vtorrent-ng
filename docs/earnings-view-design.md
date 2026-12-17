@@ -29,7 +29,8 @@ One authenticated endpoint returning a rolled-up, time-windowed view:
   "window": "30d",
   "staking": { "rewards_vtr": "…", "blocks": 123, "claimable_vtr": "…" },
   "torrents": { "earned_vtr": "…", "paid_vtr": "…", "sessions": 4,
-                "uploaded_bytes": 123456, "downloaded_bytes": 234567 },
+                "uploaded_bytes": 123456, "downloaded_bytes": 234567,
+                "failed_sessions": 1 },
   "swaps":    { "realised_pnl_vtr": "…", "open": 1, "completed": 3 },
   "total_earned_vtr": "…",
   "as_of_height": 31372
@@ -44,6 +45,10 @@ One authenticated endpoint returning a rolled-up, time-windowed view:
 - **Claimable vs earned**: staking rewards are already in the wallet (coinstake
   outputs); "claimable" is a UI concept for torrent/swap accruals if those are
   escrowed — confirm per subsystem (§4).
+- **Payment failures**: `torrents.failed_sessions` counts sessions whose live or
+  ledger payment failures need attention. The Earnings page shows an attention
+  note when nonzero; per-session failure fields, the Torrent page notice, and
+  the retry action are described in `docs/rpc-api.md`.
 
 ### 2.2 UI: "Earnings" page
 

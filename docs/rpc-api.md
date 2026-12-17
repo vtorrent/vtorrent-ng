@@ -521,7 +521,33 @@ recorded in the order (`maker_pq_address`).
 
 ### GET /api/v1/torrent/sessions
 
-Returns all active torrent sessions.
+Returns all active torrent sessions. Each session includes the existing
+incentive totals plus payment-failure state:
+
+```json
+{
+  "vtr_failed_payment_peers": 1,
+  "vtr_last_payment_error": "insufficient funds",
+  "vtr_next_payment_retry_at": 1796973120
+}
+```
+
+- `vtr_failed_payment_peers`: number of peers whose incentive payment failed or
+  awaits retry (`0` when healthy).
+- `vtr_last_payment_error`: latest sanitized failure reason, or `null` when
+  none. Text is bounded to 256 UTF-8 bytes with whitespace and control
+  characters collapsed; absent or unusable reasons fall back to
+  `"incentive payment failed"`.
+- `vtr_next_payment_retry_at`: earliest Unix timestamp for the next payment
+  retry, or `0` when none is scheduled.
+
+The response merges live session account failures with failed debts from the
+configured settlement ledger, joined read-only by the info hash prefix of each
+debt key. Live counts and ledger counts are combined with `max` to avoid
+double-counting mirrored debts; the live error takes precedence when present,
+and the earliest positive retry time wins. Missing, unreadable, or malformed
+ledger files and malformed keys are ignored so listing keeps working. Older
+responses without these fields deserialize with `0`, `null`, and `0`.
 
 ### POST /api/v1/torrent/add
 
@@ -579,6 +605,54 @@ relative/symlinked paths and data with no verified pieces.
 Remove a torrent session and stop serving it to inbound peers. Refused while
 the session has unpaid or in-flight incentive payments; see the on-call
 runbook for the stuck-payment procedure.
+
+### POST /api/v1/torrent/:id/retry-payment
+
+Queue an immediate incentive payment retry for an existing live session. This
+route is in the protected router, so it requires the configured `X-Api-Key` when
+one is set (401 when missing or wrong); the handler itself does not require or
+perform wallet unlock, signing, or payment.
+
+No request body is required.
+
+**Response (200):**
+
+```json
+{
+  "success": true,
+  "message": "payment retry requested"
+}
+```
+
+The operation is asynchronous. The handler resolves the session id to its info
+hash and adds it to a deduplicated retry queue capped at 1,024 info hashes;
+duplicate requests for an already queued session return success without adding
+another entry. The desktop and daemon settlement workers on their next
+5-second pass drain the queue at the start of the pass, before due-payment
+selection:
+
+- For matching live sessions, it clears failure count, backoff, error, and
+  failure timestamp on each account via `retry_payment_now`, bumps the state
+  version, and journal-upserts the account.
+- For matching ledger debts (same info-hash prefix), it clears `last_error`,
+  `failures`, and `next_attempt` while preserving unpaid, in-flight, and pending
+  transaction fields, then saves the ledger.
+
+Normal due-payment selection still runs afterwards, so the retry only clears
+failure backoff/error; it does not bypass wallet unlock, settlement budget,
+per-payment cap, holding policy, pending-transaction, or session-removal rules.
+If the wallet is locked or funds are insufficient, the next attempt fails and
+records a fresh reason and backoff.
+
+**Errors:**
+
+- `404` with `{"error":true,"message":"torrent session not found","code":404}`
+  for an unknown session id.
+- `400` with `{"error":true,"message":"retry queue is full","code":400}` when
+  the queue is at capacity.
+
+The desktop app exposes the same action through Tauri command
+`retry_torrent_incentive_payment` (`torrentId` argument).
 
 ### GET /api/v1/torrent/settings
 
@@ -666,6 +740,43 @@ type-tagged OP_RETURN carries the tracker URL (up to 74 bytes). The entry
 appears after the transaction is mined and the block is indexed. A fresh
 `data-dir` scans the most recent 50,000 blocks; announcements have a five-minute
 per-wallet cooldown.
+
+---
+
+## Earnings
+
+### GET /api/v1/earnings/summary
+
+Authenticated, read-only rolled-up earnings view across staking, torrent
+incentives, and swaps. Optional `?window=24h|7d|30d|all` (default `30d`; an
+unknown value is treated as all time). All monetary fields are satoshis.
+
+**Response:**
+
+```json
+{
+  "window": "30d",
+  "staking": { "rewards_sats": 0, "blocks": 0 },
+  "torrents": {
+    "earned_sats": 0,
+    "paid_sats": 0,
+    "sessions": 1,
+    "uploaded_bytes": 0,
+    "downloaded_bytes": 0,
+    "failed_sessions": 1
+  },
+  "swaps": { "completed": 0, "open": 0 },
+  "total_earned_sats": 0,
+  "as_of_height": 31372
+}
+```
+
+`torrents.failed_sessions` counts live sessions whose merged payment-failure
+state has failed peers or an error, including ledger-only failures mapped by
+info hash as described for `GET /api/v1/torrent/sessions`. A missing ledger is
+ignored. `total_earned_sats` is staking rewards plus torrent net earnings
+(`earned_sats - paid_sats`); swaps expose counts only. Staking scanning is
+bounded to the most recent 200,000 blocks.
 
 ---
 

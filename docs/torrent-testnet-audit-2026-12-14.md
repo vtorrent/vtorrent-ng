@@ -33,6 +33,15 @@ interoperability testing, a security review, or a soak on the final image.
   real engine over TCP. It downloads, verifies, and seeds a 50,000-byte torrent.
 - The last full release gate passed on `1425db98`. The queue, limit, ETA, and
   diagnostics changes have targeted tests and Clippy, not a new full gate.
+- Per-session incentive payment failures and retry landed on
+  `feat/incentive-failure-mapping` (`e572fe60`) with targeted Rust and frontend
+  tests. `PeerBandwidthAccount` stores the sanitized bounded reason and failure
+  time; `IncentiveSummary` aggregates failed peers, latest error, and earliest
+  retry; desktop and daemon workers record failures, clear them on success, and
+  drain a deduplicated bounded retry queue; session responses merge live
+  failures with ledger debts by info hash; Torrent rows show the notice and
+  Retry payment action; Earnings shows a failed-session attention note; and CSV
+  export includes the failure columns. See `docs/rpc-api.md`.
 - The previous 168-hour window was retired at 22 hours. No soak currently covers
   this branch.
 
@@ -43,7 +52,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Core download and resume | Strong | Queue, limits, sequential order, and verified moves landed |
 | Peer discovery | Strong | Private isolation, PEX, automatic port mapping, and IPv6 DHT landed |
 | Client compatibility | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 verified in both directions with MSE/PE |
-| Earnings | Strong | Lifetime totals, average yield, and CSV export; add payment-failure explanations |
+| Earnings | Strong | Lifetime totals, average yield, CSV export, and per-session payment-failure explanations with retry landed |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Partial | Provide a shared BTC test environment |
 | Messaging | Implemented (Phase 2A, 2B-1 desktop, 2B-2 RPC/daemon, 2B-3 relay) | Noise IK messaging, requests, presence, address proof, threads/magnets, notifications, shared chat runtime, authenticated `/api/v1/chat` daemon/desktop RPC, and direct-first best-effort relay through up to 3 connected mutual peers landed; only public internet/NAT field validation remains. Relay sees encrypted frames plus source/target/timing/size metadata, is best effort with quotas and no store-and-forward, and adds no delivery state. Daemon public-testnet overlay is enabled |
@@ -70,12 +79,12 @@ interoperability testing, a security review, or a soak on the final image.
 
 The core download path and per-file controls are in place. File selection,
 priorities, sequential order, and verified moves cover the everyday
-client-parity gaps. Automatic port mapping now covers home seeding; the
-remaining P1 work is per-session payment mapping. Phase 2A desktop messaging,
-Phase 2B-1 desktop magnets and torrent/trade threads, Phase 2B-2 shared runtime
-plus HTTP RPC/daemon chat, and Phase 2B-3 outbound chat relay sending have
-landed. The daemon public-testnet profile enables the overlay for chat. Only
-public internet/NAT field evidence remains for chat.
+client-parity gaps. Automatic port mapping now covers home seeding, and
+per-session payment failure mapping with retry has landed. Phase 2A desktop
+messaging, Phase 2B-1 desktop magnets and torrent/trade threads, Phase 2B-2
+shared runtime plus HTTP RPC/daemon chat, and Phase 2B-3 outbound chat relay
+sending have landed. The daemon public-testnet profile enables the overlay for
+chat. Only public internet/NAT field evidence remains for chat.
 
 ## 2. Connectivity and compatibility
 
@@ -107,14 +116,16 @@ run that matrix before choosing which item lands first.
 | Pending and confirmed payments | Verified | Session summary and ledger | None |
 | Earnings estimate | Partial | Torrent page shows average satoshis/GiB from uploaded bytes | Add a range based on observed upload |
 | Seeder reputation | Missing | No score or history beyond per-peer accounts | Design a non-transferable reputation signal |
-| Payment failure explanation | Partial | Desktop settings shows the latest ledger error, failed-debt count, and next retry; backoff and session errors are logged | Map failures to individual sessions and add a retry action |
+| Payment failure explanation | Verified | `PeerBandwidthAccount` stores a sanitized bounded reason (<=256 UTF-8 bytes, controls collapsed) and failure time; `IncentiveSummary` reports failed peers, latest error, and earliest retry; desktop and daemon workers record real errors, clear them on success, and drain a deduplicated bounded retry queue; `TorrentSessionResponse` adds `vtr_failed_payment_peers`, `vtr_last_payment_error`, and `vtr_next_payment_retry_at` after merging live failures with ledger debts by info hash; Torrent rows show the notice and **Retry payment**; Earnings shows a failed-session attention note | None |
 | Spending budget and per-payment cap | Verified | Settings panel and persisted limits | None |
 | Automatic settlement | Verified | Daemon and desktop workers | None |
-| Reward export | Verified | Torrent page CSV export includes status, transfer bytes, earnings, pending and settled amounts, and failure text | Add JSON export if requested |
+| Reward export | Verified | Torrent page CSV export includes status, transfer bytes, earnings, pending and settled amounts, and payment-failure count, reason, and next-retry columns | Add JSON export if requested |
 
-The accounting exists. Average yield, CSV export, and a desktop settlement
-failure/next-retry banner now sit alongside the lifetime totals; per-debt or
-per-session failure mapping remains.
+The accounting exists. Average yield, CSV export, per-session payment-failure
+explanations with retry, and the desktop settlement failure/next-retry banner
+sit alongside the lifetime totals. Restored ledger debts are mapped to live
+sessions read-only by info hash; a missing, unreadable, or malformed ledger is
+ignored by the listing endpoints.
 
 ## 4. Decentralized discovery
 
@@ -225,13 +236,10 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 ### P1: before the testnet is called complete
 
 The queue, per-torrent limits, ETA, peer/tracker diagnostics, sequential
-download, verified file moves, earnings export, Phase 2A chat, Phase 2B-2
-shared runtime plus HTTP RPC/daemon chat, and Phase 2B-3 outbound relay sending
-landed. The remaining P1 item is still open.
-
-| Item | Size | Why |
-|---|---|---|
-| Per-session payment failure mapping | S | Remaining earnings explainability |
+download, verified file moves, earnings export with per-session payment-failure
+mapping and retry, Phase 2A chat, Phase 2B-2 shared runtime plus HTTP RPC/daemon
+chat, and Phase 2B-3 outbound relay sending landed. No P1 items remain open;
+remaining work is P0 release evidence and a fresh soak.
 
 ### P2: after testnet feedback
 
