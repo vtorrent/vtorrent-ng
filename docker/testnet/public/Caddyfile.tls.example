@@ -1,12 +1,16 @@
 # Copy to Caddyfile for a public TLS deployment.
 #
-# Caddy obtains a certificate for the domain and exposes only the faucet path.
+# Caddy obtains a certificate for the domain and exposes only the faucet paths.
 # Set the same hostname in .env (PUBLIC_HOST) and publish 443 with
 # docker-compose.tls.yml.
 seed.example.org {
     @faucet path /api/v1/testnet/faucet
     handle @faucet {
         reverse_proxy seed1:22525
+    }
+    @btc_faucet path /api/v1/testnet/btc-faucet
+    handle @btc_faucet {
+        reverse_proxy btc-faucet:8080
     }
     respond 404
 }

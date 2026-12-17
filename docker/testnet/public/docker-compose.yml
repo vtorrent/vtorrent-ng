@@ -1,12 +1,13 @@
-# Public testnet: one faucet/producer seed, two followers, and a faucet proxy.
+# Public testnet: one faucet/producer seed, two followers, a shared BTC regtest
+# node/faucet, and a faucet proxy.
 #
 # Copy .env.example to .env, set PUBLIC_IP/PUBLIC_HOST/PRODUCER_ADDRESS, create
-# secrets/rpc-api-key, then:
+# secrets/rpc-api-key and secrets/btc-rpc-password, then:
 #   docker compose --env-file .env up -d
 #
-# The seed RPCs are never published. Caddy exposes only
-# /api/v1/testnet/faucet and forwards X-Forwarded-For, so seed1 runs with
-# --testnet-faucet-trust-proxy.
+# The seed RPCs and bitcoind RPC are never published. Caddy exposes only
+# /api/v1/testnet/faucet and /api/v1/testnet/btc-faucet and forwards
+# X-Forwarded-For, so seed1 and btc-faucet run with trust-proxy enabled.
 
 name: vtorrent-public-testnet
 
@@ -105,6 +106,60 @@ services:
       - ./secrets/rpc-api-key:/run/vtorrent/rpc-api-key:ro
       - ./data/seed3:/data
 
+  btc:
+    image: ${BTC_IMAGE:-bitcoin/bitcoin:26}
+    user: "0:0"
+    container_name: vtr-testnet-btc
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/usr/local/bin/bitcoin-entrypoint.sh"]
+    volumes:
+      - ./data/btc:/home/bitcoin/.bitcoin
+      - ./btc/bitcoin-entrypoint.sh:/usr/local/bin/bitcoin-entrypoint.sh:ro
+      - ./secrets/btc-rpc-password:/run/secrets/btc-rpc-password:ro
+    ports:
+      - "${BTC_P2P_BIND:-0.0.0.0}:${BTC_P2P_PORT:-18448}:18444/tcp"
+    networks:
+      - vtr-testnet-btc
+    healthcheck:
+      test: ["CMD-SHELL", "bitcoin-cli -regtest -conf=/home/bitcoin/.bitcoin/bitcoin.conf getblockchaininfo >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  btc-faucet:
+    build:
+      context: ./btc-faucet
+    image: ${BTC_FAUCET_IMAGE:-vtorrent/btc-faucet:testnet}
+    user: "0:0"
+    container_name: vtr-testnet-btc-faucet
+    restart: unless-stopped
+    depends_on:
+      btc:
+        condition: service_healthy
+    environment:
+      BTC_RPC_URL: http://btc:18443
+      BTC_RPC_USER: vtrbtc
+      BTC_RPC_PASSWORD_FILE: /run/secrets/btc-rpc-password
+      BTC_WALLET: testnet-faucet
+      BTC_FAUCET_HTTP_ADDR: 0.0.0.0:8080
+      BTC_FAUCET_DRIP_SATS: ${BTC_FAUCET_DRIP_SATS:-10000000}
+      BTC_FAUCET_ADDRESS_COOLDOWN_SECS: ${BTC_FAUCET_ADDRESS_COOLDOWN_SECS:-3600}
+      BTC_FAUCET_IP_COOLDOWN_SECS: ${BTC_FAUCET_IP_COOLDOWN_SECS:-86400}
+      BTC_FAUCET_IP_LIMIT: ${BTC_FAUCET_IP_LIMIT:-5}
+      BTC_FAUCET_GLOBAL_LIMIT: ${BTC_FAUCET_GLOBAL_LIMIT:-500}
+      BTC_FAUCET_TRUST_PROXY: "1"
+    volumes:
+      - ./secrets/btc-rpc-password:/run/secrets/btc-rpc-password:ro
+    networks:
+      - vtr-testnet-btc
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/testnet/btc-faucet', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
   prometheus:
     image: prom/prometheus:v2.53.0
     container_name: vtr-testnet-prometheus
@@ -131,6 +186,7 @@ services:
     restart: unless-stopped
     depends_on:
       - seed1
+      - btc-faucet
     ports:
       - "${FAUCET_BIND:-127.0.0.1}:${FAUCET_PORT:-8080}:80"
     volumes:
@@ -139,10 +195,16 @@ services:
       - vtr-testnet-caddy-config:/config
     networks:
       - vtr-public-testnet
+      - vtr-testnet-btc
 
 networks:
   vtr-public-testnet:
     driver: bridge
+  vtr-testnet-btc:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
 
 volumes:
   vtr-testnet-prometheus:

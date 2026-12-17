@@ -1,8 +1,9 @@
 #!/bin/bash
-# Three-container public-testnet smoke: compose seed1/seed2/seed3 + Caddy.
+# Public-testnet smoke: compose seed1/seed2/seed3 + btc/btc-faucet + Caddy.
 #
 # Proves the deployable bundle: the proxy allowlist, faucet mint, cross-container
-# sync, and a follower send confirmed by the producer.
+# sync, a follower send confirmed by the producer, and the shared BTC regtest
+# faucet (claim, limits, confirmations, and unpublished RPC).
 
 set -euo pipefail
 
@@ -17,16 +18,22 @@ PROM_PORT="${PROM_PORT:-19090}"
 SEED1_P2P_PORT="${SEED1_P2P_PORT:-23526}"
 SEED2_P2P_PORT="${SEED2_P2P_PORT:-23527}"
 SEED3_P2P_PORT="${SEED3_P2P_PORT:-23528}"
+BTC_P2P_BIND="${BTC_P2P_BIND:-127.0.0.1}"
+BTC_P2P_PORT="${BTC_P2P_PORT:-18458}"
+BTC_FAUCET_IMAGE="${BTC_FAUCET_IMAGE:-vtorrent/btc-faucet:testnet}"
 WIF="WKDp3QTHd1wVakAcMe3MgHo4zz791x3x34awrvUpY5ojoqPWdFfS"
 ADDRESS="VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k"
 Q_ADDRESS="QhcsVJb6dbxxYNMdropi6b1r1oktLpANrG"
 PASS="smoke-pass"
 
 cp "$BUNDLE/docker-compose.yml" "$BUNDLE/Caddyfile" "$BUNDLE/prometheus.yml" "$BUNDLE/alerts.yml" "$WORK/"
-mkdir -p "$WORK/secrets" "$WORK/data/seed1" "$WORK/data/seed2" "$WORK/data/seed3"
+cp -R "$BUNDLE/btc" "$BUNDLE/btc-faucet" "$WORK/"
+mkdir -p "$WORK/secrets" "$WORK/data/seed1" "$WORK/data/seed2" "$WORK/data/seed3" "$WORK/data/btc"
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$WORK/secrets/rpc-api-key"
 chmod 600 "$WORK/secrets/rpc-api-key"
 API_KEY="$(cat "$WORK/secrets/rpc-api-key")"
+head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$WORK/secrets/btc-rpc-password"
+chmod 600 "$WORK/secrets/btc-rpc-password"
 
 export TESTNET_IMAGE="$IMAGE"
 export PUBLIC_IP="${PUBLIC_IP:-127.0.0.1}"
@@ -36,6 +43,7 @@ export SEED1_P2P_PORT SEED2_P2P_PORT SEED3_P2P_PORT
 export P2P_BIND="${P2P_BIND:-127.0.0.1}"
 export FAUCET_BIND="${FAUCET_BIND:-127.0.0.1}"
 export FAUCET_PORT
+export BTC_P2P_BIND BTC_P2P_PORT BTC_FAUCET_IMAGE
 export PROM_BIND="${PROM_BIND:-127.0.0.1}"
 export PROM_PORT
 export LOG_LEVEL="${LOG_LEVEL:-info}"
@@ -56,6 +64,7 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     exit 1
 fi
 
+compose build btc-faucet
 compose up -d
 
 rpc() {
@@ -63,6 +72,18 @@ rpc() {
     compose exec -T "$service" curl -sf \
         -H "X-Api-Key: $API_KEY" \
         "http://127.0.0.1:22525$path"
+}
+
+btc_cli() {
+    compose exec -T btc bitcoin-cli -regtest \
+        -conf=/home/bitcoin/.bitcoin/bitcoin.conf "$@"
+}
+
+btc_status_ready() {
+    local status
+    status=$(curl -sf "http://127.0.0.1:${FAUCET_PORT}/api/v1/testnet/btc-faucet") || return 1
+    printf '%s' "$status" | grep -q '"enabled":true' || return 1
+    printf '%s' "$status" | grep -q '"drip_satoshis":10000000'
 }
 
 rpc_post() {
@@ -89,6 +110,7 @@ wait_for() {
 
 wait_for "seed1 RPC" 90 rpc seed1 /api/v1/info
 wait_for "seed2 RPC" 90 rpc seed2 /api/v1/info
+wait_for "btc RPC" 90 btc_cli getblockchaininfo
 wait_for "faucet proxy" 60 curl -sf "http://127.0.0.1:${FAUCET_PORT}/api/v1/testnet/faucet"
 wait_for "prometheus" 60 curl -sf "http://127.0.0.1:${PROM_PORT}/-/ready"
 
@@ -171,4 +193,85 @@ for _ in $(seq 1 60); do
     sleep 1
 done
 [ "$confirmed" = "1" ] || { echo "FAIL: producer did not confirm the follower send" >&2; compose logs --tail 50 >&2; exit 1; }
-echo "PASS: compose public testnet faucet, proxy allowlist, sync, and send"
+
+wait_for "BTC faucet status" 120 btc_status_ready
+btc_status=$(curl -sf "http://127.0.0.1:${FAUCET_PORT}/api/v1/testnet/btc-faucet")
+printf '%s' "$btc_status" | grep -q '"enabled":true' \
+    || { echo "FAIL: BTC faucet status: $btc_status" >&2; exit 1; }
+printf '%s' "$btc_status" | grep -q '"drip_satoshis":10000000' \
+    || { echo "FAIL: BTC faucet drip: $btc_status" >&2; exit 1; }
+
+btc_address=$(btc_cli -rpcwallet=testnet-faucet getnewaddress)
+case "$btc_address" in
+    bcrt1*) ;;
+    *) echo "FAIL: unexpected regtest address: $btc_address" >&2; exit 1 ;;
+esac
+
+btc_claim=$(curl -sf -X POST "http://127.0.0.1:${FAUCET_PORT}/api/v1/testnet/btc-faucet" \
+    -H 'content-type: application/json' \
+    -d "{\"address\":\"$btc_address\"}")
+btc_amount=$(printf '%s' "$btc_claim" | sed -n 's/.*"amount_satoshis":\([0-9][0-9]*\).*/\1/p')
+[ "$btc_amount" = "10000000" ] \
+    || { echo "FAIL: BTC faucet amount: $btc_claim" >&2; exit 1; }
+btc_txid=$(printf '%s' "$btc_claim" | sed -n 's/.*"txid":"\([0-9a-f]*\)".*/\1/p')
+if [ "${#btc_txid}" -ne 64 ] || ! printf '%s' "$btc_txid" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "FAIL: BTC faucet txid: $btc_claim" >&2
+    exit 1
+fi
+btc_height=$(printf '%s' "$btc_claim" | sed -n 's/.*"block_height":\([0-9][0-9]*\).*/\1/p')
+if ! printf '%s' "$btc_height" | grep -Eq '^[0-9]+$'; then
+    echo "FAIL: BTC faucet block height: $btc_claim" >&2
+    exit 1
+fi
+echo "BTC faucet sent $btc_amount sats at height $btc_height ($btc_txid)"
+
+dup_body="$WORK/btc-duplicate.json"
+dup_code=$(curl -s -o "$dup_body" -w '%{http_code}' -X POST \
+    "http://127.0.0.1:${FAUCET_PORT}/api/v1/testnet/btc-faucet" \
+    -H 'content-type: application/json' \
+    -d "{\"address\":\"$btc_address\"}")
+case "$dup_code" in
+    4??) ;;
+    *) echo "FAIL: duplicate BTC claim returned HTTP $dup_code: $(cat "$dup_body")" >&2; exit 1 ;;
+esac
+grep -q '"error"' "$dup_body" \
+    || { echo "FAIL: duplicate BTC claim was not an error JSON: $(cat "$dup_body")" >&2; exit 1; }
+
+invalid_body="$WORK/btc-invalid.json"
+invalid_code=$(curl -s -o "$invalid_body" -w '%{http_code}' -X POST \
+    "http://127.0.0.1:${FAUCET_PORT}/api/v1/testnet/btc-faucet" \
+    -H 'content-type: application/json' \
+    -d '{"address":"not-an-address"}')
+case "$invalid_code" in
+    4??) ;;
+    *) echo "FAIL: invalid BTC address returned HTTP $invalid_code: $(cat "$invalid_body")" >&2; exit 1 ;;
+esac
+grep -q '"error"' "$invalid_body" \
+    || { echo "FAIL: invalid BTC address was not an error JSON: $(cat "$invalid_body")" >&2; exit 1; }
+
+btc_confirmed() {
+    local tx confirmations
+    tx=$(btc_cli -rpcwallet=testnet-faucet gettransaction "$btc_txid") || return 1
+    confirmations=$(printf '%s' "$tx" \
+        | sed -n 's/.*"confirmations"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+    [ -n "$confirmations" ] && [ "$confirmations" -ge 6 ]
+}
+wait_for "BTC claim 6 confirmations" 120 btc_confirmed
+
+btc_rpc_port=$(compose port btc 18443 2>/dev/null || true)
+case "$btc_rpc_port" in
+    ""|":0") ;;
+    *) echo "FAIL: bitcoind RPC published on $btc_rpc_port" >&2; exit 1 ;;
+esac
+btc_faucet_port=$(compose port btc-faucet 8080 2>/dev/null || true)
+case "$btc_faucet_port" in
+    ""|":0") ;;
+    *) echo "FAIL: BTC faucet published on $btc_faucet_port" >&2; exit 1 ;;
+esac
+
+info_code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${FAUCET_PORT}/api/v1/info")
+if [ "$info_code" != "404" ]; then
+    echo "FAIL: proxy /api/v1/info returned HTTP $info_code, expected 404" >&2
+    exit 1
+fi
+echo "PASS: compose public testnet faucet, proxy allowlist, sync, send, and BTC faucet"

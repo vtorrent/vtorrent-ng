@@ -6,5 +6,7 @@
     "testnet.example.org:22527",
     "testnet.example.org:22528"
   ],
-  "faucet_url": "https://testnet.example.org/api/v1/testnet/faucet"
+  "faucet_url": "https://testnet.example.org/api/v1/testnet/faucet",
+  "btc_peer": "testnet.example.org:18448",
+  "btc_faucet_url": "https://testnet.example.org/api/v1/testnet/btc-faucet"
 }
