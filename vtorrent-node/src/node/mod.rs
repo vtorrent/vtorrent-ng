@@ -1456,6 +1456,11 @@ impl Node {
                                 tracing::info!("Overlay: external address confirmed {}", addr);
                                 continue;
                             }
+                            OverlayEvent::RelayedChat { .. } => {
+                                // Relayed chat ingestion is wired in the following node ingress task.
+                                tracing::debug!("Overlay: dropping relayed chat frame");
+                                continue;
+                            }
                             OverlayEvent::DataReceived {
                                 from_node_id,
                                 payload,

@@ -975,6 +975,20 @@ impl HolePuncher {
             .unwrap_or_default()
     }
 
+    pub(crate) fn socket(&self) -> Arc<UdpSocket> {
+        self.socket.clone()
+    }
+
+    /// Snapshot active sessions as node ID -> remote socket address.
+    pub(crate) async fn session_snapshot(&self) -> HashMap<String, SocketAddr> {
+        self.sessions
+            .read()
+            .await
+            .iter()
+            .map(|(node_id, session)| (node_id.clone(), session.remote_addr))
+            .collect()
+    }
+
     /// Returns the number of active sessions.
     pub async fn session_count(&self) -> usize {
         self.sessions.read().await.len()
@@ -1021,6 +1035,34 @@ mod tests {
         let kp = NodeKeypair::generate();
         let hp = HolePuncher::new(socket, kp);
         assert!(!hp.is_connected("unknown_node_id").await);
+    }
+
+    #[tokio::test]
+    async fn session_snapshot_maps_active_node_ids_to_remote_addrs() {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let kp = NodeKeypair::generate();
+        let local_pub = *kp.public.as_bytes();
+        let hp = HolePuncher::new(socket, kp);
+        assert!(hp.session_snapshot().await.is_empty());
+
+        let peer_id = hex::encode([0x44u8; 32]);
+        let peer_addr: SocketAddr = "127.0.0.1:41000".parse().unwrap();
+        hp.sessions.write().await.insert(
+            peer_id.clone(),
+            PeerSession {
+                remote_endpoint: Endpoint::new(peer_id.clone(), peer_addr),
+                remote_addr: peer_addr,
+                shared_key: SharedKey::from_raw([9u8; 32]),
+                remote_pubkey: [0x44u8; 32],
+                local_pubkey: local_pub,
+                send_counter: 0,
+                recv_counter: 0,
+                created_at: tokio::time::Instant::now(),
+            },
+        );
+        let snapshot = hp.session_snapshot().await;
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot.get(&peer_id), Some(&peer_addr));
     }
 
     #[tokio::test]

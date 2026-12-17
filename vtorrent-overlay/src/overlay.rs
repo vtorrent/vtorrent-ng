@@ -35,7 +35,7 @@ use crate::crypto::NodeKeypair;
 use crate::endpoint::Endpoint;
 use crate::error::{OverlayError, Result};
 use crate::holepunch::HolePuncher;
-use crate::relay::RelayEngine;
+use crate::relay::{ChatRelayOutcome, ChatRelayState, RelayEngine};
 use crate::rendezvous::{EndpointRegistry, EndpointSource};
 use crate::stun;
 
@@ -87,6 +87,11 @@ pub enum OverlayEvent {
         from_node_id: String,
         payload: Vec<u8>,
     },
+    /// An opaque chat frame forwarded by a connected relay peer.
+    RelayedChat {
+        from_node_id: String,
+        payload: Vec<u8>,
+    },
 }
 
 /// The overlay network manager.
@@ -100,6 +105,7 @@ pub struct Overlay {
     shutdown_tx: watch::Sender<bool>,
     tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     puncher: Arc<HolePuncher>,
+    chat_relay: Arc<ChatRelayState>,
     event_tx: mpsc::Sender<OverlayEvent>,
 }
 
@@ -157,21 +163,22 @@ impl Overlay {
 
         let puncher = Arc::new(HolePuncher::new(socket.clone(), keypair.clone()));
         let relay = Arc::new(RelayEngine::new(socket.clone(), config.max_relay_sessions));
+        let chat_relay = Arc::new(ChatRelayState::new(socket.clone()));
 
         // Spawn the receive loop
         {
-            let socket = socket.clone();
             let puncher = puncher.clone();
             let relay = relay.clone();
+            let chat_relay = chat_relay.clone();
             let registry = registry.clone();
             let event_tx = event_tx.clone();
             let keypair_pub = *keypair.public.as_bytes();
             let shutdown = shutdown_rx.clone();
             tokio::spawn(async move {
                 receive_loop(
-                    socket,
                     puncher,
                     relay,
+                    chat_relay,
                     registry,
                     event_tx,
                     keypair_pub,
@@ -214,9 +221,18 @@ impl Overlay {
             let evict_interval = config.evict_interval;
             let max_age = config.max_endpoint_age;
             let relay = relay.clone();
+            let chat_relay = chat_relay.clone();
             let shutdown = shutdown_rx.clone();
             let handle = tokio::spawn(async move {
-                maintenance_loop(registry, relay, evict_interval, max_age, shutdown).await;
+                maintenance_loop(
+                    registry,
+                    relay,
+                    chat_relay,
+                    evict_interval,
+                    max_age,
+                    shutdown,
+                )
+                .await;
             });
             tasks.lock().unwrap().push(handle);
         }
@@ -237,6 +253,7 @@ impl Overlay {
             shutdown_tx,
             tasks,
             puncher,
+            chat_relay,
             event_tx,
         };
 
@@ -314,6 +331,23 @@ impl Overlay {
     /// Send data to a connected peer.
     pub async fn send(&self, node_id: &str, payload: &[u8]) -> Result<()> {
         self.puncher.send_data(node_id, payload).await
+    }
+
+    /// Send an opaque chat frame through connected relay candidates.
+    pub async fn send_chat_relay(
+        &self,
+        target_node_id: &str,
+        chat_frame: &[u8],
+    ) -> Result<ChatRelayOutcome> {
+        let sessions = self.puncher.session_snapshot().await;
+        self.chat_relay
+            .send(
+                &sessions,
+                &self.keypair.node_id(),
+                target_node_id,
+                chat_frame,
+            )
+            .await
     }
 
     /// Returns the number of active peer sessions.
@@ -404,16 +438,18 @@ impl PunchRateLimiter {
 }
 
 async fn receive_loop(
-    socket: Arc<UdpSocket>,
     puncher: Arc<HolePuncher>,
     relay: Arc<RelayEngine>,
+    chat_relay: Arc<ChatRelayState>,
     registry: EndpointRegistry,
     event_tx: mpsc::Sender<OverlayEvent>,
-    _our_pubkey: [u8; 32],
+    our_pubkey: [u8; 32],
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let socket = puncher.socket();
     let mut buf = [0u8; 65536];
     let mut punch_limiter = PunchRateLimiter::new();
+    let self_id = hex::encode(our_pubkey);
 
     loop {
         let (n, from) = tokio::select! {
@@ -497,6 +533,30 @@ async fn receive_loop(
                             tracing::debug!("PUNCH_CONFIRM error from {}: {}", from, e);
                         }
                     }
+                }
+            }
+            crate::relay::TAG_CHAT_RELAY_REQUEST => {
+                let sessions = puncher.session_snapshot().await;
+                if let Err(e) = chat_relay
+                    .handle_request(&sessions, &self_id, from, data)
+                    .await
+                {
+                    tracing::debug!("CHAT_RELAY_REQUEST dropped: {}", e);
+                }
+            }
+            crate::relay::TAG_CHAT_RELAY_FORWARD => {
+                let sessions = puncher.session_snapshot().await;
+                if let Err(e) = chat_relay
+                    .handle_forward(&sessions, &self_id, from, data, &event_tx)
+                    .await
+                {
+                    tracing::debug!("CHAT_RELAY_FORWARD dropped: {}", e);
+                }
+            }
+            crate::relay::TAG_CHAT_RELAY_DECLINE => {
+                let sessions = puncher.session_snapshot().await;
+                if let Err(e) = chat_relay.handle_decline(&sessions, from, data).await {
+                    tracing::debug!("CHAT_RELAY_DECLINE dropped: {}", e);
                 }
             }
             crate::relay::TAG_RELAY_REQUEST => {
@@ -585,6 +645,7 @@ async fn receive_loop(
 async fn maintenance_loop(
     registry: EndpointRegistry,
     relay: Arc<RelayEngine>,
+    chat_relay: Arc<ChatRelayState>,
     evict_interval: u64,
     max_age: u64,
     mut shutdown: watch::Receiver<bool>,
@@ -600,6 +661,7 @@ async fn maintenance_loop(
             _ = ticker.tick() => {
                 registry.evict_stale(max_age).await;
                 relay.clear_sessions().await;
+                chat_relay.prune();
                 tracing::debug!(
                     "Overlay maintenance: {} endpoints in registry",
                     registry.len().await
@@ -736,6 +798,49 @@ mod tests {
         assert!(limiter.tokens.contains_key(&new_ip));
         // The insertion order stayed consistent with the map.
         assert_eq!(limiter.order.len(), limiter.tokens.len());
+    }
+
+    #[tokio::test]
+    async fn send_chat_relay_validates_input_and_is_unavailable_without_sessions() {
+        let advertised: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let config = OverlayConfig {
+            listen_port: 0,
+            advertised_addr: Some(advertised),
+            ..Default::default()
+        };
+        let (overlay, _events) = Overlay::start(config).await.unwrap();
+        let target = hex::encode([0x22u8; 32]);
+        assert_eq!(
+            overlay
+                .send_chat_relay(&target, b"raw-frame")
+                .await
+                .unwrap(),
+            crate::relay::ChatRelayOutcome::Unavailable
+        );
+        assert!(overlay.send_chat_relay("bad", b"frame").await.is_err());
+        assert!(overlay
+            .send_chat_relay(&hex::encode([0xabu8; 32]).to_uppercase(), b"frame")
+            .await
+            .is_err());
+        assert!(overlay
+            .send_chat_relay("0".repeat(64).as_str(), b"frame")
+            .await
+            .is_err());
+        assert!(overlay
+            .send_chat_relay(&overlay.keypair.node_id(), b"frame")
+            .await
+            .is_err());
+        assert!(overlay.send_chat_relay(&target, &[]).await.is_err());
+        assert!(overlay
+            .send_chat_relay(&target, &vec![0u8; crate::relay::MAX_CHAT_RELAY_FRAME + 1])
+            .await
+            .is_err());
+        let event = OverlayEvent::RelayedChat {
+            from_node_id: target,
+            payload: vec![1, 2, 3],
+        };
+        assert!(matches!(event, OverlayEvent::RelayedChat { .. }));
+        overlay.shutdown();
     }
 
     #[test]
