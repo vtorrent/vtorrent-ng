@@ -89,8 +89,15 @@ and the [atomic swap protocol](atomic-swap-protocol.md). Show limit orders, mark
 depth, completed-trade charts, history, open orders, cancellation, and reserved funds.
 Preview fees and rates. Guide settlement, show refund deadlines, and recover after restart.
 
-The desktop public-testnet profile selects Bitcoin regtest. Provide a shared BTC
-test environment so independent testers can trade without risking real BTC.
+The desktop public-testnet profile selects Bitcoin regtest. The shared BTC test
+environment is implemented in the public-testnet compose bundle: one `btc`
+regtest node, a fixed-drip `btc-faucet` sidecar behind the Caddy allowlist, bundled
+`testnet.json` `btc_peer`/`btc_faucet_url` fields, and the desktop **Get test BTC**
+action. Local evidence covers targeted Rust/frontend tests, sidecar unit tests,
+and a compose smoke run through a temporary subnet-adjusted harness. Deploying
+the services on `seed3.vtorrent.org` and completing an independent-client swap
+field journey remain open release evidence; until those run, exchange field
+validation is pending and the environment is not live-verified.
 
 ## 5. Encrypted P2P messaging
 

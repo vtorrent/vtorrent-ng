@@ -64,13 +64,19 @@ The retired soak fleet is not reused.
 
 ## Docker bundle
 
-`docker/testnet/public/` packages the three-seed topology:
+`docker/testnet/public/` packages the three-seed topology plus the shared Bitcoin
+regtest environment:
 
 - `seed1` (faucet + producer), `seed2`, `seed3` followers.
-- `caddy` exposes only `/api/v1/testnet/faucet`; seed RPC stays on the compose
-  network and is API-key gated. The bundled Caddyfile listens on `:80`; replace
-  it with the public domain for automatic TLS and publish 80/443.
-- P2P is published on `SEED1/2/3_P2P_PORT` (22526/22527/22528 by default).
+- `btc` (Bitcoin Core 26 regtest) and `btc-faucet` (Python standard-library
+  faucet/miner sidecar) on the dedicated `vtr-testnet-btc` network
+  (`172.29.0.0/24`).
+- `caddy` exposes only `/api/v1/testnet/faucet` and
+  `/api/v1/testnet/btc-faucet`; seed RPC and bitcoind RPC stay on the compose
+  networks and are never published. The bundled Caddyfile listens on `:80`;
+  replace it with the public domain for automatic TLS and publish 80/443.
+- P2P is published on `SEED1/2/3_P2P_PORT` (22526/22527/22528 by default). Bitcoin
+  P2P is published on `${BTC_P2P_BIND:-0.0.0.0}:${BTC_P2P_PORT:-18448}:18444/tcp`.
 
 ```bash
 cd docker/testnet/public
@@ -79,12 +85,34 @@ cp .env.example .env
 mkdir -p secrets
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > secrets/rpc-api-key
 chmod 600 secrets/rpc-api-key
-docker compose --env-file .env up -d
+head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > secrets/btc-rpc-password
+chmod 600 secrets/btc-rpc-password
+docker compose --env-file .env up -d --build
 ```
+
+The `btc` entrypoint reads `secrets/btc-rpc-password` and writes an internal
+`bitcoin.conf` with mode `0600` before starting `bitcoind`; the password is not
+placed in the compose environment, command line, or logs. Keep the host secret
+owned by the compose user with mode `0600` and never commit it.
 
 For a public TLS deployment, copy `Caddyfile.tls.example` to `Caddyfile`, set
 `PUBLIC_HOST` to the real domain, and add `-f docker-compose.tls.yml` to the
-compose command. That overlay publishes `443` so Caddy can complete ACME.
+compose command. That overlay publishes `443` so Caddy can complete ACME. The
+TLS Caddyfile allowlists both faucet routes:
+
+```caddy
+seed.example.org {
+    @faucet path /api/v1/testnet/faucet
+    handle @faucet {
+        reverse_proxy seed1:22525
+    }
+    @btc_faucet path /api/v1/testnet/btc-faucet
+    handle @btc_faucet {
+        reverse_proxy btc-faucet:8080
+    }
+    respond 404
+}
+```
 
 Build the image from the release commit first:
 
@@ -106,6 +134,161 @@ The compose smoke runs a throwaway copy of the bundle:
 
 ```bash
 bash scripts/smoke/public-testnet-compose.sh
+```
+
+## Shared Bitcoin regtest environment
+
+The public testnet desktop profile runs the Bitcoin SPV wallet in regtest mode.
+The compose bundle ships one shared regtest node and faucet so independent testers
+can claim worthless test BTC and complete VTR/BTC swaps without running Bitcoin
+Core or risking real BTC.
+
+### Services and ports
+
+- `btc` runs Bitcoin Core 26 in regtest mode with internal RPC on `18443`
+  (`rpcallowip=172.29.0.0/24`, never published) and internal P2P on `18444`.
+  Only P2P is published: `${BTC_P2P_BIND:-0.0.0.0}:${BTC_P2P_PORT:-18448}:18444/tcp`.
+- `btc-faucet` is built locally from `docker/testnet/public/btc-faucet` and listens
+  on `8080` only on the internal `vtr-testnet-btc` network. It talks to `btc` over
+  internal JSON-RPC using the same `secrets/btc-rpc-password`.
+- `caddy` joins `vtr-testnet-btc` and allows only `/api/v1/testnet/faucet` and
+  `/api/v1/testnet/btc-faucet`; every other path returns `404`. Keep `18443` and
+  `8080` closed externally.
+- Open TCP `18448` (or the configured `BTC_P2P_PORT`) on the public seed host
+  firewall for Bitcoin P2P.
+
+### Faucet behavior and limits
+
+- Drip: `0.1 BTC` (`10,000,000` satoshis) per valid regtest `bcrt1...` address.
+- Per-address cooldown: `3600` seconds (1 hour).
+- Per-IP limit: `5` claims per `86400` seconds (24 hours); Caddy sets
+  `X-Forwarded-For` and `btc-faucet` runs with `BTC_FAUCET_TRUST_PROXY=1`.
+- Global cap: `500` claims per rolling 24 hours.
+- Cooldown/limit maps are in memory and reset when `btc-faucet` restarts.
+- Background mining advances one block every `10` seconds while the mempool is
+  non-empty or within `90` seconds of activity, and every `60` seconds when idle.
+  Each accepted claim also mines one block immediately so the response includes a
+  block height.
+- Startup ensures the `testnet-faucet` wallet exists and is loaded. If its
+  spendable balance is below one drip, it mines 101 blocks once to mature a
+  coinbase; a funded restart does not re-mine. If bitcoind or the wallet stays
+  unavailable/unfunded after bounded retries, status and claim return HTTP `503`
+  with `{"error":"..."}` instead of advertising a healthy faucet. A claim that
+  cannot be funded returns `503` without consuming cooldown.
+
+### Status and claim examples
+
+```bash
+# Read-only status (does not send BTC or consume limits)
+curl -sS https://seed3.vtorrent.org/api/v1/testnet/btc-faucet
+
+# Claim 0.1 regtest BTC to a bcrt1 address
+curl -sS -X POST https://seed3.vtorrent.org/api/v1/testnet/btc-faucet \
+  -H 'content-type: application/json' \
+  -d '{"address":"bcrt1qexample"}'
+```
+
+A successful claim returns `address`, `amount_satoshis` (`10000000`), a 64-hex
+`txid`, `block_height`, and `cooldown_secs` (`3600`). Invalid or non-`bcrt1`
+addresses, duplicate claims inside cooldown, exhausted per-IP/global limits, and
+oversized bodies are rejected with JSON `{"error":"..."}`.
+
+### Desktop and daemon configuration
+
+`vtorrent-ui/public/testnet.json` includes optional fields:
+
+```json
+{
+  "chain_epoch": "2026-12-09T00:00:00Z",
+  "reset_at": "2027-01-08T00:00:00Z",
+  "seeds": ["seed3.vtorrent.org:23526", "seed3.vtorrent.org:23527", "seed3.vtorrent.org:23528"],
+  "faucet_url": "https://seed3.vtorrent.org/api/v1/testnet/faucet",
+  "btc_peer": "seed3.vtorrent.org:18448",
+  "btc_faucet_url": "https://seed3.vtorrent.org/api/v1/testnet/btc-faucet"
+}
+```
+
+On testnet startup the desktop applies `btc_peer` as the BTC SPV peer before the
+BTC sync loop starts. A non-empty `VTORRENT_BTC_PEER` environment override wins
+over the configured peer; invalid configured peers fail startup. Missing or empty
+fields preserve the manual Settings flow. Mainnet behavior is unchanged.
+
+When `btc_faucet_url` is configured, the **Public testnet (VTRP)** card shows the
+BTC faucet status and a **Get test BTC** button that claims to the current regtest
+BTC address. The button is disabled while claiming, when the URL is missing, or
+when no BTC address is available (`BTC wallet not ready`); unavailable/error
+responses are shown inline. The manual Settings BTC peer override still applies
+to the running session. The desktop does not rotate BTC addresses; one 0.1 BTC
+drip is intended to cover many swaps.
+
+Testers running the daemon instead of the desktop pass:
+
+```bash
+vtorrent-daemon --public-testnet --btc-regtest \
+  --btc-peer seed3.vtorrent.org:18448 \
+  --btc-seed-file /path/to/btc-seed ...
+```
+
+Use the normal BTC seed flags (`--btc-seed-file`, or `VTORRENT_BTC_SEED` /
+`--btc-attest-new-seed` for a new seed state) and the normal public-testnet seed
+flags.
+
+### Reset procedure
+
+Resetting regtest BTC invalidates every existing regtest BTC balance/UTXO and any
+open regtest BTC swap state; it does not reset the VTR chain or VTR faucet.
+
+1. From `docker/testnet/public`, stop the BTC services:
+   `docker compose --env-file .env stop btc btc-faucet`.
+2. Remove the regtest chain data: `rm -rf ./data/btc` (or the configured data
+   mount).
+3. Restart: `docker compose --env-file .env up -d btc btc-faucet` (or `up -d`
+   for the full bundle). `btc-faucet` recreates the wallet and mines 101 blocks on
+   an unfunded chain; status is `503` until funding completes.
+4. Announce the reset. Testers should treat old regtest BTC and swaps as dead and
+   obtain a fresh BTC address before claiming again.
+
+### Operator checklist for `seed3.vtorrent.org`
+
+- [ ] Confirm DNS points `seed3.vtorrent.org` at the host and firewall allows TCP
+      `18448` (Bitcoin P2P) and the VTR seed ports; keep `18443` and `8080` closed.
+- [ ] Set `.env` (`TESTNET_IMAGE`, `PUBLIC_IP`, `PUBLIC_HOST`, `PRODUCER_ADDRESS`,
+      `BTC_P2P_BIND=0.0.0.0`, `BTC_P2P_PORT=18448`, TLS/faucet settings).
+- [ ] Create `secrets/rpc-api-key` and `secrets/btc-rpc-password` with the commands
+      above, both mode `0600`; never commit or log them.
+- [ ] For public TLS, copy `Caddyfile.tls.example` to `Caddyfile`, set the real
+      domain, and run compose with `-f docker-compose.tls.yml` so Caddy serves
+      both faucet routes over HTTPS.
+- [ ] Deploy with `docker compose --env-file .env up -d --build` and confirm
+      `btc` and `btc-faucet` are healthy. Confirm `docker compose port btc 18443`
+      and `docker compose port btc-faucet 8080` are empty.
+- [ ] Verify status and a claim through the public URL, and confirm
+      `https://seed3.vtorrent.org/api/v1/info` still returns `404`.
+- [ ] Confirm the bundled `vtorrent-ui/public/testnet.json` points at
+      `seed3.vtorrent.org:18448` and the matching `btc_faucet_url`; rebuild the
+      desktop app after changing it.
+- [ ] Run a desktop **Get test BTC** claim and an independent-client swap journey
+      before marking live field validation complete.
+
+### Verification
+
+Sidecar unit tests use the Python standard library only:
+
+```bash
+python3 -m unittest discover -s docker/testnet/public/btc-faucet -p 'test_*.py' -v
+```
+
+The compose smoke covers VTR faucet/sync/send plus the BTC faucet, limits,
+confirmations, unpublished RPC, and Caddy allowlist. It requires Docker, a built
+testnet daemon image (build with `git archive HEAD | docker build -f docker/Dockerfile
+-t vtorrent/node:<tag> -` or set `TESTNET_IMAGE` to a compatible image), and a free
+`172.29.0.0/24` Docker subnet; a host with an overlapping Docker network such as
+`172.29.0.0/16` must clear it or run on a clean host. The smoke runs
+`docker compose build btc-faucet`, so the `python:3.12-alpine` base image may need
+registry access or a local cache:
+
+```bash
+TESTNET_IMAGE=vtorrent/node:<tag> bash scripts/smoke/public-testnet-compose.sh
 ```
 
 ## Live deployment (2026-12-09)
@@ -238,7 +421,9 @@ seed1.example.org {
 
 Caddy adds `X-Forwarded-For`; the seed must run with
 `TRUST_PROXY=1` (`--testnet-faucet-trust-proxy`) for the per-IP cap to see the
-real client.
+real client. The compose bundle's Caddyfile also allowlists
+`/api/v1/testnet/btc-faucet` to `btc-faucet:8080`; keep every other RPC path
+behind `respond 404`.
 
 nginx equivalent:
 
@@ -277,16 +462,25 @@ The desktop bundles `vtorrent-ui/public/testnet.json`:
 
 ```json
 {
-  "chain_epoch": "2026-12-15T00:00:00Z",
-  "reset_at": "2026-12-15T00:00:00Z",
-  "seeds": ["seed1.example.org:22526"],
-  "faucet_url": "https://seed1.example.org/api/v1/testnet/faucet"
+  "chain_epoch": "2026-12-09T00:00:00Z",
+  "reset_at": "2027-01-08T00:00:00Z",
+  "seeds": [
+    "seed3.vtorrent.org:23526",
+    "seed3.vtorrent.org:23527",
+    "seed3.vtorrent.org:23528"
+  ],
+  "faucet_url": "https://seed3.vtorrent.org/api/v1/testnet/faucet",
+  "btc_peer": "seed3.vtorrent.org:18448",
+  "btc_faucet_url": "https://seed3.vtorrent.org/api/v1/testnet/btc-faucet"
 }
 ```
 
-Replace it before packaging. The desktop fetches `/testnet.json`, joins the
-seeds, and shows the **Public testnet (VTRP)** card with **Get test VTR** (V…)
-and **Get test PQ VTR** (Q…). The custom-seed field remains an override.
+`btc_peer` and `btc_faucet_url` are optional; missing or empty values leave the
+manual BTC peer Settings flow in place. Replace the file before packaging for a
+different deployment. The desktop fetches `/testnet.json`, joins the seeds, and
+shows the **Public testnet (VTRP)** card with **Get test VTR** (V…),
+**Get test PQ VTR** (Q…), BTC faucet status, and **Get test BTC**. The custom-seed
+field and manual BTC peer Settings remain overrides.
 
 The app stores testnet state under `<data-dir>/testnet`. On start it compares
 `chain_epoch` with `<data-dir>/testnet/chain-epoch`. A missing marker (the old
@@ -320,5 +514,6 @@ send.
 
 - One producer/faucet seed is a single point of failure.
 - No block explorer.
-- Cooldown state is in memory and resets on restart.
+- VTR and BTC faucet cooldown/limit state is in memory and resets on restart.
+- Resetting `data/btc` invalidates regtest BTC balances and open BTC swap state.
 - The testnet is worthless and must never be presented as mainnet.
