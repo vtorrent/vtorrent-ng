@@ -93,11 +93,14 @@ The desktop public-testnet profile selects Bitcoin regtest. The shared BTC test
 environment is implemented in the public-testnet compose bundle: one `btc`
 regtest node, a fixed-drip `btc-faucet` sidecar behind the Caddy allowlist, bundled
 `testnet.json` `btc_peer`/`btc_faucet_url` fields, and the desktop **Get test BTC**
-action. Local evidence covers targeted Rust/frontend tests, sidecar unit tests,
-and a compose smoke run through a temporary subnet-adjusted harness. Deploying
-the services on `seed3.vtorrent.org` and completing an independent-client swap
-field journey remain open release evidence; until those run, exchange field
-validation is pending and the environment is not live-verified.
+action. Targeted Rust/frontend tests, sidecar unit tests, and a compose smoke run
+through a temporary subnet-adjusted harness passed locally. The services were
+deployed on `seed3.vtorrent.org` on 2026-12-17: live HTTPS faucet status, a
+fixed-drip claim with six confirmations, duplicate/invalid rejection, Caddy 404
+isolation, and a local daemon BTC SPV receive were verified. An
+independent-client swap field journey and live desktop GUI **Get test BTC** click
+remain open release evidence; until those run, exchange field validation is
+pending.
 
 ## 5. Encrypted P2P messaging
 

@@ -320,6 +320,19 @@ TESTNET_IMAGE=vtorrent/node:<tag> bash scripts/smoke/public-testnet-compose.sh
   2026-12-11 upgrades.
 - Verified at launch: all three tips agree, `V…` and `Q…` claims mint, and a
   follower import/send of 150 VTR is confirmed by the producer.
+- Shared Bitcoin regtest environment deployed 2026-12-17: `btc`
+  (`bitcoin/bitcoin:26`) and `btc-faucet` (`vtorrent/btc-faucet:testnet`) are
+  running and healthy alongside the unchanged `release-f47a068` seeds. Caddy
+  serves both `/api/v1/testnet/faucet` and
+  `/api/v1/testnet/btc-faucet` over HTTPS; `seed3.vtorrent.org:18448` is the
+  public Bitcoin P2P endpoint, while bitcoind RPC `18443` and sidecar `8080`
+  are not published. Live checks: status returned the 0.1 BTC drip; a fresh
+  `bcrt1` claim returned txid `7fa799d4…bdf1` at block `105` and reached six
+  confirmations; duplicate and invalid claims returned `400`;
+  `/api/v1/info` still returned `404`; and a local daemon synced its BTC SPV
+  wallet to the shared peer and received a live 0.1 BTC claim
+  (txid `1aa965d6…2acb`, block `114`). The independent-client swap field
+  journey remains pending.
 
 ## Monitoring and producer watchdog
 
