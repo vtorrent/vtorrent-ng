@@ -1,14 +1,17 @@
 # Chat wire protocol
 
 Status: Phase 2A wire protocol, implemented and frozen, plus Phase 2B-1 structured
-messages. HTTP RPC/daemon chat and relay sending remain pending.
+messages. Phase 2B-2 HTTP RPC/daemon chat and Phase 2B-3 overlay relay sending
+are implemented; the inner chat wire protocol is unchanged by relay sending.
 Companion to [the chat design](2026-12-15-chat-design.md).
 
 ## Constraints
 
-- Transport is the existing overlay UDP data packet. Direct sessions only for Phase 2A
-  and Phase 2B-1, including structured thread and magnet messages. There is no TCP or
-  plaintext fallback and no automatic relay fallback or relay sending.
+- Transport is the existing overlay UDP data packet. Direct sessions are used first
+  for all chat frames. Since Phase 2B-3, a failed direct connect or send falls back to
+  best-effort relay through connected mutual overlay peers using the same opaque raw
+  chat frame (see [chat status](../../chat.md) and `vtorrent-overlay/src/relay.rs`).
+  There is no TCP or plaintext fallback and no store-and-forward or offline queue.
 - Chat has independent secp256k1 signing and X25519 Noise keys. The overlay node ID is a
   separate X25519 transport identity.
 - Use `snow` 0.10.3 with default features disabled and a custom `CryptoResolver` over
@@ -32,6 +35,26 @@ NetMessage:         command[12] = "chat" | payload_len u32 LE | chat frame
 Direct and relay-forward headers are 33 bytes plus the 4-byte counter and 16-byte tag.
 The total overlay UDP payload is capped at 1,200 bytes. `NetMessage` adds 16 bytes, so
 the chat frame is capped at `MAX_CHAT_FRAME = 1,131` bytes.
+
+## Overlay chat relay (Phase 2B-3)
+
+Relay packets are separate overlay UDP tags and carry the outer chat frame unchanged;
+they do not change the chat wire format, store, or RPC. A running overlay forwards
+requests by default between active sessions only.
+
+```
+0x13 CHAT_RELAY_REQUEST: tag(1) | target node id(32) | raw chat frame(<=1,131) = <=1,164
+0x14 CHAT_RELAY_FORWARD: tag(1) | source node id(32) | raw chat frame(<=1,131) = <=1,164
+0x15 CHAT_RELAY_DECLINE: tag(1) | target node id(32) = 33
+```
+
+The packet stays under the 1,200-byte overlay UDP cap. Senders try up to 3 directly
+connected mutual peers, cache a reply route learned from accepted forwards for 10
+minutes (1,024 routes max), clear a matching route on decline, and enforce per-peer
+and global frame/byte quotas. Relays see encrypted frames plus source, target,
+timing, and size metadata; they can drop, delay, or correlate traffic and provide no
+anonymity. Recipient chat Ack remains the only Delivered signal; relay failures retry
+and end Unconfirmed.
 
 ## Outer chat frame
 
@@ -295,7 +318,9 @@ permission, validation, and atomic-write rules apply.
   sessions, retries, and queued network work. Local history remains readable only while
   unlocked and eligible.
 - Phase 2A and Phase 2B-1 (desktop threads and magnet cards) are the desktop surface.
-  HTTP RPC, the daemon-backed chat session, and outbound relay sending remain Phase 2B.
+  HTTP RPC and the daemon-backed chat session landed in Phase 2B-2; outbound relay
+  sending landed in Phase 2B-3 with direct-first fallback and unchanged endpoint,
+  access, lock, disable, eligibility, and overlay-loss gates.
 
 ## Required vectors and tests
 
