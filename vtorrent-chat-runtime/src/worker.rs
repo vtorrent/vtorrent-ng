@@ -1577,6 +1577,21 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FakeGateMethod {
+        IsConnected,
+        Connect,
+        ConnectKnown,
+        Send,
+    }
+
+    struct FakeGate {
+        method: FakeGateMethod,
+        entered: Option<oneshot::Sender<()>>,
+        release: Option<oneshot::Receiver<()>>,
+        exited: Option<oneshot::Sender<()>>,
+    }
+
     struct FakeTransport {
         node_id: String,
         endpoint: Option<SocketAddr>,
@@ -1588,7 +1603,14 @@ mod tests {
         relay_result: Mutex<std::result::Result<bool, String>>,
         fail_connect: AtomicBool,
         fail_send: AtomicBool,
+        gate: Mutex<Option<FakeGate>>,
     }
+
+    type FakeGateParts = (
+        Option<oneshot::Sender<()>>,
+        Option<oneshot::Receiver<()>>,
+        Option<oneshot::Sender<()>>,
+    );
 
     impl FakeTransport {
         fn new(overlay: [u8; 32], endpoint: Option<SocketAddr>) -> Self {
@@ -1603,6 +1625,7 @@ mod tests {
                 relay_result: Mutex::new(Ok(false)),
                 fail_connect: AtomicBool::new(false),
                 fail_send: AtomicBool::new(false),
+                gate: Mutex::new(None),
             }
         }
 
@@ -1621,6 +1644,39 @@ mod tests {
 
         fn set_relay_result(&self, result: std::result::Result<bool, String>) {
             *self.relay_result.lock().unwrap() = result;
+        }
+
+        fn arm_gate(
+            &self,
+            method: FakeGateMethod,
+        ) -> (
+            oneshot::Receiver<()>,
+            oneshot::Sender<()>,
+            oneshot::Receiver<()>,
+        ) {
+            let (entered_tx, entered_rx) = oneshot::channel();
+            let (release_tx, release_rx) = oneshot::channel();
+            let (exited_tx, exited_rx) = oneshot::channel();
+            *self.gate.lock().unwrap() = Some(FakeGate {
+                method,
+                entered: Some(entered_tx),
+                release: Some(release_rx),
+                exited: Some(exited_tx),
+            });
+            (entered_rx, release_tx, exited_rx)
+        }
+
+        fn take_gate(&self, method: FakeGateMethod) -> Option<FakeGateParts> {
+            let mut gate = self.gate.lock().unwrap();
+            if gate
+                .as_ref()
+                .is_some_and(|pending| pending.method == method)
+            {
+                let pending = gate.take().expect("gate is present");
+                Some((pending.entered, pending.release, pending.exited))
+            } else {
+                None
+            }
         }
 
         fn sent_len(&self) -> usize {
@@ -1653,8 +1709,24 @@ mod tests {
             &'a self,
             node_id: &'a str,
         ) -> BoxFuture<'a, std::result::Result<bool, String>> {
-            let connected = self.connected.lock().unwrap().contains(node_id);
-            Box::pin(async move { Ok(connected) })
+            let gate = self.take_gate(FakeGateMethod::IsConnected);
+            Box::pin(async move {
+                if let Some((entered, release, exited)) = gate {
+                    if let Some(tx) = entered {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release {
+                        let _ = rx.await;
+                    }
+                    let connected = self.connected.lock().unwrap().contains(node_id);
+                    if let Some(tx) = exited {
+                        let _ = tx.send(());
+                    }
+                    Ok(connected)
+                } else {
+                    Ok(self.connected.lock().unwrap().contains(node_id))
+                }
+            })
         }
 
         fn send<'a>(
@@ -1662,12 +1734,33 @@ mod tests {
             node_id: &'a str,
             payload: Vec<u8>,
         ) -> BoxFuture<'a, std::result::Result<(), String>> {
-            self.sent
-                .lock()
-                .unwrap()
-                .push((node_id.to_string(), payload));
+            let gate = self.take_gate(FakeGateMethod::Send);
             let fail = self.fail_send.load(Ordering::SeqCst);
             Box::pin(async move {
+                if let Some((entered, release, exited)) = gate {
+                    if let Some(tx) = entered {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release {
+                        let _ = rx.await;
+                    }
+                    self.sent
+                        .lock()
+                        .unwrap()
+                        .push((node_id.to_string(), payload));
+                    if let Some(tx) = exited {
+                        let _ = tx.send(());
+                    }
+                    return if fail {
+                        Err("send failed".into())
+                    } else {
+                        Ok(())
+                    };
+                }
+                self.sent
+                    .lock()
+                    .unwrap()
+                    .push((node_id.to_string(), payload));
                 if fail {
                     Err("send failed".into())
                 } else {
@@ -1681,30 +1774,84 @@ mod tests {
             node_id: &'a str,
             endpoint: SocketAddr,
         ) -> BoxFuture<'a, std::result::Result<(), String>> {
-            self.connects
-                .lock()
-                .unwrap()
-                .push((node_id.to_string(), Some(endpoint)));
-            if self.fail_connect.load(Ordering::SeqCst) {
-                return Box::pin(async { Err("connect failed".into()) });
-            }
-            self.connected.lock().unwrap().insert(node_id.to_string());
-            Box::pin(async { Ok(()) })
+            let gate = self.take_gate(FakeGateMethod::Connect);
+            let fail = self.fail_connect.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if let Some((entered, release, exited)) = gate {
+                    if let Some(tx) = entered {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release {
+                        let _ = rx.await;
+                    }
+                    self.connects
+                        .lock()
+                        .unwrap()
+                        .push((node_id.to_string(), Some(endpoint)));
+                    let result = if fail {
+                        Err("connect failed".into())
+                    } else {
+                        self.connected.lock().unwrap().insert(node_id.to_string());
+                        Ok(())
+                    };
+                    if let Some(tx) = exited {
+                        let _ = tx.send(());
+                    }
+                    return result;
+                }
+                self.connects
+                    .lock()
+                    .unwrap()
+                    .push((node_id.to_string(), Some(endpoint)));
+                if fail {
+                    Err("connect failed".into())
+                } else {
+                    self.connected.lock().unwrap().insert(node_id.to_string());
+                    Ok(())
+                }
+            })
         }
 
         fn connect_known<'a>(
             &'a self,
             node_id: &'a str,
         ) -> BoxFuture<'a, std::result::Result<bool, String>> {
-            self.connects
-                .lock()
-                .unwrap()
-                .push((node_id.to_string(), None));
-            if self.fail_connect.load(Ordering::SeqCst) {
-                return Box::pin(async { Err("connect failed".into()) });
-            }
-            self.connected.lock().unwrap().insert(node_id.to_string());
-            Box::pin(async { Ok(true) })
+            let gate = self.take_gate(FakeGateMethod::ConnectKnown);
+            let fail = self.fail_connect.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if let Some((entered, release, exited)) = gate {
+                    if let Some(tx) = entered {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release {
+                        let _ = rx.await;
+                    }
+                    self.connects
+                        .lock()
+                        .unwrap()
+                        .push((node_id.to_string(), None));
+                    let result = if fail {
+                        Err("connect failed".into())
+                    } else {
+                        self.connected.lock().unwrap().insert(node_id.to_string());
+                        Ok(true)
+                    };
+                    if let Some(tx) = exited {
+                        let _ = tx.send(());
+                    }
+                    return result;
+                }
+                self.connects
+                    .lock()
+                    .unwrap()
+                    .push((node_id.to_string(), None));
+                if fail {
+                    Err("connect failed".into())
+                } else {
+                    self.connected.lock().unwrap().insert(node_id.to_string());
+                    Ok(true)
+                }
+            })
         }
 
         fn known_endpoint<'a>(&'a self, _node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
@@ -2496,6 +2643,123 @@ mod tests {
         let stored = worker_message(&pair.worker, &pair.b_key, "hello relay");
         assert_eq!(stored.state, DeliveryState::Delivered);
         assert_eq!(stored.next_retry_at, None);
+    }
+
+    fn dispatch_test_message(pair: &mut EstablishedWorkerPair, body: &str) {
+        let start = pair.now + 10;
+        let (_stored, datagrams) = pair
+            .worker
+            .engine
+            .as_mut()
+            .unwrap()
+            .queue_message(&pair.b_key, body, start)
+            .unwrap();
+        let mut outbox = Vec::new();
+        pair.worker.enqueue_engine_datagrams(datagrams, &mut outbox);
+        pair.worker.dispatch(outbox);
+    }
+
+    async fn wait_gate<T>(rx: oneshot::Receiver<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(1), rx)
+            .await
+            .expect("gate signal timed out")
+            .expect("gate sender dropped")
+    }
+
+    #[tokio::test]
+    async fn lock_during_direct_connect_suppresses_send_and_relay() {
+        let mut pair = established_worker_pair([0xA9; 32], [0xC9; 32]).await;
+        let (entered_rx, release_tx, exited_rx) =
+            pair.transport.arm_gate(FakeGateMethod::ConnectKnown);
+        dispatch_test_message(&mut pair, "lock during connect");
+        wait_gate(entered_rx).await;
+
+        pair.worker.host.set_locked();
+        pair.worker.revalidate(unix_now()).await;
+        assert!(pair.worker.engine.is_none(), "lock must drop the engine");
+
+        let _ = release_tx.send(());
+        wait_gate(exited_rx).await;
+        tokio::task::yield_now().await;
+        assert_eq!(pair.transport.sent_len(), 0);
+        assert_eq!(pair.transport.relayed_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn lock_during_direct_connect_endpoint_suppresses_send_and_relay() {
+        let mut pair = established_worker_pair([0xAC; 32], [0xCC; 32]).await;
+        let target = pair.b_overlay_hex.clone();
+        let endpoint: SocketAddr = "127.0.0.1:22552".parse().unwrap();
+        let (entered_rx, release_tx, exited_rx) = pair.transport.arm_gate(FakeGateMethod::Connect);
+        pair.worker.dispatch(vec![Outbound {
+            to_node_id: target,
+            payload: vec![0x56, 0x01, 0x02, 0x03],
+            endpoint: Some(endpoint),
+            endpoint_confirmed: true,
+        }]);
+        wait_gate(entered_rx).await;
+
+        pair.worker.host.set_locked();
+        pair.worker.revalidate(unix_now()).await;
+        assert!(pair.worker.engine.is_none(), "lock must drop the engine");
+
+        let _ = release_tx.send(());
+        wait_gate(exited_rx).await;
+        tokio::task::yield_now().await;
+        assert_eq!(pair.transport.sent_len(), 0);
+        assert_eq!(pair.transport.relayed_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn overlay_loss_during_connected_check_suppresses_send_and_relay() {
+        let mut pair = established_worker_pair([0xAA; 32], [0xCA; 32]).await;
+        pair.transport
+            .connected
+            .lock()
+            .unwrap()
+            .insert(pair.b_overlay_hex.clone());
+        let (entered_rx, release_tx, exited_rx) =
+            pair.transport.arm_gate(FakeGateMethod::IsConnected);
+        dispatch_test_message(&mut pair, "overlay loss during check");
+        wait_gate(entered_rx).await;
+
+        pair.worker.transport = None;
+        pair.worker.revalidate(unix_now()).await;
+        assert!(
+            pair.worker.engine.is_none(),
+            "overlay loss must drop the engine"
+        );
+
+        let _ = release_tx.send(());
+        wait_gate(exited_rx).await;
+        tokio::task::yield_now().await;
+        assert_eq!(pair.transport.sent_len(), 0);
+        assert_eq!(pair.transport.relayed_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn access_loss_during_direct_send_failure_suppresses_relay() {
+        let mut pair = established_worker_pair([0xAB; 32], [0xCB; 32]).await;
+        pair.transport
+            .connected
+            .lock()
+            .unwrap()
+            .insert(pair.b_overlay_hex.clone());
+        pair.transport.set_fail_send(true);
+        pair.transport.set_relay_result(Ok(true));
+        let (entered_rx, release_tx, exited_rx) = pair.transport.arm_gate(FakeGateMethod::Send);
+        dispatch_test_message(&mut pair, "access loss during send");
+        wait_gate(entered_rx).await;
+
+        pair.worker.host.set_locked();
+        pair.worker.revalidate(unix_now()).await;
+        assert!(pair.worker.engine.is_none(), "lock must drop the engine");
+
+        let _ = release_tx.send(());
+        wait_gate(exited_rx).await;
+        tokio::task::yield_now().await;
+        assert_eq!(pair.transport.sent_len(), 1, "the blocked direct send ran");
+        assert_eq!(pair.transport.relayed_len(), 0);
     }
 
     #[test]

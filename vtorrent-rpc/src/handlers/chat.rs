@@ -2313,6 +2313,7 @@ mod tests {
         blocked_peer: Mutex<Option<String>>,
         relay_enabled: AtomicBool,
         stats: Arc<TransportStats>,
+        observed_relayed: Mutex<Vec<(String, Vec<u8>)>>,
     }
 
     impl DirectBlockedTransport {
@@ -2326,6 +2327,10 @@ mod tests {
 
         fn is_blocked(&self, node_id: &str) -> bool {
             self.blocked_peer.lock().unwrap().as_deref() == Some(node_id)
+        }
+
+        fn observed_relayed(&self) -> Vec<(String, Vec<u8>)> {
+            self.observed_relayed.lock().unwrap().clone()
         }
     }
 
@@ -2368,7 +2373,11 @@ mod tests {
             payload: Vec<u8>,
         ) -> BoxFuture<'a, std::result::Result<bool, String>> {
             self.stats.relay_calls.fetch_add(1, Ordering::SeqCst);
-            if self.is_blocked(target_node_id) && !self.relay_enabled.load(Ordering::SeqCst) {
+            self.observed_relayed
+                .lock()
+                .unwrap()
+                .push((target_node_id.to_string(), payload.clone()));
+            if !self.relay_enabled.load(Ordering::SeqCst) {
                 return Box::pin(async { Ok(false) });
             }
             let future = self.inner.send_relayed(target_node_id, payload);
@@ -2407,6 +2416,7 @@ mod tests {
 
         fn known_endpoint<'a>(&'a self, node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
             if self.is_blocked(node_id) {
+                self.stats.blocked_direct_ops.fetch_add(1, Ordering::SeqCst);
                 return Box::pin(async { None });
             }
             self.inner.known_endpoint(node_id)
@@ -2457,6 +2467,7 @@ mod tests {
             blocked_peer: Mutex::new(None),
             relay_enabled: AtomicBool::new(true),
             stats: Arc::new(TransportStats::default()),
+            observed_relayed: Mutex::new(Vec::new()),
         });
         let (chat_tx, chat_rx) = mpsc::channel(64);
         let dyn_transport: Arc<dyn ChatTransport> = transport.clone();
@@ -2556,6 +2567,39 @@ mod tests {
         }
     }
 
+    async fn attach_client_to_relay(client: &RelayClient, relay: &RelayOverlay, client_id: &str) {
+        client
+            .chat_overlay
+            .connect(&relay.node_id, relay.addr)
+            .await
+            .expect("client connects relay");
+        wait_until!(
+            "client sees relay session",
+            client.overlay.is_connected(&relay.node_id).await
+        );
+        wait_until!(
+            "relay sees client session",
+            relay.overlay.is_connected(client_id).await
+        );
+    }
+
+    async fn attach_relay_to_client(relay: &RelayOverlay, client: &RelayClient, client_id: &str) {
+        let client_addr = client.chat_overlay.endpoint().expect("client endpoint");
+        relay
+            .chat_overlay
+            .connect(client_id, client_addr)
+            .await
+            .expect("relay connects client");
+        wait_until!(
+            "relay sees client session",
+            relay.overlay.is_connected(client_id).await
+        );
+        wait_until!(
+            "client sees relay session",
+            client.overlay.is_connected(&relay.node_id).await
+        );
+    }
+
     fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
         !needle.is_empty()
             && haystack
@@ -2651,6 +2695,8 @@ mod tests {
     #[tokio::test]
     async fn shared_runtime_two_clients_relay_structured_thread_through_third_overlay() {
         let relay = start_relay_overlay("relay").await;
+        let relay2 = start_relay_overlay("relay2").await;
+        let decliner = start_relay_overlay("decliner").await;
         let a = start_relay_client("a", 0x42).await;
         let b = start_relay_client("b", 0x55).await;
         let a_id = a.chat_overlay.node_id().to_string();
@@ -2658,32 +2704,13 @@ mod tests {
         a.transport.set_blocked_peer(&b_id);
         b.transport.set_blocked_peer(&a_id);
 
-        a.chat_overlay
-            .connect(&relay.node_id, relay.addr)
-            .await
-            .expect("A connects relay");
-        wait_until!(
-            "A sees relay session",
-            a.overlay.is_connected(&relay.node_id).await
-        );
-        wait_until!(
-            "relay sees A session",
-            relay.overlay.is_connected(&a_id).await
-        );
-        let b_addr = b.chat_overlay.endpoint().expect("B endpoint");
-        relay
-            .chat_overlay
-            .connect(&b_id, b_addr)
-            .await
-            .expect("relay connects B");
-        wait_until!(
-            "relay sees B session",
-            relay.overlay.is_connected(&b_id).await
-        );
-        wait_until!(
-            "B sees relay session",
-            b.overlay.is_connected(&relay.node_id).await
-        );
+        // A reaches both relays plus a third relay that has no B session and
+        // must send a real CHAT_RELAY_DECLINE. B reaches both relays.
+        attach_client_to_relay(&a, &relay, &a_id).await;
+        attach_client_to_relay(&a, &relay2, &a_id).await;
+        attach_client_to_relay(&a, &decliner, &a_id).await;
+        attach_relay_to_client(&relay, &b, &b_id).await;
+        attach_relay_to_client(&relay2, &b, &b_id).await;
         assert!(
             !a.overlay.is_connected(&b_id).await,
             "A and B must not share a direct overlay session"
@@ -2692,8 +2719,24 @@ mod tests {
             !b.overlay.is_connected(&a_id).await,
             "A and B must not share a direct overlay session"
         );
+        assert!(
+            !decliner.overlay.is_connected(&b_id).await,
+            "decliner must not have a session to B"
+        );
+        assert_eq!(a.overlay.peer_count().await, 3);
+        assert_eq!(b.overlay.peer_count().await, 2);
 
         let (a_key, b_key) = establish_contact(&a, &b).await;
+
+        let a_candidates = a.overlay.chat_relay_candidates(&b_id).await;
+        assert_eq!(
+            a_candidates.len(),
+            3,
+            "A must fan out to both relays plus the declining relay"
+        );
+        assert!(a_candidates.contains(&relay.node_id));
+        assert!(a_candidates.contains(&relay2.node_id));
+        assert!(a_candidates.contains(&decliner.node_id));
 
         let info_hash = "ab".repeat(20);
         let body = "magnet for you";
@@ -2709,6 +2752,8 @@ mod tests {
             total_size: Some(1234),
             magnet: magnet.clone(),
         };
+        let a_requests_before = a.transport.observed_relayed().len();
+        let b_frames_before = b.relayed_frames.lock().unwrap().len();
         let stored = runtime_command(&a.runtime, |reply| ChatCommand::Send {
             signing_key: b_key.clone(),
             body: body.into(),
@@ -2726,6 +2771,21 @@ mod tests {
                 name: Some("different label".into()),
             },
         };
+        wait_until!("B observes the message forwarded by both relays", {
+            let a_requests = a.transport.observed_relayed();
+            let b_frames = b.relayed_frames.lock().unwrap();
+            a_requests.len() > a_requests_before
+                && a_requests[a_requests_before..]
+                    .iter()
+                    .any(|(target, payload)| {
+                        target == &b_id
+                            && b_frames[b_frames_before..]
+                                .iter()
+                                .filter(|frame| *frame == payload)
+                                .count()
+                                == 2
+                    })
+        });
         wait_until!(
             "B receives structured message through relay",
             !client_messages(&b, &a_key, filter.clone()).await.is_empty()
@@ -2772,7 +2832,28 @@ mod tests {
             assert!(!json.contains(body));
         }
 
+        let learned_relay = b
+            .overlay
+            .learned_chat_relay(&a_id)
+            .expect("B learned a reply route from the accepted forward");
+        assert!(
+            learned_relay == relay.node_id || learned_relay == relay2.node_id,
+            "B learned route must be one of the forwarding relays, got {learned_relay}"
+        );
+        let b_candidates = b.overlay.chat_relay_candidates(&a_id).await;
+        assert_eq!(
+            b_candidates.first(),
+            Some(&learned_relay),
+            "learned relay route must be the first candidate on reply"
+        );
+        assert!(b_candidates.contains(&relay.node_id));
+        assert!(b_candidates.contains(&relay2.node_id));
+        assert!(!b_candidates.contains(&decliner.node_id));
+        assert!(b_candidates.len() <= 3);
+
         let reply_body = "reply through learned relay route";
+        let a_frames_before_reply = a.relayed_frames.lock().unwrap().len();
+        let b_requests_before_reply = b.transport.observed_relayed().len();
         let reply = runtime_command(&b.runtime, |reply_tx| ChatCommand::Send {
             signing_key: a_key.clone(),
             body: reply_body.into(),
@@ -2782,6 +2863,21 @@ mod tests {
         })
         .await
         .expect("B replies through learned relay route");
+        wait_until!("A observes the reply forwarded by both relays", {
+            let b_requests = b.transport.observed_relayed();
+            let a_frames = a.relayed_frames.lock().unwrap();
+            b_requests.len() > b_requests_before_reply
+                && b_requests[b_requests_before_reply..]
+                    .iter()
+                    .any(|(target, payload)| {
+                        target == &a_id
+                            && a_frames[a_frames_before_reply..]
+                                .iter()
+                                .filter(|frame| *frame == payload)
+                                .count()
+                                == 2
+                    })
+        });
         wait_until!(
             "A receives B reply through relay",
             client_messages(&a, &b_key, ThreadFilter::All)
@@ -2859,39 +2955,79 @@ mod tests {
 
         let relay_calls_before = a.transport.stats.relay_calls.load(Ordering::SeqCst);
         a.transport.set_relay_enabled(false);
-        let pending_body = "relay unavailable message";
-        let pending = runtime_command(&a.runtime, |reply_tx| ChatCommand::Send {
+        let unavailable_body = "relay unavailable message";
+        let unavailable = runtime_command(&a.runtime, |reply_tx| ChatCommand::Send {
             signing_key: b_key.clone(),
-            body: pending_body.into(),
+            body: unavailable_body.into(),
             thread: None,
             magnet: None,
             reply: reply_tx,
         })
         .await
         .expect("A queues message while relay unavailable");
-        assert_eq!(pending.state, DeliveryState::Pending);
+        assert_eq!(unavailable.state, DeliveryState::Pending);
         wait_until!(
             "A attempts relay while relay unavailable",
             a.transport.stats.relay_calls.load(Ordering::SeqCst) > relay_calls_before
         );
-        let observe_deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            client_messages(&a, &b_key, ThreadFilter::All)
+                .await
+                .iter()
+                .find(|message| message.message_id == unavailable.message_id)
+                .expect("unavailable message stored")
+                .state,
+            DeliveryState::Pending,
+            "unavailable relay must not produce false delivery"
+        );
+        assert!(client_messages(&b, &a_key, ThreadFilter::All)
+            .await
+            .iter()
+            .all(|message| message.body != unavailable_body));
+        a.transport.set_relay_enabled(true);
+
+        // Real relay disconnect: stop both forwarding relays while the
+        // declining relay remains active with no B session. Requests draw a
+        // real CHAT_RELAY_DECLINE/no forward and the message stays pending.
+        relay.overlay.shutdown();
+        relay2.overlay.shutdown();
+        let relay_calls_before = a.transport.stats.relay_calls.load(Ordering::SeqCst);
+        let relay_accepted_before = a.transport.stats.relay_accepted.load(Ordering::SeqCst);
+        let disconnected_body = "relay disconnected message";
+        let disconnected = runtime_command(&a.runtime, |reply_tx| ChatCommand::Send {
+            signing_key: b_key.clone(),
+            body: disconnected_body.into(),
+            thread: None,
+            magnet: None,
+            reply: reply_tx,
+        })
+        .await
+        .expect("A queues message after relays disconnect");
+        assert_eq!(disconnected.state, DeliveryState::Pending);
+        wait_until!(
+            "A attempts relay after relays disconnect",
+            a.transport.stats.relay_calls.load(Ordering::SeqCst) > relay_calls_before
+                && a.transport.stats.relay_accepted.load(Ordering::SeqCst) > relay_accepted_before
+        );
+        let observe_deadline = tokio::time::Instant::now() + Duration::from_millis(400);
         while tokio::time::Instant::now() < observe_deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let messages = client_messages(&a, &b_key, ThreadFilter::All).await;
             let pending_now = messages
                 .iter()
-                .find(|message| message.message_id == pending.message_id)
-                .expect("pending message stored");
+                .find(|message| message.message_id == disconnected.message_id)
+                .expect("disconnected message stored");
             assert_eq!(
                 pending_now.state,
                 DeliveryState::Pending,
-                "unavailable relay must not produce false delivery"
+                "real relay disconnect/decline must not produce false delivery"
             );
         }
         assert!(client_messages(&b, &a_key, ThreadFilter::All)
             .await
             .iter()
-            .all(|message| message.body != pending_body));
+            .all(|message| message.body != disconnected_body));
     }
 
     #[tokio::test]

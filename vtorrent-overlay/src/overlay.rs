@@ -350,6 +350,23 @@ impl Overlay {
             .await
     }
 
+    /// Learned chat relay route for a target node ID, if any.
+    #[doc(hidden)]
+    pub fn learned_chat_relay(&self, target_node_id: &str) -> Option<String> {
+        self.chat_relay
+            .lookup_route(target_node_id, std::time::Instant::now())
+    }
+
+    /// Ordered chat relay candidates `send_chat_relay` would use for a target
+    /// right now, without sending or advancing the round-robin counter.
+    #[doc(hidden)]
+    pub async fn chat_relay_candidates(&self, target_node_id: &str) -> Vec<String> {
+        let sessions = self.puncher.session_snapshot().await;
+        self.chat_relay
+            .preview_candidates(&sessions, &self.keypair.node_id(), target_node_id)
+            .unwrap_or_default()
+    }
+
     /// Returns the number of active peer sessions.
     pub async fn peer_count(&self) -> usize {
         self.puncher.session_count().await
@@ -494,6 +511,17 @@ async fn receive_loop(
             if data.len() == 1 + 16 {
                 puncher.ingest(data, from);
             }
+            continue;
+        }
+
+        if matches!(
+            tag,
+            crate::relay::TAG_CHAT_RELAY_REQUEST
+                | crate::relay::TAG_CHAT_RELAY_FORWARD
+                | crate::relay::TAG_CHAT_RELAY_DECLINE
+        ) && !puncher.is_connected_addr(from).await
+        {
+            tracing::debug!("Dropping chat relay packet from unknown session");
             continue;
         }
 
@@ -840,6 +868,51 @@ mod tests {
             payload: vec![1, 2, 3],
         };
         assert!(matches!(event, OverlayEvent::RelayedChat { .. }));
+        overlay.shutdown();
+    }
+
+    #[tokio::test]
+    async fn chat_relay_datagrams_from_unknown_sessions_are_dropped() {
+        let advertised: SocketAddr = "127.0.0.1:40001".parse().unwrap();
+        let config = OverlayConfig {
+            listen_port: 0,
+            advertised_addr: Some(advertised),
+            ..Default::default()
+        };
+        let (overlay, mut events) = Overlay::start(config).await.unwrap();
+        assert!(matches!(
+            events.recv().await,
+            Some(OverlayEvent::ExternalAddrDiscovered(_))
+        ));
+        let send_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            overlay.local_addr.port(),
+        );
+
+        let mut request = vec![crate::relay::TAG_CHAT_RELAY_REQUEST];
+        request.extend_from_slice(&[0x22u8; 32]);
+        request.extend_from_slice(b"opaque");
+        let mut forward = vec![crate::relay::TAG_CHAT_RELAY_FORWARD];
+        forward.extend_from_slice(&[0x11u8; 32]);
+        forward.extend_from_slice(b"opaque");
+        let mut decline = vec![crate::relay::TAG_CHAT_RELAY_DECLINE];
+        decline.extend_from_slice(&[0x22u8; 32]);
+
+        for packet in [&request, &forward, &decline] {
+            send_sock.send_to(packet, target).await.unwrap();
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), events.recv())
+                .await
+                .is_err(),
+            "unknown-source chat relay datagrams must not emit events"
+        );
+        let mut buf = [0u8; 64];
+        assert!(
+            send_sock.try_recv_from(&mut buf).is_err(),
+            "unknown-source chat relay datagrams must not draw a reply"
+        );
         overlay.shutdown();
     }
 

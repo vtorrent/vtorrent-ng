@@ -294,17 +294,15 @@ fn build_chat_relay_forward(source: &[u8; 32], frame: &[u8]) -> Result<Vec<u8>> 
     Ok(pkt)
 }
 
-fn build_chat_relay_decline(target: &[u8; 32]) -> Vec<u8> {
+fn build_chat_relay_decline(target: &[u8; 32]) -> Result<Vec<u8>> {
+    validate_chat_relay_id(target)?;
     let mut pkt = Vec::with_capacity(33);
     pkt.push(TAG_CHAT_RELAY_DECLINE);
     pkt.extend_from_slice(target);
-    pkt
+    Ok(pkt)
 }
 
-fn parse_chat_relay_request<'a>(
-    data: &'a [u8],
-    self_id: &[u8; 32],
-) -> Result<([u8; 32], &'a [u8])> {
+fn parse_chat_relay_request_wire(data: &[u8]) -> Result<([u8; 32], &[u8])> {
     if data.len() <= 33 || data.len() > MAX_CHAT_RELAY_PACKET || data[0] != TAG_CHAT_RELAY_REQUEST {
         return Err(OverlayError::HolePunch(
             "invalid CHAT_RELAY_REQUEST packet".into(),
@@ -312,11 +310,20 @@ fn parse_chat_relay_request<'a>(
     }
     let target: [u8; 32] = data[1..33].try_into().unwrap();
     validate_chat_relay_id(&target)?;
+    let frame = &data[33..];
+    validate_chat_relay_frame(frame)?;
+    Ok((target, frame))
+}
+
+#[cfg(test)]
+fn parse_chat_relay_request<'a>(
+    data: &'a [u8],
+    self_id: &[u8; 32],
+) -> Result<([u8; 32], &'a [u8])> {
+    let (target, frame) = parse_chat_relay_request_wire(data)?;
     if &target == self_id {
         return Err(OverlayError::HolePunch("chat relay target is self".into()));
     }
-    let frame = &data[33..];
-    validate_chat_relay_frame(frame)?;
     Ok((target, frame))
 }
 
@@ -513,7 +520,7 @@ impl ChatRelayState {
         Self::with_limits(socket, request_limits, forward_limits)
     }
 
-    fn lookup_route(&self, target_id: &str, now: Instant) -> Option<String> {
+    pub(crate) fn lookup_route(&self, target_id: &str, now: Instant) -> Option<String> {
         let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         match routes.get(target_id) {
             Some(entry) if entry.expires_at > now => Some(entry.relay_id.clone()),
@@ -554,13 +561,14 @@ impl ChatRelayState {
         );
     }
 
-    pub(crate) async fn send(
+    fn select_candidates(
         &self,
         sessions: &HashMap<String, SocketAddr>,
         self_id: &str,
         target_id: &str,
-        frame: &[u8],
-    ) -> Result<ChatRelayOutcome> {
+        now: Instant,
+        advance_counter: bool,
+    ) -> Result<Vec<String>> {
         let self_bytes = parse_node_id_hex(self_id)
             .ok_or_else(|| OverlayError::HolePunch("invalid local node id".into()))?;
         let target_bytes = parse_node_id_hex(target_id)
@@ -568,9 +576,7 @@ impl ChatRelayState {
         if target_bytes == self_bytes {
             return Err(OverlayError::HolePunch("chat relay target is self".into()));
         }
-        validate_chat_relay_frame(frame)?;
 
-        let now = Instant::now();
         let mut candidates: Vec<String> = Vec::with_capacity(CHAT_RELAY_MAX_CANDIDATES);
         if let Some(relay_id) = self.lookup_route(target_id, now) {
             if relay_id != target_id
@@ -592,12 +598,15 @@ impl ChatRelayState {
             .collect();
         peers.sort();
         if !peers.is_empty() && candidates.len() < CHAT_RELAY_MAX_CANDIDATES {
-            let counter = self
-                .next_candidate
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                    Some(value.wrapping_add(1))
-                })
-                .unwrap_or(0);
+            let counter = if advance_counter {
+                self.next_candidate
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                        Some(value.wrapping_add(1))
+                    })
+                    .unwrap_or(0)
+            } else {
+                self.next_candidate.load(Ordering::Relaxed)
+            };
             let start = counter % peers.len();
             for offset in 0..peers.len() {
                 if candidates.len() >= CHAT_RELAY_MAX_CANDIDATES {
@@ -610,10 +619,35 @@ impl ChatRelayState {
             }
         }
 
+        Ok(candidates)
+    }
+
+    pub(crate) fn preview_candidates(
+        &self,
+        sessions: &HashMap<String, SocketAddr>,
+        self_id: &str,
+        target_id: &str,
+    ) -> Result<Vec<String>> {
+        self.select_candidates(sessions, self_id, target_id, Instant::now(), false)
+    }
+
+    pub(crate) async fn send(
+        &self,
+        sessions: &HashMap<String, SocketAddr>,
+        self_id: &str,
+        target_id: &str,
+        frame: &[u8],
+    ) -> Result<ChatRelayOutcome> {
+        validate_chat_relay_frame(frame)?;
+        let now = Instant::now();
+        let candidates = self.select_candidates(sessions, self_id, target_id, now, true)?;
+
         if candidates.is_empty() {
             return Ok(ChatRelayOutcome::Unavailable);
         }
 
+        let target_bytes = parse_node_id_hex(target_id)
+            .ok_or_else(|| OverlayError::HolePunch("invalid chat relay target".into()))?;
         let request = build_chat_relay_request(&target_bytes, frame)?;
         let mut sent = false;
         for relay_id in &candidates {
@@ -659,47 +693,18 @@ impl ChatRelayState {
             return Ok(());
         };
 
-        if data.len() > 33
-            && data.len() <= MAX_CHAT_RELAY_PACKET
-            && data[0] == TAG_CHAT_RELAY_REQUEST
-        {
-            let mut target = [0u8; 32];
-            target.copy_from_slice(&data[1..33]);
-            if target != [0u8; 32] && (target == self_bytes || target == source_bytes) {
-                let decline = build_chat_relay_decline(&target);
-                self.socket
-                    .send_to(&decline, from)
-                    .await
-                    .map_err(OverlayError::Io)?;
-                return Ok(());
-            }
-        }
-
-        let (target_bytes, frame) = parse_chat_relay_request(data, &self_bytes)?;
+        // Malformed packets (including zero target IDs) are dropped silently and
+        // do not consume quota. Valid requests consume quota before target
+        // resolution or any decline emission.
+        let (target_bytes, frame) = parse_chat_relay_request_wire(data)?;
         let target_id = hex::encode(target_bytes);
-        if target_id == source_id {
-            let decline = build_chat_relay_decline(&target_bytes);
-            self.socket
-                .send_to(&decline, from)
-                .await
-                .map_err(OverlayError::Io)?;
-            return Ok(());
-        }
-        let Some(&target_addr) = sessions.get(&target_id) else {
-            let decline = build_chat_relay_decline(&target_bytes);
-            self.socket
-                .send_to(&decline, from)
-                .await
-                .map_err(OverlayError::Io)?;
-            return Ok(());
-        };
 
         let allowed = {
             let mut quota = self.request_quota.lock().unwrap_or_else(|e| e.into_inner());
             quota.try_allow(&source_id, frame.len(), Instant::now())
         };
         if !allowed {
-            let decline = build_chat_relay_decline(&target_bytes);
+            let decline = build_chat_relay_decline(&target_bytes)?;
             self.socket
                 .send_to(&decline, from)
                 .await
@@ -708,9 +713,26 @@ impl ChatRelayState {
             return Ok(());
         }
 
+        if target_bytes == self_bytes || target_bytes == source_bytes {
+            let decline = build_chat_relay_decline(&target_bytes)?;
+            self.socket
+                .send_to(&decline, from)
+                .await
+                .map_err(OverlayError::Io)?;
+            return Ok(());
+        }
+        let Some(&target_addr) = sessions.get(&target_id) else {
+            let decline = build_chat_relay_decline(&target_bytes)?;
+            self.socket
+                .send_to(&decline, from)
+                .await
+                .map_err(OverlayError::Io)?;
+            return Ok(());
+        };
+
         let forward = build_chat_relay_forward(&source_bytes, frame)?;
         if let Err(e) = self.socket.send_to(&forward, target_addr).await {
-            let decline = build_chat_relay_decline(&target_bytes);
+            let decline = build_chat_relay_decline(&target_bytes)?;
             let _ = self.socket.send_to(&decline, from).await;
             tracing::debug!("Chat relay forward send failed");
             return Err(OverlayError::Io(e));
@@ -951,11 +973,12 @@ mod tests {
             &frame
         );
 
-        let decline = build_chat_relay_decline(&target);
+        let decline = build_chat_relay_decline(&target).unwrap();
         assert_eq!(decline.len(), 33);
         assert_eq!(decline[0], TAG_CHAT_RELAY_DECLINE);
         assert_eq!(&decline[1..], &target);
         assert_eq!(parse_chat_relay_decline(&decline).unwrap(), target);
+        assert!(build_chat_relay_decline(&[0u8; 32]).is_err());
 
         assert_eq!(MAX_CHAT_RELAY_FRAME, 1_131);
         assert_eq!(MAX_CHAT_RELAY_PACKET, 1_164);
@@ -1064,7 +1087,7 @@ mod tests {
             .await
             .unwrap();
         let (decline, from) = recv_packet(&a_sock).await;
-        assert_eq!(decline, build_chat_relay_decline(&missing_target));
+        assert_eq!(decline, build_chat_relay_decline(&missing_target).unwrap());
         assert_eq!(from, relay_addr);
         assert_no_packet(&b_sock);
         assert_no_packet(&unlisted_sock);
@@ -1076,7 +1099,7 @@ mod tests {
             .await;
         assert_no_packet(&b_sock);
         let (decline, _) = recv_packet(&a_sock).await;
-        assert_eq!(decline, build_chat_relay_decline(&id_bytes(0x01)));
+        assert_eq!(decline, build_chat_relay_decline(&id_bytes(0x01)).unwrap());
 
         // Target equal to requester (duplicate): declined, no forward.
         let dup_req = build_chat_relay_request(&id_bytes(0x11), &frame).unwrap();
@@ -1085,7 +1108,7 @@ mod tests {
             .await
             .unwrap();
         let (decline, _) = recv_packet(&a_sock).await;
-        assert_eq!(decline, build_chat_relay_decline(&id_bytes(0x11)));
+        assert_eq!(decline, build_chat_relay_decline(&id_bytes(0x11)).unwrap());
         assert_no_packet(&b_sock);
 
         // Malformed (empty frame) from connected requester is rejected.
@@ -1318,7 +1341,7 @@ mod tests {
         let decline_now = Instant::now();
         let decline_target = id_hex(0x70);
         decline_state.record_route(decline_target.clone(), id_hex(0x61), decline_now);
-        let decline_pkt = build_chat_relay_decline(&id_bytes(0x70));
+        let decline_pkt = build_chat_relay_decline(&id_bytes(0x70)).unwrap();
 
         // Non-matching relay and unknown source do not remove the route.
         decline_state
@@ -1445,7 +1468,7 @@ mod tests {
             .await
             .unwrap();
         let (decline, _) = recv_packet(&a_sock).await;
-        assert_eq!(decline, build_chat_relay_decline(&target_bytes));
+        assert_eq!(decline, build_chat_relay_decline(&target_bytes).unwrap());
         assert_no_packet(&b_sock);
 
         // Per-peer byte limit: exactly 10 bytes accepted, 11th rejected.
@@ -1470,7 +1493,7 @@ mod tests {
             .await
             .unwrap();
         let (decline, _) = recv_packet(&a_sock).await;
-        assert_eq!(decline, build_chat_relay_decline(&target_bytes));
+        assert_eq!(decline, build_chat_relay_decline(&target_bytes).unwrap());
         assert_no_packet(&b_sock);
 
         // Global frame limit across sources.
@@ -1498,7 +1521,7 @@ mod tests {
             .await
             .unwrap();
         let (decline, _) = recv_packet(&c_sock).await;
-        assert_eq!(decline, build_chat_relay_decline(&target_bytes));
+        assert_eq!(decline, build_chat_relay_decline(&target_bytes).unwrap());
         assert_no_packet(&b_sock);
 
         // Global byte limit across sources.
@@ -1523,7 +1546,7 @@ mod tests {
             .await
             .unwrap();
         let (decline, _) = recv_packet(&c_sock).await;
-        assert_eq!(decline, build_chat_relay_decline(&target_bytes));
+        assert_eq!(decline, build_chat_relay_decline(&target_bytes).unwrap());
         assert_no_packet(&b_sock);
 
         // ── Target-side forward acceptance quotas ────────────────────────────
@@ -1861,6 +1884,108 @@ mod tests {
             state.lookup_route(&accepted_source, Instant::now()),
             Some(relay2_id)
         );
+    }
+
+    #[tokio::test]
+    async fn chat_relay_absent_and_self_requests_consume_quota_while_malformed_are_silent() {
+        let (relay_sock, _) = bind_socket().await;
+        let (a_sock, a_addr) = bind_socket().await;
+        let (b_sock, b_addr) = bind_socket().await;
+        let self_id = id_hex(0x01);
+        let a_id = id_hex(0x11);
+        let b_id = id_hex(0x22);
+        let mut sessions = HashMap::new();
+        sessions.insert(a_id.clone(), a_addr);
+        sessions.insert(b_id.clone(), b_addr);
+        let target_bytes = id_bytes(0x22);
+        let frame = vec![1u8, 2, 3, 4, 5];
+
+        // Malformed zero-target and empty-frame requests are silent and do not
+        // consume quota.
+        let state = ChatRelayState::new_with_limits(
+            relay_sock.clone(),
+            limits(2, 1_000, 100, 10_000),
+            limits(100, 1_000, 100, 10_000),
+        );
+        let mut zero_target = build_chat_relay_request(&target_bytes, &frame).unwrap();
+        zero_target[1..33].fill(0);
+        assert!(state
+            .handle_request(&sessions, &self_id, a_addr, &zero_target)
+            .await
+            .is_err());
+        let empty_frame = {
+            let mut packet = vec![TAG_CHAT_RELAY_REQUEST];
+            packet.extend_from_slice(&target_bytes);
+            packet
+        };
+        assert!(state
+            .handle_request(&sessions, &self_id, a_addr, &empty_frame)
+            .await
+            .is_err());
+        assert_no_packet(&a_sock);
+        assert_no_packet(&b_sock);
+
+        // Two absent-target valid requests consume the two-frame per-source
+        // budget; each is declined once and bounded, with no forward.
+        let absent_bytes = id_bytes(0x44);
+        let absent_request = build_chat_relay_request(&absent_bytes, &frame).unwrap();
+        for _ in 0..2 {
+            state
+                .handle_request(&sessions, &self_id, a_addr, &absent_request)
+                .await
+                .unwrap();
+            let (decline, from) = recv_packet(&a_sock).await;
+            assert_eq!(decline, build_chat_relay_decline(&absent_bytes).unwrap());
+            assert_eq!(from, relay_sock.local_addr().unwrap());
+        }
+        let valid_request = build_chat_relay_request(&target_bytes, &frame).unwrap();
+        state
+            .handle_request(&sessions, &self_id, a_addr, &valid_request)
+            .await
+            .unwrap();
+        let (decline, _) = recv_packet(&a_sock).await;
+        assert_eq!(decline, build_chat_relay_decline(&target_bytes).unwrap());
+        assert_no_packet(&b_sock);
+
+        // A self-target request also consumes quota before its decline, so a
+        // following valid request is declined by quota with no forward.
+        let (self_relay_sock, _) = bind_socket().await;
+        let self_state = ChatRelayState::new_with_limits(
+            self_relay_sock.clone(),
+            limits(1, 1_000, 100, 10_000),
+            limits(100, 1_000, 100, 10_000),
+        );
+        let self_request = build_chat_relay_request(&id_bytes(0x01), &frame).unwrap();
+        self_state
+            .handle_request(&sessions, &self_id, a_addr, &self_request)
+            .await
+            .unwrap();
+        let (decline, _) = recv_packet(&a_sock).await;
+        assert_eq!(decline, build_chat_relay_decline(&id_bytes(0x01)).unwrap());
+        self_state
+            .handle_request(&sessions, &self_id, a_addr, &valid_request)
+            .await
+            .unwrap();
+        let (decline, _) = recv_packet(&a_sock).await;
+        assert_eq!(decline, build_chat_relay_decline(&target_bytes).unwrap());
+        assert_no_packet(&b_sock);
+
+        // A zero-target DECLINE from an active relay is malformed and ignored.
+        let state = ChatRelayState::new(self_relay_sock);
+        let route_target = id_hex(0x70);
+        state.record_route(route_target.clone(), a_id.clone(), Instant::now());
+        let mut zero_decline = vec![TAG_CHAT_RELAY_DECLINE];
+        zero_decline.extend_from_slice(&[0u8; 32]);
+        assert!(state
+            .handle_decline(&sessions, a_addr, &zero_decline)
+            .await
+            .is_err());
+        assert_eq!(
+            state.lookup_route(&route_target, Instant::now()),
+            Some(a_id)
+        );
+        assert_no_packet(&a_sock);
+        assert_no_packet(&b_sock);
     }
 
     #[tokio::test]

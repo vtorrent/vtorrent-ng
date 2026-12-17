@@ -77,6 +77,57 @@ pub(crate) enum OverlayIngress {
     Message { node_id: String, msg: NetMessage },
 }
 
+/// Dispatch one authenticated overlay event to chat ingress or chain ingress.
+///
+/// Returns `false` when the chain ingress channel is closed.
+async fn dispatch_overlay_event(
+    event: OverlayEvent,
+    chat_tx: Option<&mpsc::Sender<chat::OverlayChatDatagram>>,
+    overlay_ingress_tx: &mpsc::Sender<OverlayIngress>,
+) -> bool {
+    let ingress = match event {
+        OverlayEvent::PeerConnected(endpoint) => {
+            tracing::info!(peer = %endpoint.node_id, "Overlay: peer connected");
+            OverlayIngress::PeerConnected {
+                node_id: endpoint.node_id,
+            }
+        }
+        OverlayEvent::PeerDisconnected(node_id) => {
+            tracing::info!(peer = %node_id, "Overlay: peer disconnected");
+            OverlayIngress::PeerDisconnected { node_id }
+        }
+        OverlayEvent::ExternalAddrDiscovered(addr) => {
+            tracing::info!("Overlay: external address confirmed {}", addr);
+            return true;
+        }
+        OverlayEvent::RelayedChat {
+            from_node_id,
+            payload,
+        } => {
+            chat::queue_relayed_chat(from_node_id, payload, chat_tx);
+            return true;
+        }
+        OverlayEvent::DataReceived {
+            from_node_id,
+            payload,
+        } => match decode_overlay_message(&payload) {
+            Ok(msg) => {
+                chat::route_overlay_message(msg, from_node_id, chat_tx, overlay_ingress_tx).await;
+                return true;
+            }
+            Err(e) => {
+                tracing::debug!("Discarding malformed overlay P2P envelope: {}", e);
+                return true;
+            }
+        },
+    };
+    if overlay_ingress_tx.send(ingress).await.is_err() {
+        tracing::debug!("Overlay ingress channel closed");
+        return false;
+    }
+    true
+}
+
 /// Maximum number of messages a single peer may send within one rate-limit
 /// window before it is banned. Protects the node's event loop from flood DoS.
 pub const MAX_MSGS_PER_WINDOW: u64 = 500;
@@ -1441,53 +1492,9 @@ impl Node {
                 // TCP peers, preserving a single validation and dispatch path.
                 let event_handle = tokio::spawn(async move {
                     while let Some(event) = events.recv().await {
-                        let ingress = match event {
-                            OverlayEvent::PeerConnected(endpoint) => {
-                                tracing::info!(peer = %endpoint.node_id, "Overlay: peer connected");
-                                OverlayIngress::PeerConnected {
-                                    node_id: endpoint.node_id,
-                                }
-                            }
-                            OverlayEvent::PeerDisconnected(node_id) => {
-                                tracing::info!(peer = %node_id, "Overlay: peer disconnected");
-                                OverlayIngress::PeerDisconnected { node_id }
-                            }
-                            OverlayEvent::ExternalAddrDiscovered(addr) => {
-                                tracing::info!("Overlay: external address confirmed {}", addr);
-                                continue;
-                            }
-                            OverlayEvent::RelayedChat {
-                                from_node_id,
-                                payload,
-                            } => {
-                                chat::queue_relayed_chat(from_node_id, payload, chat_tx.as_ref());
-                                continue;
-                            }
-                            OverlayEvent::DataReceived {
-                                from_node_id,
-                                payload,
-                            } => match decode_overlay_message(&payload) {
-                                Ok(msg) => {
-                                    chat::route_overlay_message(
-                                        msg,
-                                        from_node_id,
-                                        chat_tx.as_ref(),
-                                        &overlay_ingress_tx,
-                                    )
-                                    .await;
-                                    continue;
-                                }
-                                Err(e) => {
-                                    tracing::debug!(
-                                        "Discarding malformed overlay P2P envelope: {}",
-                                        e
-                                    );
-                                    continue;
-                                }
-                            },
-                        };
-                        if overlay_ingress_tx.send(ingress).await.is_err() {
-                            tracing::debug!("Overlay ingress channel closed");
+                        if !dispatch_overlay_event(event, chat_tx.as_ref(), &overlay_ingress_tx)
+                            .await
+                        {
                             break;
                         }
                     }
@@ -1652,6 +1659,58 @@ mod tests {
             _ => panic!("expected chain Message ingress"),
         }
         assert!(chat_rx.try_recv().is_err(), "ping must not enter chat");
+    }
+
+    #[tokio::test]
+    async fn overlay_event_bridge_routes_relayed_chat_only_to_chat_ingress() {
+        let (chat_tx, mut chat_rx) = mpsc::channel(4);
+        let (chain_tx, mut chain_rx) = mpsc::channel(4);
+        let source = "ef".repeat(32);
+        let payload = vec![9, 8, 7, 6];
+
+        assert!(
+            dispatch_overlay_event(
+                OverlayEvent::RelayedChat {
+                    from_node_id: source.clone(),
+                    payload: payload.clone(),
+                },
+                Some(&chat_tx),
+                &chain_tx,
+            )
+            .await
+        );
+        let datagram = chat_rx.try_recv().expect("relayed chat queued");
+        assert_eq!(datagram.from_node_id, source);
+        assert_eq!(datagram.payload, payload);
+        assert!(
+            chain_rx.try_recv().is_err(),
+            "relayed chat must not enter chain ingress"
+        );
+
+        let ping = NetMessage::new("ping", vec![1, 2]);
+        let encoded = encode_overlay_message(&ping);
+        assert!(
+            dispatch_overlay_event(
+                OverlayEvent::DataReceived {
+                    from_node_id: source.clone(),
+                    payload: encoded,
+                },
+                Some(&chat_tx),
+                &chain_tx,
+            )
+            .await
+        );
+        assert!(chat_rx.try_recv().is_err());
+        match chain_rx
+            .try_recv()
+            .expect("non-chat data enters chain ingress")
+        {
+            OverlayIngress::Message { node_id, msg } => {
+                assert_eq!(node_id, source);
+                assert_eq!(msg.command_str(), "ping");
+            }
+            _ => panic!("expected chain Message ingress"),
+        }
     }
 
     #[tokio::test]
