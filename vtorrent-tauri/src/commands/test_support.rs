@@ -92,7 +92,14 @@ pub async fn test_unlock_and_start(
     )
     .await?;
     let _ = info;
-    crate::commands::node::start_node(app, state, Some("mainnet".into()), Some(Vec::new()), None)
-        .await?;
+    crate::commands::node::start_node(
+        app,
+        state,
+        Some("mainnet".into()),
+        Some(Vec::new()),
+        None,
+        None,
+    )
+    .await?;
     Ok("unlocked and node started".into())
 }

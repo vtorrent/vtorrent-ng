@@ -1,5 +1,7 @@
 use super::*;
 
+static START_NODE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[test]
 fn rejects_legacy_desktop_btc_state() {
     let dir = std::env::temp_dir().join(format!("vtr-tauri-legacy-{}", std::process::id()));
@@ -283,6 +285,7 @@ async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     use std::sync::atomic::Ordering;
     use tauri::Manager;
 
+    let _guard = START_NODE_TEST_LOCK.lock().await;
     let app = tauri::test::mock_builder()
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -308,6 +311,7 @@ async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
         app.handle().clone(),
         state.clone(),
         Some("testnet".into()),
+        None,
         None,
         None,
     )
@@ -336,11 +340,39 @@ async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
         Some("testnet".into()),
         None,
         None,
+        None,
     )
     .await
     .unwrap();
     assert!(!info.running);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn start_node_rejects_invalid_btc_peer_before_starting() {
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+
+    let error = start_node_with_app(
+        app.handle().clone(),
+        state.clone(),
+        Some("testnet".into()),
+        None,
+        None,
+        Some("bad-peer".into()),
+    )
+    .await
+    .expect_err("an invalid BTC peer must be rejected");
+    assert!(matches!(error, TauriError::InvalidInput(_)), "{error:?}");
+    assert!(
+        state.node.try_lock().unwrap().is_none(),
+        "a rejected start must not publish a node handle"
+    );
 }
 
 /// Open a BTC wallet state, retrying only writer contention. Concurrent tests
@@ -446,6 +478,34 @@ fn test_resolve_network() {
     assert_eq!(resolve_network(Some("mainnet")), "vtorrent-mainnet");
     assert_eq!(resolve_network(Some("testnet")), "vtorrent-regtest");
     assert_eq!(resolve_network(Some("bogus")), "vtorrent-mainnet");
+}
+
+#[test]
+fn select_start_btc_peer_prefers_env_validates_configured_and_ignores_blank() {
+    assert_eq!(
+        select_start_btc_peer(None, Some("cfg.example:18448".into())).unwrap(),
+        Some("cfg.example:18448".into())
+    );
+    assert_eq!(
+        select_start_btc_peer(None, Some("   ".into())).unwrap(),
+        None
+    );
+    assert_eq!(select_start_btc_peer(None, None).unwrap(), None);
+    assert_eq!(
+        select_start_btc_peer(Some("  ".into()), Some(String::new())).unwrap(),
+        None
+    );
+    assert_eq!(
+        select_start_btc_peer(
+            Some("env.example:18448".into()),
+            Some("cfg.example:18448".into())
+        )
+        .unwrap(),
+        Some("env.example:18448".into())
+    );
+    let error = select_start_btc_peer(None, Some("bad-peer".into()))
+        .expect_err("an invalid configured peer must be rejected");
+    assert!(matches!(error, TauriError::InvalidInput(_)), "{error:?}");
 }
 
 #[tokio::test]
@@ -741,19 +801,24 @@ async fn desktop_journey_create_join_faucet_send() {
     let address = info.default_address.expect("wallet address");
 
     // Keep the node out of ~/.vtorrent and off the daemon's fixed P2P port.
-    std::env::set_var("VTORRENT_TEST_NODE_DATA_DIR", dir.join("node"));
-    std::env::set_var("VTORRENT_TEST_NODE_LISTEN", "127.0.0.1:0");
-    let node = start_node_with_app(
-        app.handle().clone(),
-        state.clone(),
-        Some("testnet".into()),
-        Some(vec!["127.0.0.1:9".into()]),
-        Some("journey-epoch".into()),
-    )
-    .await
-    .expect("testnet node starts");
-    std::env::remove_var("VTORRENT_TEST_NODE_DATA_DIR");
-    std::env::remove_var("VTORRENT_TEST_NODE_LISTEN");
+    let node = {
+        let _guard = START_NODE_TEST_LOCK.lock().await;
+        std::env::set_var("VTORRENT_TEST_NODE_DATA_DIR", dir.join("node"));
+        std::env::set_var("VTORRENT_TEST_NODE_LISTEN", "127.0.0.1:0");
+        let node = start_node_with_app(
+            app.handle().clone(),
+            state.clone(),
+            Some("testnet".into()),
+            Some(vec!["127.0.0.1:9".into()]),
+            Some("journey-epoch".into()),
+            Some("127.0.0.1:9".into()),
+        )
+        .await
+        .expect("testnet node starts");
+        std::env::remove_var("VTORRENT_TEST_NODE_DATA_DIR");
+        std::env::remove_var("VTORRENT_TEST_NODE_LISTEN");
+        node
+    };
     assert!(node.running);
 
     let (chain, mempool, rpc_state) = {
@@ -770,6 +835,15 @@ async fn desktop_journey_create_join_faucet_send() {
         assert!(
             handle.rpc_state.chat_runtime.read().await.is_some(),
             "chat runtime must be installed in the shared RPC state"
+        );
+        assert_eq!(
+            handle.rpc_state.btc_peer.read().await.clone(),
+            Some("127.0.0.1:9".into()),
+            "the configured BTC peer must be applied before the sync loop"
+        );
+        assert_eq!(
+            *handle.rpc_state.btc_network.read().await,
+            bitcoin::Network::Regtest
         );
         (
             handle.rpc_state.chain.clone(),

@@ -394,6 +394,22 @@ async fn resume_pq_staking(state: &AppState, rpc_state: &vtorrent_rpc::state::Ap
     }
 }
 
+pub(crate) fn select_start_btc_peer(
+    env_peer: Option<String>,
+    configured_peer: Option<String>,
+) -> Result<Option<String>> {
+    let configured_peer = configured_peer
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(peer) = &configured_peer {
+        crate::commands::settings::validate_btc_peer(peer)?;
+    }
+    let env_peer = env_peer
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    Ok(env_peer.or(configured_peer))
+}
+
 #[tauri::command]
 pub async fn start_node(
     app: tauri::AppHandle,
@@ -401,8 +417,9 @@ pub async fn start_node(
     network: Option<String>,
     seeds: Option<Vec<String>>,
     chain_epoch: Option<String>,
+    btc_peer: Option<String>,
 ) -> Result<NodeInfoResult> {
-    start_node_with_app(app, state, network, seeds, chain_epoch).await
+    start_node_with_app(app, state, network, seeds, chain_epoch, btc_peer).await
 }
 
 pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
@@ -411,11 +428,14 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     network: Option<String>,
     seeds: Option<Vec<String>>,
     chain_epoch: Option<String>,
+    btc_peer: Option<String>,
 ) -> Result<NodeInfoResult> {
     use crate::state::NodeHandle;
     use vtorrent_node::node::{Node, NodeConfig};
     use vtorrent_rpc::state::AppState as RpcAppState;
 
+    let effective_btc_peer =
+        select_start_btc_peer(std::env::var("VTORRENT_BTC_PEER").ok(), btc_peer)?;
     let network_name = resolve_network(network.as_deref());
 
     let mut node_guard = state.node.lock().await;
@@ -601,10 +621,8 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
             vtorrent_node::genesis::GENESIS_BITS,
         )
         .map_err(|error| TauriError::InvalidInput(format!("SPV genesis: {error}")))?;
-    if let Ok(peer) = std::env::var("VTORRENT_BTC_PEER") {
-        if !peer.trim().is_empty() {
-            *rpc_state.btc_peer.write().await = Some(peer);
-        }
+    if let Some(peer) = effective_btc_peer {
+        *rpc_state.btc_peer.write().await = Some(peer);
     }
     // Wire the P2P broadcast channel. Without this, desktop sends are admitted
     // to the local mempool but never relayed to peers.

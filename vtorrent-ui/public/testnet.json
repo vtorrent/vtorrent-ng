@@ -6,5 +6,7 @@
     "seed3.vtorrent.org:23527",
     "seed3.vtorrent.org:23528"
   ],
-  "faucet_url": "https://seed3.vtorrent.org/api/v1/testnet/faucet"
+  "faucet_url": "https://seed3.vtorrent.org/api/v1/testnet/faucet",
+  "btc_peer": "seed3.vtorrent.org:18448",
+  "btc_faucet_url": "https://seed3.vtorrent.org/api/v1/testnet/btc-faucet"
 }

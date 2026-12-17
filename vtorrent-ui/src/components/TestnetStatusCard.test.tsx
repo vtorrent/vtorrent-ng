@@ -26,6 +26,8 @@ const config = {
   resetAt: '2026-12-15T00:00:00Z',
   seeds: [],
   faucetUrl: 'https://faucet.example/api/v1/testnet/faucet',
+  btcPeer: '',
+  btcFaucetUrl: '',
 }
 
 const node: NodeInfo = {

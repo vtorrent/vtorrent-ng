@@ -92,12 +92,12 @@ export interface WalletState {
 }
 
 interface WalletContextType extends WalletState {
-  unlock: (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => Promise<void>
-  startNode: (net?: { network?: string, seeds?: string[], chainEpoch?: string }) => Promise<void>
+  unlock: (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => Promise<void>
+  startNode: (net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => Promise<void>
   lock: () => void
   stopNode: () => Promise<void>
-  createWallet: (passphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => Promise<void>
-  importLegacyWallet: (walletDatBase64: string, legacyPassphrase: string | undefined, newPassphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => Promise<ImportResult>
+  createWallet: (passphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => Promise<void>
+  importLegacyWallet: (walletDatBase64: string, legacyPassphrase: string | undefined, newPassphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => Promise<ImportResult>
   enable2FA: (passphrase: string) => Promise<{ uri: string; secret: string }>
   verify2FA: (code: string, passphrase: string) => Promise<boolean>
   disable2FA: (otpCode: string, passphrase: string) => Promise<void>
@@ -351,15 +351,17 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.isUnlocked])
 
-  const startNode = useCallback(async (net?: { network?: string, seeds?: string[], chainEpoch?: string }) => {
+  const startNode = useCallback(async (net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => {
     const network = net?.network ?? 'mainnet'
     let seeds = net?.seeds ?? []
     let chainEpoch = net?.chainEpoch
-    if (network === 'testnet' && (!chainEpoch || seeds.length === 0)) {
+    let btcPeer = net?.btcPeer
+    if (network === 'testnet' && (!chainEpoch || seeds.length === 0 || !btcPeer)) {
       try {
         const config = await loadTestnetConfig()
         if (!chainEpoch) chainEpoch = config.chainEpoch || undefined
         if (seeds.length === 0) seeds = config.seeds
+        if (!btcPeer) btcPeer = config.btcPeer || undefined
       } catch {
         // The bundled config is optional; custom seeds still work.
       }
@@ -368,10 +370,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       network,
       seeds,
       chainEpoch: chainEpoch ?? null,
+      btcPeer: btcPeer ?? null,
     })
   }, [])
 
-  const unlock = useCallback(async (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => {
+  const unlock = useCallback(async (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => {
     const info = await invoke<TauriWalletInfo>('open_wallet', {
       walletPath: await getWalletPath(),
       passphrase,
@@ -417,7 +420,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const createWallet = useCallback(async (passphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string }) => {
+  const createWallet = useCallback(async (passphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => {
     const info = await invoke<TauriWalletInfo>('create_wallet', {
       passphrase,
       walletPath: await getWalletPath(),
@@ -445,7 +448,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     walletDatBase64: string,
     legacyPassphrase?: string,
     newPassphrase?: string,
-    net?: { network?: string, seeds?: string[], chainEpoch?: string },
+    net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string },
   ): Promise<ImportResult> => {
     const result = await invoke<TauriImportResult>('import_legacy_wallet', {
       walletDatBase64,

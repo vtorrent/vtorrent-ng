@@ -5,6 +5,8 @@ export interface TestnetConfig {
   resetAt: string
   seeds: string[]
   faucetUrl: string
+  btcPeer: string
+  btcFaucetUrl: string
 }
 
 const EMPTY: TestnetConfig = {
@@ -12,6 +14,8 @@ const EMPTY: TestnetConfig = {
   resetAt: '',
   seeds: [],
   faucetUrl: '',
+  btcPeer: '',
+  btcFaucetUrl: '',
 }
 
 /** Load the bundled public-testnet configuration. Empty defaults on failure. */
@@ -26,6 +30,8 @@ export async function loadTestnetConfig(): Promise<TestnetConfig> {
       ? raw.seeds.filter((seed): seed is string => typeof seed === 'string')
       : [],
     faucetUrl: typeof raw.faucet_url === 'string' ? raw.faucet_url : '',
+    btcPeer: typeof raw.btc_peer === 'string' ? raw.btc_peer : '',
+    btcFaucetUrl: typeof raw.btc_faucet_url === 'string' ? raw.btc_faucet_url : '',
   }
 }
 

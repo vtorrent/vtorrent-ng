@@ -82,7 +82,7 @@ pub async fn get_app_info(state: State<'_, AppState>) -> Result<AppInfo> {
     Ok(app_info(state.inner()).await)
 }
 
-fn validate_btc_peer(peer: &str) -> Result<()> {
+pub(crate) fn validate_btc_peer(peer: &str) -> Result<()> {
     let Some((host, port)) = peer.rsplit_once(':') else {
         return Err(TauriError::InvalidInput(
             "BTC peer must be host:port".into(),
