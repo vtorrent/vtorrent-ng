@@ -49,6 +49,52 @@ pub(crate) fn now_secs() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+
+/// Maximum stored length of a sanitized incentive payment error, in UTF-8 bytes.
+pub const MAX_PAYMENT_ERROR_BYTES: usize = 256;
+
+const DEFAULT_PAYMENT_ERROR: &str = "incentive payment failed";
+
+/// Normalize a payment failure reason for durable storage and UI display.
+///
+/// Trims surrounding whitespace, collapses whitespace and control characters
+/// into single spaces, caps the result at [`MAX_PAYMENT_ERROR_BYTES`] on a UTF-8
+/// character boundary, and falls back to a generic message when no usable text
+/// remains.
+pub fn sanitize_payment_error(error: Option<&str>) -> String {
+    let Some(raw) = error else {
+        return DEFAULT_PAYMENT_ERROR.to_string();
+    };
+    let mut cleaned = String::new();
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            pending_space = true;
+        } else {
+            if pending_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+            }
+            pending_space = false;
+            cleaned.push(ch);
+        }
+    }
+    if cleaned.is_empty() {
+        return DEFAULT_PAYMENT_ERROR.to_string();
+    }
+    if cleaned.len() > MAX_PAYMENT_ERROR_BYTES {
+        let mut end = MAX_PAYMENT_ERROR_BYTES;
+        while !cleaned.is_char_boundary(end) {
+            end -= 1;
+        }
+        cleaned.truncate(end);
+        cleaned.truncate(cleaned.trim_end().len());
+    }
+    if cleaned.is_empty() {
+        DEFAULT_PAYMENT_ERROR.to_string()
+    } else {
+        cleaned
+    }
+}
 /// Smallest debt worth an on-chain payment. Below this the fixed transaction
 /// fee dwarfs the payment, so the debt accumulates instead of retrying forever.
 pub const MIN_PAYMENT_SATS: u64 = 10_000;
@@ -123,6 +169,12 @@ pub struct PeerBandwidthAccount {
     /// Consecutive failed payment attempts, used to grow the retry delay.
     #[serde(default)]
     pub failures: u32,
+    /// Sanitized reason for the most recent failed payment attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_payment_error: Option<String>,
+    /// Unix timestamp of the most recent failed payment attempt.
+    #[serde(default)]
+    pub last_payment_failed_at: u64,
     /// A payment transaction that was broadcast but is not yet confirmed.
     ///
     /// The obligation stays in `unpaid_satoshis` until the transaction is
@@ -184,6 +236,8 @@ impl PeerBandwidthAccount {
             payment_in_flight: false,
             next_attempt: 0,
             failures: 0,
+            last_payment_error: None,
+            last_payment_failed_at: 0,
             pending_payment: None,
             state_version: 0,
         }
@@ -328,6 +382,8 @@ impl PeerBandwidthAccount {
         self.pending_payment = None;
         self.failures = 0;
         self.next_attempt = 0;
+        self.last_payment_error = None;
+        self.last_payment_failed_at = 0;
         self.state_version = self.state_version.saturating_add(1);
         self.unpaid_satoshis
     }
@@ -341,6 +397,8 @@ impl PeerBandwidthAccount {
         self.payment_in_flight = false;
         self.failures = 0;
         self.next_attempt = 0;
+        self.last_payment_error = None;
+        self.last_payment_failed_at = 0;
         self.pending_payment = Some(PendingPayment {
             txid,
             satoshis: satoshis.min(self.unpaid_satoshis),
@@ -354,6 +412,8 @@ impl PeerBandwidthAccount {
             self.mark_paid(pending.satoshis);
         }
         self.payment_in_flight = false;
+        self.last_payment_error = None;
+        self.last_payment_failed_at = 0;
     }
 
     /// The pending payment is not currently visible in the chain or mempool.
@@ -375,9 +435,34 @@ impl PeerBandwidthAccount {
 
     /// Time-aware form of [`Self::payment_failed`].
     pub fn payment_failed_at(&mut self, now: u64) {
+        self.payment_failed_with_error_at(None, now);
+    }
+
+    /// Record a failed payment attempt with a sanitized reason and time.
+    pub fn payment_failed_with_error_at(&mut self, error: Option<&str>, now: u64) {
         self.payment_in_flight = false;
         self.failures = self.failures.saturating_add(1);
         self.next_attempt = now.saturating_add(payment_retry_backoff(self.failures));
+        self.last_payment_error = Some(sanitize_payment_error(error));
+        self.last_payment_failed_at = now;
+        self.state_version = self.state_version.saturating_add(1);
+    }
+
+    /// Clear failure backoff and error metadata so the next pass retries.
+    ///
+    /// Debt and pending/in-flight state are preserved.
+    pub fn retry_payment_now(&mut self) {
+        let has_failure_state = self.failures > 0
+            || self.next_attempt > 0
+            || self.last_payment_error.is_some()
+            || self.last_payment_failed_at > 0;
+        if !has_failure_state {
+            return;
+        }
+        self.failures = 0;
+        self.next_attempt = 0;
+        self.last_payment_error = None;
+        self.last_payment_failed_at = 0;
         self.state_version = self.state_version.saturating_add(1);
     }
 
@@ -518,6 +603,15 @@ pub struct IncentiveSummary {
     pub total_bytes_downloaded: u64,
     /// Number of peers with incentive enabled.
     pub incentive_peer_count: usize,
+    /// Number of incentive peers with a failed or pending-retry payment.
+    #[serde(default)]
+    pub failed_payment_peers: usize,
+    /// Most recent sanitized payment failure reason across failed peers.
+    #[serde(default)]
+    pub last_payment_error: Option<String>,
+    /// Earliest retry timestamp among failed peers, or 0 when none is scheduled.
+    #[serde(default)]
+    pub next_payment_retry_at: u64,
 }
 
 impl IncentiveSummary {
@@ -646,7 +740,11 @@ pub fn aggregate_summary(accounts: &[PeerBandwidthAccount]) -> IncentiveSummary 
         total_bytes_uploaded: 0,
         total_bytes_downloaded: 0,
         incentive_peer_count: 0,
+        failed_payment_peers: 0,
+        last_payment_error: None,
+        next_payment_retry_at: 0,
     };
+    let mut latest_error_key: Option<(u64, u64, &str)> = None;
     for account in accounts {
         summary.total_earned_satoshis = summary
             .total_earned_satoshis
@@ -668,6 +766,27 @@ pub fn aggregate_summary(accounts: &[PeerBandwidthAccount]) -> IncentiveSummary 
             .saturating_add(account.bytes_downloaded);
         if account.incentive_enabled {
             summary.incentive_peer_count += 1;
+        }
+        let failed = account.failures > 0 || account.last_payment_error.is_some();
+        if failed {
+            summary.failed_payment_peers += 1;
+            if account.next_attempt > 0
+                && (summary.next_payment_retry_at == 0
+                    || account.next_attempt < summary.next_payment_retry_at)
+            {
+                summary.next_payment_retry_at = account.next_attempt;
+            }
+            if let Some(error) = account.last_payment_error.as_deref() {
+                let key = (
+                    account.last_payment_failed_at,
+                    account.last_settlement,
+                    account.peer_address.as_str(),
+                );
+                if latest_error_key.is_none_or(|current| key > current) {
+                    latest_error_key = Some(key);
+                    summary.last_payment_error = Some(error.to_string());
+                }
+            }
         }
     }
     summary
@@ -811,6 +930,9 @@ mod tests {
             total_bytes_uploaded: 2 * 1024 * 1024 * 1024,
             total_bytes_downloaded: 512 * 1024 * 1024,
             incentive_peer_count: 5,
+            failed_payment_peers: 0,
+            last_payment_error: None,
+            next_payment_retry_at: 0,
         };
         assert_eq!(summary.earned_vtr_display(), "1.500000 VTR");
         assert_eq!(summary.paid_vtr_display(), "0.500000 VTR");
@@ -1176,5 +1298,224 @@ mod tests {
         account.record_payment_broadcast([7u8; 32], MIN_PAYMENT_SATS);
         assert_eq!((account.failures, account.next_attempt), (0, 0));
         assert!(account.needs_settlement(1_035));
+    }
+
+    #[test]
+    fn sanitize_payment_error_trims_bounds_and_removes_controls() {
+        assert_eq!(
+            sanitize_payment_error(Some("  insufficient\n\tfunds  ")),
+            "insufficient funds"
+        );
+        assert_eq!(
+            sanitize_payment_error(Some("first\r\n\tsecond   third")),
+            "first second third"
+        );
+        assert_eq!(sanitize_payment_error(None), "incentive payment failed");
+        assert_eq!(sanitize_payment_error(Some("")), "incentive payment failed");
+        assert_eq!(
+            sanitize_payment_error(Some(" \n\t\r")),
+            "incentive payment failed"
+        );
+        assert_eq!(
+            sanitize_payment_error(Some("\u{0000}\u{001f}\u{007f}")),
+            "incentive payment failed"
+        );
+
+        let long = "é".repeat(200);
+        let sanitized = sanitize_payment_error(Some(&long));
+        assert!(sanitized.len() <= MAX_PAYMENT_ERROR_BYTES);
+        assert!(sanitized.is_char_boundary(sanitized.len()));
+        assert!(sanitized.chars().all(|ch| ch == 'é'));
+    }
+
+    #[test]
+    fn payment_failed_records_reason_backoff_and_clears_on_success() {
+        let mut account = PeerBandwidthAccount::new("VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        account.unpaid_satoshis = MIN_PAYMENT_SATS;
+        account.payment_in_flight = true;
+        let version = account.state_version;
+
+        account.payment_failed_with_error_at(Some("  insufficient\nfunds "), 1_000);
+        assert_eq!(account.failures, 1);
+        assert_eq!(account.next_attempt, 1_005);
+        assert!(!account.payment_in_flight);
+        assert_eq!(
+            account.last_payment_error.as_deref(),
+            Some("insufficient funds")
+        );
+        assert_eq!(account.last_payment_failed_at, 1_000);
+        assert_eq!(account.state_version, version + 1);
+
+        account.payment_failed_with_error_at(None, 1_005);
+        assert_eq!(
+            account.last_payment_error.as_deref(),
+            Some("incentive payment failed")
+        );
+        account.record_payment_broadcast([7u8; 32], MIN_PAYMENT_SATS);
+        assert_eq!(account.last_payment_error, None);
+        assert_eq!(account.last_payment_failed_at, 0);
+
+        account.payment_failed_with_error_at(Some("broadcast failed"), 2_000);
+        account.mark_paid(MIN_PAYMENT_SATS);
+        assert_eq!(account.last_payment_error, None);
+        assert_eq!(account.last_payment_failed_at, 0);
+
+        account.payment_failed_with_error_at(Some("still failing"), 2_100);
+        account.pending_payment = Some(PendingPayment {
+            txid: [8u8; 32],
+            satoshis: MIN_PAYMENT_SATS,
+        });
+        account.payment_confirmed();
+        assert_eq!(account.last_payment_error, None);
+        assert_eq!(account.last_payment_failed_at, 0);
+
+        let mut generic = PeerBandwidthAccount::new("VPeer".into());
+        generic.payment_failed_at(500);
+        assert_eq!(
+            generic.last_payment_error.as_deref(),
+            Some("incentive payment failed")
+        );
+        assert_eq!(generic.last_payment_failed_at, 500);
+    }
+
+    #[test]
+    fn retry_payment_now_clears_failure_state_without_touching_debt() {
+        let mut account = PeerBandwidthAccount::new("VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        account.unpaid_satoshis = 123_456;
+        account.payment_in_flight = true;
+        account.pending_payment = Some(PendingPayment {
+            txid: [5u8; 32],
+            satoshis: 100_000,
+        });
+        account.payment_failed_with_error_at(Some("insufficient funds"), 1_000);
+        account.payment_in_flight = true;
+        account.pending_payment = Some(PendingPayment {
+            txid: [5u8; 32],
+            satoshis: 100_000,
+        });
+        let version = account.state_version;
+
+        account.retry_payment_now();
+        assert_eq!(account.failures, 0);
+        assert_eq!(account.next_attempt, 0);
+        assert_eq!(account.last_payment_error, None);
+        assert_eq!(account.last_payment_failed_at, 0);
+        assert_eq!(account.state_version, version + 1);
+        assert_eq!(account.unpaid_satoshis, 123_456);
+        assert!(account.payment_in_flight);
+        assert_eq!(account.pending_payment.map(|p| p.satoshis), Some(100_000));
+
+        account.retry_payment_now();
+        assert_eq!(account.state_version, version + 1);
+
+        let mut clean = PeerBandwidthAccount::new("VClean".into());
+        clean.unpaid_satoshis = 50_000;
+        let clean_version = clean.state_version;
+        clean.retry_payment_now();
+        assert_eq!(clean.state_version, clean_version);
+        assert_eq!(clean.unpaid_satoshis, 50_000);
+    }
+
+    #[test]
+    fn aggregate_summary_maps_failed_peers_latest_error_and_earliest_retry() {
+        let mut healthy = PeerBandwidthAccount::new("VHealthy".into());
+        healthy.last_settlement = 500;
+
+        let mut older = PeerBandwidthAccount::new("VOlder".into());
+        older.payment_failed_with_error_at(Some("old error"), 100);
+        older.next_attempt = 300;
+        older.unpaid_satoshis = MIN_PAYMENT_SATS;
+
+        let mut newer = PeerBandwidthAccount::new("VNewer".into());
+        newer.payment_failed_with_error_at(Some("newest error"), 200);
+        newer.next_attempt = 150;
+
+        let mut legacy = PeerBandwidthAccount::new("VLegacy".into());
+        legacy.failures = 1;
+        legacy.next_attempt = 0;
+
+        let summary = aggregate_summary(&[healthy, older, newer, legacy]);
+        assert_eq!(summary.failed_payment_peers, 3);
+        assert_eq!(summary.last_payment_error.as_deref(), Some("newest error"));
+        assert_eq!(summary.next_payment_retry_at, 150);
+
+        let clean = aggregate_summary(&[PeerBandwidthAccount::new("VClean".into())]);
+        assert_eq!(clean.failed_payment_peers, 0);
+        assert_eq!(clean.last_payment_error, None);
+        assert_eq!(clean.next_payment_retry_at, 0);
+    }
+
+    #[test]
+    fn old_account_json_defaults_failure_fields() {
+        use serde::de::{
+            value::{Error as DeError, MapDeserializer},
+            Deserialize, IntoDeserializer,
+        };
+        use serde::forward_to_deserialize_any;
+
+        #[derive(Clone)]
+        enum FieldValue {
+            Str(&'static str),
+            U64(u64),
+            Bool(bool),
+        }
+
+        impl<'de> serde::Deserializer<'de> for FieldValue {
+            type Error = DeError;
+
+            fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+            where
+                V: serde::de::Visitor<'de>,
+            {
+                match self {
+                    Self::Str(value) => visitor.visit_str(value),
+                    Self::U64(value) => visitor.visit_u64(value),
+                    Self::Bool(value) => visitor.visit_bool(value),
+                }
+            }
+
+            forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str
+                string bytes byte_buf option unit unit_struct newtype_struct seq
+                tuple tuple_struct map struct enum identifier ignored_any
+            }
+        }
+
+        impl<'de> IntoDeserializer<'de, DeError> for FieldValue {
+            type Deserializer = Self;
+
+            fn into_deserializer(self) -> Self {
+                self
+            }
+        }
+
+        // An old map-shaped record without the new failure keys exercises the
+        // same serde(default) path as JSON written by an older version.
+        let legacy = vec![
+            ("peer_address", FieldValue::Str("VPeer")),
+            ("bytes_uploaded", FieldValue::U64(0)),
+            ("bytes_downloaded", FieldValue::U64(0)),
+            ("total_earned_satoshis", FieldValue::U64(0)),
+            ("total_paid_satoshis", FieldValue::U64(0)),
+            ("last_settlement", FieldValue::U64(0)),
+            ("last_active", FieldValue::U64(0)),
+            ("incentive_enabled", FieldValue::Bool(true)),
+        ];
+        let old = MapDeserializer::<_, DeError>::new(legacy.into_iter());
+        let restored = PeerBandwidthAccount::deserialize(old).expect("deserialize old account");
+        assert_eq!(restored.peer_address, "VPeer");
+        assert_eq!(restored.last_payment_error, None);
+        assert_eq!(restored.last_payment_failed_at, 0);
+
+        let mut failed = PeerBandwidthAccount::new("VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        failed.payment_failed_with_error_at(Some("insufficient funds"), 1_234);
+        let encoded = bincode::serialize(&failed).expect("serialize failed account");
+        let round_trip: PeerBandwidthAccount =
+            bincode::deserialize(&encoded).expect("deserialize failed account");
+        assert_eq!(
+            round_trip.last_payment_error.as_deref(),
+            Some("insufficient funds")
+        );
+        assert_eq!(round_trip.last_payment_failed_at, 1_234);
     }
 }
