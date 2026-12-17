@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use tokio::sync::mpsc;
-use vtorrent_overlay::{Endpoint, Overlay};
+use vtorrent_overlay::{ChatRelayOutcome, Endpoint, Overlay};
 use vtorrent_p2p::message::NetMessage;
 
 use crate::error::{NodeError, Result};
@@ -74,6 +74,15 @@ impl ChatOverlay {
             .map_err(|error| NodeError::Chain(format!("Overlay send failed: {error}")))
     }
 
+    pub async fn send_chat_relay(&self, node_id: &str, frame: &[u8]) -> Result<bool> {
+        let outcome = self
+            .overlay
+            .send_chat_relay(node_id, frame)
+            .await
+            .map_err(|error| NodeError::Chain(format!("Overlay chat relay failed: {error}")))?;
+        Ok(matches!(outcome, ChatRelayOutcome::Sent))
+    }
+
     pub async fn is_connected(&self, node_id: &str) -> bool {
         self.overlay.is_connected(node_id).await
     }
@@ -108,6 +117,45 @@ fn is_chat_command(msg: &NetMessage) -> bool {
     msg.command == *b"chat\0\0\0\0\0\0\0\0"
 }
 
+fn enqueue_chat_datagram(
+    from_node_id: String,
+    payload: Vec<u8>,
+    chat_tx: Option<&mpsc::Sender<OverlayChatDatagram>>,
+) {
+    let Some(chat_tx) = chat_tx else {
+        tracing::debug!(
+            peer = %from_node_id,
+            "Dropping overlay chat frame: chat ingress is not enabled"
+        );
+        return;
+    };
+    let datagram = OverlayChatDatagram {
+        from_node_id,
+        payload,
+    };
+    match chat_tx.try_send(datagram) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            tracing::debug!("Dropping overlay chat frame: chat ingress queue is full");
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            tracing::debug!("Dropping overlay chat frame: chat ingress channel closed");
+        }
+    }
+}
+
+pub(crate) fn queue_relayed_chat(
+    from_node_id: String,
+    payload: Vec<u8>,
+    chat_tx: Option<&mpsc::Sender<OverlayChatDatagram>>,
+) {
+    if payload.is_empty() || payload.len() > MAX_CHAT_FRAME {
+        tracing::debug!("Dropping relayed chat frame: invalid length");
+        return;
+    }
+    enqueue_chat_datagram(from_node_id, payload, chat_tx);
+}
+
 pub(crate) async fn route_overlay_message(
     msg: NetMessage,
     from_node_id: String,
@@ -123,26 +171,7 @@ pub(crate) async fn route_overlay_message(
             );
             return OverlayMessageRoute::Chat;
         }
-        let Some(chat_tx) = chat_tx else {
-            tracing::debug!(
-                peer = %from_node_id,
-                "Dropping overlay chat frame: chat ingress is not enabled"
-            );
-            return OverlayMessageRoute::Chat;
-        };
-        let datagram = OverlayChatDatagram {
-            from_node_id,
-            payload: msg.payload,
-        };
-        match chat_tx.try_send(datagram) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                tracing::debug!("Dropping overlay chat frame: chat ingress queue is full");
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                tracing::debug!("Dropping overlay chat frame: chat ingress channel closed");
-            }
-        }
+        enqueue_chat_datagram(from_node_id, msg.payload, chat_tx);
         OverlayMessageRoute::Chat
     } else {
         if chain_tx
@@ -156,5 +185,89 @@ pub(crate) async fn route_overlay_message(
             tracing::debug!("Overlay ingress channel closed");
         }
         OverlayMessageRoute::Chain
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::OverlayIngress;
+
+    #[tokio::test]
+    async fn relayed_chat_routes_only_to_chat_ingress_with_source_id() {
+        let (chat_tx, mut chat_rx) = mpsc::channel(CHAT_INGRESS_CAPACITY);
+        let (chain_tx, mut chain_rx) = mpsc::channel::<OverlayIngress>(4);
+        let source = "ab".repeat(32);
+        let payload = vec![1, 2, 3, 4];
+
+        queue_relayed_chat(source.clone(), payload.clone(), Some(&chat_tx));
+
+        let datagram = chat_rx.try_recv().expect("relayed chat datagram queued");
+        assert_eq!(datagram.from_node_id, source);
+        assert_eq!(datagram.payload, payload);
+        assert!(
+            chain_rx.try_recv().is_err(),
+            "relayed chat must not enter chain ingress"
+        );
+        drop(chain_tx);
+    }
+
+    #[tokio::test]
+    async fn relayed_chat_drops_when_disabled_oversize_empty_or_full() {
+        let source = "cd".repeat(32);
+
+        queue_relayed_chat(source.clone(), vec![1, 2, 3], None);
+
+        let (chat_tx, mut chat_rx) = mpsc::channel(1);
+        queue_relayed_chat(source.clone(), Vec::new(), Some(&chat_tx));
+        queue_relayed_chat(
+            source.clone(),
+            vec![0u8; MAX_CHAT_FRAME + 1],
+            Some(&chat_tx),
+        );
+        assert!(
+            chat_rx.try_recv().is_err(),
+            "empty and oversize relayed frames must be dropped"
+        );
+
+        queue_relayed_chat(source.clone(), vec![7u8; MAX_CHAT_FRAME], Some(&chat_tx));
+        let accepted = chat_rx
+            .try_recv()
+            .expect("exact max relayed frame accepted");
+        assert_eq!(accepted.payload.len(), MAX_CHAT_FRAME);
+
+        let filler = vec![1u8, 2];
+        queue_relayed_chat(source.clone(), filler.clone(), Some(&chat_tx));
+        queue_relayed_chat(source.clone(), vec![0xaa, 0xbb], Some(&chat_tx));
+        let queued = chat_rx.try_recv().expect("filler queued");
+        assert_eq!(queued.payload, filler);
+        assert!(
+            chat_rx.try_recv().is_err(),
+            "overflowing relayed frame must be dropped without panicking"
+        );
+
+        let (closed_tx, closed_rx) = mpsc::channel::<OverlayChatDatagram>(1);
+        drop(closed_rx);
+        queue_relayed_chat(source, vec![9], Some(&closed_tx));
+    }
+
+    #[tokio::test]
+    async fn direct_chat_netmessage_routing_still_works() {
+        let (chat_tx, mut chat_rx) = mpsc::channel(4);
+        let (chain_tx, mut chain_rx) = mpsc::channel(4);
+        let peer = "ef".repeat(32);
+
+        let route = route_overlay_message(
+            NetMessage::new("chat", vec![5, 6, 7]),
+            peer.clone(),
+            Some(&chat_tx),
+            &chain_tx,
+        )
+        .await;
+        assert_eq!(route, OverlayMessageRoute::Chat);
+        let datagram = chat_rx.try_recv().expect("direct chat datagram queued");
+        assert_eq!(datagram.from_node_id, peer);
+        assert_eq!(datagram.payload, vec![5, 6, 7]);
+        assert!(chain_rx.try_recv().is_err());
     }
 }

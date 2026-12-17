@@ -220,3 +220,39 @@ async fn request_accept_and_message_cross_a_real_overlay() {
         2
     );
 }
+
+#[tokio::test]
+async fn send_chat_relay_wrapper_maps_outcome_and_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (chat, _events, _addr) = start_overlay(dir.path(), "relay-wrapper").await;
+    let target = "22".repeat(32);
+
+    assert!(!chat
+        .send_chat_relay(&target, b"frame")
+        .await
+        .expect("unavailable relay target is not an error"));
+
+    let secret = b"super-secret-payload";
+    let error = chat
+        .send_chat_relay("bad-target", secret)
+        .await
+        .expect_err("invalid target rejected")
+        .to_string();
+    assert!(
+        !error.contains("super-secret-payload"),
+        "relay errors must not include chat payload bytes"
+    );
+
+    assert!(chat
+        .send_chat_relay(chat.node_id(), b"frame")
+        .await
+        .is_err());
+    assert!(chat.send_chat_relay(&target, &[]).await.is_err());
+    assert!(chat
+        .send_chat_relay(
+            &target,
+            &vec![0u8; vtorrent_overlay::MAX_CHAT_RELAY_FRAME + 1]
+        )
+        .await
+        .is_err());
+}
