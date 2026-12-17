@@ -27,7 +27,7 @@ async function fetchBtcStatus(): Promise<BtcStatus> {
   return camel(await rpcGet<unknown>('/api/v1/btc/status')) as BtcStatus
 }
 
-async function fetchBtcAddress(): Promise<string> {
+export async function fetchBtcAddress(): Promise<string> {
   if (isTauri()) {
     return tauriInvoke<string>('get_btc_address')
   }
