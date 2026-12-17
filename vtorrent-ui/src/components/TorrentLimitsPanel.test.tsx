@@ -37,6 +37,9 @@ const torrent: TorrentSession = {
   vtrPendingOwedSatoshis: 0,
   vtrSettledEarnedSatoshis: 0,
   vtrSettledPaidSatoshis: 0,
+  vtrFailedPaymentPeers: 0,
+  vtrLastPaymentError: null,
+  vtrNextPaymentRetryAt: 0,
 }
 
 describe('TorrentLimitsPanel', () => {

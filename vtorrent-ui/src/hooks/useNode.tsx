@@ -109,6 +109,9 @@ export interface TorrentSession {
   vtrPendingOwedSatoshis: number
   vtrSettledEarnedSatoshis: number
   vtrSettledPaidSatoshis: number
+  vtrFailedPaymentPeers: number
+  vtrLastPaymentError: string | null
+  vtrNextPaymentRetryAt: number
 }
 
 export type TorrentEncryption = 'off' | 'prefer' | 'require'
@@ -588,6 +591,22 @@ export async function removeTorrent(id: string): Promise<void> {
     return tauriInvoke('remove_torrent', { id })
   }
   await rpcDelete(`/api/v1/torrent/${id}`)
+}
+
+export async function retryTorrentIncentivePayment(
+  torrentId: string,
+): Promise<{ success: boolean; message: string }> {
+  if (isTauri()) {
+    return camel(
+      await tauriInvoke<unknown>('retry_torrent_incentive_payment', { torrentId }),
+    ) as { success: boolean; message: string }
+  }
+  return camel(
+    await rpcPost<unknown>(
+      `/api/v1/torrent/${encodeURIComponent(torrentId)}/retry-payment`,
+      {},
+    ),
+  ) as { success: boolean; message: string }
 }
 
 export async function pauseTorrent(id: string): Promise<void> {
@@ -1111,6 +1130,7 @@ export interface EarningsSummary {
     sessions: number
     uploadedBytes: number
     downloadedBytes: number
+    failedSessions: number
   }
   swaps: { completed: number; open: number }
   totalEarnedSats: number

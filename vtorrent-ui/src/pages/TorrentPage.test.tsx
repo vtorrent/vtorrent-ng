@@ -40,6 +40,14 @@ const torrent = vi.hoisted(() => ({
   vtrPendingOwedSatoshis: 0,
   vtrSettledEarnedSatoshis: 0,
   vtrSettledPaidSatoshis: 0,
+  vtrFailedPaymentPeers: 0,
+  vtrLastPaymentError: null as string | null,
+  vtrNextPaymentRetryAt: 0,
+}))
+
+const pageMocks = vi.hoisted(() => ({
+  refresh: vi.fn(),
+  retryPayment: vi.fn(),
 }))
 
 vi.mock('../hooks/useNode', () => ({
@@ -47,7 +55,7 @@ vi.mock('../hooks/useNode', () => ({
     data: [torrent],
     loading: false,
     error: null,
-    refresh: vi.fn(),
+    refresh: pageMocks.refresh,
   }),
   addTorrent: vi.fn(),
   pauseTorrent: vi.fn(),
@@ -78,6 +86,7 @@ vi.mock('../hooks/useNode', () => ({
   }),
   getTorrentSettings: vi.fn(),
   setTorrentSettings: vi.fn(),
+  retryTorrentIncentivePayment: pageMocks.retryPayment,
 }))
 
 vi.mock('../hooks/useWallet', () => ({
@@ -229,6 +238,33 @@ describe('torrent controls', () => {
       expect(screen.getByTestId('torrent-chat-unavailable-torrent-1')).toHaveTextContent(/info hash/i)
     } finally {
       torrent.infoHash = 'ab'.repeat(20)
+    }
+  })
+
+  it('renders a payment failure notice and retries payment for a torrent row', async () => {
+    pageMocks.refresh.mockClear()
+    pageMocks.retryPayment.mockReset()
+    pageMocks.retryPayment.mockResolvedValueOnce({
+      success: true,
+      message: 'payment retry requested',
+    })
+    torrent.vtrFailedPaymentPeers = 2
+    torrent.vtrLastPaymentError = 'insufficient funds'
+    torrent.vtrNextPaymentRetryAt = 1_700_000_000
+    try {
+      renderPage()
+      const notice = screen.getByTestId('torrent-payment-failure-torrent-1')
+      expect(notice).toHaveTextContent(/2 peers failed/)
+      expect(notice).toHaveTextContent('insufficient funds')
+      fireEvent.click(screen.getByTestId('torrent-retry-payment-torrent-1'))
+      await waitFor(() =>
+        expect(pageMocks.retryPayment).toHaveBeenCalledWith('torrent-1'),
+      )
+      await waitFor(() => expect(pageMocks.refresh).toHaveBeenCalled())
+    } finally {
+      torrent.vtrFailedPaymentPeers = 0
+      torrent.vtrLastPaymentError = null
+      torrent.vtrNextPaymentRetryAt = 0
     }
   })
 

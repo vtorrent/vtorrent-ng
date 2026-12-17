@@ -83,6 +83,17 @@ export default function EarningsPage() {
         </div>
       )}
 
+      {data && data.torrents.failedSessions > 0 && (
+        <div
+          data-testid="earnings-payment-failures"
+          className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+        >
+          {data.torrents.failedSessions === 1
+            ? '1 session needs payment attention — check Torrents for details.'
+            : `${data.torrents.failedSessions} sessions need payment attention — check Torrents for details.`}
+        </div>
+      )}
+
       {/* Headline total */}
       <div className="card">
         <div className="text-xs uppercase tracking-wide text-slate-400">

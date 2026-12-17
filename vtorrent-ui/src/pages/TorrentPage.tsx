@@ -10,6 +10,7 @@ import { formatVTR } from '../hooks/useWallet'
 import TorrentSettingsPanel from '../components/TorrentSettingsPanel'
 import TorrentFilesPanel from '../components/TorrentFilesPanel'
 import TorrentLimitsPanel from '../components/TorrentLimitsPanel'
+import TorrentPaymentFailureNotice from '../components/TorrentPaymentFailureNotice'
 import { useTorrentSessions, useTorrentSettings, addTorrent, pauseTorrent, resumeTorrent, recheckTorrent, removeTorrent, forceRemoveTorrent, type TorrentSession } from '../hooks/useNode'
 import { downloadTorrentEarningsCsv, summarizeTorrentEarnings } from '../utils/torrentEarnings'
 import { buildTorrentShare } from '../utils/chatThreads'
@@ -646,6 +647,7 @@ export default function TorrentPage() {
                         <TorrentFilesPanel torrent={torrent} onSaved={refresh} />
                       )}
                   </div>
+                  <TorrentPaymentFailureNotice torrent={torrent} onRetried={refresh} />
                 </div>
               )
             })}

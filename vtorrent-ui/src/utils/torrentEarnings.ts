@@ -58,6 +58,9 @@ export function buildTorrentEarningsCsv(sessions: TorrentSession[]): string {
     'settled_earned_satoshis',
     'settled_paid_satoshis',
     'error',
+    'vtr_failed_payment_peers',
+    'vtr_last_payment_error',
+    'vtr_next_payment_retry_at',
   ]
   const rows = sessions.map(session =>
     [
@@ -75,6 +78,9 @@ export function buildTorrentEarningsCsv(sessions: TorrentSession[]): string {
       session.vtrSettledEarnedSatoshis,
       session.vtrSettledPaidSatoshis,
       session.error ?? '',
+      session.vtrFailedPaymentPeers,
+      session.vtrLastPaymentError ?? '',
+      session.vtrNextPaymentRetryAt,
     ]
       .map(csvField)
       .join(','),

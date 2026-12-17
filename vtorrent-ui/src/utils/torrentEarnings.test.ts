@@ -35,6 +35,9 @@ const base: TorrentSession = {
   vtrPendingOwedSatoshis: 20,
   vtrSettledEarnedSatoshis: 500,
   vtrSettledPaidSatoshis: 200,
+  vtrFailedPaymentPeers: 0,
+  vtrLastPaymentError: null,
+  vtrNextPaymentRetryAt: 0,
 }
 
 function session(overrides: Partial<TorrentSession>): TorrentSession {
@@ -90,6 +93,26 @@ describe('torrent earnings', () => {
     expect(csv.split('\n')[0]).toContain('"id","name","info_hash"')
     expect(csv).toContain('"a,b""c"')
     expect(csv).toContain('"line1\nline2"')
+  })
+
+  it('includes payment failure columns and escapes quotes and newlines', () => {
+    const csv = buildTorrentEarningsCsv([
+      session({
+        vtrFailedPaymentPeers: 2,
+        vtrLastPaymentError: 'quoted "reason"\nsecond line',
+        vtrNextPaymentRetryAt: 1_700_000_000,
+      }),
+    ])
+    const [header] = csv.split('\n')
+    expect(header).toContain(
+      '"vtr_failed_payment_peers","vtr_last_payment_error","vtr_next_payment_retry_at"',
+    )
+    expect(csv).toContain('"2","quoted ""reason""\nsecond line","1700000000"')
+  })
+
+  it('leaves null payment error and zero retry values empty or zero', () => {
+    const csv = buildTorrentEarningsCsv([session({})])
+    expect(csv).toContain('"0","","0"')
   })
 
   it('downloads the CSV as an anchor click', () => {
