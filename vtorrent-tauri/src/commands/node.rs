@@ -587,6 +587,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     ));
     rpc_state.staking_state_path = Some(data_dir.join("staking.json"));
     rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));
+    rpc_state.incentive_ledger_path = Some(data_dir.join("incentive-ledger.json"));
     rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
     *rpc_state.download_dir.write().await = data_dir.join("downloads");
     *rpc_state.btc_network.write().await = btc_network;

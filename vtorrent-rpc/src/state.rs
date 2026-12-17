@@ -197,6 +197,10 @@ pub struct AppState {
     pub torrent_seeder: Arc<RwLock<Option<Arc<vtorrent_torrent::seed::SeederRegistry>>>>,
     /// Path used to persist the torrent session list and settings.
     pub torrent_state_path: Option<PathBuf>,
+    /// Path used to persist the desktop incentive settlement ledger.
+    pub incentive_ledger_path: Option<PathBuf>,
+    /// Info hashes queued by the UI for an immediate incentive payment retry.
+    pub incentive_retry_requests: Arc<std::sync::Mutex<Vec<[u8; 20]>>>,
     /// Indexed on-chain torrent announcements.
     pub torrent_catalog: Arc<RwLock<TorrentCatalog>>,
     /// Short-lived tracker scrape results, keyed by info hash and tracker.
@@ -421,6 +425,8 @@ impl AppState {
             torrent_cancels: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
+            incentive_ledger_path: None,
+            incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_catalog_path: None,
@@ -531,6 +537,8 @@ impl AppState {
             torrent_cancels: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
+            incentive_ledger_path: None,
+            incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_catalog_path: None,
@@ -695,6 +703,34 @@ pub fn chat_network_for_profile(
 mod tests {
     use super::*;
     use vtorrent_chat::ChatNetwork;
+
+    #[test]
+    fn incentive_state_defaults_and_shares_retry_queue() {
+        let state = AppState::new();
+        assert!(state.incentive_ledger_path.is_none());
+        assert!(state.incentive_retry_requests.lock().unwrap().is_empty());
+
+        let shared = AppState::new_with_shared(
+            Arc::new(Mutex::new(Chain::new().expect("chain"))),
+            Arc::new(Mutex::new(Mempool::new(10_000))),
+        );
+        assert!(shared.incentive_ledger_path.is_none());
+        assert!(shared.incentive_retry_requests.lock().unwrap().is_empty());
+
+        shared
+            .incentive_retry_requests
+            .lock()
+            .unwrap()
+            .push([1u8; 20]);
+        let clone = shared.clone();
+        clone
+            .incentive_retry_requests
+            .lock()
+            .unwrap()
+            .push([2u8; 20]);
+        let queued = shared.incentive_retry_requests.lock().unwrap();
+        assert_eq!(queued.as_slice(), &[[1u8; 20], [2u8; 20]]);
+    }
 
     #[test]
     fn chat_network_for_profile_maps_public_testnet_and_legacy_testnet_to_testnet() {

@@ -366,6 +366,47 @@ mod tests {
     }
 
     #[test]
+    fn old_ledger_json_defaults_failure_fields() {
+        let json = r#"{
+            "next_id": 1,
+            "emitted_total": 10,
+            "debts": [{
+                "id": 0,
+                "key": "k",
+                "peer_address": "VPeer",
+                "unpaid_satoshis": 100000,
+                "pending_txid": null,
+                "pending_satoshis": 0
+            }]
+        }"#;
+        let ledger: IncentiveLedger = serde_json::from_str(json).unwrap();
+        let debt = &ledger.debts[0];
+        assert!(!debt.payment_in_flight);
+        assert_eq!(debt.last_error, None);
+        assert_eq!(debt.last_attempt_at, 0);
+        assert_eq!(debt.next_attempt_at, 0);
+    }
+
+    #[test]
+    fn confirm_payment_clears_failure_metadata() {
+        let mut debt = IncentiveDebt {
+            id: 1,
+            key: "key".into(),
+            peer_address: "VPeer".into(),
+            unpaid_satoshis: 1_000,
+            pending_txid: Some([9u8; 32]),
+            pending_satoshis: 400,
+            payment_in_flight: true,
+            last_error: Some("wallets locked".into()),
+            last_attempt_at: 1_700_000_000,
+            next_attempt_at: 1_700_000_300,
+        };
+        debt.confirm_payment(400);
+        assert_eq!(debt.last_error, None);
+        assert_eq!(debt.next_attempt_at, 0);
+    }
+
+    #[test]
     fn journal_merge_preserves_ledger_payment_progress() {
         let account = receipt_account();
         let epoch = account.receipt_epoch;
