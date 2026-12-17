@@ -27,6 +27,9 @@ pub struct IncentiveDebt {
     pub pending_satoshis: u64,
     #[serde(default)]
     pub payment_in_flight: bool,
+    /// Last sanitized failure reason, cleared on successful broadcast or confirmation.
+    #[serde(default)]
+    pub last_error: Option<String>,
     /// Unix timestamp before which a failed payment is not retried.
     #[serde(default)]
     pub next_attempt: u64,
@@ -43,17 +46,25 @@ impl IncentiveDebt {
         self.pending_txid = None;
         self.pending_satoshis = 0;
         self.payment_in_flight = false;
+        self.last_error = None;
         self.failures = 0;
         self.next_attempt = 0;
     }
 
     /// Record a failed attempt and defer the next one.
+    #[allow(dead_code)]
     pub fn payment_failed(&mut self, now: u64) {
+        self.payment_failed_with_error(now, None);
+    }
+
+    /// Record a failed attempt with a sanitized reason and defer the next one.
+    pub fn payment_failed_with_error(&mut self, now: u64, error: Option<&str>) {
         self.payment_in_flight = false;
         self.failures = self.failures.saturating_add(1);
         self.next_attempt = now.saturating_add(vtorrent_torrent::incentive::payment_retry_backoff(
             self.failures,
         ));
+        self.last_error = Some(vtorrent_torrent::incentive::sanitize_payment_error(error));
     }
 
     pub fn retry_ready(&self, now: u64) -> bool {
@@ -152,6 +163,7 @@ impl IncentiveLedger {
             pending_txid,
             pending_satoshis,
             payment_in_flight: account.payment_in_flight,
+            last_error: None,
             next_attempt: 0,
             failures: 0,
         });
@@ -288,6 +300,7 @@ mod tests {
             pending_txid: Some([9u8; 32]),
             pending_satoshis: 400,
             payment_in_flight: true,
+            last_error: None,
             next_attempt: 0,
             failures: 0,
         };
@@ -354,6 +367,7 @@ mod tests {
             pending_txid: None,
             pending_satoshis: 0,
             payment_in_flight: false,
+            last_error: None,
             next_attempt: 0,
             failures: 0,
         };
@@ -386,6 +400,7 @@ mod tests {
             pending_txid: Some([9u8; 32]),
             pending_satoshis: 400,
             payment_in_flight: false,
+            last_error: None,
             next_attempt: 0,
             failures: 0,
         });
@@ -413,6 +428,7 @@ mod tests {
             pending_txid: None,
             pending_satoshis: 0,
             payment_in_flight: false,
+            last_error: None,
             next_attempt: 0,
             failures: 0,
         };
@@ -425,5 +441,70 @@ mod tests {
         debt.confirm_payment(0);
         assert_eq!((debt.failures, debt.next_attempt), (0, 0));
         assert!(debt.retry_ready(135));
+    }
+
+    #[test]
+    fn daemon_ledger_failure_records_sanitized_error_and_clears_on_success() {
+        let json = r#"{
+            "next_id": 1,
+            "emitted_total": 10,
+            "debts": [{
+                "id": 0,
+                "key": "k",
+                "peer_address": "VPeer",
+                "unpaid_satoshis": 100000,
+                "pending_txid": null,
+                "pending_satoshis": 0
+            }]
+        }"#;
+        let ledger: IncentiveLedger = serde_json::from_str(json).unwrap();
+        let debt = &ledger.debts[0];
+        assert!(!debt.payment_in_flight);
+        assert_eq!(debt.last_error, None);
+        assert_eq!(debt.next_attempt, 0);
+        assert_eq!(debt.failures, 0);
+        assert!(debt.has_outstanding());
+        assert!(debt.blocks_removal());
+        assert!(debt.retry_ready(0));
+
+        let mut debt = IncentiveDebt {
+            id: 1,
+            key: "key".into(),
+            peer_address: "VPeer".into(),
+            unpaid_satoshis: MIN_PAYMENT_SATS,
+            pending_txid: None,
+            pending_satoshis: 0,
+            payment_in_flight: true,
+            last_error: None,
+            next_attempt: 0,
+            failures: 0,
+        };
+        debt.payment_failed_with_error(100, Some("  wallet\n\tlocked\u{0000}  "));
+        assert_eq!(debt.last_error.as_deref(), Some("wallet locked"));
+        assert_eq!((debt.failures, debt.next_attempt), (1, 105));
+        assert!(!debt.payment_in_flight);
+        assert!(!debt.retry_ready(104));
+        assert!(debt.retry_ready(105));
+        assert!(debt.has_outstanding());
+        assert!(debt.blocks_removal());
+
+        debt.payment_failed(105);
+        assert_eq!(debt.last_error.as_deref(), Some("incentive payment failed"));
+        assert_eq!((debt.failures, debt.next_attempt), (2, 135));
+
+        let long = format!("error\u{0001}{}", "x".repeat(1_000));
+        debt.payment_failed_with_error(135, Some(&long));
+        let stored = debt.last_error.as_deref().unwrap();
+        assert!(stored.len() <= vtorrent_torrent::incentive::MAX_PAYMENT_ERROR_BYTES);
+        assert!(stored.starts_with("error x"));
+        assert!(!stored.chars().any(|ch| ch.is_control()));
+        assert_eq!(debt.failures, 3);
+
+        debt.confirm_payment(MIN_PAYMENT_SATS);
+        assert_eq!(debt.last_error, None);
+        assert_eq!((debt.failures, debt.next_attempt), (0, 0));
+        assert!(debt.retry_ready(0));
+        assert!(!debt.has_outstanding());
+        assert!(!debt.blocks_removal());
     }
 }

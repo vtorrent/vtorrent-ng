@@ -624,6 +624,7 @@ async fn main() -> anyhow::Result<()> {
     // Set the torrent download directory under the data dir.
     *rpc_state.download_dir.write().await = data_dir.join("downloads");
     rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));
+    rpc_state.incentive_ledger_path = Some(data_dir.join("incentive-ledger.json"));
     rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
     rpc_state.catalog_catchup_blocks = cli.torrent_catalog_history;
     rpc_state.catalog_max_entries = cli.torrent_catalog_entries as usize;
@@ -1680,6 +1681,7 @@ async fn main() -> anyhow::Result<()> {
         let intent_store_for_settlement = intent_store.clone();
         // Periodic torrent incentive settlement — runs every 5 minutes.
         let torrent_sessions_for_settlement = Arc::clone(&rpc_state.torrent_sessions);
+        let incentive_retry_requests = Arc::clone(&rpc_state.incentive_retry_requests);
         tokio::spawn(async move {
             // Run the loop frequently so payment results and txids are drained
             // promptly; `needs_settlement` still enforces the five-minute
@@ -1713,32 +1715,9 @@ async fn main() -> anyhow::Result<()> {
                 }
 
                 // Ledger results are keyed by a stable debt id, not a session.
-                let mut ledger_changed = false;
-                let mut completed_ledger_intents = Vec::new();
-                for result in &results {
-                    let Some(id) = result
-                        .account_key
-                        .strip_prefix("ledger\u{0}")
-                        .and_then(|value| value.parse::<u64>().ok())
-                    else {
-                        continue;
-                    };
-                    let Some(debt) = ledger.debt_mut(id) else {
-                        continue;
-                    };
-                    completed_ledger_intents.push(result.account_key.clone());
-                    if result.success {
-                        if let Some(txid) = result.txid {
-                            debt.pending_txid = Some(txid);
-                            debt.pending_satoshis = result.amount_satoshis;
-                        }
-                    } else {
-                        emitted_total = emitted_total.saturating_sub(result.amount_satoshis);
-                        debt.payment_failed(now);
-                    }
-                    debt.payment_in_flight = false;
-                    ledger_changed = true;
-                }
+                let (ledger_results_changed, completed_ledger_intents) =
+                    apply_ledger_payment_results(&mut ledger, &results, now, &mut emitted_total);
+                let mut ledger_changed = ledger_results_changed;
 
                 // Keep a ledger payment pending until six confirmations; a
                 // transaction missing from the local view may still be mined,
@@ -1836,36 +1815,37 @@ async fn main() -> anyhow::Result<()> {
                     ledger_changed = true;
                 }
 
-                // Pay surviving ledger debts from the previous process.
-                let mut due_ledger_payments = Vec::new();
-                for debt in &mut ledger.debts {
-                    if debt.pending_txid.is_some()
-                        || debt.payment_in_flight
-                        || debt.unpaid_satoshis == 0
-                        || !debt.retry_ready(now)
-                    {
-                        continue;
-                    }
-                    let amount = vtorrent_torrent::payment::capped_payment_amount(
-                        debt.unpaid_satoshis,
-                        incentive_payment_cap_sats,
-                        incentive_budget_sats.saturating_sub(emitted_total),
+                let mut journal_updates = Vec::new();
+                let mut completed_session_intents = Vec::new();
+                {
+                    let mut guard = torrent_sessions_for_settlement.write().await;
+                    let (updates, completed) = apply_session_payment_results(
+                        &mut guard,
+                        &results,
+                        now,
+                        &mut emitted_total,
                     );
-                    if amount < vtorrent_torrent::incentive::MIN_PAYMENT_SATS {
-                        continue;
-                    }
-                    debt.payment_in_flight = true;
-                    emitted_total = emitted_total.saturating_add(amount);
-                    let (info_hash, receipt_epoch) = incentive_debt_identity(&debt.key);
-                    due_ledger_payments.push(vtorrent_torrent::payment::PaymentDue {
-                        peer_address: debt.peer_address.clone(),
-                        amount_satoshis: amount,
-                        account_key: format!("ledger\u{0}{}", debt.id),
-                        info_hash,
-                        receipt_epoch,
-                    });
-                    ledger_changed = true;
+                    journal_updates.extend(updates);
+                    completed_session_intents.extend(completed);
                 }
+                let (retry_ledger_changed, retry_journal_durable) = drain_retry_requests(
+                    &incentive_retry_requests,
+                    &torrent_sessions_for_settlement,
+                    &journal,
+                    &mut ledger,
+                )
+                .await;
+                ledger_changed |= retry_ledger_changed;
+
+                // Pay surviving ledger debts from the previous process.
+                let (due_ledger_payments, due_ledger_changed) = select_due_ledger_payments(
+                    &mut ledger,
+                    now,
+                    incentive_payment_cap_sats,
+                    incentive_budget_sats,
+                    &mut emitted_total,
+                );
+                ledger_changed |= due_ledger_changed;
                 let mut ledger_durable = true;
                 if ledger_changed {
                     ledger.emitted_total = emitted_total;
@@ -1911,40 +1891,10 @@ async fn main() -> anyhow::Result<()> {
                     );
                 }
 
-                let mut journal_updates = Vec::new();
                 let mut due_payments = Vec::new();
-                let mut completed_session_intents = Vec::new();
                 let mut pending = Vec::new();
                 {
                     let mut guard = torrent_sessions_for_settlement.write().await;
-                    for result in results
-                        .iter()
-                        .filter(|result| !result.account_key.starts_with("ledger\u{0}"))
-                    {
-                        let Some((session_id, peer_key)) = result.account_key.split_once('\u{0}')
-                        else {
-                            continue;
-                        };
-                        let Ok(session) = guard.get_session_mut(session_id) else {
-                            continue;
-                        };
-                        let info_hash = session.metainfo.info_hash;
-                        let Some(account) = session.incentive_accounts.get_mut(peer_key) else {
-                            continue;
-                        };
-                        match (result.success, result.txid) {
-                            (true, Some(txid)) => {
-                                account.record_payment_broadcast(txid, result.amount_satoshis);
-                            }
-                            _ => {
-                                emitted_total =
-                                    emitted_total.saturating_sub(result.amount_satoshis);
-                                account.payment_failed_at(now);
-                            }
-                        }
-                        completed_session_intents.push(result.account_key.clone());
-                        journal_updates.push((info_hash, peer_key.to_string(), account.clone()));
-                    }
                     for session in guard.sessions_mut() {
                         let session_id = session.id.clone();
                         for (peer_key, account) in session.incentive_accounts.iter() {
@@ -2006,74 +1956,17 @@ async fn main() -> anyhow::Result<()> {
                     }
                     journal_updates.push((info_hash, peer_key.clone(), account.clone()));
                 }
-                let mut settled = 0;
-                for session in guard.sessions_mut() {
-                    let session_id = session.id.clone();
-                    let info_hash = session.metainfo.info_hash;
-                    for (peer_key, account) in session.incentive_accounts.iter_mut() {
-                        if account.needs_settlement(now) {
-                            // Never destroy accounting without a verified
-                            // receipt: an unpayable account keeps accumulating
-                            // until the peer starts sending receipts.
-                            if account.peer_address.is_empty() {
-                                continue;
-                            }
-                            if let Some(agreement) = account.agreed_owed() {
-                                account.settle_agreed(now, agreement.satoshis, agreement.bytes);
-                                journal_updates.push((
-                                    info_hash,
-                                    peer_key.clone(),
-                                    account.clone(),
-                                ));
-                                settled += 1;
-                            } else if account.peer_receipt.is_some() {
-                                tracing::warn!(
-                                    peer = %account.peer_address,
-                                    "Disputed incentive receipt; clearing it so a later cumulative receipt can settle"
-                                );
-                                account.clear_disputed_receipt();
-                                journal_updates.push((
-                                    info_hash,
-                                    peer_key.clone(),
-                                    account.clone(),
-                                ));
-                            } else {
-                                tracing::debug!(
-                                    peer = %account.peer_address,
-                                    "Withholding incentive settlement: no matching signed receipt"
-                                );
-                            }
-                        }
-                        if account.unpaid_satoshis > 0
-                            && !account.payment_in_flight
-                            && account.pending_payment.is_none()
-                            && !account.peer_address.is_empty()
-                            && now >= account.next_attempt
-                        {
-                            let amount = vtorrent_torrent::payment::capped_payment_amount(
-                                account.unpaid_satoshis,
-                                incentive_payment_cap_sats,
-                                incentive_budget_sats.saturating_sub(emitted_total),
-                            );
-                            if amount < vtorrent_torrent::incentive::MIN_PAYMENT_SATS {
-                                continue;
-                            }
-                            account.payment_in_flight = true;
-                            account.state_version = account.state_version.saturating_add(1);
-                            emitted_total = emitted_total.saturating_add(amount);
-                            journal_updates.push((info_hash, peer_key.clone(), account.clone()));
-                            due_payments.push(vtorrent_torrent::payment::PaymentDue {
-                                peer_address: account.peer_address.clone(),
-                                amount_satoshis: amount,
-                                account_key: format!("{}\u{0}{}", session_id, peer_key),
-                                info_hash,
-                                receipt_epoch: account.receipt_epoch,
-                            });
-                        }
-                    }
-                }
+                let settled = select_due_session_payments(
+                    &mut guard,
+                    now,
+                    incentive_payment_cap_sats,
+                    incentive_budget_sats,
+                    &mut emitted_total,
+                    &mut journal_updates,
+                    &mut due_payments,
+                );
                 drop(guard);
-                let mut durable = true;
+                let mut durable = retry_journal_durable;
                 for (info_hash, peer_address, account) in journal_updates {
                     durable &= journal_upsert(
                         &journal,
@@ -2359,6 +2252,259 @@ async fn journal_set_budget(
     }
 }
 
+type JournalAccountUpdate = (
+    [u8; 20],
+    String,
+    vtorrent_torrent::incentive::PeerBandwidthAccount,
+);
+type SessionPaymentResults = (Vec<JournalAccountUpdate>, Vec<String>);
+
+fn apply_ledger_payment_results(
+    ledger: &mut incentive_ledger::IncentiveLedger,
+    results: &[vtorrent_torrent::payment::PaymentResult],
+    now: u64,
+    emitted_total: &mut u64,
+) -> (bool, Vec<String>) {
+    let mut ledger_changed = false;
+    let mut completed_ledger_intents = Vec::new();
+    for result in results {
+        let Some(id) = result
+            .account_key
+            .strip_prefix("ledger\u{0}")
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let Some(debt) = ledger.debt_mut(id) else {
+            continue;
+        };
+        completed_ledger_intents.push(result.account_key.clone());
+        if result.success {
+            if let Some(txid) = result.txid {
+                debt.pending_txid = Some(txid);
+                debt.pending_satoshis = result.amount_satoshis;
+            }
+            debt.last_error = None;
+            debt.failures = 0;
+            debt.next_attempt = 0;
+        } else {
+            *emitted_total = (*emitted_total).saturating_sub(result.amount_satoshis);
+            debt.payment_failed_with_error(now, result.error.as_deref());
+        }
+        debt.payment_in_flight = false;
+        ledger_changed = true;
+    }
+    (ledger_changed, completed_ledger_intents)
+}
+
+fn apply_session_payment_results(
+    sessions: &mut vtorrent_torrent::session::SessionManager,
+    results: &[vtorrent_torrent::payment::PaymentResult],
+    now: u64,
+    emitted_total: &mut u64,
+) -> SessionPaymentResults {
+    let mut journal_updates = Vec::new();
+    let mut completed_session_intents = Vec::new();
+    for result in results
+        .iter()
+        .filter(|result| !result.account_key.starts_with("ledger\u{0}"))
+    {
+        let Some((session_id, peer_key)) = result.account_key.split_once('\u{0}') else {
+            continue;
+        };
+        let Ok(session) = sessions.get_session_mut(session_id) else {
+            continue;
+        };
+        let info_hash = session.metainfo.info_hash;
+        let Some(account) = session.incentive_accounts.get_mut(peer_key) else {
+            continue;
+        };
+        match (result.success, result.txid) {
+            (true, Some(txid)) => {
+                account.record_payment_broadcast(txid, result.amount_satoshis);
+            }
+            _ => {
+                *emitted_total = (*emitted_total).saturating_sub(result.amount_satoshis);
+                account.payment_failed_with_error_at(result.error.as_deref(), now);
+            }
+        }
+        completed_session_intents.push(result.account_key.clone());
+        journal_updates.push((info_hash, peer_key.to_string(), account.clone()));
+    }
+    (journal_updates, completed_session_intents)
+}
+
+fn drain_retry_queue(retry_requests: &Arc<std::sync::Mutex<Vec<[u8; 20]>>>) -> Vec<[u8; 20]> {
+    let queued = {
+        let mut queue = retry_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        std::mem::take(&mut *queue)
+    };
+    let mut seen = std::collections::HashSet::new();
+    queued
+        .into_iter()
+        .filter(|info_hash| seen.insert(*info_hash))
+        .collect()
+}
+
+async fn drain_retry_requests(
+    retry_requests: &Arc<std::sync::Mutex<Vec<[u8; 20]>>>,
+    sessions: &Arc<tokio::sync::RwLock<vtorrent_torrent::session::SessionManager>>,
+    journal: &std::sync::Arc<dyn vtorrent_torrent::incentive::IncentiveJournal>,
+    ledger: &mut incentive_ledger::IncentiveLedger,
+) -> (bool, bool) {
+    let info_hashes = drain_retry_queue(retry_requests);
+    if info_hashes.is_empty() {
+        return (false, true);
+    }
+    let mut ledger_changed = false;
+    let mut journal_durable = true;
+    for info_hash in info_hashes {
+        let mut updates = Vec::new();
+        {
+            let mut guard = sessions.write().await;
+            for session in guard.sessions_mut() {
+                if session.metainfo.info_hash != info_hash {
+                    continue;
+                }
+                for (peer_key, account) in session.incentive_accounts.iter_mut() {
+                    let before = account.state_version;
+                    account.retry_payment_now();
+                    if account.state_version != before {
+                        updates.push((info_hash, peer_key.clone(), account.clone()));
+                    }
+                }
+            }
+        }
+        for (hash, peer_key, account) in updates {
+            journal_durable &=
+                journal_upsert(journal, hash, &peer_key, account.receipt_epoch, &account).await;
+        }
+        let prefix = format!("{}:", hex::encode(info_hash));
+        for debt in &mut ledger.debts {
+            if !debt.key.starts_with(&prefix) {
+                continue;
+            }
+            debt.last_error = None;
+            debt.failures = 0;
+            debt.next_attempt = 0;
+            ledger_changed = true;
+        }
+    }
+    (ledger_changed, journal_durable)
+}
+
+fn select_due_ledger_payments(
+    ledger: &mut incentive_ledger::IncentiveLedger,
+    now: u64,
+    per_payment_cap: u64,
+    budget: u64,
+    emitted_total: &mut u64,
+) -> (Vec<vtorrent_torrent::payment::PaymentDue>, bool) {
+    let mut due_payments = Vec::new();
+    let mut changed = false;
+    for debt in &mut ledger.debts {
+        if debt.pending_txid.is_some()
+            || debt.payment_in_flight
+            || debt.unpaid_satoshis == 0
+            || !debt.retry_ready(now)
+        {
+            continue;
+        }
+        let amount = vtorrent_torrent::payment::capped_payment_amount(
+            debt.unpaid_satoshis,
+            per_payment_cap,
+            budget.saturating_sub(*emitted_total),
+        );
+        if amount < vtorrent_torrent::incentive::MIN_PAYMENT_SATS {
+            continue;
+        }
+        debt.payment_in_flight = true;
+        *emitted_total = (*emitted_total).saturating_add(amount);
+        let (info_hash, receipt_epoch) = incentive_debt_identity(&debt.key);
+        due_payments.push(vtorrent_torrent::payment::PaymentDue {
+            peer_address: debt.peer_address.clone(),
+            amount_satoshis: amount,
+            account_key: format!("ledger\u{0}{}", debt.id),
+            info_hash,
+            receipt_epoch,
+        });
+        changed = true;
+    }
+    (due_payments, changed)
+}
+
+fn select_due_session_payments(
+    sessions: &mut vtorrent_torrent::session::SessionManager,
+    now: u64,
+    per_payment_cap: u64,
+    budget: u64,
+    emitted_total: &mut u64,
+    journal_updates: &mut Vec<JournalAccountUpdate>,
+    due_payments: &mut Vec<vtorrent_torrent::payment::PaymentDue>,
+) -> usize {
+    let mut settled = 0;
+    for session in sessions.sessions_mut() {
+        let session_id = session.id.clone();
+        let info_hash = session.metainfo.info_hash;
+        for (peer_key, account) in session.incentive_accounts.iter_mut() {
+            if account.needs_settlement(now) {
+                // Never destroy accounting without a verified receipt: an
+                // unpayable account keeps accumulating until the peer starts
+                // sending receipts.
+                if account.peer_address.is_empty() {
+                    continue;
+                }
+                if let Some(agreement) = account.agreed_owed() {
+                    account.settle_agreed(now, agreement.satoshis, agreement.bytes);
+                    journal_updates.push((info_hash, peer_key.clone(), account.clone()));
+                    settled += 1;
+                } else if account.peer_receipt.is_some() {
+                    tracing::warn!(
+                        peer = %account.peer_address,
+                        "Disputed incentive receipt; clearing it so a later cumulative receipt can settle"
+                    );
+                    account.clear_disputed_receipt();
+                    journal_updates.push((info_hash, peer_key.clone(), account.clone()));
+                } else {
+                    tracing::debug!(
+                        peer = %account.peer_address,
+                        "Withholding incentive settlement: no matching signed receipt"
+                    );
+                }
+            }
+            if account.unpaid_satoshis > 0
+                && !account.payment_in_flight
+                && account.pending_payment.is_none()
+                && !account.peer_address.is_empty()
+                && now >= account.next_attempt
+            {
+                let amount = vtorrent_torrent::payment::capped_payment_amount(
+                    account.unpaid_satoshis,
+                    per_payment_cap,
+                    budget.saturating_sub(*emitted_total),
+                );
+                if amount < vtorrent_torrent::incentive::MIN_PAYMENT_SATS {
+                    continue;
+                }
+                account.payment_in_flight = true;
+                account.state_version = account.state_version.saturating_add(1);
+                *emitted_total = (*emitted_total).saturating_add(amount);
+                journal_updates.push((info_hash, peer_key.clone(), account.clone()));
+                due_payments.push(vtorrent_torrent::payment::PaymentDue {
+                    peer_address: account.peer_address.clone(),
+                    amount_satoshis: amount,
+                    account_key: format!("{}\u{0}{}", session_id, peer_key),
+                    info_hash,
+                    receipt_epoch: account.receipt_epoch,
+                });
+            }
+        }
+    }
+    settled
+}
+
 /// Wait for Ctrl+C or SIGTERM.
 async fn shutdown_signal() {
     use tokio::signal;
@@ -2534,5 +2680,484 @@ mod btc_utxo_path_tests {
         );
         assert_eq!(first, btc_utxo_path(dir, "mainnet", &[1u8; 64]));
         assert!(first.to_string_lossy().contains("btc_utxos-mainnet-"));
+    }
+}
+
+#[cfg(test)]
+mod incentive_worker_tests {
+    use super::*;
+    use crate::incentive_journal::JsonlJournal;
+    use crate::incentive_ledger::{IncentiveDebt, IncentiveLedger};
+    use vtorrent_rpc::state::AppState as RpcAppState;
+    use vtorrent_torrent::incentive::{IncentiveJournal, PeerBandwidthAccount, MIN_PAYMENT_SATS};
+    use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
+    use vtorrent_torrent::payment::PaymentResult;
+    use vtorrent_torrent::session::{SessionManager, TorrentSession};
+
+    fn test_metainfo(info_hash: [u8; 20]) -> Metainfo {
+        Metainfo {
+            info_hash,
+            name: "daemon-incentive.iso".into(),
+            total_size: 1024 * 1024,
+            piece_length: 262144,
+            piece_count: 4,
+            pieces: Vec::new(),
+            announce: None,
+            announce_list: Vec::new(),
+            files: vec![TorrentFile {
+                path: vec!["daemon-incentive.iso".into()],
+                length: 1024 * 1024,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: false,
+            is_private: false,
+        }
+    }
+
+    fn journal_account(
+        path: &std::path::Path,
+        info_hash: [u8; 20],
+        peer: &str,
+    ) -> Option<PeerBandwidthAccount> {
+        JsonlJournal::open(path)
+            .ok()?
+            .accounts()
+            .into_iter()
+            .find(|record| record.info_hash == info_hash && record.peer_address == peer)
+            .map(|record| record.account)
+    }
+
+    #[tokio::test]
+    async fn daemon_records_session_payment_failure_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal_path = directory.path().join("incentive-journal.jsonl");
+        let concrete = Arc::new(JsonlJournal::open(&journal_path).unwrap());
+        let journal: Arc<dyn IncentiveJournal> = concrete.clone();
+        let info_hash = [0x41u8; 20];
+        let mut sessions = SessionManager::new();
+        let mut session = TorrentSession::new(test_metainfo(info_hash), "VWallet".into());
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        account.unpaid_satoshis = MIN_PAYMENT_SATS;
+        account.payment_in_flight = true;
+        account.state_version = 3;
+        session.incentive_accounts.insert("VPeer".into(), account);
+        let session_id = sessions.add_session(session).unwrap();
+        let key = format!("{session_id}\u{0}VPeer");
+        let now = 1_700_000_000;
+        let mut emitted_total = MIN_PAYMENT_SATS;
+
+        let failed = PaymentResult {
+            account_key: key.clone(),
+            amount_satoshis: MIN_PAYMENT_SATS,
+            success: false,
+            txid: None,
+            error: Some("insufficient funds".into()),
+        };
+        let (updates, completed) =
+            apply_session_payment_results(&mut sessions, &[failed], now, &mut emitted_total);
+        assert_eq!(emitted_total, 0);
+        assert_eq!(completed, vec![key.clone()]);
+        assert_eq!(updates.len(), 1);
+        let updated = &sessions
+            .get_session(&session_id)
+            .unwrap()
+            .incentive_accounts["VPeer"];
+        assert_eq!(updated.failures, 1);
+        assert_eq!(
+            updated.last_payment_error.as_deref(),
+            Some("insufficient funds")
+        );
+        assert_eq!(updated.last_payment_failed_at, now);
+        assert_eq!(updated.next_attempt, now + 5);
+        assert!(!updated.payment_in_flight);
+        assert_eq!(updated.state_version, 4);
+        for (hash, peer, account) in &updates {
+            assert!(journal_upsert(&journal, *hash, peer, account.receipt_epoch, account).await);
+        }
+        let persisted = journal_account(&journal_path, info_hash, "VPeer").unwrap();
+        assert_eq!(persisted.failures, 1);
+        assert_eq!(
+            persisted.last_payment_error.as_deref(),
+            Some("insufficient funds")
+        );
+        assert_eq!(persisted.last_payment_failed_at, now);
+        assert_eq!(persisted.next_attempt, now + 5);
+        assert_eq!(persisted.state_version, 4);
+
+        let txid = [7u8; 32];
+        let success = PaymentResult {
+            account_key: key,
+            amount_satoshis: MIN_PAYMENT_SATS,
+            success: true,
+            txid: Some(txid),
+            error: None,
+        };
+        let (updates, completed) =
+            apply_session_payment_results(&mut sessions, &[success], now + 1, &mut emitted_total);
+        assert_eq!(completed.len(), 1);
+        let cleared = &sessions
+            .get_session(&session_id)
+            .unwrap()
+            .incentive_accounts["VPeer"];
+        assert_eq!(cleared.failures, 0);
+        assert_eq!(cleared.last_payment_error, None);
+        assert_eq!(cleared.last_payment_failed_at, 0);
+        assert_eq!(cleared.next_attempt, 0);
+        assert_eq!(cleared.state_version, 5);
+        assert_eq!(
+            cleared.pending_payment.map(|pending| pending.txid),
+            Some(txid)
+        );
+        assert_eq!(updates.len(), 1);
+        for (hash, peer, account) in &updates {
+            assert!(journal_upsert(&journal, *hash, peer, account.receipt_epoch, account).await);
+        }
+        let persisted = journal_account(&journal_path, info_hash, "VPeer").unwrap();
+        assert_eq!(persisted.failures, 0);
+        assert_eq!(persisted.last_payment_error, None);
+        assert_eq!(persisted.last_payment_failed_at, 0);
+        assert_eq!(persisted.next_attempt, 0);
+        assert_eq!(persisted.state_version, 5);
+        assert_eq!(
+            persisted.pending_payment.map(|pending| pending.txid),
+            Some(txid)
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_retry_request_resets_only_matching_session_and_ledger_debt() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal_path = directory.path().join("incentive-journal.jsonl");
+        let ledger_path = directory.path().join("incentive-ledger.json");
+        let info_a = [0xAAu8; 20];
+        let info_b = [0xBBu8; 20];
+        let epoch = 11u64;
+        let now = 1_700_000_000;
+        let pending_txid = [0x22u8; 32];
+
+        let mut account_a1 = PeerBandwidthAccount::new("VPeerA1".into());
+        account_a1.receipt_epoch = epoch;
+        account_a1.unpaid_satoshis = 2 * MIN_PAYMENT_SATS;
+        account_a1.failures = 1;
+        account_a1.next_attempt = now + 5;
+        account_a1.last_payment_error = Some("insufficient funds".into());
+        account_a1.last_payment_failed_at = now;
+        account_a1.state_version = 10;
+
+        let mut account_a2 = PeerBandwidthAccount::new("VPeerA2".into());
+        account_a2.receipt_epoch = epoch;
+        account_a2.unpaid_satoshis = MIN_PAYMENT_SATS;
+        account_a2.payment_in_flight = true;
+        account_a2.failures = 2;
+        account_a2.next_attempt = now + 30;
+        account_a2.last_payment_error = Some("wallet locked".into());
+        account_a2.last_payment_failed_at = now;
+        account_a2.state_version = 20;
+
+        let mut account_b = PeerBandwidthAccount::new("VPeerB".into());
+        account_b.receipt_epoch = epoch;
+        account_b.unpaid_satoshis = MIN_PAYMENT_SATS;
+        account_b.failures = 3;
+        account_b.next_attempt = now + 120;
+        account_b.last_payment_error = Some("peer failure".into());
+        account_b.last_payment_failed_at = now;
+        account_b.state_version = 30;
+
+        {
+            let journal = JsonlJournal::open(&journal_path).unwrap();
+            journal
+                .upsert(info_a, "VPeerA1", epoch, &account_a1)
+                .unwrap();
+            journal.upsert(info_b, "VPeerB", epoch, &account_b).unwrap();
+        }
+
+        let mut ledger = IncentiveLedger {
+            next_id: 3,
+            emitted_total: 0,
+            debts: vec![
+                IncentiveDebt {
+                    id: 0,
+                    key: format!("{}:VPeerA1:{epoch}", hex::encode(info_a)),
+                    peer_address: "VPeerA1".into(),
+                    unpaid_satoshis: MIN_PAYMENT_SATS,
+                    pending_txid: None,
+                    pending_satoshis: 0,
+                    payment_in_flight: false,
+                    last_error: Some("old failure".into()),
+                    next_attempt: now + 300,
+                    failures: 2,
+                },
+                IncentiveDebt {
+                    id: 1,
+                    key: format!("{}:VPeerA2:{epoch}", hex::encode(info_a)),
+                    peer_address: "VPeerA2".into(),
+                    unpaid_satoshis: MIN_PAYMENT_SATS,
+                    pending_txid: Some(pending_txid),
+                    pending_satoshis: MIN_PAYMENT_SATS / 2,
+                    payment_in_flight: true,
+                    last_error: Some("pending failure".into()),
+                    next_attempt: now + 300,
+                    failures: 3,
+                },
+                IncentiveDebt {
+                    id: 2,
+                    key: format!("{}:VPeerB:{epoch}", hex::encode(info_b)),
+                    peer_address: "VPeerB".into(),
+                    unpaid_satoshis: MIN_PAYMENT_SATS,
+                    pending_txid: Some([0x33u8; 32]),
+                    pending_satoshis: MIN_PAYMENT_SATS,
+                    payment_in_flight: false,
+                    last_error: Some("b failure".into()),
+                    next_attempt: now + 300,
+                    failures: 1,
+                },
+            ],
+        };
+        ledger.save(&ledger_path).unwrap();
+
+        let mut state = RpcAppState::new();
+        state.incentive_ledger_path = Some(ledger_path.clone());
+        let mut session_a = TorrentSession::new(test_metainfo(info_a), "VWallet".into());
+        session_a
+            .incentive_accounts
+            .insert("VPeerA1".into(), account_a1.clone());
+        session_a
+            .incentive_accounts
+            .insert("VPeerA2".into(), account_a2.clone());
+        let session_a_id = {
+            let mut sessions = state.torrent_sessions.write().await;
+            sessions.add_session(session_a).unwrap()
+        };
+        let mut session_b = TorrentSession::new(test_metainfo(info_b), "VWallet".into());
+        session_b
+            .incentive_accounts
+            .insert("VPeerB".into(), account_b.clone());
+        let session_b_id = {
+            let mut sessions = state.torrent_sessions.write().await;
+            sessions.add_session(session_b).unwrap()
+        };
+        state.incentive_retry_requests.lock().unwrap().push(info_a);
+        state.incentive_retry_requests.lock().unwrap().push(info_a);
+
+        let concrete = Arc::new(JsonlJournal::open(&journal_path).unwrap());
+        let journal: Arc<dyn IncentiveJournal> = concrete.clone();
+        let (ledger_changed, journal_durable) = drain_retry_requests(
+            &state.incentive_retry_requests,
+            &state.torrent_sessions,
+            &journal,
+            &mut ledger,
+        )
+        .await;
+        assert!(ledger_changed);
+        assert!(journal_durable);
+        assert!(state.incentive_retry_requests.lock().unwrap().is_empty());
+
+        {
+            let sessions = state.torrent_sessions.read().await;
+            let a1 = &sessions
+                .get_session(&session_a_id)
+                .unwrap()
+                .incentive_accounts["VPeerA1"];
+            assert_eq!(a1.failures, 0);
+            assert_eq!(a1.next_attempt, 0);
+            assert_eq!(a1.last_payment_error, None);
+            assert_eq!(a1.last_payment_failed_at, 0);
+            assert_eq!(a1.unpaid_satoshis, 2 * MIN_PAYMENT_SATS);
+            assert!(!a1.payment_in_flight);
+            assert_eq!(a1.state_version, 11);
+            let a2 = &sessions
+                .get_session(&session_a_id)
+                .unwrap()
+                .incentive_accounts["VPeerA2"];
+            assert_eq!(a2.failures, 0);
+            assert_eq!(a2.next_attempt, 0);
+            assert_eq!(a2.last_payment_error, None);
+            assert_eq!(a2.last_payment_failed_at, 0);
+            assert_eq!(a2.unpaid_satoshis, MIN_PAYMENT_SATS);
+            assert!(a2.payment_in_flight);
+            assert!(a2.pending_payment.is_none());
+            assert_eq!(a2.state_version, 21);
+            let b = &sessions
+                .get_session(&session_b_id)
+                .unwrap()
+                .incentive_accounts["VPeerB"];
+            assert_eq!(b.failures, 3);
+            assert_eq!(b.next_attempt, now + 120);
+            assert_eq!(b.last_payment_error.as_deref(), Some("peer failure"));
+            assert_eq!(b.last_payment_failed_at, now);
+            assert_eq!(b.unpaid_satoshis, MIN_PAYMENT_SATS);
+            assert!(!b.payment_in_flight);
+            assert_eq!(b.state_version, 30);
+        }
+
+        let persisted_a1 = journal_account(&journal_path, info_a, "VPeerA1").unwrap();
+        assert_eq!(persisted_a1.failures, 0);
+        assert_eq!(persisted_a1.last_payment_error, None);
+        assert_eq!(persisted_a1.next_attempt, 0);
+        assert_eq!(persisted_a1.state_version, 11);
+        assert!(!persisted_a1.payment_in_flight);
+        let persisted_a2 = journal_account(&journal_path, info_a, "VPeerA2").unwrap();
+        assert_eq!(persisted_a2.failures, 0);
+        assert_eq!(persisted_a2.last_payment_error, None);
+        assert_eq!(persisted_a2.next_attempt, 0);
+        assert_eq!(persisted_a2.state_version, 21);
+        assert!(persisted_a2.payment_in_flight);
+        assert!(persisted_a2.pending_payment.is_none());
+        let persisted_b = journal_account(&journal_path, info_b, "VPeerB").unwrap();
+        assert_eq!(persisted_b.failures, 3);
+        assert_eq!(
+            persisted_b.last_payment_error.as_deref(),
+            Some("peer failure")
+        );
+        assert_eq!(persisted_b.next_attempt, now + 120);
+        assert_eq!(persisted_b.state_version, 30);
+
+        let mut emitted_total = 0;
+        let per_payment_cap = 10 * MIN_PAYMENT_SATS;
+        let budget = 10 * MIN_PAYMENT_SATS;
+        let (due_ledger_payments, ledger_due_changed) = select_due_ledger_payments(
+            &mut ledger,
+            now,
+            per_payment_cap,
+            budget,
+            &mut emitted_total,
+        );
+        assert!(ledger_due_changed);
+        assert_eq!(due_ledger_payments.len(), 1);
+        assert_eq!(due_ledger_payments[0].account_key, "ledger\u{0}0");
+        assert_eq!(due_ledger_payments[0].amount_satoshis, MIN_PAYMENT_SATS);
+        assert_eq!(emitted_total, MIN_PAYMENT_SATS);
+
+        let mut journal_updates = Vec::new();
+        let mut due_payments = Vec::new();
+        {
+            let mut sessions = state.torrent_sessions.write().await;
+            let settled = select_due_session_payments(
+                &mut sessions,
+                now,
+                per_payment_cap,
+                budget,
+                &mut emitted_total,
+                &mut journal_updates,
+                &mut due_payments,
+            );
+            assert_eq!(settled, 0);
+        }
+        assert_eq!(due_payments.len(), 1);
+        assert_eq!(
+            due_payments[0].account_key,
+            format!("{session_a_id}\u{0}VPeerA1")
+        );
+        assert_eq!(due_payments[0].amount_satoshis, 2 * MIN_PAYMENT_SATS);
+        assert_eq!(emitted_total, 3 * MIN_PAYMENT_SATS);
+        for (hash, peer, account) in &journal_updates {
+            assert!(journal_upsert(&journal, *hash, peer, account.receipt_epoch, account).await);
+        }
+
+        ledger.emitted_total = emitted_total;
+        ledger.save(&ledger_path).unwrap();
+        let saved = IncentiveLedger::load(&ledger_path).unwrap();
+        let debt = |id: u64| saved.debts.iter().find(|debt| debt.id == id).unwrap();
+        let debt_a1 = debt(0);
+        assert_eq!(debt_a1.last_error, None);
+        assert_eq!(debt_a1.failures, 0);
+        assert_eq!(debt_a1.next_attempt, 0);
+        assert_eq!(debt_a1.unpaid_satoshis, MIN_PAYMENT_SATS);
+        assert!(debt_a1.payment_in_flight);
+        assert!(debt_a1.pending_txid.is_none());
+        let debt_a2 = debt(1);
+        assert_eq!(debt_a2.last_error, None);
+        assert_eq!(debt_a2.failures, 0);
+        assert_eq!(debt_a2.next_attempt, 0);
+        assert_eq!(debt_a2.unpaid_satoshis, MIN_PAYMENT_SATS);
+        assert_eq!(debt_a2.pending_txid, Some(pending_txid));
+        assert_eq!(debt_a2.pending_satoshis, MIN_PAYMENT_SATS / 2);
+        assert!(debt_a2.payment_in_flight);
+        let debt_b = debt(2);
+        assert_eq!(debt_b.last_error.as_deref(), Some("b failure"));
+        assert_eq!(debt_b.failures, 1);
+        assert_eq!(debt_b.next_attempt, now + 300);
+        assert_eq!(debt_b.unpaid_satoshis, MIN_PAYMENT_SATS);
+        assert_eq!(debt_b.pending_txid, Some([0x33u8; 32]));
+        assert!(!debt_b.payment_in_flight);
+
+        {
+            let sessions = state.torrent_sessions.read().await;
+            let a1 = &sessions
+                .get_session(&session_a_id)
+                .unwrap()
+                .incentive_accounts["VPeerA1"];
+            assert!(a1.payment_in_flight);
+            assert_eq!(a1.state_version, 12);
+            let a2 = &sessions
+                .get_session(&session_a_id)
+                .unwrap()
+                .incentive_accounts["VPeerA2"];
+            assert!(a2.payment_in_flight);
+            assert_eq!(a2.state_version, 21);
+            let b = &sessions
+                .get_session(&session_b_id)
+                .unwrap()
+                .incentive_accounts["VPeerB"];
+            assert_eq!(b.state_version, 30);
+            assert_eq!(b.failures, 3);
+        }
+        let persisted_a1 = journal_account(&journal_path, info_a, "VPeerA1").unwrap();
+        assert!(persisted_a1.payment_in_flight);
+        assert_eq!(persisted_a1.state_version, 12);
+
+        {
+            let mut sessions = state.torrent_sessions.write().await;
+            let locked_failure = PaymentResult {
+                account_key: format!("{session_a_id}\u{0}VPeerA1"),
+                amount_satoshis: 2 * MIN_PAYMENT_SATS,
+                success: false,
+                txid: None,
+                error: Some("wallet locked; insufficient funds".into()),
+            };
+            let (updates, completed) = apply_session_payment_results(
+                &mut sessions,
+                &[locked_failure],
+                now + 10,
+                &mut emitted_total,
+            );
+            assert_eq!(completed.len(), 1);
+            let a1 = &sessions
+                .get_session(&session_a_id)
+                .unwrap()
+                .incentive_accounts["VPeerA1"];
+            assert_eq!(a1.failures, 1);
+            assert_eq!(
+                a1.last_payment_error.as_deref(),
+                Some("wallet locked; insufficient funds")
+            );
+            assert_eq!(a1.last_payment_failed_at, now + 10);
+            assert_eq!(a1.next_attempt, now + 15);
+            assert!(!a1.payment_in_flight);
+            assert_eq!(a1.state_version, 13);
+            assert_eq!(updates.len(), 1);
+        }
+        assert_eq!(emitted_total, MIN_PAYMENT_SATS);
+
+        let failed_debt = PaymentResult {
+            account_key: "ledger\u{0}0".into(),
+            amount_satoshis: MIN_PAYMENT_SATS,
+            success: false,
+            txid: None,
+            error: Some("insufficient funds".into()),
+        };
+        let (changed, completed) =
+            apply_ledger_payment_results(&mut ledger, &[failed_debt], now + 10, &mut emitted_total);
+        assert!(changed);
+        assert_eq!(completed, vec!["ledger\u{0}0".to_string()]);
+        assert_eq!(emitted_total, 0);
+        let debt = ledger.debt_mut(0).unwrap();
+        assert_eq!(debt.last_error.as_deref(), Some("insufficient funds"));
+        assert_eq!(debt.failures, 1);
+        assert_eq!(debt.next_attempt, now + 15);
+        assert!(!debt.payment_in_flight);
+        assert_eq!(debt.unpaid_satoshis, MIN_PAYMENT_SATS);
     }
 }
