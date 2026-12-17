@@ -639,6 +639,25 @@ pub async fn set_torrent_limits(
 }
 
 #[tauri::command]
+pub async fn retry_torrent_incentive_payment(
+    state: tauri::State<'_, AppState>,
+    torrent_id: String,
+) -> Result<serde_json::Value> {
+    let rpc_state = {
+        let guard = state.node.lock().await;
+        let handle = guard
+            .as_ref()
+            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+        handle.rpc_state.clone()
+    };
+    vtorrent_rpc::incentive_failures::request_incentive_retry(&rpc_state, &torrent_id).await?;
+    Ok(serde_json::json!({
+        "success": true,
+        "message": "payment retry requested",
+    }))
+}
+
+#[tauri::command]
 pub async fn remove_torrent(state: tauri::State<'_, AppState>, id: String) -> Result<()> {
     remove_torrent_inner(state, id, false).await
 }
@@ -866,6 +885,9 @@ mod tests {
         assert_eq!(sessions[0].peers[0].ip, "8.8.8.8");
         assert!(sessions[0].sequential);
         assert!(sessions[0].trackers.is_empty());
+        assert_eq!(sessions[0].vtr_failed_payment_peers, 0);
+        assert_eq!(sessions[0].vtr_last_payment_error, None);
+        assert_eq!(sessions[0].vtr_next_payment_retry_at, 0);
     }
 
     #[tokio::test]
@@ -1102,5 +1124,73 @@ mod tests {
             "{error}"
         );
         assert!(rpc.torrent_sessions.read().await.list_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tauri_retry_command_delegates_and_maps_errors() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+
+        let offline = retry_torrent_incentive_payment(state.clone(), "missing".into())
+            .await
+            .expect_err("a stopped node must report not running");
+        match offline {
+            crate::error::TauriError::NodeError(message) => {
+                assert_eq!(message, "Node not running")
+            }
+            other => panic!("unexpected offline error: {other}"),
+        }
+
+        let rpc = vtorrent_rpc::state::AppState::new();
+        let session =
+            TorrentSession::new(test_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        let info_hash = session.metainfo.info_hash;
+        let id = rpc
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc.clone(),
+            network: "vtorrent-mainnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
+        });
+
+        let unknown = retry_torrent_incentive_payment(state.clone(), "missing".into())
+            .await
+            .expect_err("an unknown session must map to NotFound");
+        match unknown {
+            crate::error::TauriError::NotFound(message) => {
+                assert_eq!(message, "torrent session not found")
+            }
+            other => panic!("unexpected unknown-session error: {other}"),
+        }
+
+        let response = retry_torrent_incentive_payment(state.clone(), id.clone())
+            .await
+            .expect("retry command must succeed for a live session");
+        assert_eq!(response["success"], true);
+        assert_eq!(response["message"], "payment retry requested");
+        assert_eq!(
+            rpc.incentive_retry_requests.lock().unwrap().as_slice(),
+            &[info_hash]
+        );
+
+        retry_torrent_incentive_payment(state.clone(), id)
+            .await
+            .expect("a duplicate retry request is idempotent");
+        assert_eq!(
+            rpc.incentive_retry_requests.lock().unwrap().as_slice(),
+            &[info_hash]
+        );
     }
 }

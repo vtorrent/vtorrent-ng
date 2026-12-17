@@ -713,6 +713,122 @@ async fn test_list_torrent_sessions_empty() {
 }
 
 #[tokio::test]
+async fn retry_route_queues_only_existing_session_once_and_is_protected() {
+    use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
+    use vtorrent_torrent::session::TorrentSession;
+
+    fn metainfo(info_hash: [u8; 20]) -> Metainfo {
+        Metainfo {
+            info_hash,
+            name: "retry-test.iso".into(),
+            total_size: 1024,
+            piece_length: 1024,
+            piece_count: 1,
+            pieces: Vec::new(),
+            announce: None,
+            announce_list: Vec::new(),
+            files: vec![TorrentFile {
+                path: vec!["retry-test.iso".into()],
+                length: 1024,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: false,
+            is_private: false,
+        }
+    }
+
+    async fn state_with_session(api_key: Option<&str>) -> (AppState, String, [u8; 20]) {
+        let mut state = AppState::new();
+        state.rpc_api_key = api_key.map(str::to_string);
+        let info_hash = [0xAB; 20];
+        let session = TorrentSession::new(
+            metainfo(info_hash),
+            "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into(),
+        );
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        (state, id, info_hash)
+    }
+
+    let (state, id, info_hash) = state_with_session(None).await;
+    let app = build_router(state.clone());
+    let uri = format!("/api/v1/torrent/{id}/retry-payment");
+    let (status, body) = post_json(app.clone(), &uri, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["success"], true);
+    assert_eq!(body["message"], "payment retry requested");
+    assert_eq!(
+        state.incentive_retry_requests.lock().unwrap().as_slice(),
+        &[info_hash]
+    );
+
+    let (status, _) = post_json(app.clone(), &uri, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        state.incentive_retry_requests.lock().unwrap().as_slice(),
+        &[info_hash],
+        "duplicate retry requests must not duplicate the queued info hash"
+    );
+
+    let (status, body) = post_json(
+        app,
+        "/api/v1/torrent/missing-session/retry-payment",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], true);
+    assert_eq!(state.incentive_retry_requests.lock().unwrap().len(), 1);
+    assert!(state.wallet_unlock_expiry.read().await.is_none());
+    assert!(state.wallet_wif.read().await.is_none());
+
+    let (state, id, info_hash) = state_with_session(Some("test-key")).await;
+    let app = build_router(state.clone());
+    let uri = format!("/api/v1/torrent/{id}/retry-payment");
+    let (status, _) = post_json(app.clone(), &uri, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(state.incentive_retry_requests.lock().unwrap().is_empty());
+    let (status, body) = post_json_from(
+        app,
+        &uri,
+        serde_json::json!({}),
+        &[("x-api-key", "test-key")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["success"], true);
+    assert_eq!(
+        state.incentive_retry_requests.lock().unwrap().as_slice(),
+        &[info_hash]
+    );
+
+    let (state, id, info_hash) = state_with_session(None).await;
+    let cap = crate::incentive_failures::MAX_INCENTIVE_RETRY_REQUESTS;
+    {
+        let mut queue = state.incentive_retry_requests.lock().unwrap();
+        for index in 0..cap as u32 {
+            let mut queued = [0u8; 20];
+            queued[0] = (index >> 8) as u8;
+            queued[1] = index as u8;
+            assert_ne!(queued, info_hash);
+            queue.push(queued);
+        }
+    }
+    let app = build_router(state.clone());
+    let uri = format!("/api/v1/torrent/{id}/retry-payment");
+    let (status, body) = post_json(app, &uri, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("retry queue is full"), "{body}");
+    assert_eq!(state.incentive_retry_requests.lock().unwrap().len(), cap);
+}
+
+#[tokio::test]
 async fn test_dex_orders_empty() {
     let app = build_router(AppState::new());
     let (status, body) = get(app, "/api/v1/dex/orders").await;

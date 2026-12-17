@@ -45,6 +45,7 @@ pub struct TorrentEarnings {
     pub sessions: u64,
     pub uploaded_bytes: u64,
     pub downloaded_bytes: u64,
+    pub failed_sessions: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,14 +119,24 @@ pub async fn get_earnings_summary(
 
     // ── Torrents: sum the per-session incentive summaries ─────────────────────
     let torrents = {
+        let ledger_failures =
+            crate::incentive_failures::load_ledger_failures(state.incentive_ledger_path.as_deref());
         let sessions = state.torrent_sessions.read().await;
         let mut earned = 0u64;
         let mut paid = 0u64;
         let mut uploaded = 0u64;
         let mut downloaded = 0u64;
         let mut count = 0u64;
+        let mut failed_sessions = 0u64;
         for s in sessions.list_sessions() {
             let summary = s.incentive_summary();
+            let failure = crate::incentive_failures::merge_session_payment_failure(
+                &summary,
+                ledger_failures.get(&s.metainfo.info_hash),
+            );
+            if failure.failed_peers > 0 || failure.last_error.is_some() {
+                failed_sessions += 1;
+            }
             earned = earned.saturating_add(summary.total_earned_satoshis);
             paid = paid.saturating_add(summary.total_paid_satoshis);
             uploaded = uploaded.saturating_add(summary.total_bytes_uploaded);
@@ -138,6 +149,7 @@ pub async fn get_earnings_summary(
             sessions: count,
             uploaded_bytes: uploaded,
             downloaded_bytes: downloaded,
+            failed_sessions,
         }
     };
 
@@ -199,5 +211,109 @@ mod tests {
         assert_eq!(sats_to_vtr(100_000_000), "1.00000000");
         assert_eq!(sats_to_vtr(150_000_000), "1.50000000");
         assert_eq!(sats_to_vtr(123_456_789), "1.23456789");
+    }
+
+    fn test_metainfo(info_hash: [u8; 20]) -> vtorrent_torrent::metainfo::Metainfo {
+        vtorrent_torrent::metainfo::Metainfo {
+            info_hash,
+            name: "earnings-test.iso".into(),
+            total_size: 1024 * 1024,
+            piece_length: 262144,
+            piece_count: 4,
+            pieces: Vec::new(),
+            announce: None,
+            announce_list: Vec::new(),
+            files: vec![vtorrent_torrent::metainfo::TorrentFile {
+                path: vec!["earnings-test.iso".into()],
+                length: 1024 * 1024,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: false,
+            is_private: false,
+        }
+    }
+
+    fn test_session(
+        info_hash: [u8; 20],
+        failed: bool,
+    ) -> vtorrent_torrent::session::TorrentSession {
+        let mut session = vtorrent_torrent::session::TorrentSession::new(
+            test_metainfo(info_hash),
+            "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into(),
+        );
+        if failed {
+            session.record_download("VPeer", 1);
+            let account = session.incentive_accounts.get_mut("VPeer").unwrap();
+            account.failures = 1;
+            account.last_payment_error = Some("insufficient funds".into());
+            account.next_attempt = 100;
+        }
+        session
+    }
+
+    async fn failed_sessions_for(state: AppState) -> u64 {
+        let response = get_earnings_summary(
+            axum::extract::State(Arc::new(state)),
+            axum::extract::Query(EarningsQuery {
+                window: Some("all".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        response.0.torrents.failed_sessions
+    }
+
+    #[tokio::test]
+    async fn earnings_summary_counts_sessions_with_failed_payments() {
+        let failed_hash = [0x22; 20];
+        let healthy_hash = [0x11; 20];
+
+        let state = AppState::new();
+        {
+            let mut sessions = state.torrent_sessions.write().await;
+            sessions.add_session(test_session(failed_hash, true));
+            sessions.add_session(test_session(healthy_hash, false));
+        }
+        assert_eq!(failed_sessions_for(state).await, 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.incentive_ledger_path = Some(dir.path().join("incentive-ledger.json"));
+        {
+            let mut sessions = state.torrent_sessions.write().await;
+            sessions.add_session(test_session(failed_hash, false));
+            sessions.add_session(test_session(healthy_hash, false));
+        }
+        std::fs::write(
+            state.incentive_ledger_path.as_ref().unwrap(),
+            serde_json::json!({
+                "debts": [{
+                    "key": format!("{}:VPeerLedger:1", hex::encode(failed_hash)),
+                    "last_error": "mempool rejected",
+                    "failures": 1,
+                    "next_attempt_at": 150
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(failed_sessions_for(state).await, 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.incentive_ledger_path = Some(dir.path().join("incentive-ledger.json"));
+        {
+            let mut sessions = state.torrent_sessions.write().await;
+            sessions.add_session(test_session(healthy_hash, false));
+            sessions.add_session(test_session([0x33; 20], false));
+        }
+        std::fs::write(
+            state.incentive_ledger_path.as_ref().unwrap(),
+            serde_json::json!({ "debts": [] }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(failed_sessions_for(state).await, 0);
     }
 }

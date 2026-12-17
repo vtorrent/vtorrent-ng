@@ -25,12 +25,18 @@ pub async fn list_torrent_sessions(
 pub async fn list_torrent_sessions_data(
     state: &AppState,
 ) -> RpcResult<Vec<TorrentSessionResponse>> {
+    let ledger_failures =
+        crate::incentive_failures::load_ledger_failures(state.incentive_ledger_path.as_deref());
     let sessions = state.torrent_sessions.read().await;
     let result: Vec<TorrentSessionResponse> = sessions
         .list_sessions()
         .iter()
         .map(|s| {
             let summary = s.incentive_summary();
+            let failure = crate::incentive_failures::merge_session_payment_failure(
+                &summary,
+                ledger_failures.get(&s.metainfo.info_hash),
+            );
             let files = s
                 .metainfo
                 .files
@@ -92,11 +98,25 @@ pub async fn list_torrent_sessions_data(
                 vtr_pending_owed_satoshis: summary.pending_owed_satoshis,
                 vtr_settled_earned_satoshis: summary.total_earned_satoshis,
                 vtr_settled_paid_satoshis: summary.total_paid_satoshis,
+                vtr_failed_payment_peers: failure.failed_peers,
+                vtr_last_payment_error: failure.last_error,
+                vtr_next_payment_retry_at: failure.next_retry_at,
             }
         })
         .collect();
 
     Ok(result)
+}
+
+pub async fn retry_torrent_payment(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> RpcResult<Json<Value>> {
+    crate::incentive_failures::request_incentive_retry(&state, &id).await?;
+    Ok(Json(json!({
+        "success": true,
+        "message": "payment retry requested",
+    })))
 }
 
 pub async fn get_torrent_settings(
@@ -1964,6 +1984,112 @@ mod tests {
             single_file: false,
             is_private: false,
         }
+    }
+
+    fn metainfo_with_hash(info_hash: [u8; 20]) -> Metainfo {
+        let mut metainfo = test_metainfo();
+        metainfo.info_hash = info_hash;
+        metainfo
+    }
+
+    #[tokio::test]
+    async fn session_list_merges_live_and_ledger_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let live_hash = [0x11; 20];
+        let ledger_hash = [0x22; 20];
+        let clean_hash = [0x33; 20];
+        let mut state = AppState::new();
+        state.incentive_ledger_path = Some(dir.path().join("incentive-ledger.json"));
+
+        let mut live_session = TorrentSession::new(
+            metainfo_with_hash(live_hash),
+            "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into(),
+        );
+        live_session.record_download("VPeerLive", 1);
+        {
+            let account = live_session
+                .incentive_accounts
+                .get_mut("VPeerLive")
+                .unwrap();
+            account.failures = 1;
+            account.last_payment_error = Some("insufficient funds".into());
+            account.next_attempt = 200;
+        }
+        let live_id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(live_session)
+            .unwrap();
+        let ledger_id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(TorrentSession::new(
+                metainfo_with_hash(ledger_hash),
+                "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into(),
+            ))
+            .unwrap();
+        let clean_id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(TorrentSession::new(
+                metainfo_with_hash(clean_hash),
+                "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into(),
+            ))
+            .unwrap();
+
+        std::fs::write(
+            state.incentive_ledger_path.as_ref().unwrap(),
+            serde_json::json!({
+                "debts": [
+                    {
+                        "key": format!("{}:VPeerLedger1:1", hex::encode(live_hash)),
+                        "last_error": "mempool rejected",
+                        "failures": 1,
+                        "next_attempt_at": 150
+                    },
+                    {
+                        "key": format!("{}:VPeerLedger2:1", hex::encode(live_hash)),
+                        "last_error": "mempool rejected",
+                        "failures": 2,
+                        "next_attempt_at": 400
+                    },
+                    {
+                        "key": format!("{}:VPeerLedger3:1", hex::encode(ledger_hash)),
+                        "last_error": "wallet locked",
+                        "next_attempt_at": 120
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let responses = list_torrent_sessions_data(&state).await.unwrap();
+        let response_for = |id: &str| responses.iter().find(|response| response.id == id).unwrap();
+
+        let live = response_for(&live_id);
+        assert_eq!(live.vtr_failed_payment_peers, 2);
+        assert_eq!(
+            live.vtr_last_payment_error.as_deref(),
+            Some("insufficient funds")
+        );
+        assert_eq!(live.vtr_next_payment_retry_at, 150);
+
+        let ledger = response_for(&ledger_id);
+        assert_eq!(ledger.vtr_failed_payment_peers, 1);
+        assert_eq!(
+            ledger.vtr_last_payment_error.as_deref(),
+            Some("wallet locked")
+        );
+        assert_eq!(ledger.vtr_next_payment_retry_at, 120);
+
+        let clean = response_for(&clean_id);
+        assert_eq!(clean.vtr_failed_payment_peers, 0);
+        assert_eq!(clean.vtr_last_payment_error, None);
+        assert_eq!(clean.vtr_next_payment_retry_at, 0);
     }
 
     #[test]

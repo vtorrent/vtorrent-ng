@@ -326,6 +326,15 @@ pub struct TorrentSessionResponse {
     pub vtr_pending_owed_satoshis: u64,
     pub vtr_settled_earned_satoshis: u64,
     pub vtr_settled_paid_satoshis: u64,
+    /// Number of peers whose incentive payment failed or awaits retry.
+    #[serde(default)]
+    pub vtr_failed_payment_peers: usize,
+    /// Most recent sanitized payment failure reason for this session.
+    #[serde(default)]
+    pub vtr_last_payment_error: Option<String>,
+    /// Earliest Unix timestamp for the next payment retry, or 0 when none is scheduled.
+    #[serde(default)]
+    pub vtr_next_payment_retry_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1024,5 +1033,66 @@ mod models_tests {
         assert_eq!(back.tip_height, 100);
         assert_eq!(back.rewards.len(), 1);
         assert_eq!(back.rewards[0].reward_sats, 50_000);
+    }
+
+    #[test]
+    fn session_response_serializes_new_failure_fields() {
+        let resp = TorrentSessionResponse {
+            id: "session-1".into(),
+            name: "test".into(),
+            info_hash: "11".repeat(20),
+            state: "Seeding".into(),
+            progress: 1.0,
+            size_bytes: 1024,
+            downloaded_bytes: 1024,
+            uploaded_bytes: 2048,
+            download_speed: 0,
+            upload_speed: 0,
+            peer_count: 1,
+            error: None,
+            files: vec![],
+            selected_bytes_total: 1024,
+            selected_bytes_done: 1024,
+            eta_secs: None,
+            peers: vec![],
+            trackers: vec![],
+            download_limit_bytes_per_sec: 0,
+            upload_limit_bytes_per_sec: 0,
+            sequential: false,
+            vtr_earned_satoshis: 500,
+            vtr_paid_satoshis: 200,
+            vtr_pending_earned_satoshis: 100,
+            vtr_pending_owed_satoshis: 50,
+            vtr_settled_earned_satoshis: 400,
+            vtr_settled_paid_satoshis: 200,
+            vtr_failed_payment_peers: 2,
+            vtr_last_payment_error: Some("insufficient funds".into()),
+            vtr_next_payment_retry_at: 1_700_000_200,
+        };
+        let value = serde_json::to_value(&resp).unwrap();
+        assert_eq!(value["vtr_failed_payment_peers"], 2);
+        assert_eq!(value["vtr_last_payment_error"], "insufficient funds");
+        assert_eq!(value["vtr_next_payment_retry_at"], 1_700_000_200);
+        assert_eq!(value["vtr_earned_satoshis"], 500);
+        assert_eq!(value["vtr_settled_paid_satoshis"], 200);
+        assert_eq!(value["id"], "session-1");
+
+        let back: TorrentSessionResponse = serde_json::from_value(value).unwrap();
+        assert_eq!(back.vtr_failed_payment_peers, 2);
+        assert_eq!(
+            back.vtr_last_payment_error.as_deref(),
+            Some("insufficient funds")
+        );
+        assert_eq!(back.vtr_next_payment_retry_at, 1_700_000_200);
+
+        let mut legacy = serde_json::to_value(&resp).unwrap();
+        let object = legacy.as_object_mut().unwrap();
+        object.remove("vtr_failed_payment_peers");
+        object.remove("vtr_last_payment_error");
+        object.remove("vtr_next_payment_retry_at");
+        let legacy_back: TorrentSessionResponse = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy_back.vtr_failed_payment_peers, 0);
+        assert_eq!(legacy_back.vtr_last_payment_error, None);
+        assert_eq!(legacy_back.vtr_next_payment_retry_at, 0);
     }
 }

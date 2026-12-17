@@ -85,6 +85,7 @@ fn main() {
             commands::set_torrent_sequential,
             commands::move_torrent,
             commands::set_torrent_limits,
+            commands::retry_torrent_incentive_payment,
             commands::remove_torrent,
             commands::force_remove_torrent,
             commands::list_torrent_catalog,

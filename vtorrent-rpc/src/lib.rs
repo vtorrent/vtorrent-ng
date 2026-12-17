@@ -34,6 +34,7 @@ pub mod cold_stake_attestation;
 pub mod cold_stake_attestor;
 pub mod error;
 pub mod handlers;
+pub mod incentive_failures;
 pub mod metrics;
 pub mod models;
 pub mod ratelimit;

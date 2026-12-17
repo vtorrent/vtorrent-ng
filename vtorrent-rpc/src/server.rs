@@ -217,6 +217,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/torrent/:id/force", delete(force_remove_torrent))
         .route("/api/v1/torrent/:id/pause", post(pause_torrent))
         .route("/api/v1/torrent/:id/resume", post(resume_torrent))
+        .route(
+            "/api/v1/torrent/:id/retry-payment",
+            post(retry_torrent_payment),
+        )
         .route("/api/v1/torrent/:id/recheck", post(recheck_torrent))
         .route("/api/v1/torrent/:id/files", post(set_torrent_files))
         .route(
