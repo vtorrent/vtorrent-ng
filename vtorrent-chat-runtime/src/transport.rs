@@ -17,6 +17,13 @@ pub trait ChatTransport: Send + Sync {
         node_id: &'a str,
         payload: Vec<u8>,
     ) -> BoxFuture<'a, std::result::Result<(), String>>;
+    fn send_relayed<'a>(
+        &'a self,
+        _target_node_id: &'a str,
+        _payload: Vec<u8>,
+    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+        Box::pin(async { Ok(false) })
+    }
     fn connect<'a>(
         &'a self,
         node_id: &'a str,
@@ -69,6 +76,19 @@ impl ChatTransport for OverlayTransport {
             let wrapped = encode_chat_netmessage(&payload);
             self.overlay
                 .send(node_id, &wrapped)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn send_relayed<'a>(
+        &'a self,
+        target_node_id: &'a str,
+        payload: Vec<u8>,
+    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+        Box::pin(async move {
+            self.overlay
+                .send_chat_relay(target_node_id, &payload)
                 .await
                 .map_err(|error| error.to_string())
         })

@@ -477,62 +477,66 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
                 if generation.load(Ordering::SeqCst) != current_generation {
                     return;
                 }
-                if outbound.endpoint.is_some_and(|endpoint| {
-                    !is_global_endpoint(endpoint) && !outbound.endpoint_confirmed
-                }) {
+                let Outbound {
+                    to_node_id,
+                    payload: raw_payload,
+                    endpoint,
+                    endpoint_confirmed,
+                } = outbound;
+                let endpoint_gate_ok = match endpoint {
+                    Some(endpoint) => endpoint_confirmed || is_global_endpoint(endpoint),
+                    None => endpoint_confirmed,
+                };
+                if !endpoint_gate_ok {
                     return;
                 }
-                let already_connected = timeout(
-                    CONNECT_TIMEOUT,
-                    transport.is_connected(&outbound.to_node_id),
-                )
-                .await
-                .is_ok_and(|result| matches!(result, Ok(true)));
-                if !already_connected {
-                    let mut connected = false;
-                    if let Some(endpoint) = outbound.endpoint {
-                        connected = timeout(
-                            CONNECT_TIMEOUT,
-                            transport.connect(&outbound.to_node_id, endpoint),
-                        )
-                        .await
-                        .is_ok_and(|result| result.is_ok());
+                let mut connected = timeout(CONNECT_TIMEOUT, transport.is_connected(&to_node_id))
+                    .await
+                    .is_ok_and(|result| matches!(result, Ok(true)));
+                if !connected {
+                    if let Some(endpoint) = endpoint {
+                        connected =
+                            timeout(CONNECT_TIMEOUT, transport.connect(&to_node_id, endpoint))
+                                .await
+                                .is_ok_and(|result| result.is_ok());
                     }
                     if !connected {
-                        let known = timeout(
-                            CONNECT_TIMEOUT,
-                            transport.known_endpoint(&outbound.to_node_id),
-                        )
-                        .await
-                        .ok()
-                        .flatten();
+                        let known = timeout(CONNECT_TIMEOUT, transport.known_endpoint(&to_node_id))
+                            .await
+                            .ok()
+                            .flatten();
                         let known_allowed = match known {
-                            Some(endpoint) => {
-                                outbound.endpoint_confirmed || is_global_endpoint(endpoint)
-                            }
-                            None => outbound.endpoint_confirmed,
+                            Some(endpoint) => endpoint_confirmed || is_global_endpoint(endpoint),
+                            None => endpoint_confirmed,
                         };
-                        if !known_allowed {
-                            return;
+                        if known_allowed {
+                            connected =
+                                timeout(CONNECT_TIMEOUT, transport.connect_known(&to_node_id))
+                                    .await
+                                    .is_ok_and(|result| matches!(result, Ok(true)));
                         }
-                        connected = timeout(
-                            CONNECT_TIMEOUT,
-                            transport.connect_known(&outbound.to_node_id),
-                        )
-                        .await
-                        .is_ok_and(|result| matches!(result, Ok(true)));
-                    }
-                    if !connected || generation.load(Ordering::SeqCst) != current_generation {
-                        return;
                     }
                 }
                 drop(connect_lock);
                 if generation.load(Ordering::SeqCst) != current_generation {
                     return;
                 }
+                if connected {
+                    let direct_payload = raw_payload.clone();
+                    let direct_sent =
+                        timeout(SEND_TIMEOUT, transport.send(&to_node_id, direct_payload))
+                            .await
+                            .is_ok_and(|result| result.is_ok());
+                    if direct_sent {
+                        return;
+                    }
+                    if generation.load(Ordering::SeqCst) != current_generation {
+                        return;
+                    }
+                }
                 let _ = timeout(
                     SEND_TIMEOUT,
-                    transport.send(&outbound.to_node_id, outbound.payload),
+                    transport.send_relayed(&to_node_id, raw_payload),
                 )
                 .await;
             });
@@ -1377,20 +1381,24 @@ mod tests {
     use std::collections::HashSet;
     use std::net::SocketAddr;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use tokio::sync::{mpsc, oneshot, watch};
 
     use vtorrent_chat::{
-        ChatContact, ChatError, ChatIdentity, ChatNetwork, ChatProfile, ChatRoute, ChatSecrets,
-        ChatService, ChatState, ChatStore, DeliveryState, Direction, StoredMessage, ThreadFilter,
-        ThreadSummary,
+        ChatContact, ChatEngine, ChatError, ChatIdentity, ChatNetwork, ChatProfile, ChatRoute,
+        ChatSecrets, ChatService, ChatState, ChatStore, DeliveryState, Direction, StoredMessage,
+        ThreadFilter, ThreadSummary,
     };
-    use vtorrent_node::node::{ChatOverlay, OverlayChatDatagram};
+    use vtorrent_node::node::{
+        decode_chat_netmessage, encode_chat_netmessage, ChatOverlay, OverlayChatDatagram,
+    };
 
-    use super::{spawn_chat_runtime, ChatCommand, ChatRuntimeHandle};
+    use super::{
+        spawn_chat_runtime, ChatCommand, ChatRuntimeHandle, Outbound, Worker, WorkerProbe,
+    };
     use crate::host::{ChatHost, NoopEventSink};
     use crate::transport::{ChatTransport, OverlayTransport};
     use crate::types::{
@@ -1572,9 +1580,14 @@ mod tests {
     struct FakeTransport {
         node_id: String,
         endpoint: Option<SocketAddr>,
+        known_endpoint: Option<SocketAddr>,
         sent: Mutex<Vec<(String, Vec<u8>)>>,
         connects: Mutex<Vec<(String, Option<SocketAddr>)>>,
         connected: Mutex<HashSet<String>>,
+        relayed: Mutex<Vec<(String, Vec<u8>)>>,
+        relay_result: Mutex<std::result::Result<bool, String>>,
+        fail_connect: AtomicBool,
+        fail_send: AtomicBool,
     }
 
     impl FakeTransport {
@@ -1582,10 +1595,32 @@ mod tests {
             Self {
                 node_id: hex::encode(overlay),
                 endpoint,
+                known_endpoint: None,
                 sent: Mutex::new(Vec::new()),
                 connects: Mutex::new(Vec::new()),
                 connected: Mutex::new(HashSet::new()),
+                relayed: Mutex::new(Vec::new()),
+                relay_result: Mutex::new(Ok(false)),
+                fail_connect: AtomicBool::new(false),
+                fail_send: AtomicBool::new(false),
             }
+        }
+
+        fn with_known_endpoint(mut self, endpoint: Option<SocketAddr>) -> Self {
+            self.known_endpoint = endpoint;
+            self
+        }
+
+        fn set_fail_connect(&self, fail: bool) {
+            self.fail_connect.store(fail, Ordering::SeqCst);
+        }
+
+        fn set_fail_send(&self, fail: bool) {
+            self.fail_send.store(fail, Ordering::SeqCst);
+        }
+
+        fn set_relay_result(&self, result: std::result::Result<bool, String>) {
+            *self.relay_result.lock().unwrap() = result;
         }
 
         fn sent_len(&self) -> usize {
@@ -1594,6 +1629,14 @@ mod tests {
 
         fn connect_count(&self) -> usize {
             self.connects.lock().unwrap().len()
+        }
+
+        fn relayed_len(&self) -> usize {
+            self.relayed.lock().unwrap().len()
+        }
+
+        fn relayed(&self) -> Vec<(String, Vec<u8>)> {
+            self.relayed.lock().unwrap().clone()
         }
     }
 
@@ -1623,7 +1666,14 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((node_id.to_string(), payload));
-            Box::pin(async { Ok(()) })
+            let fail = self.fail_send.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if fail {
+                    Err("send failed".into())
+                } else {
+                    Ok(())
+                }
+            })
         }
 
         fn connect<'a>(
@@ -1635,6 +1685,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((node_id.to_string(), Some(endpoint)));
+            if self.fail_connect.load(Ordering::SeqCst) {
+                return Box::pin(async { Err("connect failed".into()) });
+            }
             self.connected.lock().unwrap().insert(node_id.to_string());
             Box::pin(async { Ok(()) })
         }
@@ -1647,12 +1700,29 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((node_id.to_string(), None));
+            if self.fail_connect.load(Ordering::SeqCst) {
+                return Box::pin(async { Err("connect failed".into()) });
+            }
             self.connected.lock().unwrap().insert(node_id.to_string());
             Box::pin(async { Ok(true) })
         }
 
         fn known_endpoint<'a>(&'a self, _node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
-            Box::pin(async { None })
+            let endpoint = self.known_endpoint;
+            Box::pin(async move { endpoint })
+        }
+
+        fn send_relayed<'a>(
+            &'a self,
+            target_node_id: &'a str,
+            payload: Vec<u8>,
+        ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+            self.relayed
+                .lock()
+                .unwrap()
+                .push((target_node_id.to_string(), payload));
+            let result = self.relay_result.lock().unwrap().clone();
+            Box::pin(async move { result })
         }
     }
 
@@ -1679,6 +1749,140 @@ mod tests {
         let (reply, rx) = oneshot::channel();
         handle.sender().send(make(reply)).await.unwrap();
         rx.await.unwrap()
+    }
+
+    async fn wait_until(mut condition: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !condition() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for condition"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn test_dispatch_worker(
+        transport: Arc<FakeTransport>,
+    ) -> (Worker<FakeHost, NoopEventSink>, tempfile::TempDir) {
+        let now = unix_now();
+        let (dir, secrets) = test_secrets_dir(now);
+        let host = Arc::new(FakeHost::new(
+            dir.path().to_path_buf(),
+            secrets,
+            ChatNetwork::Testnet,
+        ));
+        let worker = Worker {
+            host,
+            sink: Arc::new(NoopEventSink),
+            engine: None,
+            engine_route: None,
+            engine_snapshot: None,
+            transport: Some(transport as Arc<dyn ChatTransport>),
+            generation: Arc::new(AtomicU64::new(0)),
+            connect_guards: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            probe: Arc::new(WorkerProbe::default()),
+        };
+        (worker, dir)
+    }
+
+    struct EstablishedWorkerPair {
+        _dir: tempfile::TempDir,
+        _b_dir: tempfile::TempDir,
+        transport: Arc<FakeTransport>,
+        worker: Worker<FakeHost, NoopEventSink>,
+        b_engine: ChatEngine,
+        local_overlay_hex: String,
+        b_overlay_hex: String,
+        b_key: String,
+        now: u64,
+    }
+
+    async fn established_worker_pair(
+        local_overlay: [u8; 32],
+        b_overlay: [u8; 32],
+    ) -> EstablishedWorkerPair {
+        let now = unix_now();
+        let (dir, secrets) = test_secrets_dir(now);
+        let host = Arc::new(FakeHost::new(
+            dir.path().to_path_buf(),
+            secrets.clone(),
+            ChatNetwork::Testnet,
+        ));
+        let local_endpoint: SocketAddr = "127.0.0.1:22551".parse().unwrap();
+        let local_overlay_hex = hex::encode(local_overlay);
+        let b_overlay_hex = hex::encode(b_overlay);
+        let identity = ChatIdentity::from_secrets(&secrets).unwrap();
+        let a_key = hex::encode(identity.signing_public());
+        let store = ChatStore::new(dir.path(), ChatNetwork::Testnet, &secrets).unwrap();
+        let route = ChatRoute {
+            overlay_node_id: local_overlay,
+            endpoint: Some(local_endpoint),
+        };
+        let mut a_engine = ChatEngine::new(identity, store, route);
+        a_engine.enable(now).unwrap();
+
+        let b_secrets =
+            ChatSecrets::from_parts([0x66; 16], [0x67; 32], [0x68; 32], [0x69; 32], now);
+        let b_identity = ChatIdentity::from_secrets(&b_secrets).unwrap();
+        let b_key = hex::encode(b_identity.signing_public());
+        let b_dir = tempfile::tempdir().unwrap();
+        let b_store = ChatStore::new(b_dir.path(), ChatNetwork::Testnet, &b_secrets).unwrap();
+        let mut b_engine = ChatEngine::new(
+            b_identity,
+            b_store,
+            ChatRoute {
+                overlay_node_id: b_overlay,
+                endpoint: None,
+            },
+        );
+        let (b_profile, _) = b_engine.enable(now).unwrap();
+        let b_qr = b_profile.qr.unwrap();
+
+        a_engine
+            .import_contact(&b_qr, Some("Bob"), false, now + 1)
+            .unwrap();
+        let request = a_engine.request_contact(&b_key, now + 2).unwrap();
+        assert_eq!(request.len(), 1);
+        let b_out = b_engine
+            .handle_datagram(&local_overlay_hex, &request[0].payload, now + 2)
+            .unwrap();
+        assert_eq!(b_out.datagrams.len(), 1);
+        let a_out = a_engine
+            .handle_datagram(&b_overlay_hex, &b_out.datagrams[0].payload, now + 2)
+            .unwrap();
+        assert!(a_out.datagrams.is_empty());
+        let accept = b_engine.accept_contact(&a_key, now + 3).unwrap();
+        assert_eq!(accept.len(), 1);
+        let a_out = a_engine
+            .handle_datagram(&b_overlay_hex, &accept[0].payload, now + 3)
+            .unwrap();
+        assert!(a_out.datagrams.is_empty());
+
+        let transport = Arc::new(FakeTransport::new(local_overlay, Some(local_endpoint)));
+        let snapshot = host.wallet_snapshot(ChatNetwork::Testnet).await.unwrap();
+        let worker = Worker {
+            host,
+            sink: Arc::new(NoopEventSink),
+            engine: Some(a_engine),
+            engine_route: Some(route),
+            engine_snapshot: Some(snapshot),
+            transport: Some(transport.clone() as Arc<dyn ChatTransport>),
+            generation: Arc::new(AtomicU64::new(0)),
+            connect_guards: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            probe: Arc::new(WorkerProbe::default()),
+        };
+        EstablishedWorkerPair {
+            _dir: dir,
+            _b_dir: b_dir,
+            transport,
+            worker,
+            b_engine,
+            local_overlay_hex,
+            b_overlay_hex,
+            b_key,
+            now,
+        }
     }
 
     #[tokio::test]
@@ -2010,6 +2214,288 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(handle.engine_sessions_for_test(), 0);
+    }
+
+    fn worker_message(
+        worker: &Worker<FakeHost, NoopEventSink>,
+        contact_key: &str,
+        body: &str,
+    ) -> StoredMessage {
+        worker
+            .engine
+            .as_ref()
+            .unwrap()
+            .list_messages(contact_key, 100, None, ThreadFilter::All)
+            .unwrap()
+            .into_iter()
+            .find(|message| message.body == body)
+            .expect("message is stored")
+    }
+
+    #[tokio::test]
+    async fn direct_send_success_does_not_call_relay() {
+        let target = hex::encode([0x24u8; 32]);
+        let endpoint: SocketAddr = "127.0.0.1:22526".parse().unwrap();
+        let transport = Arc::new(FakeTransport::new([0xA1; 32], Some(endpoint)));
+        transport.connected.lock().unwrap().insert(target.clone());
+        let (worker, _dir) = test_dispatch_worker(transport.clone());
+        let raw = vec![0x56, 0x01, 0x02, 0x03, 0x04];
+        worker.dispatch(vec![Outbound {
+            to_node_id: target.clone(),
+            payload: raw.clone(),
+            endpoint: Some(endpoint),
+            endpoint_confirmed: true,
+        }]);
+        wait_until(|| transport.sent_len() == 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert_eq!(transport.relayed_len(), 0);
+        assert_eq!(transport.connect_count(), 0);
+        let sent = transport.sent.lock().unwrap().clone();
+        assert_eq!(sent[0].0, target);
+        assert_eq!(sent[0].1, raw);
+        assert_ne!(sent[0].1, encode_chat_netmessage(&raw));
+        assert!(decode_chat_netmessage(&sent[0].1).is_none());
+    }
+
+    #[tokio::test]
+    async fn direct_failure_falls_back_to_relay_with_raw_frame() {
+        let target = hex::encode([0x24u8; 32]);
+        let endpoint: SocketAddr = "127.0.0.1:22526".parse().unwrap();
+        let raw = vec![0x56, 0x11, 0x12, 0x13, 0x14];
+
+        let connect_transport = Arc::new(FakeTransport::new([0xA2; 32], Some(endpoint)));
+        connect_transport.set_fail_connect(true);
+        connect_transport.set_relay_result(Ok(true));
+        let (connect_worker, _connect_dir) = test_dispatch_worker(connect_transport.clone());
+        connect_worker.dispatch(vec![Outbound {
+            to_node_id: target.clone(),
+            payload: raw.clone(),
+            endpoint: Some(endpoint),
+            endpoint_confirmed: true,
+        }]);
+        wait_until(|| connect_transport.relayed_len() == 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(connect_transport.sent_len(), 0);
+        assert_eq!(connect_transport.connect_count(), 2);
+        assert_eq!(
+            connect_transport.relayed_len(),
+            1,
+            "relay result is one attempt"
+        );
+        let relayed = connect_transport.relayed();
+        assert_eq!(relayed[0], (target.clone(), raw.clone()));
+        assert_ne!(relayed[0].1, encode_chat_netmessage(&raw));
+        assert!(decode_chat_netmessage(&relayed[0].1).is_none());
+
+        let send_transport = Arc::new(FakeTransport::new([0xA3; 32], Some(endpoint)));
+        send_transport
+            .connected
+            .lock()
+            .unwrap()
+            .insert(target.clone());
+        send_transport.set_fail_send(true);
+        send_transport.set_relay_result(Ok(false));
+        let (send_worker, _send_dir) = test_dispatch_worker(send_transport.clone());
+        send_worker.dispatch(vec![Outbound {
+            to_node_id: target.clone(),
+            payload: raw.clone(),
+            endpoint: None,
+            endpoint_confirmed: true,
+        }]);
+        wait_until(|| send_transport.relayed_len() == 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(send_transport.sent_len(), 1);
+        assert_eq!(send_transport.connect_count(), 0);
+        assert_eq!(send_transport.relayed_len(), 1);
+        let sent = send_transport.sent.lock().unwrap().clone();
+        assert_eq!(sent[0].1, raw);
+        assert_ne!(sent[0].1, encode_chat_netmessage(&raw));
+        let relayed = send_transport.relayed();
+        assert_eq!(relayed[0], (target, raw));
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_local_endpoint_never_connects_or_relays() {
+        let target = hex::encode([0x24u8; 32]);
+        let local: SocketAddr = "127.0.0.1:22526".parse().unwrap();
+        let global: SocketAddr = "8.8.8.8:22526".parse().unwrap();
+        let raw = vec![0x56, 0x21, 0x22, 0x23];
+
+        let blocked_transport = Arc::new(FakeTransport::new([0xA4; 32], Some(local)));
+        blocked_transport.set_fail_connect(true);
+        blocked_transport.set_relay_result(Ok(true));
+        let (blocked_worker, _blocked_dir) = test_dispatch_worker(blocked_transport.clone());
+        blocked_worker.dispatch(vec![Outbound {
+            to_node_id: target.clone(),
+            payload: raw.clone(),
+            endpoint: Some(local),
+            endpoint_confirmed: false,
+        }]);
+        blocked_worker.dispatch(vec![Outbound {
+            to_node_id: target.clone(),
+            payload: raw.clone(),
+            endpoint: None,
+            endpoint_confirmed: false,
+        }]);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(blocked_transport.connect_count(), 0);
+        assert_eq!(blocked_transport.sent_len(), 0);
+        assert_eq!(blocked_transport.relayed_len(), 0);
+
+        for (endpoint, confirmed) in [(Some(local), true), (Some(global), false), (None, true)] {
+            let transport = Arc::new(FakeTransport::new([0xA5; 32], Some(local)));
+            transport.set_fail_connect(true);
+            transport.set_relay_result(Ok(true));
+            let (worker, _dir) = test_dispatch_worker(transport.clone());
+            worker.dispatch(vec![Outbound {
+                to_node_id: target.clone(),
+                payload: raw.clone(),
+                endpoint,
+                endpoint_confirmed: confirmed,
+            }]);
+            wait_until(|| transport.relayed_len() == 1).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(transport.relayed_len(), 1, "{endpoint:?} {confirmed}");
+            assert_eq!(transport.relayed()[0], (target.clone(), raw.clone()));
+        }
+
+        let known_local: SocketAddr = "127.0.0.1:22534".parse().unwrap();
+        let known_transport = Arc::new(
+            FakeTransport::new([0xA6; 32], Some(global)).with_known_endpoint(Some(known_local)),
+        );
+        known_transport.set_fail_connect(true);
+        known_transport.set_relay_result(Ok(true));
+        let (known_worker, _known_dir) = test_dispatch_worker(known_transport.clone());
+        known_worker.dispatch(vec![Outbound {
+            to_node_id: target.clone(),
+            payload: raw.clone(),
+            endpoint: Some(global),
+            endpoint_confirmed: false,
+        }]);
+        wait_until(|| known_transport.relayed_len() == 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !known_transport
+                .connects
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, endpoint)| endpoint.is_none()),
+            "dialed an unconfirmed local known endpoint"
+        );
+        assert_eq!(known_transport.relayed()[0], (target, raw.clone()));
+    }
+
+    #[tokio::test]
+    async fn relay_failure_retries_and_unconfirmed() {
+        for relay_result in [Ok(false), Err("relay failed".to_string())] {
+            let mut pair = established_worker_pair([0xA7; 32], [0xC7; 32]).await;
+            pair.transport.set_fail_connect(true);
+            pair.transport.set_relay_result(relay_result);
+            let start = pair.now + 10;
+            let (stored, datagrams) = pair
+                .worker
+                .engine
+                .as_mut()
+                .unwrap()
+                .queue_message(&pair.b_key, "lost", start)
+                .unwrap();
+            assert_eq!(stored.state, DeliveryState::Pending);
+            assert_eq!(stored.attempts, 0);
+            assert_eq!(stored.next_retry_at, Some(start + 1));
+            let mut outbox = Vec::new();
+            pair.worker.enqueue_engine_datagrams(datagrams, &mut outbox);
+            pair.worker.dispatch(outbox);
+            wait_until(|| pair.transport.relayed_len() == 1).await;
+            let stored = worker_message(&pair.worker, &pair.b_key, "lost");
+            assert_eq!(stored.state, DeliveryState::Pending);
+            assert_eq!(stored.attempts, 0);
+            assert_eq!(stored.next_retry_at, Some(start + 1));
+
+            let mut expected_relayed = 1;
+            for (offset, attempts, next_retry, state) in [
+                (1, 1, Some(start + 3), DeliveryState::Pending),
+                (3, 2, Some(start + 7), DeliveryState::Pending),
+                (7, 3, Some(start + 15), DeliveryState::Pending),
+                (15, 4, None, DeliveryState::Unconfirmed),
+            ] {
+                pair.worker.tick_engine(start + offset).await;
+                expected_relayed += 1;
+                wait_until(|| pair.transport.relayed_len() == expected_relayed).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let stored = worker_message(&pair.worker, &pair.b_key, "lost");
+                assert_eq!(stored.attempts, attempts);
+                assert_eq!(stored.next_retry_at, next_retry);
+                assert_eq!(stored.state, state);
+                assert_eq!(pair.transport.sent_len(), 0);
+            }
+            pair.worker.tick_engine(start + 100).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(pair.transport.relayed_len(), 5);
+            let stored = worker_message(&pair.worker, &pair.b_key, "lost");
+            assert_eq!(stored.state, DeliveryState::Unconfirmed);
+            assert_eq!(stored.attempts, 4);
+            assert_eq!(stored.next_retry_at, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn relayed_ack_still_marks_delivered() {
+        let mut pair = established_worker_pair([0xA8; 32], [0xC8; 32]).await;
+        pair.transport.set_fail_connect(true);
+        pair.transport.set_relay_result(Ok(true));
+        let start = pair.now + 10;
+        let (stored, datagrams) = pair
+            .worker
+            .engine
+            .as_mut()
+            .unwrap()
+            .queue_message(&pair.b_key, "hello relay", start)
+            .unwrap();
+        assert_eq!(stored.state, DeliveryState::Pending);
+        let raw_frame = datagrams[0].payload.clone();
+        let mut outbox = Vec::new();
+        pair.worker.enqueue_engine_datagrams(datagrams, &mut outbox);
+        pair.worker.dispatch(outbox);
+        wait_until(|| pair.transport.relayed_len() == 1).await;
+        let relayed = pair.transport.relayed();
+        assert_eq!(relayed[0].0, pair.b_overlay_hex);
+        assert_eq!(relayed[0].1, raw_frame);
+        assert!(decode_chat_netmessage(&relayed[0].1).is_none());
+        assert!(matches!(
+            vtorrent_chat::wire::OuterFrame::decode(&relayed[0].1).unwrap(),
+            vtorrent_chat::wire::OuterFrame::Transport { .. }
+        ));
+        assert_eq!(pair.transport.sent_len(), 0);
+        assert_eq!(
+            worker_message(&pair.worker, &pair.b_key, "hello relay").state,
+            DeliveryState::Pending
+        );
+
+        let b_out = pair
+            .b_engine
+            .handle_datagram(&pair.local_overlay_hex, &relayed[0].1, start)
+            .unwrap();
+        assert_eq!(b_out.datagrams.len(), 1);
+        assert_eq!(b_out.datagrams[0].to_node_id, pair.local_overlay_hex);
+        assert_eq!(
+            worker_message(&pair.worker, &pair.b_key, "hello relay").state,
+            DeliveryState::Pending
+        );
+
+        pair.worker
+            .handle_ingress(
+                OverlayChatDatagram {
+                    from_node_id: pair.b_overlay_hex.clone(),
+                    payload: b_out.datagrams[0].payload.clone(),
+                },
+                start,
+            )
+            .await;
+        let stored = worker_message(&pair.worker, &pair.b_key, "hello relay");
+        assert_eq!(stored.state, DeliveryState::Delivered);
+        assert_eq!(stored.next_retry_at, None);
     }
 
     #[test]
