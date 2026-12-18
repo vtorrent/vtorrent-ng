@@ -133,6 +133,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   const [otpCode, setOtpCode] = useState('')
   const [recipient, setRecipient] = useState('')
   const [recipientPq, setRecipientPq] = useState('')
+  const [btcClaimSubmitted, setBtcClaimSubmitted] = useState(false)
   const [btcRefundAddress, setBtcRefundAddress] = useState('')
   const [importJson, setImportJson] = useState('')
   const [importBusy, setImportBusy] = useState(false)
@@ -506,7 +507,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
         )
       }
     } else if (role === 'maker'
-      ? btc?.state === 'funded' && (btc.funding?.confirmations ?? 0) >= 6
+      ? !btcClaimSubmitted && !selected.btcClaimRecorded && btc?.state === 'funded' && (btc.funding?.confirmations ?? 0) >= 6
       : btcClaimed) {
       const maker = role === 'maker'
       actionTitle = maker ? 'Claim BTC' : 'Claim VTR'
@@ -516,8 +517,14 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
           <input type="password" className="input-field" placeholder="Wallet passphrase" value={passphrase} onChange={e => setPassphrase(e.target.value)} />
           <button type="button" className="btn-primary w-full" disabled={!passphrase || busy}
             onClick={() => runAction(
-              () => maker ? btcClaim(selected.id, passphrase, otpCode || undefined)
-                : vtrClaim({ orderId: selected.id, preimage: '', passphrase, otpCode: otpCode || undefined }),
+              async () => {
+                if (maker) {
+                  await btcClaim(selected.id, passphrase, otpCode || undefined)
+                  setBtcClaimSubmitted(true)
+                } else {
+                  await vtrClaim({ orderId: selected.id, preimage: '', passphrase, otpCode: otpCode || undefined })
+                }
+              },
               maker ? 'BTC claim submitted.' : 'VTR claim submitted.'
             )}>{actionTitle}</button>
         </div>

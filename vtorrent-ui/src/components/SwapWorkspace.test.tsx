@@ -192,6 +192,18 @@ describe('swap workspace', () => {
     expect(screen.queryByText('Swap complete')).toBeNull()
   })
 
+  it('does not offer a second BTC claim while the scan still reports funded', async () => {
+    backend.status.mockResolvedValue(fundedBoth)
+    backend.claimBtc.mockResolvedValue({ txid: 'btc-spend' })
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+    const claim = await screen.findByRole('button', { name: 'Claim BTC' })
+    fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), { target: { value: 'pw' } })
+    fireEvent.click(claim)
+    await screen.findByText('BTC claim submitted.')
+    expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Refresh chain state' })).toBeEnabled()
+  })
+
   it('uses the observed BTC secret to claim VTR', async () => {
     backend.status.mockResolvedValue({ ...fundedBoth, btc: { ...fundedBoth.btc, state: 'claimed' } })
     render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)

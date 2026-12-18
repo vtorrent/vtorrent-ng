@@ -18,6 +18,7 @@ pub struct DexOrderResult {
     pub created_at: u64,
     pub maker_pq_address: Option<String>,
     pub match_details: Option<vtorrent_rpc::models::MatchOrderResponse>,
+    pub btc_claim_recorded: bool,
     pub expires_at: u32,
 }
 
@@ -56,6 +57,9 @@ pub async fn get_dex_orders(state: tauri::State<'_, AppState>) -> Result<Vec<Dex
             status: format!("{:?}", o.status).to_ascii_lowercase(),
             created_at: o.created_at,
             maker_pq_address: o.maker_pq_address.clone(),
+            btc_claim_recorded: swaps
+                .get(&hex::encode(o.order_id))
+                .is_some_and(|swap| swap.btc_claim_txid.is_some()),
             match_details: (o.funding_txid.is_some()
                 && o.hash_lock.is_some()
                 && o.preimage.is_some()
@@ -525,10 +529,13 @@ mod tests {
         order.maker_pq_address = Some("QMaker".into());
         order.taker_pq_address = Some("QTaker".into());
         order.taker_address = Some("VTaker".into());
-        rpc.swaps.write().await.insert(
-            hex::encode(order.order_id),
-            vtorrent_node::atomic_swap::SwapState::new(order.order_id, swap.hash_lock),
-        );
+        let mut restored =
+            vtorrent_node::atomic_swap::SwapState::new(order.order_id, swap.hash_lock);
+        restored.btc_claim_txid = Some([8; 32]);
+        rpc.swaps
+            .write()
+            .await
+            .insert(hex::encode(order.order_id), restored);
         rpc.order_book.write().await.add_order(order);
         *state.node.lock().await = Some(crate::state::NodeHandle {
             rpc_state: rpc,
@@ -547,6 +554,7 @@ mod tests {
         assert!(details.get("preimage").is_none());
         assert_eq!(rows[0]["status"], "matched");
         assert_eq!(rows[0]["rate"], 0.0005);
+        assert_eq!(rows[0]["btc_claim_recorded"], true);
     }
 
     fn funding_args(passphrase: &str) -> ImportSwapBtcFundingArgs {

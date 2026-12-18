@@ -202,6 +202,7 @@ export interface LocalTrackerStatus {
 
 export interface DexOrder {
   matchDetails?: MatchOrderResult | null
+  btcClaimRecorded?: boolean
   id: string
   makerAddress: string
   makerPqAddress?: string
