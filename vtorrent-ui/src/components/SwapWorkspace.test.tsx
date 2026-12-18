@@ -8,6 +8,7 @@ import type { DexOrder, SwapChainStatus } from '../hooks/useNode'
 const backend = vi.hoisted(() => ({
   match: vi.fn(),
   importMatch: vi.fn(),
+  importBtcFunding: vi.fn(),
   fundBtc: vi.fn(),
   claimVtr: vi.fn(),
   claimBtc: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('../hooks/useBtc', () => ({
 vi.mock('../hooks/useNode', () => ({
   matchDexOrder: backend.match,
   importSwapMatch: backend.importMatch,
+  importSwapBtcFunding: backend.importBtcFunding,
   btcFund: backend.fundBtc,
   vtrClaim: backend.claimVtr,
   btcClaim: backend.claimBtc,
@@ -100,6 +102,7 @@ describe('swap workspace', () => {
     backend.match.mockResolvedValue({})
     backend.fundBtc.mockResolvedValue({})
     backend.claimVtr.mockResolvedValue({})
+    backend.importBtcFunding.mockResolvedValue({})
   })
   afterEach(cleanup)
 
@@ -190,6 +193,98 @@ describe('swap workspace', () => {
       takerPqAddress: 'QMe',
       makerBtcAddress: 'bcrt1qmaker',
     })
+  })
+
+  it('shows copyable BTC funding details for a separate maker', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    const btcFunding = {
+      txid: 'bt'.repeat(32),
+      refundAddress: 'bcrt1qtest',
+      amountSatoshis: 50_000,
+      expiry: 1_800_151_200,
+    }
+    backend.status.mockResolvedValue({ ...fundedVtr, btcFunding })
+    render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    const details = await screen.findByTestId('btc-funding-details')
+    expect(details).toHaveTextContent('"btc_funding_txid": "btbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbtbt"')
+    expect(details).toHaveTextContent('"btc_refund_address": "bcrt1qtest"')
+    expect(details).toHaveTextContent('"btc_expiry": 1800151200')
+    fireEvent.click(screen.getByRole('button', { name: 'Copy BTC funding details' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"order_id": "order-1"')))
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
+  })
+
+  it('imports taker BTC funding details on the maker and transitions to Claim BTC', async () => {
+    const makerOrder = { ...order, makerAddress: 'VMe' }
+    const btcFunding = {
+      txid: 'bb'.repeat(32),
+      refundAddress: 'bcrt1qrefund',
+      amountSatoshis: 50_000,
+      expiry: 1_800_151_200,
+    }
+    backend.status
+      .mockResolvedValueOnce(fundedVtr)
+      .mockResolvedValue({ ...fundedVtr, btcFunding })
+    const onRefresh = vi.fn()
+    render(<SwapWorkspace orders={[makerOrder]} onRefresh={onRefresh} />)
+    expect(await screen.findByText('Waiting for BTC funding')).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText("Paste the taker's BTC funding JSON"), {
+      target: {
+        value: JSON.stringify({
+          order_id: 'order-1',
+          btc_funding_txid: btcFunding.txid,
+          btc_refund_address: btcFunding.refundAddress,
+          btc_expiry: btcFunding.expiry,
+        }),
+      },
+    })
+    fireEvent.change(screen.getByPlaceholderText('Maker wallet passphrase'), {
+      target: { value: 'maker-pass' },
+    })
+    fireEvent.click(screen.getByTestId('import-btc-funding'))
+    await waitFor(() => expect(backend.importBtcFunding).toHaveBeenCalledWith({
+      orderId: 'order-1',
+      btcFundingTxid: btcFunding.txid,
+      btcRefundAddress: btcFunding.refundAddress,
+      btcExpiry: btcFunding.expiry,
+      passphrase: 'maker-pass',
+      otpCode: undefined,
+    }))
+    expect(await screen.findByRole('button', { name: 'Claim BTC' })).toBeInTheDocument()
+    expect(onRefresh).toHaveBeenCalled()
+  })
+
+  it('shows inline validation and backend errors for BTC funding import', async () => {
+    const makerOrder = { ...order, makerAddress: 'VMe' }
+    render(<SwapWorkspace orders={[makerOrder]} onRefresh={vi.fn()} />)
+    expect(await screen.findByText('Waiting for BTC funding')).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText("Paste the taker's BTC funding JSON"), {
+      target: { value: '{"order_id":"wrong-order","btc_funding_txid":"aa","btc_refund_address":"bcrt1qrefund","btc_expiry":1800151200}' },
+    })
+    fireEvent.change(screen.getByPlaceholderText('Maker wallet passphrase'), {
+      target: { value: 'maker-pass' },
+    })
+    fireEvent.click(screen.getByTestId('import-btc-funding'))
+    expect(await screen.findByText('BTC funding order id does not match the selected order')).toBeInTheDocument()
+    expect(backend.importBtcFunding).not.toHaveBeenCalled()
+
+    backend.importBtcFunding.mockRejectedValueOnce(new Error('BTC funding details conflict with recorded swap terms'))
+    fireEvent.change(screen.getByPlaceholderText("Paste the taker's BTC funding JSON"), {
+      target: {
+        value: JSON.stringify({
+          order_id: 'order-1',
+          btc_funding_txid: 'cc'.repeat(32),
+          btc_refund_address: 'bcrt1qrefund',
+          btc_expiry: 1_800_151_200,
+        }),
+      },
+    })
+    fireEvent.click(screen.getByTestId('import-btc-funding'))
+    expect(await screen.findByText('BTC funding details conflict with recorded swap terms')).toBeInTheDocument()
   })
 
 })

@@ -14,6 +14,7 @@ import {
   btcFund,
   getSwapDeadlines,
   getSwapStatus,
+  importSwapBtcFunding,
   importSwapMatch,
   matchDexOrder,
   reconcileBtcSwap,
@@ -125,6 +126,11 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
   const [importBusy, setImportBusy] = useState(false)
   const [importError, setImportError] = useState('')
   const [importMessage, setImportMessage] = useState('')
+  const [btcFundingImportJson, setBtcFundingImportJson] = useState('')
+  const [btcFundingImportBusy, setBtcFundingImportBusy] = useState(false)
+  const [btcFundingImportError, setBtcFundingImportError] = useState('')
+  const [btcFundingImportMessage, setBtcFundingImportMessage] = useState('')
+  const [btcFundingCopied, setBtcFundingCopied] = useState(false)
 
   useEffect(() => {
     if (!btcAddress) generateBtcAddress()
@@ -241,10 +247,81 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
     }
   }
 
+  const runBtcFundingImport = async () => {
+    if (!selected) return
+    setBtcFundingImportBusy(true)
+    setBtcFundingImportError('')
+    setBtcFundingImportMessage('')
+    try {
+      const parsed: unknown = JSON.parse(btcFundingImportJson)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('BTC funding details must be a JSON object')
+      }
+      const record = parsed as Record<string, unknown>
+      const str = (snake: string, camel: string) => {
+        const value = record[camel] ?? record[snake]
+        return typeof value === 'string' ? value.trim() : ''
+      }
+      const orderId = str('order_id', 'orderId')
+      const txid = str('btc_funding_txid', 'btcFundingTxid')
+      const refundAddress = str('btc_refund_address', 'btcRefundAddress')
+      const expiryValue = Number(record.btc_expiry ?? record.btcExpiry)
+      if (!orderId || !txid || !refundAddress || !Number.isFinite(expiryValue) || expiryValue <= 0) {
+        throw new Error('BTC funding details are missing required fields')
+      }
+      if (orderId !== selected.id) {
+        throw new Error('BTC funding order id does not match the selected order')
+      }
+      if (!passphrase) throw new Error('Wallet passphrase is required')
+      await importSwapBtcFunding({
+        orderId: selected.id,
+        btcFundingTxid: txid,
+        btcRefundAddress: refundAddress,
+        btcExpiry: expiryValue,
+        passphrase,
+        otpCode: otpCode || undefined,
+      })
+      setBtcFundingImportMessage('BTC funding details imported. Claim BTC next.')
+      setBtcFundingImportJson('')
+      await loadStatus(selected.id)
+      onRefresh()
+    } catch (err) {
+      setBtcFundingImportError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBtcFundingImportBusy(false)
+    }
+  }
+
+  const copyBtcFundingDetails = async () => {
+    if (!selected || !status?.btcFunding) return
+    const text = JSON.stringify({
+      order_id: selected.id,
+      btc_funding_txid: status.btcFunding.txid,
+      btc_refund_address: status.btcFunding.refundAddress,
+      btc_expiry: status.btcFunding.expiry,
+    }, null, 2)
+    try {
+      await navigator.clipboard.writeText(text)
+      setBtcFundingCopied(true)
+      window.setTimeout(() => setBtcFundingCopied(false), 2000)
+    } catch {
+      setError('Could not copy BTC funding details')
+    }
+  }
+
   const vtr = status?.vtr
   const btc = status?.btc
+  const btcFunding = status?.btcFunding ?? null
   const vtrFunded = Boolean(vtr?.funding)
-  const btcFunded = Boolean(btc?.funding)
+  const btcFunded = Boolean(btc?.funding || btcFunding)
+  const btcFundingDetailsText = selected && btcFunding
+    ? JSON.stringify({
+        order_id: selected.id,
+        btc_funding_txid: btcFunding.txid,
+        btc_refund_address: btcFunding.refundAddress,
+        btc_expiry: btcFunding.expiry,
+      }, null, 2)
+    : ''
   const vtrClaimed = vtr?.state === 'claimed' || vtr?.state === 'claim_confirming'
   const btcClaimed = btc?.state === 'claimed' || btc?.state === 'claim_confirming'
   const refunded = Boolean(
@@ -351,6 +428,53 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
       } else {
         actionTitle = 'Waiting for BTC funding'
         actionBody = 'The taker must fund the BTC HTLC before the swap can settle.'
+        actionControls = (
+          <div className="space-y-3">
+            <p className="text-xs text-gray-400">
+              Paste the taker&apos;s BTC funding details JSON. The exact HTLC terms
+              and confirmed funding transaction are verified before the swap records them.
+            </p>
+            <textarea
+              className="input-field font-mono text-xs"
+              rows={4}
+              placeholder="Paste the taker's BTC funding JSON"
+              value={btcFundingImportJson}
+              onChange={event => setBtcFundingImportJson(event.target.value)}
+              disabled={btcFundingImportBusy}
+            />
+            <input
+              type="password"
+              className="input-field"
+              placeholder="Maker wallet passphrase"
+              value={passphrase}
+              onChange={event => setPassphrase(event.target.value)}
+              disabled={btcFundingImportBusy}
+            />
+            <input
+              type="text"
+              className="input-field"
+              placeholder="Maker 2FA code (if enabled)"
+              value={otpCode}
+              onChange={event => setOtpCode(event.target.value)}
+              disabled={btcFundingImportBusy}
+            />
+            <button
+              type="button"
+              data-testid="import-btc-funding"
+              className="btn-primary w-full"
+              disabled={!btcFundingImportJson || !passphrase || btcFundingImportBusy}
+              onClick={() => void runBtcFundingImport()}
+            >
+              {btcFundingImportBusy ? 'Importing BTC funding…' : 'Import BTC funding'}
+            </button>
+            {btcFundingImportError && (
+              <p className="text-xs text-red-400">{btcFundingImportError}</p>
+            )}
+            {btcFundingImportMessage && (
+              <p className="text-xs text-emerald-400">{btcFundingImportMessage}</p>
+            )}
+          </div>
+        )
       }
     } else if (!vtrClaimed && !btcClaimed) {
       if (role === 'taker') {
@@ -651,6 +775,27 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
                 }`}>
                   BTC HTLC deadline: {relativeTime(deadline.secondsRemaining)}
                   {atRisk ? ' · funds at risk' : ''}
+                </div>
+              )}
+
+              {btcFunding && (
+                <div
+                  data-testid="btc-funding-details"
+                  className="rounded-lg border border-navy-700/60 bg-navy-900/40 p-3 space-y-2"
+                >
+                  <p className="text-xs text-gray-300">
+                    Share these BTC funding details with the maker:
+                  </p>
+                  <pre className="text-[11px] font-mono text-gray-400 whitespace-pre-wrap break-all">
+                    {btcFundingDetailsText}
+                  </pre>
+                  <button
+                    type="button"
+                    className="btn-secondary text-xs"
+                    onClick={() => void copyBtcFundingDetails()}
+                  >
+                    {btcFundingCopied ? 'Copied' : 'Copy BTC funding details'}
+                  </button>
                 </div>
               )}
 
