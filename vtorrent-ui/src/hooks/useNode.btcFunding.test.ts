@@ -32,7 +32,18 @@ vi.mock('../api', () => ({
   describeError: vi.fn(),
 }))
 
-import { importSwapBtcFunding } from './useNode'
+import { cancelDexOrder, importSwapBtcFunding, placeDexOrder } from './useNode'
+
+it('maps desktop order placement and cancellation to the same order ID', async () => {
+  api.isTauri.mockReturnValue(true)
+  api.tauriInvoke.mockResolvedValueOnce({ order_id: 'sale' })
+  const order = await placeDexOrder({ makerAddress: 'VMe', makerBtcAddress: 'bcrt1qmaker',
+    offerAmountSatoshis: 100000000, offerAsset: 'VTR', requestAmountSatoshis: 50000,
+    requestAsset: 'BTC', expirySecs: 86400, passphrase: 'test' })
+  expect(order.orderId).toBe('sale')
+  await cancelDexOrder(order.orderId)
+  expect(api.tauriInvoke).toHaveBeenLastCalledWith('cancel_dex_order', { orderId: 'sale' })
+})
 
 const request = {
   orderId: 'order-1',

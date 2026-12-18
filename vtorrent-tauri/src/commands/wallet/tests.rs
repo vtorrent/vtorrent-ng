@@ -1192,11 +1192,17 @@ async fn dex_and_swap_commands_require_desktop_wallet_auth() {
         .to_string();
     let error = crate::commands::dex::place_dex_order(
         state.clone(),
-        foreign,
-        None,
-        100_000_000,
-        "BTC".into(),
-        100_000_000,
+        vtorrent_rpc::models::PlaceOrderRequest {
+            maker_address: foreign,
+            maker_btc_address: None,
+            offer_amount_satoshis: 100_000_000,
+            offer_asset: "VTR".into(),
+            request_amount_satoshis: 100_000_000,
+            request_asset: "BTC".into(),
+            expiry_secs: 86400,
+            passphrase: String::from("pw").into(),
+            otp_code: None,
+        },
     )
     .await
     .unwrap_err();

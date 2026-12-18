@@ -201,6 +201,7 @@ export interface LocalTrackerStatus {
 }
 
 export interface DexOrder {
+  matchDetails?: MatchOrderResult | null
   id: string
   makerAddress: string
   makerPqAddress?: string
@@ -349,10 +350,8 @@ async function fetchTorrentSessions(): Promise<TorrentSession[]> {
 }
 
 async function fetchDexOrders(): Promise<DexOrder[]> {
-  if (isTauri()) {
-    return camel(await tauriInvoke<DexOrder[]>('get_dex_orders')) as DexOrder[]
-  }
-  return camel(await rpcGet<unknown[]>('/api/v1/dex/orders')) as DexOrder[]
+  const rows: DexOrder[] = camel(isTauri() ? await tauriInvoke('get_dex_orders') : await rpcGet('/api/v1/dex/orders'))
+  return rows.map(order => ({ ...order, status: order.status.toLowerCase() }))
 }
 
 async function fetchStakingStatus(): Promise<StakingStatus> {
@@ -783,12 +782,9 @@ export async function placeDexOrder(req: {
   requestAsset: string
   expirySecs: number
   passphrase: string
+  otpCode?: string
 }): Promise<{ orderId: string; htlcAddress: string | null; hashLock: string }> {
-  if (isTauri()) {
-    return tauriInvoke('place_dex_order', req)
-  }
-  return camel(
-    await rpcPost<unknown>('/api/v1/dex/order', {
+  const args = {
       maker_address: req.makerAddress,
       maker_btc_address: req.makerBtcAddress ?? null,
       offer_amount_satoshis: req.offerAmountSatoshis,
@@ -797,13 +793,14 @@ export async function placeDexOrder(req: {
       request_asset: req.requestAsset,
       expiry_secs: req.expirySecs,
       passphrase: req.passphrase,
-    })
-  )
+      otp_code: req.otpCode ?? null,
+  }
+  return camel(isTauri() ? await tauriInvoke('place_dex_order', { args }) : await rpcPost('/api/v1/dex/order', args))
 }
 
 export async function cancelDexOrder(id: string): Promise<void> {
   if (isTauri()) {
-    return tauriInvoke('cancel_dex_order', { id })
+    return tauriInvoke('cancel_dex_order', { orderId: id })
   }
   await rpcDelete(`/api/v1/dex/order/${id}`)
 }
@@ -831,7 +828,7 @@ export interface SwapActionResult {
   status: string
 }
 
-/** Match an order as the taker, funding the maker's VTR HTLC. */
+/** The maker locks VTR for the taker's recipient keys. */
 export async function matchDexOrder(req: {
   orderId: string
   takerAddress: string

@@ -311,7 +311,7 @@ pub async fn match_dex_order_with_wif(
     Ok(match_response(&prepared_order))
 }
 
-fn match_response(order: &vtorrent_node::atomic_swap::SwapOrder) -> MatchOrderResponse {
+pub fn match_response(order: &vtorrent_node::atomic_swap::SwapOrder) -> MatchOrderResponse {
     MatchOrderResponse {
         order_id: hex::encode(order.order_id),
         maker_address: order.maker_address.clone(),

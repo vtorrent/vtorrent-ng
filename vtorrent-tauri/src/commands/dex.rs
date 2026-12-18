@@ -15,7 +15,9 @@ pub struct DexOrderResult {
     pub request_asset: String,
     pub rate: f64,
     pub status: String,
-    pub created_at: u32,
+    pub created_at: u64,
+    pub maker_pq_address: Option<String>,
+    pub match_details: Option<vtorrent_rpc::models::MatchOrderResponse>,
     pub expires_at: u32,
 }
 
@@ -50,13 +52,15 @@ pub async fn get_dex_orders(state: tauri::State<'_, AppState>) -> Result<Vec<Dex
             offer_asset: "VTR".into(),
             request_amount_satoshis: o.target_amount,
             request_asset: o.target_asset.clone(),
-            rate: if o.target_amount > 0 {
-                o.vtr_amount as f64 / o.target_amount as f64
-            } else {
-                0.0
-            },
-            status: format!("{:?}", o.status),
-            created_at: 0,
+            rate: o.rate(),
+            status: format!("{:?}", o.status).to_ascii_lowercase(),
+            created_at: o.created_at,
+            maker_pq_address: o.maker_pq_address.clone(),
+            match_details: (o.funding_txid.is_some()
+                && o.hash_lock.is_some()
+                && o.preimage.is_some()
+                && swaps.contains_key(&hex::encode(o.order_id)))
+            .then(|| vtorrent_rpc::handlers::match_response(o)),
             expires_at: o.expiry,
         })
         .collect())
@@ -65,113 +69,22 @@ pub async fn get_dex_orders(state: tauri::State<'_, AppState>) -> Result<Vec<Dex
 #[tauri::command]
 pub async fn place_dex_order(
     state: tauri::State<'_, AppState>,
-    maker_address: String,
-    maker_btc_address: Option<String>,
-    vtr_amount: u64,
-    target_asset: String,
-    target_amount: u64,
-) -> Result<DexOrderResult> {
-    use vtorrent_node::atomic_swap::{AtomicSwap, SwapOrder, MAX_HTLC_LOCKTIME, MIN_HTLC_LOCKTIME};
-
+    args: vtorrent_rpc::models::PlaceOrderRequest,
+) -> Result<vtorrent_rpc::models::PlaceOrderResponse> {
     let guard = state.node.lock().await;
-    let handle = guard
+    let rpc = &guard
         .as_ref()
-        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
-    let rpc = &handle.rpc_state;
-    let wallet_address = state
-        .wallet
-        .lock()
-        .map_err(|_| TauriError::WalletLocked)?
-        .as_ref()
-        .and_then(|wallet| wallet.default_address().map(|address| address.to_string()))
-        .ok_or(TauriError::WalletNotInitialized)?;
-    if maker_address != wallet_address {
-        return Err(TauriError::Unauthorized(
-            "The maker address must belong to the open wallet".into(),
-        ));
-    }
-
-    // Validation mirrors the RPC handler (previously the desktop app accepted
-    // zero-amount orders, invalid maker addresses, and unbounded expiry —
-    // producing orders that could never be funded or matched).
-    if vtr_amount == 0 || target_amount == 0 {
-        return Err(TauriError::InvalidInput(format!(
-            "DEX order amounts must be greater than zero (offer: {} sats, request: {} sats)",
-            vtr_amount, target_amount
-        )));
-    }
-    if target_asset.trim().is_empty() {
-        return Err(TauriError::InvalidInput(
-            "Requested asset is required — specify the target asset (e.g. \"BTC\")".into(),
-        ));
-    }
-    if target_asset.eq_ignore_ascii_case("BTC") {
-        vtorrent_wallet_service::swap_policy::validate_swap_amounts(vtr_amount, target_amount)
-            .map_err(TauriError::InvalidInput)?;
-    } else {
-        vtorrent_wallet_service::swap_policy::validate_vtr_amount(vtr_amount)
-            .map_err(TauriError::InvalidInput)?;
-    }
-    if vtorrent_core::address::validate_p2pkh(&maker_address).is_err() {
-        return Err(TauriError::InvalidInput(format!(
-            "Invalid maker address: {}",
-            maker_address
-        )));
-    }
-    // A malformed BTC address is only rejected during btc_fund — after the
-    // maker's VTR is already locked in the HTLC. Reject it up front.
-    if let Some(btc_addr) = &maker_btc_address {
-        if btc_addr
-            .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
-            .is_err()
-        {
-            return Err(TauriError::InvalidInput(format!(
-                "Invalid maker BTC address: {}",
-                btc_addr
-            )));
-        }
-    }
-    let locktime = 86400u32;
-    if !(MIN_HTLC_LOCKTIME..=MAX_HTLC_LOCKTIME).contains(&locktime) {
-        return Err(TauriError::InvalidInput(
-            "DEX order expiry outside valid range".into(),
-        ));
-    }
-
-    // Seed the order with a preimage/hash_lock so the HTLC legs can be built
-    // (orders without a hash lock strand the VTR funding at btc_fund time).
-    let swap = AtomicSwap::new();
-    let mut order = SwapOrder::new(
-        maker_address,
-        vtr_amount,
-        target_asset,
-        target_amount,
-        locktime,
-    );
-    order.hash_lock = Some(swap.hash_lock);
-    order.preimage = Some(swap.preimage);
-    order.maker_btc_address = maker_btc_address;
-    let result = DexOrderResult {
-        id: hex::encode(order.order_id),
-        maker_address: order.maker_address.clone(),
-        offer_amount_satoshis: order.vtr_amount,
-        offer_asset: "VTR".into(),
-        request_amount_satoshis: order.target_amount,
-        request_asset: order.target_asset.clone(),
-        rate: if order.target_amount > 0 {
-            order.vtr_amount as f64 / order.target_amount as f64
-        } else {
-            0.0
-        },
-        status: format!("{:?}", order.status),
-        created_at: 0,
-        expires_at: order.expiry,
-    };
-    vtorrent_rpc::swap_recovery::persist(rpc, &order, None)
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
+        .rpc_state;
+    crate::commands::wallet::authorize_wallet(
+        state.inner(),
+        &args.passphrase,
+        args.otp_code.as_deref(),
+    )?;
+    state.sync_swap_wallet(rpc).await?;
+    vtorrent_rpc::handlers::place_dex_order_with_state(rpc, args)
         .await
-        .map_err(TauriError::from)?;
-    rpc.order_book.write().await.add_order(order);
-    Ok(result)
+        .map_err(TauriError::from)
 }
 
 #[tauri::command]
@@ -593,6 +506,48 @@ pub async fn swap_refund(
 mod tests {
     use super::*;
     use tauri::Manager;
+
+    #[tokio::test]
+    async fn funded_order_exports_public_match_only() {
+        use vtorrent_node::atomic_swap::{AtomicSwap, OrderStatus, SwapOrder};
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let rpc = vtorrent_rpc::state::AppState::new();
+        let mut order = SwapOrder::new("VMaker".into(), 100_000_000, "BTC".into(), 50_000, 86400);
+        let swap = AtomicSwap::new();
+        order.status = OrderStatus::Matched;
+        order.hash_lock = Some(swap.hash_lock);
+        order.preimage = Some(swap.preimage);
+        order.funding_txid = Some([7; 32]);
+        order.maker_pq_address = Some("QMaker".into());
+        order.taker_pq_address = Some("QTaker".into());
+        order.taker_address = Some("VTaker".into());
+        rpc.swaps.write().await.insert(
+            hex::encode(order.order_id),
+            vtorrent_node::atomic_swap::SwapState::new(order.order_id, swap.hash_lock),
+        );
+        rpc.order_book.write().await.add_order(order);
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc,
+            network: "vtorrent-regtest".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
+        });
+        let rows = serde_json::to_value(get_dex_orders(state).await.unwrap()).unwrap();
+        let details = &rows[0]["match_details"];
+        assert_eq!(details["funding_txid"], "07".repeat(32));
+        assert_eq!(details["taker_address"], "VTaker");
+        assert_eq!(details["maker_pq_address"], "QMaker");
+        assert_eq!(details["taker_pq_address"], "QTaker");
+        assert!(details.get("preimage").is_none());
+        assert_eq!(rows[0]["status"], "matched");
+        assert_eq!(rows[0]["rate"], 0.0005);
+    }
 
     fn funding_args(passphrase: &str) -> ImportSwapBtcFundingArgs {
         ImportSwapBtcFundingArgs {
