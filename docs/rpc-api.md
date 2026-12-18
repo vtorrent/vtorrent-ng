@@ -783,6 +783,60 @@ bounded to the most recent 200,000 blocks.
 
 ## Atomic Swap
 
+### POST /api/v1/swap/import-btc-funding
+
+Import the taker's confirmed BTC funding terms on the maker's separate node.
+Protected by the configured API key and maker wallet authentication (passphrase
+plus optional TOTP). The local order must exist, hold the maker preimage, and
+belong to the unlocked wallet's `V…` address.
+
+**Request:**
+```json
+{
+  "order_id": "<64 hex chars>",
+  "btc_funding_txid": "<Bitcoin display-order txid>",
+  "btc_refund_address": "bcrt1...",
+  "btc_expiry": 1800151200,
+  "passphrase": "wallet-passphrase",
+  "otp_code": "123456"
+}
+```
+
+`btc_funding_txid` is accepted in Bitcoin display order (the same order used by
+`btc-fund`, `btc.funding.txid`, and block explorers). `btc_expiry` is the
+taker's actual funded expiry; it must leave more than the minimum claim window
+(`now + MIN_BTC_SWAP_WINDOW`) and satisfy the VTR claim safety margin
+(`btc_expiry + SWAP_CLAIM_SAFETY_MARGIN <= order.expiry`).
+
+The handler rebuilds the exact BTC HTLC from the maker order terms, supplied
+refund address, and expiry, then verifies the confirmed funding transaction
+through the existing BTC SPV funding verifier (exact script/amount, six
+confirmations, unspent, valid tip). Only after verification does it record
+`btc_funding_txid`, `taker_btc_refund_address`, `btc_amount`, and `btc_expiry`
+in the maker `SwapState` and encrypted recovery journal. Identical retries are
+idempotent; conflicting terms return `400` without mutation; persistence
+failure returns an error and leaves memory unchanged.
+
+**Response:**
+```json
+{
+  "order_id": "<64 hex chars>",
+  "btc_funding": {
+    "txid": "<Bitcoin display-order txid>",
+    "refund_address": "bcrt1...",
+    "amount_satoshis": 50000,
+    "expiry": 1800151200
+  },
+  "status": "BtcFunded"
+}
+```
+
+`GET /api/v1/swap/{order_id}/status` and `POST /api/v1/swap/reconcile` include
+the optional same `btc_funding` object whenever BTC funding terms are recorded
+(including for the taker after `btc-fund`), so either side can display or copy
+them. `POST /api/v1/swap/btc-claim` remains independently verified and performs
+a fresh SPV check before revealing the preimage.
+
 ### POST /api/v1/swap/btc-fund
 
 Fund the BTC side after the exact VTR contract has six local confirmations.

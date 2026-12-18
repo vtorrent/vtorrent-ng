@@ -268,7 +268,9 @@ open regtest BTC swap state; it does not reset the VTR chain or VTR faucet.
       `seed3.vtorrent.org:18448` and the matching `btc_faucet_url`; rebuild the
       desktop app after changing it.
 - [ ] Run a desktop **Get test BTC** claim and an independent-client swap journey
-      before marking live field validation complete.
+      before marking live field validation complete. The two-release-daemon swap
+      journey completed on 2026-12-18; live desktop GUI clicks and
+      interrupted/refund recovery field evidence remain.
 
 ### Verification
 
@@ -331,8 +333,20 @@ TESTNET_IMAGE=vtorrent/node:<tag> bash scripts/smoke/public-testnet-compose.sh
   confirmations; duplicate and invalid claims returned `400`;
   `/api/v1/info` still returned `404`; and a local daemon synced its BTC SPV
   wallet to the shared peer and received a live 0.1 BTC claim
-  (txid `1aa965d6…2acb`, block `114`). The independent-client swap field
-  journey remains pending.
+  (txid `1aa965d6…2acb`, block `114`).
+- Independent-client swap field journey completed 2026-12-18 using two separate
+  release daemon clients on the live public testnet and shared BTC peer, with
+  the new `POST /api/v1/swap/import-btc-funding` handoff:
+  - order `9b2f76f1…55f6` (10 VTR for 50,000 sats BTC);
+  - VTR HTLC funding `9b153ee9…be1c` at VTR height `147187`;
+  - taker BTC funding `0245602e…5b60` at regtest block `551` (6+ confirmations);
+  - maker imported the taker's `btc_funding` terms, then claimed BTC in
+    `0c1fd494…fe37` at block `562` (13+ confirmations);
+  - the separate taker observed the revealed preimage and claimed VTR in
+    `4e2d205a…73a9` at VTR height `147280` (6+ confirmations), with both
+    daemons reporting VTR `claimed` / BTC `claimed`.
+  - The interrupted/refund field recovery journey and live desktop GUI click
+    path remain pending; the desktop copy/import UI is covered by component tests.
 
 ## Monitoring and producer watchdog
 

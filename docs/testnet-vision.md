@@ -97,10 +97,11 @@ action. Targeted Rust/frontend tests, sidecar unit tests, and a compose smoke ru
 through a temporary subnet-adjusted harness passed locally. The services were
 deployed on `seed3.vtorrent.org` on 2026-12-17: live HTTPS faucet status, a
 fixed-drip claim with six confirmations, duplicate/invalid rejection, Caddy 404
-isolation, and a local daemon BTC SPV receive were verified. An
-independent-client swap field journey and live desktop GUI **Get test BTC** click
-remain open release evidence; until those run, exchange field validation is
-pending.
+isolation, and a local daemon BTC SPV receive were verified. The separate-client
+BTC funding import endpoint/UI landed on 2026-12-18, and two independent
+release-daemon clients completed a live public-testnet VTR/BTC swap with 6+
+confirmations on both chains. Interrupted/refund field recovery and live desktop
+GUI **Get test BTC**/swap clicks remain open release evidence.
 
 ## 5. Encrypted P2P messaging
 

@@ -52,8 +52,21 @@ interoperability testing, a security review, or a soak on the final image.
   while RPC `18443`/`8080` are closed. Live checks verified faucet status, a
   fresh `bcrt1` claim (`7fa799d4…`, block `105`, six confirmations), duplicate
   and invalid rejection, `/api/v1/info` 404, and a local daemon BTC SPV wallet
-  receiving a live 0.1 BTC claim (`1aa965d6…`, block `114`). An
-  independent-client swap field journey remains pending.
+  receiving a live 0.1 BTC claim (`1aa965d6…`, block `114`). The
+  independent-client swap field journey was completed on 2026-12-18 (next
+  bullet).
+- Separate-client BTC funding handoff landed on `fix/btc-funding-import`
+  (`75e65c4c`, `8d44ab47`, `345202f2`): protected
+  `POST /api/v1/swap/import-btc-funding` + Tauri command + swap workspace
+  copy/import UI; sidecar/unit/UI tests cover validation, expiry policy, txid
+  display-order round-trip, idempotency, persistence failure, and UI transitions.
+  On 2026-12-18 two independent release-daemon clients completed a live
+  public-testnet swap using the new handoff: VTR funding
+  `9b153ee9…be1c` (height `147187`), BTC funding `0245602e…5b60` (block `551`),
+  maker BTC claim `0c1fd494…fe37` (block `562`), taker VTR claim
+  `4e2d205a…73a9` (height `147280`), both sides reporting claimed after 6+
+  confirmations. Interrupted/refund field recovery and live desktop GUI clicks
+  remain pending.
 - Per-session incentive payment failures and retry landed on
   `feat/incentive-failure-mapping` (`e572fe60`) with targeted Rust and frontend
   tests and the full release gate above. `PeerBandwidthAccount` stores the
@@ -76,7 +89,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Client compatibility | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 verified in both directions with MSE/PE |
 | Earnings | Strong | Lifetime totals, average yield, CSV export, and per-session payment-failure explanations with retry landed |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
-| Exchange | Partial | Shared BTC regtest service/faucet and desktop Get test BTC implemented with local compose smoke and targeted tests; deploy to seed3 and run independent-client swap field journey |
+| Exchange | Strong | Shared regtest/faucet deployed on seed3; separate-client swap handoff landed; two independent release clients completed a live public-testnet swap with 6+ confirmations on both chains; interrupted recovery and desktop GUI field clicks remain |
 | Messaging | Implemented (Phase 2A, 2B-1 desktop, 2B-2 RPC/daemon, 2B-3 relay) | Noise IK messaging, requests, presence, address proof, threads/magnets, notifications, shared chat runtime, authenticated `/api/v1/chat` daemon/desktop RPC, and direct-first best-effort relay through up to 3 connected mutual peers landed; only public internet/NAT field validation remains. Relay sees encrypted frames plus source/target/timing/size metadata, is best effort with quotas and no store-and-forward, and adds no delivery state. Daemon public-testnet overlay is enabled |
 | Access policy | Verified | Configurable 100 VTR hold for add and resume; chat reuses it |
 
@@ -181,9 +194,9 @@ needs a signed off-chain layer.
 
 | Capability | State | Evidence | Gap |
 |---|---|---|---|
-| VTR and BTC order book | Partial | `TradePage.tsx`, DEX handlers, atomic-swap protocol | Polish and run the full journey on the shared regtest environment |
-| Atomic-swap recovery | Partial | Protocol, recovery handlers, and tests; shared regtest node/faucet and desktop BTC peer wiring landed | Independent-client swap field journey on the deployed seed host and more adversarial tests |
-| Shared BTC test environment | Deployed (live faucet/SPV verified; swap field journey pending) | Public-testnet compose `btc` + `btc-faucet` deployed on `seed3.vtorrent.org` on 2026-12-17 with `vtr-testnet-btc` network and Caddy allowlist; sidecar 7/7 unit tests; bundle `testnet.json` optional `btc_peer`/`btc_faucet_url`; `start_node` peer validation/env precedence; `TestnetStatusCard` BTC status and **Get test BTC**; local compose smoke passed via temporary subnet-adjusted harness (`vtorrent/node:testnet-41516db`; committed smoke blocked locally by unrelated `172.29.0.0/16` Docker network and default image Q fixture mismatch); live HTTPS status/claim/6 confirmations and a local daemon BTC SPV receive verified | Run an independent-client swap field journey; live desktop GUI **Get test BTC** click pending field validation |
+| VTR and BTC order book | Partial | `TradePage.tsx`, DEX handlers, atomic-swap protocol; live two-client public-testnet swap completed with separate-client funding import (`9b2f76f1…`) | Interrupted/refund field recovery, desktop GUI swap field journey, and UI polish |
+| Atomic-swap recovery | Partial | Protocol, recovery handlers, and tests; separate-client BTC funding import (`POST /api/v1/swap/import-btc-funding`) and live two-daemon swap through funding/claim verified | Interrupted/refund field recovery and more adversarial tests |
+| Shared BTC test environment | Verified (two-client swap field journey complete) | Public-testnet compose `btc` + `btc-faucet` deployed on `seed3.vtorrent.org` on 2026-12-17; sidecar/unit/UI tests; bundle `testnet.json` `btc_peer`/`btc_faucet_url`; `start_node` peer validation/env precedence; `TestnetStatusCard` **Get test BTC**; live HTTPS status/claim/6 confirmations and daemon BTC SPV receive; separate release-daemon makers/takers completed a public-testnet swap (`9b153ee9…` VTR funding, `0245602e…` BTC funding, `0c1fd494…` BTC claim, `4e2d205a…` VTR claim) with both sides claimed | Live desktop GUI **Get test BTC** click and interrupted-swap recovery field evidence pending |
 | Encrypted direct messages | Implemented (Phase 2A desktop, Phase 2B-2 RPC/daemon, Phase 2B-3 relay) | Noise IK sessions, stateless transport, store v3, `ChatEngine`, shared `vtorrent-chat-runtime` worker used by Tauri and RPC/daemon, `HotWalletData` v3 chat secrets, `/api/v1/chat` routes, real-overlay request/accept/message and two-client shared-runtime tests, overlay chat relay tags 0x13/0x14/0x15 with bounded route cache/quotas, direct-first runtime fallback, and three-node real-overlay relay tests | Public internet and NAT field evidence |
 | Contact discovery and blocking | Implemented (Phase 2A desktop, Phase 2B-2 RPC/daemon, Phase 2B-3 relay) | QR requests, explicit and crossed acceptance, block/mute, presence, address proof, and desktop notifications; the same lifecycle is exposed through `/api/v1/chat` with tests; handshake/contact frames use the same direct-first relay fallback | Public internet and NAT field validation |
 | Torrent and trade conversations | Implemented (Phase 2B-1 desktop, Phase 2B-2 RPC/daemon, Phase 2B-3 relay) | `vtorrent-chat/src/structured.rs`, `engine.rs`, store v3, structured thread/magnet send/receive/retry/restart tests, thread filter/summary tests, `/api/v1/chat` messages/threads handlers, `ChatPage.tsx`/`ChatMagnetCard.tsx` UI tests, and three-node real-overlay structured thread/magnet relay | Public internet and NAT field evidence |
@@ -249,16 +262,17 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 2026-12-14. The shared BTC regtest service/faucet and desktop configuration with
 **Get test BTC** are implemented, deployed on `seed3.vtorrent.org` on
 2026-12-17, and verified live for HTTPS faucet status/claim/confirmations and a
-local daemon BTC SPV receive. The remaining release evidence is still open: run
-the independent-client swap field journey, run Linux and Windows smoke journeys,
-and complete a fresh full gate plus a new soak on the final image. Do not mark
-the shared environment fully field-verified until the independent-client swap
-journey runs.
+local daemon BTC SPV receive. On 2026-12-18 the separate-client BTC funding
+handoff enabled two independent release-daemon clients to complete a live
+public-testnet VTR/BTC swap with 6+ confirmations on both chains. The remaining
+release evidence is still open: interrupted/refund field recovery and desktop
+GUI field clicks, Linux and Windows smoke journeys, and a fresh full gate plus a
+new soak on the final image.
 
 | Item | Size | Why |
 |---|---|---|
 | Independent client interoperability matrix | M | Transmission and qBittorrent passed in both directions |
-| Shared BTC test environment swap field journey | M | Services deployed on seed3 with live faucet/SPV receipt; prove an independent-client swap journey |
+| Shared BTC desktop GUI and interrupted-recovery field journey | S | Live two-client swap through release daemons verified; prove desktop GUI clicks and interrupt/recover path |
 | Linux and Windows smoke journeys | M | The testnet is a desktop product |
 | Fresh full gate and a new soak on the final image | L | Release evidence |
 
@@ -312,7 +326,7 @@ machines with the shipped desktop build:
 | Decision | Recommended default | Owner |
 |---|---|---|
 | Which funds count for the 100 VTR threshold | Implemented: confirmed spendable, staked, and delegated; decide whether to subtract swap reservations | Product |
-| Testnet Bitcoin environment | Deployed shared regtest `btc` + `btc-faucet` on `seed3.vtorrent.org` with live HTTPS faucet/SPV receive verified; bundled `testnet.json` `btc_peer`/`btc_faucet_url` and desktop **Get test BTC**; run an independent-client swap field journey before calling fully verified | Release |
+| Testnet Bitcoin environment | Deployed shared regtest `btc` + `btc-faucet` on `seed3.vtorrent.org`; live HTTPS faucet/SPV receive and two-release-client public-testnet swap verified; bundled `testnet.json` `btc_peer`/`btc_faucet_url`, desktop **Get test BTC**, and separate-client funding import landed; desktop GUI click/swap and interrupted-recovery field evidence remain | Release |
 | Discover metadata storage | Signed off-chain records with on-chain commitments | Architecture |
 | Chat protocol | A reviewed end-to-end encrypted protocol, separate identity keys | Security and product |
 | Private torrent support | Enforce isolation and hide private torrents from public discovery | Product |
@@ -343,8 +357,12 @@ machines with the shipped desktop build:
   `172.29.0.0/16` and the default `testnet-f13c233` image rejected the pre-existing
   Q fixture. The services were deployed to `seed3.vtorrent.org` on 2026-12-17;
   live HTTPS status, claim and six confirmations, duplicate/invalid rejection,
-  Caddy 404 isolation, and a local daemon BTC SPV receive were verified. No
-  independent-client swap field journey or live desktop GUI **Get test BTC**
-  click ran on the shared environment yet.
+  Caddy 404 isolation, and a local daemon BTC SPV receive were verified. On
+  2026-12-18 two independent release-daemon clients completed a live
+  public-testnet swap using the new verified BTC funding import endpoint
+  (`9b2f76f1…` order; VTR funding `9b153ee9…`, BTC funding `0245602e…`, maker
+  BTC claim `0c1fd494…`, taker VTR claim `4e2d205a…`; both sides `claimed` after
+  6+ confirmations). No interrupted/refund field recovery or live desktop GUI
+  **Get test BTC** click ran yet.
 - The retired 22-hour window does not cover this branch.
 - The VTR threshold, the Phase 2A chat protocol, Phase 2B-1 desktop threads and magnets, Phase 2B-2 shared runtime plus HTTP RPC/daemon chat, and Phase 2B-3 outbound relay sending are implemented. For chat, only public internet/NAT field evidence remains. Relay sending is best effort through connected mutual peers, reveals encrypted frames and source/target/timing/size metadata to relays, can drop/delay/correlate traffic, and has no store-and-forward or anonymity.

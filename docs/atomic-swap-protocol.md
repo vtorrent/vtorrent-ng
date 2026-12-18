@@ -111,6 +111,36 @@ match it with six confirmations, and creates local `SwapState`. After that,
 `btc-fund`, the BTC-claim observation, and the automatic VTR claim work on the
 taker's node.
 
+**Hand the BTC funding to the maker.** Once the taker's `btc-fund` broadcasts
+the BTC HTLC, the maker's separate node still needs the BTC funding terms to
+claim. Read the taker's swap status `btc_funding` object (or use the desktop
+"Copy BTC funding details" block) and give the maker this JSON:
+
+```json
+{
+  "order_id": "<order id>",
+  "btc_funding_txid": "<Bitcoin display-order txid>",
+  "btc_refund_address": "bcrt1...",
+  "btc_expiry": 1800151200
+}
+```
+
+The maker calls `POST /api/v1/swap/import-btc-funding` with its wallet
+passphrase (or pastes the JSON into the desktop **Import BTC funding**
+control). The handler authenticates the maker wallet, requires a local maker
+order holding the preimage, validates the supplied expiry against the order's
+claim-safety window, rebuilds the exact BTC HTLC from the order terms and
+refund address, verifies the confirmed funding transaction through the existing
+BTC SPV verifier (exact script/amount, six confirmations, unspent, valid tip),
+and durably records the BTC terms in the maker's `SwapState` and encrypted
+journal. Identical retries are idempotent; conflicting terms are rejected
+without changing state. The maker can then call `POST /api/v1/swap/btc-claim`,
+which still performs a fresh SPV verification before revealing the preimage.
+
+All JSON txids use Bitcoin display order; `btc_expiry` is the taker's actual
+funded expiry (which may be capped by the 48-hour funding-time limit) and is
+bound into the HTLC script, so a substituted value fails verification.
+
 **Claim externally (no local swap state).** A taker who does not want to
 import can claim VTR directly:
 
