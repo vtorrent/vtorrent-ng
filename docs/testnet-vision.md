@@ -102,8 +102,9 @@ BTC funding import endpoint/UI landed on 2026-12-18, and two independent
 release-daemon clients completed a live public-testnet VTR/BTC swap with 6+
 confirmations on both chains. In a second swap, both clients recovered after
 forced termination, rejected early refunds and verified both refunds after
-expiry with the reconciliation fixes. Live desktop **Get test BTC** and swap
-validation remain open.
+expiry with the reconciliation fixes. Two Linux desktop profiles then verified
+the live faucets, manual swap handoff, restart and both claims (`9d2a49d6…`).
+Desktop refunds and cross-platform validation remain open.
 
 ## 5. Encrypted P2P messaging
 

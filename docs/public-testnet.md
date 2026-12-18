@@ -269,7 +269,8 @@ open regtest BTC swap state; it does not reset the VTR chain or VTR faucet.
       desktop app after changing it.
 - [x] Verify independent daemon clients can settle a swap and recover both
       refunds after an interruption (2026-12-18).
-- [ ] Run **Get test BTC** and the swap journey through the live desktop GUI.
+- [x] Verify **Get test BTC** and the synced wallet balance on Linux.
+- [x] Confirm both claims in the Linux desktop swap workspace after restart.
 
 ### Verification
 
@@ -380,6 +381,35 @@ TESTNET_IMAGE=vtorrent/node:<tag> bash scripts/smoke/public-testnet-compose.sh
     maker after a 0.001 VTR fee. Both clients reported both legs `refunded`.
     Final checks counted 14 VTR confirmations on the maker and 15 on the
     taker, plus 368 BTC confirmations on each. Both test clients then stopped.
+- Linux desktop field run, 2026-12-18. WebKitWebDriver drove two isolated
+  Tauri release profiles in turn on the public testnet and shared regtest.
+  Both started with a copy of the public chain database and a new wallet.
+  - **Get test BTC** returned `fd4b71d17493efaa3df6fcdccfc223c772c4cfec38bfce745aa7cb86b9225219`
+    at block `1176`. The taker wallet showed 0.1 BTC at height `1187`.
+    **Get test VTR** returned `ec25ea6046c2f5fe21f81e9f277eacfd2de62d8a45512cef31c24112411d5d38`
+    at height `154364`. The maker wallet showed 100 VTR.
+  - The maker placed order `9d2a49d63e3f2b21b38054f22002aeeecd2578819cfe8a4f32b0eb1bd23d34f0`
+    for 1 VTR against 50,000 sats and entered the taker's VTR and PQ addresses.
+    VTR funding `4bfd715f32ab48214f8eb2599c439edc21feccc73aac4f45e6aadd781e339599`
+    confirmed at height `154396`. An unset BTC deadline initially displayed as
+    expired. The corrected workspace uses the maker's VTR expiry and ignores
+    unset BTC deadlines.
+  - The taker imported the match and funded BTC in `309ac4f785cb515fb50544aa389ce6ac8a79af4cc388f1f6e92f10151b9f1023`
+    at block `1196`. After restart the maker displayed identical match fields,
+    imported the taker's funding JSON and verified both legs as `funded` with
+    **Refresh chain state**. The test transferred the displayed JSON between
+    profiles. Clipboard access failed under headless WebKit on the maker.
+  - The maker claimed BTC in `8fa94153f14c6dc68c03319249b286aa6b5aaecce091ca3177c28e62ea3bb70e`
+    at block `1208`. Bitcoin Core verified the 45,000-sat maker payment.
+    The guided workspace now hides **Claim BTC** after submission while the
+    cached BTC observation still says `funded`.
+  - After restart the taker refreshed the chain state and claimed VTR without
+    entering a secret. Seed1 verified `323affeb689990db15e6f2754f74107db5f8c6f57802e4fdbc566efa7df84d9a`
+    at height `154516`, paying 0.999 VTR to the taker. Both profiles showed
+    **Swap complete** and the same two claim IDs. Independent checks counted
+    8 VTR and 10 BTC confirmations at taker verification, then 29 VTR and
+    11 BTC at maker verification. This run used successive builds as fixes
+    landed. It did not exercise desktop refunds, Windows or macOS.
 
 ## Monitoring and producer watchdog
 
