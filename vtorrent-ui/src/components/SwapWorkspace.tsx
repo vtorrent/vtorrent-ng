@@ -104,23 +104,35 @@ function Step({
 }
 
 interface SwapWorkspaceProps {
+  initialId?: string
   orders: DexOrder[]
   onRefresh: () => void
 }
 
-export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps) {
+export default function SwapWorkspace({ orders, onRefresh, initialId }: SwapWorkspaceProps) {
+  const [selectedId, setSelectedId] = useState(initialId)
+  const selected = selectedId ? orders.find(o => o.id === selectedId)
+    : orders.find(o => o.status === 'matched') ?? orders[0]
+  return <SwapPanel key={selected?.id} orders={orders} selected={selected} onRefresh={onRefresh} setSelectedId={setSelectedId} />
+}
+
+function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspaceProps & {
+  selected: DexOrder | undefined
+  setSelectedId: (id: string) => void
+}) {
   const { defaultAddress, defaultPqAddress } = useWallet()
   const { address: btcAddress, generate: generateBtcAddress } = useBtcAddress()
-  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [status, setStatus] = useState<SwapChainStatus | null>(null)
   const [deadline, setDeadline] = useState<SwapDeadline | null>(null)
+  const [observedAt, setObservedAt] = useState(0)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [otpCode, setOtpCode] = useState('')
-  const [preimage, setPreimage] = useState('')
+  const [recipient, setRecipient] = useState('')
+  const [recipientPq, setRecipientPq] = useState('')
   const [btcRefundAddress, setBtcRefundAddress] = useState('')
   const [importJson, setImportJson] = useState('')
   const [importBusy, setImportBusy] = useState(false)
@@ -137,10 +149,6 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
   }, [btcAddress, generateBtcAddress])
 
   const effectiveBtcRefundAddress = btcRefundAddress || btcAddress || ''
-  const selected = orders.find(order => order.id === selectedId)
-    ?? orders.find(order => order.status === 'matched')
-    ?? orders[0]
-    ?? null
   const role = selected && defaultAddress === selected.makerAddress ? 'maker' : 'taker'
 
   const loadStatus = useCallback(async (orderId: string) => {
@@ -152,9 +160,12 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
         getSwapStatus(orderId),
         getSwapDeadlines(),
       ])
+      if (nextStatus.orderId !== orderId) throw new Error('Unexpected swap order ID')
       setStatus(nextStatus)
-      setDeadline(deadlines.find(item => item.orderId === orderId) ?? null)
+      setObservedAt(Math.floor(Date.now() / 1000))
+      setDeadline(deadlines.find(item => item.orderId === orderId && item.btcExpiry > 0) ?? null)
     } catch (err) {
+      setStatus(null)
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setLoading(false)
@@ -163,14 +174,14 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
 
   useEffect(() => {
     const orderId = selected?.id
-    if (!orderId) return
+    if (!orderId || selected?.status === 'open') return
     const first = window.setTimeout(() => loadStatus(orderId), 0)
     const timer = window.setInterval(() => loadStatus(orderId), 10_000)
     return () => {
       window.clearTimeout(first)
       window.clearInterval(timer)
     }
-  }, [selected?.id, loadStatus])
+  }, [selected?.id, selected?.status, loadStatus])
 
   const runAction = async (action: () => Promise<unknown>, success: string) => {
     const orderId = selected?.id
@@ -187,6 +198,8 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
+      setPassphrase('')
+      setOtpCode('')
     }
   }
 
@@ -220,6 +233,7 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
       if (!defaultAddress) throw new Error('No wallet address is available')
       const effectiveTakerPq = takerPqAddress || defaultPqAddress
       if (!effectiveTakerPq) throw new Error('No PQ authorisation address is available')
+      if ((importedTaker && importedTaker !== defaultAddress) || effectiveTakerPq !== defaultPqAddress) throw new Error('Match recipient does not match this wallet')
       if (!passphrase) throw new Error('Wallet passphrase is required')
       await importSwapMatch({
         orderId,
@@ -238,6 +252,8 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
         otpCode: otpCode || undefined,
       })
       setImportMessage('Match imported. Fund the BTC side next.')
+      setPassphrase('')
+      setOtpCode('')
       setSelectedId(orderId)
       onRefresh()
     } catch (err) {
@@ -282,6 +298,8 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
         otpCode: otpCode || undefined,
       })
       setBtcFundingImportMessage('BTC funding details imported. Claim BTC next.')
+      setPassphrase('')
+      setOtpCode('')
       setBtcFundingImportJson('')
       await loadStatus(selected.id)
       onRefresh()
@@ -312,7 +330,12 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
   const vtr = status?.vtr
   const btc = status?.btc
   const btcFunding = status?.btcFunding ?? null
-  const vtrFunded = Boolean(vtr?.funding)
+  const match = selected?.matchDetails
+  const publicMatch = match && match.orderId === selected?.id ? JSON.stringify(match, [
+    'orderId', 'makerAddress', 'makerPqAddress', 'takerAddress', 'takerPqAddress',
+    'makerBtcAddress', 'vtrAmount', 'targetAmount', 'targetAsset', 'hashLock', 'expiry', 'fundingTxid',
+  ]) : ''
+  const vtrFunded = (vtr?.funding?.confirmations ?? 0) >= 6
   const btcFunded = Boolean(btc?.funding || btcFunding)
   const btcFundingDetailsText = selected && btcFunding
     ? JSON.stringify({
@@ -322,27 +345,30 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
         btc_expiry: btcFunding.expiry,
       }, null, 2)
     : ''
-  const vtrClaimed = vtr?.state === 'claimed' || vtr?.state === 'claim_confirming'
-  const btcClaimed = btc?.state === 'claimed' || btc?.state === 'claim_confirming'
+  const vtrClaimed = vtr?.state === 'claimed'
+  const btcClaimed = btc?.state === 'claimed'
   const refunded = Boolean(
     vtr?.state.startsWith('refund') || btc?.state.startsWith('refund')
   )
-  const expired = Boolean(deadline && deadline.secondsRemaining <= 0)
-  const atRisk = Boolean(deadline?.atRisk)
+  const remaining = role === 'maker' && selected && observedAt ? selected.expiresAt - observedAt : deadline?.secondsRemaining
+  const expired = remaining !== undefined && remaining <= 0
+  const refundable = role === 'maker' ? vtr?.state === 'funded' : btc?.state === 'funded'
 
   let actionTitle = 'Waiting'
   let actionBody = 'Select an order to see the next step.'
   let actionControls: ReactNode = null
 
   if (selected?.status === 'open') {
-    if (role === 'maker') {
-      actionTitle = 'Waiting for a taker'
-      actionBody = 'Your order is live. Your VTR is locked when a taker matches it.'
+    if (role === 'taker') {
+      actionTitle = 'Share your recipient addresses'
+      actionBody = 'Ask the maker to send you the match JSON after funding.'
     } else {
       actionTitle = 'Match this order'
-      actionBody = 'Matching locks your VTR in the HTLC and starts the swap.'
+      actionBody = `Check both taker addresses before locking ${formatVTR(selected.offerAmountSatoshis)} for ${formatAsset(selected.requestAmountSatoshis, selected.requestAsset)}.`
       actionControls = (
         <div className="space-y-3">
+          <input className="input-field" placeholder="Taker VTR address" value={recipient} onChange={e => setRecipient(e.target.value.trim())} disabled={busy} />
+          <input className="input-field" placeholder="Taker PQ address" value={recipientPq} onChange={e => setRecipientPq(e.target.value.trim())} disabled={busy} />
           <input
             type="password"
             className="input-field"
@@ -362,16 +388,16 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
           <button
             type="button"
             className="btn-primary w-full"
-            disabled={!passphrase || !defaultAddress || !defaultPqAddress || busy}
+            disabled={!passphrase || !recipient || !recipientPq || recipient === defaultAddress || recipientPq === defaultPqAddress || busy}
             onClick={() => runAction(
               () => matchDexOrder({
                 orderId: selected.id,
-                takerAddress: defaultAddress ?? '',
-                takerPqAddress: defaultPqAddress ?? '',
+                takerAddress: recipient,
+                takerPqAddress: recipientPq,
                 passphrase,
                 otpCode: otpCode || undefined,
               }),
-              'Order matched. Fund the BTC side next.'
+              'VTR funding submitted. Share the match with the taker.'
             )}
           >
             {busy ? 'Matching…' : 'Match order'}
@@ -379,19 +405,22 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
         </div>
       )
     }
-  } else if (selected?.status === 'matched') {
+  } else if (selected) {
     if (refunded) {
-      actionTitle = 'Swap refunded'
-      actionBody = 'The funded side was returned. No further action is required.'
+      actionTitle = vtr?.state === 'refunded' && btc?.state === 'refunded' ? 'Swap refunded' : 'Check refund status'
+      actionBody = 'Verify each funded leg independently.'
     } else if (vtrClaimed && btcClaimed) {
       actionTitle = 'Swap complete'
       actionBody = 'Both claims are confirmed. The trade is settled.'
-    } else if (!vtrFunded) {
+    } else if (vtr?.state.startsWith('claim')) {
+      actionTitle = 'Waiting for claim confirmations'
+      actionBody = 'Refresh chain state to check BTC. Each claim needs six confirmations.'
+    } else if (!vtrFunded || vtr?.state !== 'funded') {
       actionTitle = 'Waiting for VTR funding'
       actionBody = role === 'maker'
         ? 'Your VTR HTLC is being funded and confirmed.'
         : 'The maker is funding the VTR HTLC. This step is automatic.'
-    } else if (!btcFunded) {
+    } else if (!btcFunded && !btc) {
       if (role === 'taker') {
         actionTitle = 'Fund the BTC side'
         actionBody = 'Send BTC to the HTLC. Your BTC refund address is used if the swap expires.'
@@ -476,76 +505,29 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
           </div>
         )
       }
-    } else if (!vtrClaimed && !btcClaimed) {
-      if (role === 'taker') {
-        actionTitle = 'Claim VTR'
-        actionBody = 'Reveal the swap secret to claim VTR. The maker can then claim BTC.'
-        actionControls = (
-          <div className="space-y-3">
-            <input
-              className="input-field font-mono"
-              placeholder="Swap secret (preimage, 64 hex chars)"
-              value={preimage}
-              onChange={event => setPreimage(event.target.value)}
-              disabled={busy}
-            />
-            <input
-              type="password"
-              className="input-field"
-              placeholder="Wallet passphrase"
-              value={passphrase}
-              onChange={event => setPassphrase(event.target.value)}
-              disabled={busy}
-            />
-            <button
-              type="button"
-              className="btn-primary w-full"
-              disabled={!preimage || !passphrase || busy}
-              onClick={() => runAction(
-                () => vtrClaim({ orderId: selected.id, preimage, passphrase, otpCode: otpCode || undefined }),
-                'VTR claim submitted.'
-              )}
-            >
-              {busy ? 'Claiming VTR…' : 'Claim VTR'}
-            </button>
-          </div>
-        )
-      } else {
-        actionTitle = 'Claim BTC'
-        actionBody = 'Claim BTC after the taker reveals the secret by claiming VTR.'
-        actionControls = (
-          <div className="space-y-3">
-            <input
-              type="password"
-              className="input-field"
-              placeholder="Wallet passphrase"
-              value={passphrase}
-              onChange={event => setPassphrase(event.target.value)}
-              disabled={busy}
-            />
-            <button
-              type="button"
-              className="btn-primary w-full"
-              disabled={!passphrase || busy}
-              onClick={() => runAction(
-                () => btcClaim(selected.id, passphrase, otpCode || undefined),
-                'BTC claim submitted.'
-              )}
-            >
-              {busy ? 'Claiming BTC…' : 'Claim BTC'}
-            </button>
-          </div>
-        )
-      }
-    } else if (vtrClaimed && !btcClaimed) {
-      actionTitle = 'Waiting for the BTC claim'
-      actionBody = 'The maker must claim BTC to complete the swap.'
-    } else if (btcClaimed && !vtrClaimed) {
-      actionTitle = 'Waiting for the VTR claim'
-      actionBody = 'The taker must claim VTR to complete the swap.'
+    } else if (role === 'maker'
+      ? btc?.state === 'funded' && (btc.funding?.confirmations ?? 0) >= 6
+      : btcClaimed) {
+      const maker = role === 'maker'
+      actionTitle = maker ? 'Claim BTC' : 'Claim VTR'
+      actionBody = maker ? 'Claiming BTC reveals the secret to the taker.' : 'Use the secret verified from the BTC claim.'
+      actionControls = (
+        <div className="space-y-3">
+          <input type="password" className="input-field" placeholder="Wallet passphrase" value={passphrase} onChange={e => setPassphrase(e.target.value)} />
+          <button type="button" className="btn-primary w-full" disabled={!passphrase || busy}
+            onClick={() => runAction(
+              () => maker ? btcClaim(selected.id, passphrase, otpCode || undefined)
+                : vtrClaim({ orderId: selected.id, preimage: '', passphrase, otpCode: otpCode || undefined }),
+              maker ? 'BTC claim submitted.' : 'VTR claim submitted.'
+            )}>{actionTitle}</button>
+        </div>
+      )
+    } else {
+      actionTitle = 'Waiting for chain confirmation'
+      actionBody = 'Refresh chain state to check BTC. Each claim needs six confirmations.'
     }
 
-    if (expired && atRisk && !refunded && !vtrClaimed && !btcClaimed) {
+    if (expired && refundable && !btc?.state.startsWith('claim') && !vtr?.state.startsWith('claim')) {
       actionTitle = 'Swap expired'
       actionBody = 'The HTLC deadline passed. Refund the side you funded.'
       actionControls = (
@@ -572,33 +554,16 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
               className="flex-1 btn-secondary"
               disabled={busy || !passphrase}
               onClick={() => runAction(
-                () => swapRefund(selected.id, 'vtr', passphrase, otpCode || undefined),
-                'VTR refund submitted.'
+                () => swapRefund(selected.id, role === 'maker' ? 'vtr' : 'btc', passphrase, otpCode || undefined),
+                'Refund submitted.'
               )}
             >
-              Refund VTR
-            </button>
-            <button
-              type="button"
-              className="flex-1 btn-secondary"
-              disabled={busy || !passphrase}
-              onClick={() => runAction(
-                () => swapRefund(selected.id, 'btc', passphrase, otpCode || undefined),
-                'BTC refund submitted.'
-              )}
-            >
-              Refund BTC
+              {role === 'maker' ? 'Refund VTR' : 'Refund BTC'}
             </button>
           </div>
         </div>
       )
     }
-  } else if (selected?.status === 'completed') {
-    actionTitle = 'Order completed'
-    actionBody = 'This order has settled.'
-  } else if (selected?.status === 'cancelled') {
-    actionTitle = 'Order cancelled'
-    actionBody = 'This order was cancelled before settlement.'
   }
 
   return (
@@ -624,6 +589,11 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
         </button>
       </div>
 
+      <div className="card space-y-2">
+        <p>Share these public addresses with the maker to receive VTR.</p>
+        <input readOnly aria-label="Your VTR address" className="input-field" value={defaultAddress ?? ''} />
+        <input readOnly aria-label="Your PQ address" className="input-field" value={defaultPqAddress ?? ''} />
+      </div>
       <details className="card">
         <summary className="text-sm font-medium text-gray-200 cursor-pointer">
           Import a match from another node
@@ -684,7 +654,7 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
                 type="button"
                 onClick={() => setSelectedId(order.id)}
                 className={`w-full text-left rounded-xl border px-4 py-3 transition-colors ${
-                  order.id === selectedId
+                  order.id === selected?.id
                     ? 'border-vtorrent-500/60 bg-vtorrent-500/10'
                     : 'border-navy-700/60 bg-navy-900/30 hover:border-navy-600'
                 }`}
@@ -740,7 +710,7 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
             </span>
           </div>
 
-          {selected.status === 'matched' && (
+          {selected.status !== 'open' && (
             <>
               <div className="space-y-3">
                 <Step
@@ -765,20 +735,31 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
                 />
               </div>
 
-              {deadline && (
+              {remaining !== undefined && (
                 <div className={`rounded-lg border px-3 py-2.5 text-xs ${
                   expired
                     ? 'border-red-800/40 bg-red-900/15 text-red-300'
-                    : atRisk
+                    : deadline?.atRisk
                       ? 'border-amber-800/40 bg-amber-900/15 text-amber-300'
                       : 'border-navy-700/60 bg-navy-900/40 text-gray-400'
                 }`}>
-                  BTC HTLC deadline: {relativeTime(deadline.secondsRemaining)}
-                  {atRisk ? ' · funds at risk' : ''}
+                  {role === 'maker' ? 'VTR' : 'BTC'} refund deadline: {relativeTime(remaining)}
                 </div>
               )}
 
-              {btcFunding && (
+              {role === 'maker' && publicMatch && (
+                <div className="space-y-2">
+                  <p>Share the match with the taker after six VTR confirmations.</p>
+                  <textarea readOnly className="input-field" aria-label="Match JSON" onFocus={e => e.target.select()} value={publicMatch} />
+                  <button className="btn-secondary" onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(publicMatch)
+                      setMessage('Match copied')
+                    } catch { setError('Select and copy the match JSON manually.') }
+                  }}>Copy match details</button>
+                </div>
+              )}
+              {role === 'taker' && btcFunding && (
                 <div
                   data-testid="btc-funding-details"
                   className="rounded-lg border border-navy-700/60 bg-navy-900/40 p-3 space-y-2"
@@ -807,6 +788,9 @@ export default function SwapWorkspace({ orders, onRefresh }: SwapWorkspaceProps)
                     <p className="text-xs text-gray-400 mt-0.5">{actionBody}</p>
                   </div>
                 </div>
+                {actionControls && !expired && !refunded && (role === 'taker' || btcFunded) && (
+                  <input className="input-field" placeholder="Action 2FA code (if enabled)" value={otpCode} onChange={e => setOtpCode(e.target.value)} />
+                )}
                 {actionControls}
               </div>
             </>

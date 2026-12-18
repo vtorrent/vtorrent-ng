@@ -6,9 +6,10 @@ import {
   Zap, Info, RefreshCw, AlertCircle, ArrowRightLeft, MessageCircle
 } from 'lucide-react'
 import { formatVTR, useWallet } from '../hooks/useWallet'
+import { fetchBtcAddress } from '../hooks/useBtc'
 import SwapWorkspace from '../components/SwapWorkspace'
 import {
-  useDexOrders, cancelDexOrder, matchDexOrder, btcFund, vtrClaim, btcClaim, swapRefund,
+  useDexOrders, cancelDexOrder, placeDexOrder, btcFund, vtrClaim, btcClaim, swapRefund,
   getSwapStatus, reconcileBtcSwap, type BtcChainStatus, type SwapChainStatus, type DexOrder,
   getVtrRefundHistory, bumpVtrRefund, type VtrRefundHistory,
 } from '../hooks/useNode'
@@ -43,19 +44,36 @@ function orderSide(order: DexOrder): 'buy' | 'sell' {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
+function saleTerms(amount: string, price: string) {
+  const units = (value: string) => {
+    if (!/^\d{1,8}(?:\.\d{1,8})?$/.test(value)) return 0n
+    const [whole, fraction = ''] = value.split('.')
+    return BigInt(whole + fraction.padEnd(8, '0'))
+  }
+  const offer = units(amount)
+  const product = offer * units(price)
+  if (!product || product % 100_000_000n) return null
+  const request = product / 100_000_000n
+  if (offer > Number.MAX_SAFE_INTEGER || request > Number.MAX_SAFE_INTEGER) return null
+  return { offerAmountSatoshis: Number(offer), requestAmountSatoshis: Number(request) }
+}
+
 export default function TradePage() {
   const navigate = useNavigate()
-  const { defaultPqAddress } = useWallet()
+  const { defaultAddress, defaultPqAddress } = useWallet()
   const { data: orders, loading, error, refresh } = useDexOrders(10_000)
   const [tab, setTab] = useState<'orderbook' | 'create' | 'myorders' | 'swap'>('orderbook')
-  const [orderType, setOrderType] = useState<'buy' | 'sell'>('buy')
+  const [password, setPassword] = useState('')
+  const [otp, setOtp] = useState('')
+  const [placing, setPlacing] = useState(false)
+  const [placementError, setPlacementError] = useState('')
+  const [placedId, setPlacedId] = useState('')
   const [amount, setAmount] = useState('')
   const [price, setPrice] = useState('')
   const [cancelling, setCancelling] = useState<string | null>(null)
 
   // Swap lifecycle state
   const [swapOrderId, setSwapOrderId] = useState('')
-  const [takerAddress, setTakerAddress] = useState('')
   const [takerPassphrase, setTakerPassphrase] = useState('')
   const [takerOtp, setTakerOtp] = useState('')
   const [btcRefundAddress, setBtcRefundAddress] = useState('')
@@ -72,7 +90,28 @@ export default function TradePage() {
   const parsedRefundFee = /^\d+$/.test(refundFee) ? Number(refundFee) : NaN
   const validRefundFee = Number.isSafeInteger(parsedRefundFee) && parsedRefundFee > (latestRefund?.totalFeeSatoshis ?? Infinity)
 
-  const total = amount && price ? (parseFloat(amount) * parseFloat(price)).toFixed(8) : '0'
+  const terms = saleTerms(amount, price)
+  const total = terms ? (terms.requestAmountSatoshis / 100_000_000).toFixed(8) : '—'
+  const placeSale = async () => {
+    if (!terms || !defaultAddress || !defaultPqAddress || !password || placing) return
+    setPlacing(true)
+    setPlacementError('')
+    try {
+      const makerBtcAddress = await fetchBtcAddress()
+      if (!makerBtcAddress) throw new Error('BTC receive address unavailable')
+      const result = await placeDexOrder({ ...terms, makerAddress: defaultAddress, makerBtcAddress,
+        offerAsset: 'VTR', requestAsset: 'BTC', expirySecs: 86400, passphrase: password, otpCode: otp || undefined })
+      setPlacedId(result.orderId)
+      refresh()
+      setTab('swap')
+    } catch (err) {
+      setPlacementError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPassword('')
+      setOtp('')
+      setPlacing(false)
+    }
+  }
 
   // Separate open orders into sides
   const openOrders = orders.filter(o => o.status === 'open')
@@ -144,9 +183,8 @@ export default function TradePage() {
           <div>
             <p className="text-vtorrent-300 font-medium text-sm mb-1">Atomic Swap Trading — No Exchange Required</p>
             <p className="text-gray-400 text-xs leading-relaxed">
-              All trades use <strong className="text-gray-300">Hash Time-Locked Contracts (HTLCs)</strong> — a cryptographic protocol where both parties either complete the swap simultaneously or neither does.
-              Your VTR never leaves your wallet until the counterparty's BTC (or other asset) is confirmed.
-              No sign-up. No KYC. No withdrawal limits.
+              The maker locks VTR first. The taker verifies the contract and locks BTC.
+              The maker claims BTC, then the taker claims VTR. If the trade stalls, check the refund deadlines.
             </p>
           </div>
         </div>
@@ -286,26 +324,7 @@ export default function TradePage() {
             Create Atomic Swap Order
           </h3>
 
-          {/* Buy/Sell toggle */}
-          <div className="flex gap-1 bg-navy-800/60 rounded-lg p-1 mb-4">
-            <button
-              onClick={() => setOrderType('buy')}
-              className={`flex-1 py-2 rounded-md text-sm font-medium transition-all ${
-                orderType === 'buy' ? 'bg-emerald-600 text-white' : 'text-gray-400 hover:text-gray-300'
-              }`}
-            >
-              Buy VTR
-            </button>
-            <button
-              onClick={() => setOrderType('sell')}
-              className={`flex-1 py-2 rounded-md text-sm font-medium transition-all ${
-                orderType === 'sell' ? 'bg-red-600 text-white' : 'text-gray-400 hover:text-gray-300'
-              }`}
-            >
-              Sell VTR
-            </button>
-          </div>
-
+          <p className="text-sm mb-4">Sell VTR for BTC. To buy VTR, share your addresses from the Swap tab with the maker.</p>
           <div className="space-y-4">
             <div>
               <label className="label">Amount (VTR)</label>
@@ -334,18 +353,14 @@ export default function TradePage() {
 
             <div className="flex gap-2 bg-navy-800/40 border border-navy-700/40 rounded-lg p-3 text-xs text-gray-400">
               <Info size={13} className="flex-shrink-0 mt-0.5 text-gray-400" />
-              <p>Orders are broadcast to the vTorrent P2P network. When matched, an HTLC contract is created automatically. The swap completes atomically — both sides succeed or neither does.</p>
+              <p>Only match after checking both recipient addresses. Matching locks your VTR.</p>
             </div>
-
-            <button
-              disabled={!amount || !price}
-              className={`w-full font-semibold py-2.5 rounded-lg transition-all ${
-                orderType === 'buy'
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50'
-                  : 'bg-red-600 hover:bg-red-500 text-white disabled:opacity-50'
-              }`}
-            >
-              {orderType === 'buy' ? 'Place Buy Order' : 'Place Sell Order'}
+            <input className="input-field" type="password" placeholder="Maker wallet passphrase" value={password} onChange={e => setPassword(e.target.value)} />
+            <input className="input-field" placeholder="2FA code (if enabled)" value={otp} onChange={e => setOtp(e.target.value)} />
+            {placementError && <p role="alert" className="text-red-400">{placementError}</p>}
+            <button disabled={!terms || !password || !defaultAddress || !defaultPqAddress || placing}
+              className="btn-primary w-full" onClick={placeSale}>
+              {placing ? 'Placing…' : 'Place Sell Order'}
             </button>
           </div>
         </div>
@@ -435,7 +450,7 @@ export default function TradePage() {
       {/* Swap lifecycle */}
       {tab === 'swap' && (
         <div className="space-y-6">
-          <SwapWorkspace orders={orders} onRefresh={refresh} />
+          <SwapWorkspace orders={orders} onRefresh={refresh} initialId={placedId} />
           <details className="max-w-md card">
             <summary className="cursor-pointer font-semibold text-white text-sm flex items-center gap-2">
               <ArrowRightLeft size={16} className="text-vtorrent-400" />
@@ -453,16 +468,6 @@ export default function TradePage() {
                 placeholder="Hex order ID"
                 value={swapOrderId}
                 onChange={e => { setSwapOrderId(e.target.value); setChainStatus(null); setBtcStatus(null); setRefundHistory(null); setRefundFeeApproved(false) }}
-              />
-            </div>
-
-            <div>
-              <label className="label">Taker VTR Address</label>
-              <input
-                className="input-field font-mono"
-                placeholder="V…"
-                value={takerAddress}
-                onChange={e => setTakerAddress(e.target.value)}
               />
             </div>
 
@@ -584,22 +589,6 @@ export default function TradePage() {
             )}
 
             <div className="grid grid-cols-2 gap-2">
-              <button
-                disabled={swapBusy || !swapOrderId || !takerAddress || !takerPassphrase || !defaultPqAddress}
-                onClick={() => runSwap(
-                  () => matchDexOrder({
-                    orderId: swapOrderId,
-                    takerAddress,
-                    takerPqAddress: defaultPqAddress ?? '',
-                    passphrase: takerPassphrase,
-                    otpCode: takerOtp || undefined,
-                  }),
-                  'VTR funding submitted — confirmation pending'
-                )}
-                className="btn-primary text-xs disabled:opacity-50"
-              >
-                Match (Fund VTR)
-              </button>
               <button
                 disabled={swapBusy || !swapOrderId || !btcRefundAddress || !takerPassphrase}
                 onClick={() => runSwap(

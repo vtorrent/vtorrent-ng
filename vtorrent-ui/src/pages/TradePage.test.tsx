@@ -20,14 +20,16 @@ type TestOrder = {
 
 const dex = vi.hoisted(() => ({
   orders: [] as TestOrder[],
+  place: vi.fn(),
 }))
 
 vi.mock('../hooks/useWallet', () => ({
-  useWallet: () => ({ defaultPqAddress: 'QMe' }),
+  useWallet: () => ({ defaultAddress: 'VMe', defaultPqAddress: 'QMe' }),
   formatVTR: (satoshis: number) => `${satoshis / 100_000_000} VTR`,
 }))
 
 vi.mock('../hooks/useBtc', () => ({
+  fetchBtcAddress: async () => 'bcrt1qmaker',
   useBtcAddress: () => ({
     address: null,
     generate: vi.fn(),
@@ -44,6 +46,7 @@ vi.mock('../hooks/useNode', () => ({
     refresh: vi.fn(),
   }),
   cancelDexOrder: vi.fn(),
+  placeDexOrder: dex.place,
   matchDexOrder: vi.fn(),
   btcFund: vi.fn(),
   vtrClaim: vi.fn(),
@@ -107,6 +110,21 @@ beforeEach(() => {
 
 describe('trade page chat entry points', () => {
   afterEach(cleanup)
+
+  it('places an exact sale and refuses fractional satoshis', async () => {
+    dex.place.mockResolvedValue({ orderId: 'sale' })
+    renderPage()
+    fireEvent.click(screen.getByText('Create Order'))
+    const [amount, price] = screen.getAllByPlaceholderText('0.00000000')
+    fireEvent.change(amount, { target: { value: '1.00000001' } })
+    fireEvent.change(price, { target: { value: '0.0005' } })
+    fireEvent.change(screen.getByPlaceholderText('Maker wallet passphrase'), { target: { value: 'pw' } })
+    expect(screen.getByText('Place Sell Order')).toBeDisabled()
+    fireEvent.change(amount, { target: { value: '1' } })
+    fireEvent.click(screen.getByText('Place Sell Order'))
+    await screen.findByText('Swap workspace')
+    expect(dex.place).toHaveBeenCalledWith(expect.objectContaining({ makerAddress: 'VMe', makerBtcAddress: 'bcrt1qmaker', offerAmountSatoshis: 100_000_000, requestAmountSatoshis: 50_000, passphrase: 'pw' }))
+  })
 
   it('offers Discuss on order rows with public trade thread state', () => {
     renderPage()

@@ -164,7 +164,7 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
         const deadlines = await getSwapDeadlines()
         if (stopped) return
         for (const d of deadlines) {
-          if (!d.atRisk) continue
+          if (!d.atRisk || !d.btcExpiry) continue
           // Escalate: critical under 1h, warning under 24h.
           if (d.secondsRemaining <= 3600) {
             push({

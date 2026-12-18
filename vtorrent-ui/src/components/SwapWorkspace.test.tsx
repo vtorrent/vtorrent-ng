@@ -66,7 +66,7 @@ const fundedVtr: SwapChainStatus = {
     tipHash: '',
     tipHeight: 1,
     state: 'funded',
-    funding: { txid: 'vtr-fund', blockHash: '', height: 1, confirmations: 1 },
+    funding: { txid: 'vtr-fund', blockHash: '', height: 1, confirmations: 6 },
     spend: null,
     pendingSpendTxid: null,
     reorgCount: 0,
@@ -82,7 +82,7 @@ const fundedBoth: SwapChainStatus = {
     tipHeight: 1,
     scanStart: 0,
     state: 'funded',
-    funding: { txid: 'btc-fund', blockHash: '', height: 1, confirmations: 1 },
+    funding: { txid: 'btc-fund', blockHash: '', height: 1, confirmations: 6 },
     spend: null,
     reorgCount: 0,
   },
@@ -106,17 +106,26 @@ describe('swap workspace', () => {
   })
   afterEach(cleanup)
 
-  it('matches an open order from the guided workspace', async () => {
+  it('shows the taker both addresses without maker controls', () => {
     render(<SwapWorkspace orders={[{ ...order, status: 'open' }]} onRefresh={vi.fn()} />)
+    expect(screen.queryByText('Match order')).toBeNull()
+    expect(screen.getByDisplayValue('QMe')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('VMe')).toBeInTheDocument()
+  })
+
+  it('matches from the maker wallet with the taker keys', async () => {
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe', status: 'open' }]} onRefresh={vi.fn()} />)
     expect(await screen.findByText('Match this order')).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('Taker VTR address'), { target: { value: 'VTaker' } })
+    fireEvent.change(screen.getByPlaceholderText('Taker PQ address'), { target: { value: 'QTaker' } })
     fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), {
       target: { value: 'password' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Match order' }))
     await waitFor(() => expect(backend.match).toHaveBeenCalledWith({
       orderId: 'order-1',
-      takerAddress: 'VMe',
-      takerPqAddress: 'QMe',
+      takerAddress: 'VTaker',
+      takerPqAddress: 'QTaker',
       passphrase: 'password',
     }))
   })
@@ -134,20 +143,66 @@ describe('swap workspace', () => {
     }))
   })
 
-  it('guides the taker to claim VTR after both sides are funded', async () => {
+  it('exports only the public match fields from the restored order', async () => {
+    const terms = { orderId: order.id, makerAddress: 'VMe', makerPqAddress: 'QMe',
+      takerAddress: 'VTaker', takerPqAddress: 'QTaker', makerBtcAddress: 'bcrt1qmaker',
+      vtrAmount: order.offerAmountSatoshis, targetAmount: order.requestAmountSatoshis,
+      targetAsset: 'BTC', hashLock: 'ab'.repeat(32), fundingTxid: 'cd'.repeat(32), expiry: order.expiresAt }
+    const restored = { ...order, makerAddress: 'VMe', matchDetails: { ...terms, preimage: 'secret', passphrase: 'pw' } }
+    render(<SwapWorkspace orders={[restored]} onRefresh={vi.fn()} />)
+    const field = await screen.findByLabelText('Match JSON')
+    expect(JSON.parse(field.textContent ?? '')).toEqual(terms)
+  })
+
+  it('withholds BTC funding before six confirmations', async () => {
+    backend.status.mockResolvedValue({ ...fundedVtr, vtr: { ...fundedVtr.vtr, state: 'funding_confirming', funding: { ...fundedVtr.vtr.funding, confirmations: 5 } } })
+    render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    await screen.findByText('Funding confirming')
+    expect(screen.queryByText('Fund BTC')).toBeNull()
+  })
+
+  it('keeps the maker import available before BTC has a deadline', async () => {
+    backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry: 0, secondsRemaining: -100, atRisk: true }])
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+    await screen.findByText('Funded')
+    expect(screen.queryByText('Swap expired')).toBeNull()
+    expect(screen.getByTestId('import-btc-funding')).toBeInTheDocument()
+  })
+
+  it('offers only BTC refund to a taker after BTC expiry', async () => {
     backend.status.mockResolvedValue(fundedBoth)
+    backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry: 100, secondsRemaining: -1, atRisk: true }])
+    render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    await screen.findByText('Refund BTC')
+    expect(screen.queryByText('Refund VTR')).toBeNull()
+  })
+
+  it('rejects a stale observation from a different order', async () => {
+    backend.status.mockResolvedValue({ ...fundedVtr, orderId: 'other' })
+    render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    await waitFor(() => expect(backend.status).toHaveBeenCalled())
+    expect(screen.queryByText('Fund BTC')).toBeNull()
+  })
+
+  it('waits for BTC claim confirmation', async () => {
+    backend.status.mockResolvedValue({ ...fundedBoth, btc: { ...fundedBoth.btc, state: 'claim_confirming' } })
+    render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    await screen.findByText('Claim confirming')
+    expect(screen.queryByText('Claim VTR')).toBeNull()
+    expect(screen.queryByText('Swap complete')).toBeNull()
+  })
+
+  it('uses the observed BTC secret to claim VTR', async () => {
+    backend.status.mockResolvedValue({ ...fundedBoth, btc: { ...fundedBoth.btc, state: 'claimed' } })
     render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
     expect(await screen.findByRole('button', { name: 'Claim VTR' })).toBeInTheDocument()
-    fireEvent.change(screen.getByPlaceholderText('Swap secret (preimage, 64 hex chars)'), {
-      target: { value: 'ab'.repeat(32) },
-    })
     fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), {
       target: { value: 'password' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Claim VTR' }))
     await waitFor(() => expect(backend.claimVtr).toHaveBeenCalledWith({
       orderId: 'order-1',
-      preimage: 'ab'.repeat(32),
+      preimage: '',
       passphrase: 'password',
     }))
   })
@@ -228,7 +283,7 @@ describe('swap workspace', () => {
     }
     backend.status
       .mockResolvedValueOnce(fundedVtr)
-      .mockResolvedValue({ ...fundedVtr, btcFunding })
+      .mockResolvedValue({ ...fundedBoth, btcFunding })
     const onRefresh = vi.fn()
     render(<SwapWorkspace orders={[makerOrder]} onRefresh={onRefresh} />)
     expect(await screen.findByText('Waiting for BTC funding')).toBeInTheDocument()
@@ -254,7 +309,8 @@ describe('swap workspace', () => {
       passphrase: 'maker-pass',
       otpCode: undefined,
     }))
-    expect(await screen.findByRole('button', { name: 'Claim BTC' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Claim BTC' })).toBeDisabled()
+    expect(screen.getByPlaceholderText('Wallet passphrase')).toHaveValue('')
     expect(onRefresh).toHaveBeenCalled()
   })
 
