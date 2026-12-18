@@ -105,6 +105,7 @@ fn main() {
             // Swap lifecycle
             commands::match_dex_order,
             commands::import_swap_match,
+            commands::import_swap_btc_funding,
             commands::btc_fund,
             commands::vtr_claim,
             commands::btc_claim,

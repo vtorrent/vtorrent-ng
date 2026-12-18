@@ -441,6 +441,56 @@ pub async fn import_swap_match(
     .map_err(TauriError::from)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSwapBtcFundingArgs {
+    pub order_id: String,
+    pub btc_funding_txid: String,
+    pub btc_refund_address: String,
+    pub btc_expiry: u32,
+    pub passphrase: String,
+    pub otp_code: Option<String>,
+}
+
+/// Import the taker's confirmed BTC funding terms on the maker's own desktop node.
+#[tauri::command]
+pub async fn import_swap_btc_funding(
+    state: tauri::State<'_, AppState>,
+    args: ImportSwapBtcFundingArgs,
+) -> Result<vtorrent_rpc::models::ImportBtcFundingResponse> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    crate::commands::wallet::authorize_wallet(
+        state.inner(),
+        &args.passphrase,
+        args.otp_code.as_deref(),
+    )?;
+    state.sync_swap_wallet(&handle.rpc_state).await?;
+    let wif = handle
+        .rpc_state
+        .wallet_wif
+        .read()
+        .await
+        .clone()
+        .ok_or(TauriError::WalletLocked)?;
+    vtorrent_rpc::handlers::swap::import_btc_funding_with_wif(
+        &handle.rpc_state,
+        vtorrent_rpc::models::ImportBtcFundingRequest {
+            order_id: args.order_id,
+            btc_funding_txid: args.btc_funding_txid,
+            btc_refund_address: args.btc_refund_address,
+            btc_expiry: args.btc_expiry,
+            passphrase: args.passphrase.into(),
+            otp_code: args.otp_code,
+        },
+        &wif,
+    )
+    .await
+    .map_err(TauriError::from)
+}
+
 #[tauri::command]
 pub async fn vtr_claim(
     state: tauri::State<'_, AppState>,
@@ -537,4 +587,83 @@ pub async fn swap_refund(
         txid: result.txid,
         status: result.status,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::Manager;
+
+    fn funding_args(passphrase: &str) -> ImportSwapBtcFundingArgs {
+        ImportSwapBtcFundingArgs {
+            order_id: "00".repeat(32),
+            btc_funding_txid: "11".repeat(32),
+            btc_refund_address: vtorrent_btc::keys::derive_address(
+                &[9u8; 64],
+                0,
+                bitcoin::Network::Bitcoin,
+            )
+            .unwrap(),
+            btc_expiry: 1_800_000_000,
+            passphrase: passphrase.to_string(),
+            otp_code: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn import_swap_btc_funding_requires_a_running_node() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let error = import_swap_btc_funding(state, funding_args("test-pass"))
+            .await
+            .expect_err("offline import must fail");
+        assert!(
+            error.to_string().contains("Node not running"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn import_swap_btc_funding_authorizes_and_maps_handler_errors() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let dir = tempfile::tempdir().unwrap();
+        state.set_app_data_dir(dir.path().to_path_buf());
+        let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+        let wallet_path = dir.path().join("wallet.json");
+        wallet.save(&wallet_path).unwrap();
+        *state.wallet.lock().unwrap() = Some(wallet);
+        *state.wallet_path.lock().unwrap() = Some(wallet_path);
+        let rpc = vtorrent_rpc::state::AppState::new();
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc,
+            network: "vtorrent-mainnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            incentive_shutdown: None,
+        });
+
+        let error = import_swap_btc_funding(state.clone(), funding_args("wrong-pass"))
+            .await
+            .expect_err("wrong passphrase must be rejected");
+        assert!(
+            error.to_string().contains("Incorrect wallet passphrase"),
+            "unexpected error: {error}"
+        );
+
+        let error = import_swap_btc_funding(state, funding_args("test-pass"))
+            .await
+            .expect_err("unknown order must reach the handler and fail");
+        assert!(
+            error.to_string().contains("not found") || error.to_string().contains("Order"),
+            "unexpected error: {error}"
+        );
+    }
 }

@@ -897,6 +897,49 @@ export async function importSwapMatch(req: ImportSwapMatchRequest): Promise<Matc
   ) as MatchOrderResult
 }
 
+export interface BtcFundingInfo {
+  txid: string
+  refundAddress: string
+  amountSatoshis: number
+  expiry: number
+}
+
+export interface ImportSwapBtcFundingRequest {
+  orderId: string
+  btcFundingTxid: string
+  btcRefundAddress: string
+  btcExpiry: number
+  passphrase: string
+  otpCode?: string
+}
+
+export interface ImportSwapBtcFundingResult {
+  orderId: string
+  btcFunding: BtcFundingInfo
+  status: string
+}
+
+/** Import the taker's confirmed BTC funding terms on the maker's own node. */
+export async function importSwapBtcFunding(
+  req: ImportSwapBtcFundingRequest,
+): Promise<ImportSwapBtcFundingResult> {
+  if (isTauri()) {
+    return camel(
+      await tauriInvoke<ImportSwapBtcFundingResult>('import_swap_btc_funding', { args: req })
+    ) as ImportSwapBtcFundingResult
+  }
+  return camel(
+    await rpcPost<unknown>('/api/v1/swap/import-btc-funding', {
+      order_id: req.orderId,
+      btc_funding_txid: req.btcFundingTxid,
+      btc_refund_address: req.btcRefundAddress,
+      btc_expiry: req.btcExpiry,
+      passphrase: req.passphrase,
+      otp_code: req.otpCode ?? null,
+    })
+  ) as ImportSwapBtcFundingResult
+}
+
 /** Fund the BTC side of the HTLC as the taker. */
 export async function btcFund(req: {
   orderId: string
@@ -986,6 +1029,7 @@ export interface SwapChainStatus {
   orderId: string
   btcReconciled: boolean
   btc: BtcChainStatus | null
+  btcFunding?: BtcFundingInfo | null
   vtr: {
     tipHash: string
     tipHeight: number
