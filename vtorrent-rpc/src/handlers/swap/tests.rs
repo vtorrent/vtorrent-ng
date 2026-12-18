@@ -60,6 +60,7 @@ async fn restart_recovery(state: &AppState) -> AppState {
     );
     restored.swap_recovery_dir = state.swap_recovery_dir.clone();
     *restored.mock_time.write().await = *state.mock_time.read().await;
+    *restored.btc_network.write().await = *state.btc_network.read().await;
     let wif = state.wallet_wif.read().await.clone().unwrap();
     crate::swap_recovery::restore_with_wif(&restored, &wif)
         .await
@@ -2240,5 +2241,430 @@ async fn conflicted_vtr_claim_is_replaced_with_a_higher_fee() {
     assert!(
         swap.vtr_claim_tx.as_ref().unwrap().outputs[0].value < old_value,
         "the replacement must pay a higher fee"
+    );
+}
+
+async fn import_funding_fixture(
+    recovery_root: &std::path::Path,
+) -> (AppState, String, String, String, String) {
+    import_funding_fixture_with_expiry(recovery_root, NOW as u32 + 48 * 3600).await
+}
+
+async fn import_funding_fixture_with_expiry(
+    recovery_root: &std::path::Path,
+    order_expiry: u32,
+) -> (AppState, String, String, String, String) {
+    use vtorrent_pq::PqKeypair;
+
+    let (wif, maker) = vtr_identity(1);
+    let (_, taker) = vtr_identity(2);
+    let maker_pq = PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&wif));
+    let taker_pq = PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(
+        &vtr_identity(2).0,
+    ));
+    let refund_btc =
+        vtorrent_btc::wallet::BtcWallet::with_network([2; 64], bitcoin::Network::Regtest);
+    let refund_address = refund_btc.current_address().unwrap();
+    let maker_btc =
+        vtorrent_btc::wallet::BtcWallet::with_network([1; 64], bitcoin::Network::Regtest);
+    let maker_btc_address = maker_btc.current_address().unwrap();
+    let secret = AtomicSwap::new();
+    let mut order = SwapOrder::new(maker.clone(), 1_000_000, "BTC".into(), 100_000, 48 * 3600);
+    order.expiry = order_expiry;
+    order.hash_lock = Some(secret.hash_lock);
+    order.preimage = Some(secret.preimage);
+    order.taker_address = Some(taker.clone());
+    order.maker_pq_address = Some(maker_pq.address().encode());
+    order.taker_pq_address = Some(taker_pq.address().encode());
+    order.maker_btc_address = Some(maker_btc_address.clone());
+    let htlc = Htlc::with_expiry_pq(
+        secret.hash_lock,
+        taker,
+        maker.clone(),
+        taker_pq.address().encode(),
+        maker_pq.address().encode(),
+        order.expiry,
+        order.vtr_amount,
+    )
+    .unwrap();
+    let mut chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    chain.mint_to_address(&maker, order.vtr_amount).unwrap();
+    let mut block = chain.get_block_at_height(1).unwrap().clone();
+    chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    block.transactions[0].outputs[0].script_pubkey = htlc.build_script().unwrap();
+    block.header.merkle_root = block.compute_merkle_root();
+    order.funding_txid = Some(block.transactions[0].txid());
+    chain.add_block(block).unwrap();
+    for _ in 0..5 {
+        chain.mint_to_address(&maker, 1).unwrap();
+    }
+    let mut state = AppState::new();
+    *state.chain.lock().await = chain;
+    *state.mock_time.write().await = Some(NOW);
+    *state.btc_network.write().await = bitcoin::Network::Regtest;
+    *state.btc_wallet.write().await = Some(maker_btc);
+    *state.wallet_unlock_expiry.write().await = Some(0);
+    let wif_string = (*wif).clone();
+    *state.wallet_wif.write().await = Some(wif);
+    *state.wallet_change_address.write().await = Some(maker);
+    *state.wallet_pq_key.write().await = Some(maker_pq.clone());
+    *state.wallet_pq_address.write().await = Some(maker_pq.address().encode());
+    let id = hex::encode(order.order_id);
+    let mut swap = SwapState::new(order.order_id, secret.hash_lock);
+    swap.vtr_funding_txid = order.funding_txid;
+    swap.status = SwapStatus::VtrFunded;
+    state.swaps.write().await.insert(id.clone(), swap);
+    state.order_book.write().await.add_order(order);
+    state.swap_recovery_dir = Some(recovery_root.to_path_buf());
+    (state, id, wif_string, refund_address, maker_btc_address)
+}
+
+fn valid_import_expiry() -> u32 {
+    NOW as u32 + 42 * 3600
+}
+
+fn import_request(
+    id: &str,
+    txid_display: &str,
+    refund_address: &str,
+    expiry: u32,
+) -> ImportBtcFundingRequest {
+    ImportBtcFundingRequest {
+        order_id: id.to_string(),
+        btc_funding_txid: txid_display.to_string(),
+        btc_refund_address: refund_address.to_string(),
+        btc_expiry: expiry,
+        passphrase: Default::default(),
+        otp_code: None,
+    }
+}
+
+#[tokio::test]
+async fn import_btc_funding_records_verified_terms_and_journals() {
+    use bitcoin::hashes::Hash as _;
+    let directory = tempfile::tempdir().unwrap();
+    let (state, id, wif, refund_address, maker_btc_address) =
+        import_funding_fixture(directory.path()).await;
+    let txid_bytes = [0x55; 32];
+    let txid_display = bitcoin::Txid::from_byte_array(txid_bytes).to_string();
+    let expiry = valid_import_expiry();
+    let order = state
+        .order_book
+        .read()
+        .await
+        .get_order(&id)
+        .unwrap()
+        .clone();
+    let request = import_request(&id, &txid_display, &refund_address, expiry);
+    let response = import_btc_funding_with_verification(
+        &state,
+        request,
+        &wif,
+        async |htlc: &vtorrent_btc::htlc::BtcHtlc, txid| {
+            assert_eq!(txid, txid_bytes);
+            assert_eq!(htlc.hash_lock, order.hash_lock.unwrap());
+            assert_eq!(htlc.recipient, maker_btc_address);
+            assert_eq!(htlc.refund_address, refund_address);
+            assert_eq!(htlc.expiry, expiry);
+            assert_eq!(htlc.amount, order.target_amount);
+            assert_eq!(htlc.network, bitcoin::Network::Regtest);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.order_id, id);
+    assert_eq!(response.btc_funding.txid, txid_display);
+    assert_eq!(response.btc_funding.refund_address, refund_address);
+    assert_eq!(response.btc_funding.amount_satoshis, order.target_amount);
+    assert_eq!(response.btc_funding.expiry, expiry);
+    assert_eq!(response.status, "BtcFunded");
+    {
+        let swaps = state.swaps.read().await;
+        let swap = &swaps[&id];
+        assert_eq!(swap.btc_funding_txid, Some(txid_bytes));
+        assert_eq!(
+            swap.taker_btc_refund_address.as_deref(),
+            Some(refund_address.as_str())
+        );
+        assert_eq!(swap.btc_amount, order.target_amount);
+        assert_eq!(swap.btc_expiry, expiry);
+        assert_eq!(swap.status, SwapStatus::BtcFunded);
+    }
+
+    let claimed = claim_btc_with_verification(
+        &state,
+        BtcClaimRequest {
+            order_id: id.clone(),
+            passphrase: Default::default(),
+            otp_code: None,
+        },
+        async |htlc: &vtorrent_btc::htlc::BtcHtlc, txid| {
+            assert_eq!(txid, txid_bytes);
+            assert_eq!(htlc.expiry, expiry);
+            Ok(())
+        },
+        async |raw: &[u8]| Ok(txid(raw)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(claimed.status, "BtcClaimSubmitted");
+
+    let restored = restart_recovery(&state).await;
+    {
+        let swaps = restored.swaps.read().await;
+        let swap = &swaps[&id];
+        assert_eq!(swap.btc_funding_txid, Some(txid_bytes));
+        assert_eq!(swap.btc_expiry, expiry);
+    }
+    let status = crate::swap_reconciliation::get_swap_status(
+        axum::extract::State(Arc::new(restored)),
+        axum::extract::Path(id.clone()),
+    )
+    .await
+    .unwrap()
+    .0;
+    let json = serde_json::to_value(status).unwrap();
+    assert_eq!(json["btc_funding"]["txid"], txid_display);
+    assert_eq!(json["btc_funding"]["refund_address"], refund_address);
+    assert_eq!(json["btc_funding"]["amount_satoshis"], order.target_amount);
+    assert_eq!(json["btc_funding"]["expiry"], expiry);
+}
+
+#[tokio::test]
+async fn import_btc_funding_is_idempotent_and_rejects_conflicts() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, id, wif, refund_address, _) = import_funding_fixture(directory.path()).await;
+    let txid_bytes = [0x66; 32];
+    let txid_display = bitcoin::Txid::from_byte_array(txid_bytes).to_string();
+    let expiry = valid_import_expiry();
+    let request = import_request(&id, &txid_display, &refund_address, expiry);
+    import_btc_funding_with_verification(&state, request.clone(), &wif, async |_, _| Ok(()))
+        .await
+        .unwrap();
+    let before = state.swaps.read().await[&id].clone();
+    let repeated = import_btc_funding_with_verification(&state, request, &wif, async |_, _| {
+        panic!("idempotent import must not re-verify")
+    })
+    .await
+    .unwrap();
+    assert_eq!(repeated.btc_funding.txid, txid_display);
+    assert_eq!(
+        state.swaps.read().await[&id].btc_funding_txid,
+        before.btc_funding_txid
+    );
+
+    let other_refund =
+        vtorrent_btc::keys::derive_address(&[9u8; 64], 0, bitcoin::Network::Regtest).unwrap();
+    let conflict = import_btc_funding_with_verification(
+        &state,
+        import_request(&id, &txid_display, &other_refund, expiry),
+        &wif,
+        async |_, _| panic!("conflict must fail before verification"),
+    )
+    .await;
+    assert!(
+        matches!(conflict, Err(RpcError::BadRequest(_))),
+        "{conflict:?}"
+    );
+    let after = state.swaps.read().await[&id].clone();
+    assert_eq!(
+        after.taker_btc_refund_address,
+        before.taker_btc_refund_address
+    );
+    assert_eq!(after.btc_funding_txid, before.btc_funding_txid);
+}
+
+#[tokio::test]
+async fn import_btc_funding_rejects_unauthorized_or_wrong_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, id, wif, refund_address, _) = import_funding_fixture(directory.path()).await;
+    let txid_display = bitcoin::Txid::from_byte_array([0x77; 32]).to_string();
+    let expiry = valid_import_expiry();
+    let req = import_request(&id, &txid_display, &refund_address, expiry);
+
+    let wrong_wif = (*vtr_identity(3).0).clone();
+    let err =
+        import_btc_funding_with_verification(&state, req.clone(), &wrong_wif, async |_, _| {
+            panic!("wrong wallet must fail before verification")
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RpcError::Unauthorized(_)), "{err:?}");
+
+    let missing_order = import_request(&"00".repeat(32), &txid_display, &refund_address, expiry);
+    let err = import_btc_funding_with_verification(&state, missing_order, &wif, async |_, _| {
+        panic!("unknown order must fail before verification")
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RpcError::NotFound(_)), "{err:?}");
+
+    {
+        let mut book = state.order_book.write().await;
+        let mut order = book.get_order(&id).unwrap().clone();
+        order.preimage = None;
+        book.replace_order(order);
+    }
+    let err = import_btc_funding_with_verification(&state, req.clone(), &wif, async |_, _| {
+        panic!("no-preimage order must fail before verification")
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RpcError::BadRequest(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn import_btc_funding_validates_expiry_and_funding_verification() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, id, wif, refund_address, _) = import_funding_fixture(directory.path()).await;
+    let txid_display = bitcoin::Txid::from_byte_array([0x88; 32]).to_string();
+    let valid = valid_import_expiry();
+    for (expiry, label) in [
+        (NOW as u32 + 3600, "minimum window"),
+        (NOW as u32 + 43 * 3600, "VTR safety margin"),
+    ] {
+        let err = import_btc_funding_with_verification(
+            &state,
+            import_request(&id, &txid_display, &refund_address, expiry),
+            &wif,
+            async |_, _| panic!("{label} expiry must fail before verification"),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, RpcError::BadRequest(_)), "{label}: {err:?}");
+    }
+    let err = import_btc_funding_with_verification(
+        &state,
+        import_request(&id, "not-a-txid", &refund_address, valid),
+        &wif,
+        async |_, _| panic!("malformed txid must fail before verification"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RpcError::BadRequest(_)), "{err:?}");
+    let err = import_btc_funding_with_verification(
+        &state,
+        import_request(&id, &txid_display, "not-an-address", valid),
+        &wif,
+        async |_, _| panic!("malformed refund must fail before verification"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RpcError::BadRequest(_)), "{err:?}");
+    let wrong_network_refund =
+        vtorrent_btc::keys::derive_address(&[9u8; 64], 0, bitcoin::Network::Bitcoin).unwrap();
+    let err = import_btc_funding_with_verification(
+        &state,
+        import_request(&id, &txid_display, &wrong_network_refund, valid),
+        &wif,
+        async |_, _| panic!("wrong-network refund must fail before verification"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RpcError::BadRequest(_)), "{err:?}");
+    let err = import_btc_funding_with_verification(
+        &state,
+        import_request(&id, &txid_display, &refund_address, valid),
+        &wif,
+        async |_, _| Err(RpcError::BadRequest("unconfirmed or spent funding".into())),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RpcError::BadRequest(_)), "{err:?}");
+    let swap = state.swaps.read().await[&id].clone();
+    assert!(swap.btc_funding_txid.is_none());
+    assert_eq!(swap.btc_expiry, 0);
+
+    // A taker may fund earlier and the maker import after its own clock moved;
+    // the supplied expiry stays authoritative as long as it remains safe.
+    *state.mock_time.write().await = Some(NOW + 2 * 3600);
+    import_btc_funding_with_verification(
+        &state,
+        import_request(&id, &txid_display, &refund_address, valid),
+        &wif,
+        async |_, _| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.swaps.read().await[&id].btc_expiry, valid);
+}
+
+#[tokio::test]
+async fn import_btc_funding_persistence_failure_leaves_memory_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let blocker = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+    let (state, id, wif, refund_address, _) = import_funding_fixture(blocker.path()).await;
+    let txid_display = bitcoin::Txid::from_byte_array([0x99; 32]).to_string();
+    let expiry = valid_import_expiry();
+    let result = import_btc_funding_with_verification(
+        &state,
+        import_request(&id, &txid_display, &refund_address, expiry),
+        &wif,
+        async |_, _| Ok(()),
+    )
+    .await;
+    assert!(result.is_err(), "persistence failure must be returned");
+    let swap = state.swaps.read().await[&id].clone();
+    assert!(swap.btc_funding_txid.is_none());
+    assert!(swap.taker_btc_refund_address.is_none());
+    assert_eq!(swap.btc_amount, 0);
+    assert_eq!(swap.btc_expiry, 0);
+}
+
+#[tokio::test]
+async fn import_btc_funding_rejects_locked_wallet_and_missing_swap() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, id, wif, refund_address, _) = import_funding_fixture(directory.path()).await;
+    let txid_display = bitcoin::Txid::from_byte_array([0xaa; 32]).to_string();
+    let expiry = valid_import_expiry();
+    *state.wallet_unlock_expiry.write().await = Some(1);
+    let err = import_btc_funding_with_verification(
+        &state,
+        import_request(&id, &txid_display, &refund_address, expiry),
+        &wif,
+        async |_, _| panic!("locked wallet must fail before verification"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RpcError::WalletLocked), "{err:?}");
+    *state.wallet_unlock_expiry.write().await = Some(0);
+    state.swaps.write().await.remove(&id);
+    let err = import_btc_funding_with_verification(
+        &state,
+        import_request(&id, &txid_display, &refund_address, expiry),
+        &wif,
+        async |_, _| panic!("missing swap must fail before verification"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RpcError::BadRequest(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn import_btc_funding_accepts_capped_long_order_expiry() {
+    let directory = tempfile::tempdir().unwrap();
+    let order_expiry = NOW as u32 + 96 * 3600;
+    let (state, id, wif, refund_address, _) =
+        import_funding_fixture_with_expiry(directory.path(), order_expiry).await;
+    // The taker funded at NOW with the 48-hour cap; the maker imports later.
+    *state.mock_time.write().await = Some(NOW + 2 * 3600);
+    let supplied_expiry = NOW as u32 + 48 * 3600;
+    let txid_display = bitcoin::Txid::from_byte_array([0xbb; 32]).to_string();
+    import_btc_funding_with_verification(
+        &state,
+        import_request(&id, &txid_display, &refund_address, supplied_expiry),
+        &wif,
+        async |htlc: &vtorrent_btc::htlc::BtcHtlc, _| {
+            assert_eq!(htlc.expiry, supplied_expiry);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        state.swaps.read().await[&id].btc_expiry,
+        supplied_expiry,
+        "the taker's funded expiry must not be recomputed from import time"
     );
 }

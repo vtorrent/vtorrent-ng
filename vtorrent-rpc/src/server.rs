@@ -237,6 +237,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/swap/import-match",
             post(crate::handlers::swap::import_match),
         )
+        .route(
+            "/api/v1/swap/import-btc-funding",
+            post(crate::handlers::swap::import_btc_funding),
+        )
         .route("/api/v1/swap/btc-fund", post(btc_fund))
         .route("/api/v1/swap/vtr-claim", post(vtr_claim))
         .route(

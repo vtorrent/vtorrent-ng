@@ -2272,3 +2272,31 @@ async fn testnet_faucet_metrics_record_claims_and_remaining_budget() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn swap_import_btc_funding_route_requires_api_key_when_configured() {
+    let mut state = AppState::new();
+    state.rpc_api_key = Some("test-key".into());
+    let app = build_router(state);
+    let body = serde_json::json!({
+        "order_id": "00".repeat(32),
+        "btc_funding_txid": "11".repeat(32),
+        "btc_refund_address": "bcrt1qtest",
+        "btc_expiry": 1_800_000_000u32,
+    });
+    let (status, _) = post_json(app.clone(), "/api/v1/swap/import-btc-funding", body.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/swap/import-btc-funding")
+                .header("content-type", "application/json")
+                .header("x-api-key", "test-key")
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}

@@ -697,6 +697,248 @@ async fn fund_btc_with_broadcast(
     })
 }
 
+/// POST /api/v1/swap/import-btc-funding
+///
+/// Import the taker's confirmed BTC funding terms on the maker's own node.
+pub async fn import_btc_funding(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ImportBtcFundingRequest>,
+) -> RpcResult<Json<ImportBtcFundingResponse>> {
+    let wif = verify_wallet_auth(&state, &req.passphrase, req.otp_code.as_deref()).await?;
+    import_btc_funding_with_wif(&state, req, &wif)
+        .await
+        .map(Json)
+}
+
+/// Shared maker-side funding import path; the desktop supplies its already-authorized key.
+pub async fn import_btc_funding_with_wif(
+    state: &AppState,
+    req: ImportBtcFundingRequest,
+    wif: &str,
+) -> RpcResult<ImportBtcFundingResponse> {
+    import_btc_funding_with_verification(
+        state,
+        req,
+        wif,
+        async |htlc: &vtorrent_btc::htlc::BtcHtlc, txid| {
+            let peers = crate::btc_peers::resolve_btc_peers(state, htlc.network).await?;
+            let btc = state.btc_wallet.read().await;
+            let wallet = btc
+                .as_ref()
+                .ok_or_else(|| RpcError::BadRequest("BTC wallet not initialized".into()))?;
+            let now = now_secs_mock(state).await;
+            wallet
+                .verify_swap_funding(htlc, txid, &peers, now)
+                .await
+                .map_err(|e| RpcError::BadRequest(format!("BTC funding verification failed: {e}")))
+        },
+    )
+    .await
+}
+
+fn import_funding_matches(
+    swap: &SwapState,
+    txid: [u8; 32],
+    refund_address: &str,
+    amount: u64,
+    expiry: u32,
+) -> bool {
+    swap.btc_funding_txid == Some(txid)
+        && swap.taker_btc_refund_address.as_deref() == Some(refund_address)
+        && swap.btc_amount == amount
+        && swap.btc_expiry == expiry
+}
+
+fn import_btc_funding_response(
+    order_id: &str,
+    swap: &SwapState,
+) -> RpcResult<ImportBtcFundingResponse> {
+    let btc_funding = crate::swap_reconciliation::btc_funding_info(swap)
+        .ok_or_else(|| RpcError::Internal("BTC funding terms are missing".into()))?;
+    Ok(ImportBtcFundingResponse {
+        order_id: order_id.to_string(),
+        btc_funding,
+        status: format!("{:?}", swap.status),
+    })
+}
+
+async fn import_btc_funding_with_verification(
+    state: &AppState,
+    req: ImportBtcFundingRequest,
+    wif: &str,
+    verify: impl AsyncFnOnce(&vtorrent_btc::htlc::BtcHtlc, [u8; 32]) -> RpcResult<()>,
+) -> RpcResult<ImportBtcFundingResponse> {
+    use bitcoin::hashes::Hash as _;
+
+    if !state.is_wallet_unlocked().await {
+        return Err(RpcError::WalletLocked);
+    }
+    let order_id = parse_hash32(&req.order_id, "order_id")?;
+    let canonical_id = hex::encode(order_id);
+    let txid = req
+        .btc_funding_txid
+        .trim()
+        .parse::<bitcoin::Txid>()
+        .map_err(|e| RpcError::BadRequest(format!("Invalid btc_funding_txid: {e}")))?;
+    let txid_bytes = txid.to_byte_array();
+    let network = *state.btc_network.read().await;
+    let refund_address = req
+        .btc_refund_address
+        .trim()
+        .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
+        .map_err(|e| RpcError::BadRequest(format!("Invalid BTC refund address: {e}")))?
+        .require_network(network)
+        .map_err(|_| RpcError::BadRequest("BTC refund address is for a different network".into()))?
+        .to_string();
+
+    let key = vtorrent_core::keys::PrivateKey::from_wif(wif)
+        .map_err(|e| RpcError::BadRequest(e.to_string()))?;
+    let public = key
+        .public_key()
+        .map_err(|e| RpcError::BadRequest(e.to_string()))?;
+    let local_maker = vtorrent_core::address::Address::from_pubkey(
+        &public,
+        key.is_compressed(),
+        vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
+    )
+    .to_string();
+
+    let order = state
+        .order_book
+        .read()
+        .await
+        .get_order(&canonical_id)
+        .cloned()
+        .ok_or_else(|| RpcError::NotFound(format!("Order {} not found", canonical_id)))?;
+    if order.maker_address != local_maker {
+        return Err(RpcError::Unauthorized(
+            "The unlocked wallet does not control the order maker address".into(),
+        ));
+    }
+    if order.preimage.is_none() {
+        return Err(RpcError::BadRequest(
+            "BTC funding import is only for maker orders".into(),
+        ));
+    }
+    if order.target_asset != "BTC" || order.target_amount == 0 {
+        return Err(RpcError::BadRequest(
+            "Order is not a BTC-targeted swap".into(),
+        ));
+    }
+    let hash_lock = order
+        .hash_lock
+        .ok_or_else(|| RpcError::BadRequest("Order has no hash lock".into()))?;
+    if order.funding_txid.is_none() {
+        return Err(RpcError::BadRequest("Order has no VTR funding txid".into()));
+    }
+    let maker_btc_address = order
+        .maker_btc_address
+        .clone()
+        .ok_or_else(|| RpcError::BadRequest("Order has no maker BTC address".into()))?;
+
+    let existing = state
+        .swaps
+        .read()
+        .await
+        .get(&canonical_id)
+        .cloned()
+        .ok_or_else(|| RpcError::BadRequest("Swap state not found for order".into()))?;
+    if existing.btc_funding_txid.is_some()
+        || existing.taker_btc_refund_address.is_some()
+        || existing.btc_amount != 0
+        || existing.btc_expiry != 0
+    {
+        if !import_funding_matches(
+            &existing,
+            txid_bytes,
+            &refund_address,
+            order.target_amount,
+            req.btc_expiry,
+        ) {
+            return Err(RpcError::BadRequest(
+                "BTC funding details conflict with recorded swap terms".into(),
+            ));
+        }
+        return import_btc_funding_response(&canonical_id, &existing);
+    }
+
+    let now = now_secs_mock(state).await;
+    {
+        let chain = state.chain.lock().await;
+        vtorrent_wallet_service::swap_policy::verify_vtr_swap_funding(&chain, &order, now)
+            .map_err(RpcError::BadRequest)?;
+    }
+    let minimum_expiry = now.saturating_add(u64::from(
+        vtorrent_wallet_service::swap_policy::MIN_BTC_SWAP_WINDOW,
+    ));
+    if u64::from(req.btc_expiry) <= minimum_expiry {
+        return Err(RpcError::BadRequest(
+            "BTC expiry leaves less than the minimum claim window".into(),
+        ));
+    }
+    let maximum_expiry = order
+        .expiry
+        .checked_sub(vtorrent_wallet_service::swap_policy::SWAP_CLAIM_SAFETY_MARGIN)
+        .ok_or_else(|| {
+            RpcError::BadRequest("Order expiry cannot accommodate the claim safety margin".into())
+        })?;
+    if req.btc_expiry > maximum_expiry {
+        return Err(RpcError::BadRequest(
+            "BTC expiry exceeds the VTR claim safety margin".into(),
+        ));
+    }
+
+    let htlc = vtorrent_btc::htlc::BtcHtlc {
+        hash_lock,
+        recipient: maker_btc_address.clone(),
+        refund_address: refund_address.clone(),
+        expiry: req.btc_expiry,
+        amount: order.target_amount,
+        network,
+    };
+    htlc.build_script()
+        .map_err(|e| RpcError::BadRequest(format!("BTC funding terms are invalid: {e}")))?;
+    verify(&htlc, txid_bytes).await?;
+
+    let updated = {
+        let mut swaps = state.swaps.write().await;
+        let current = swaps
+            .get(&canonical_id)
+            .cloned()
+            .ok_or_else(|| RpcError::BadRequest("Swap state disappeared during import".into()))?;
+        if current.btc_funding_txid.is_some()
+            || current.taker_btc_refund_address.is_some()
+            || current.btc_amount != 0
+            || current.btc_expiry != 0
+        {
+            if !import_funding_matches(
+                &current,
+                txid_bytes,
+                &refund_address,
+                order.target_amount,
+                req.btc_expiry,
+            ) {
+                return Err(RpcError::BadRequest(
+                    "BTC funding details conflict with recorded swap terms".into(),
+                ));
+            }
+            return import_btc_funding_response(&canonical_id, &current);
+        }
+        let mut updated = current;
+        updated.btc_funding_txid = Some(txid_bytes);
+        updated.maker_btc_address = Some(maker_btc_address);
+        updated.taker_btc_refund_address = Some(refund_address.clone());
+        updated.btc_amount = order.target_amount;
+        updated.btc_expiry = req.btc_expiry;
+        updated.btc_funding_raw = None;
+        updated.refresh_status();
+        crate::swap_recovery::persist_for_wallet(state, &order, Some(&updated), Some(wif)).await?;
+        swaps.insert(canonical_id.clone(), updated.clone());
+        updated
+    };
+    import_btc_funding_response(&canonical_id, &updated)
+}
+
 /// POST /api/v1/swap/vtr-claim
 ///
 /// The taker claims VTR by revealing the preimage.

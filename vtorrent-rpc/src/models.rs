@@ -762,6 +762,39 @@ pub struct BtcFundResponse {
     pub status: String,
 }
 
+/// Request body for `POST /api/v1/swap/import-btc-funding`.
+///
+/// Carries the taker's confirmed BTC funding terms to a maker on another node.
+/// All txids are Bitcoin display order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportBtcFundingRequest {
+    pub order_id: String,
+    pub btc_funding_txid: String,
+    pub btc_refund_address: String,
+    pub btc_expiry: u32,
+    #[serde(default)]
+    pub passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+/// Public BTC funding terms recorded in swap status.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BtcFundingInfo {
+    pub txid: String,
+    pub refund_address: String,
+    pub amount_satoshis: u64,
+    pub expiry: u32,
+}
+
+/// Response for a successful `POST /api/v1/swap/import-btc-funding`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ImportBtcFundingResponse {
+    pub order_id: String,
+    pub btc_funding: BtcFundingInfo,
+    pub status: String,
+}
+
 /// Request body for `POST /api/v1/swap/import-match`.
 ///
 /// Carries the maker's match response to a taker on a different node. The

@@ -17,6 +17,22 @@ pub struct SwapStatusResponse {
     pub vtr: VtrSwapObservation,
     pub btc_reconciled: bool,
     pub btc: Option<vtorrent_node::atomic_swap::BtcSwapObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btc_funding: Option<crate::models::BtcFundingInfo>,
+}
+
+pub fn btc_funding_info(swap: &SwapState) -> Option<crate::models::BtcFundingInfo> {
+    let txid = swap.btc_funding_txid?;
+    let refund_address = swap.taker_btc_refund_address.clone()?;
+    if swap.btc_amount == 0 || swap.btc_expiry == 0 {
+        return None;
+    }
+    Some(crate::models::BtcFundingInfo {
+        txid: crate::handlers::btc_txid_hex(&txid),
+        refund_address,
+        amount_satoshis: swap.btc_amount,
+        expiry: swap.btc_expiry,
+    })
 }
 
 pub async fn get_swap_status(
@@ -24,13 +40,17 @@ pub async fn get_swap_status(
     Path(order_id): Path<String>,
 ) -> RpcResult<Json<SwapStatusResponse>> {
     let vtr = status(&state, &order_id).await?;
+    let (btc, btc_funding) = {
+        let swaps = state.swaps.read().await;
+        let swap = swaps.get(&order_id);
+        (
+            swap.and_then(|swap| swap.btc_observation.clone()),
+            swap.and_then(btc_funding_info),
+        )
+    };
     Ok(Json(SwapStatusResponse {
-        btc: state
-            .swaps
-            .read()
-            .await
-            .get(&order_id)
-            .and_then(|swap| swap.btc_observation.clone()),
+        btc,
+        btc_funding,
         order_id,
         vtr,
         btc_reconciled: false,
@@ -42,13 +62,17 @@ pub async fn reconcile_swap(
     Json(req): Json<crate::models::BtcClaimRequest>,
 ) -> RpcResult<Json<SwapStatusResponse>> {
     let vtr = reconcile(&state, &req.order_id).await?;
+    let (btc, btc_funding) = {
+        let swaps = state.swaps.read().await;
+        let swap = swaps.get(&req.order_id);
+        (
+            swap.and_then(|swap| swap.btc_observation.clone()),
+            swap.and_then(btc_funding_info),
+        )
+    };
     Ok(Json(SwapStatusResponse {
-        btc: state
-            .swaps
-            .read()
-            .await
-            .get(&req.order_id)
-            .and_then(|swap| swap.btc_observation.clone()),
+        btc,
+        btc_funding,
         order_id: req.order_id,
         vtr,
         btc_reconciled: false,
