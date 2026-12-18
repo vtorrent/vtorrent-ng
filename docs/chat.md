@@ -53,6 +53,40 @@ The store is version 3. Version 2 stores migrate by bumping the version and pres
 
 If chat data exists for a different profile, including when this wallet has its own chat keys but no store for them, the client fails closed with a `chat data exists` message. Restore the wallet backup that created the data, or move the chat directory aside before creating a new identity. The client never silently replaces missing keys, creates a second profile beside existing data, or reads another profile's history.
 
+## Public NAT field test
+
+On 2026-12-18 UTC, Linux release daemons behind one NAT exchanged chat messages
+with a temporary peer on `seed3.vtorrent.org` over UDP 443. The test used
+disposable `--public-testnet` profiles, authenticated loopback RPC, no bootstrap,
+and `--vtr-min-holding-vtr 0` on the test processes only. The public peer ran
+`ab8b4396` throughout. The live seed services and firewall stayed unchanged.
+
+With the original clients, each fragment waited for another five-second direct
+connection timeout. A 3,840-byte message showed `unconfirmed` before its Ack
+arrived at about 21 seconds. The receiver had no complete 8 KiB message after
+62 seconds. Nine fragments can span 40 seconds between the first and last
+arrival, beyond the 30-second reassembly limit.
+
+With the `857ccc15` fix, frames already waiting for the same peer, endpoint,
+and confirmation state share the failed attempt. Each frame still checks for
+an active direct session. Later sends try the direct path again.
+
+| Check | Result with the updated clients |
+|---|---|
+| Direct connection | A client using default STUN discovered a public address and a translated UDP port. It initiated contact with the public peer. Both sides received and acknowledged an 8 KiB message. |
+| Forced relay | Two clients advertised unused loopback ports to prevent direct contact. Before endpoint confirmation, the public peer saw zero relay requests in ten seconds. After confirmation, the peer saw request and forward tags `0x13` and `0x14`, and the clients completed contact acceptance. |
+| Content and retries | Both histories matched on six distinct message IDs and bodies: plain text, a trade thread, a torrent thread with a magnet, 3,840 bytes, and 8 KiB in each direction. The three large sends showed `delivered` by the 5.9-second observation in each case. Both thread summaries matched the expected types. |
+| Lock during a send | The locked profile returned HTTP 403. No relay request or recipient copy appeared during the ten-second check. Unlocking resumed the pending 8 KiB message and produced one matching copy and an Ack. |
+| Relay removed | After four retries, the sender showed `unconfirmed`. The receiver had no copy. |
+
+The original public peer also rejected a blocked contact's invitation, and
+unblocking left the contact removed. The test profiles and temporary peer were
+removed. Both HTTPS faucets still responded and UDP 443 was free.
+
+This run covers outbound NAT traversal and a forced public relay. Direct
+discovery between two independent NATs, desktop interaction, and the default
+100 VTR threshold were outside this field test.
+
 ## Manual test
 
 1. Start two desktop clients with separate app profiles or data directories on the public testnet, unlock each wallet with at least 100 VTR, and ensure each node is running with the overlay enabled.
@@ -74,7 +108,7 @@ If chat data exists for a different profile, including when this wallet has its 
 1. Start three public-testnet clients **A**, **B**, and **R** with separate app profiles and data directories, each unlocked with at least 100 VTR and running with the overlay enabled. Arrange that A and B each have an active overlay session to R but no direct session to each other, for example on separate hosts with UDP between A and B blocked while both can reach R. Relay forwarding is default-on while the overlay runs; no relay opt-in is required.
 2. Complete the contact request and accept flow between A and B while direct sessions between them are blocked. Confirm the handshake and acceptance traverse R and both contacts show accepted.
 3. From A send a plain message and then a structured torrent/magnet message (for example through **Share** on a torrent). Confirm the sender shows Pending, then Delivered only after B's chat Ack, and B shows the message in the expected thread with a claimed magnet card. The relay code never parses or decrypts the opaque inner chat frame, so R's relay logs and packet captures show only encrypted frames plus source/target/timing/size metadata, with no plaintext message body, contact details, invitation token, thread label, or magnet fields.
-4. Send a reply from B to A and confirm it is delivered through the learned relay route.
+4. Send a reply from B to A and confirm it is delivered through the learned relay route. Send 8,192 bytes of plain text in each direction. Check that each recipient stores one complete copy with the original message ID and that both senders receive an Ack.
 5. Stop R or remove A's relay connectivity while A and B still have no direct route. Send another message and confirm it retries and ends Unconfirmed rather than Delivered or lost, with no store-and-forward delivery after R returns. Restore a route and confirm a new message can be delivered again.
 6. Add an unconfirmed local/private endpoint for a contact on a relay-only path; confirm the client neither dials nor relays to that endpoint until the endpoint is confirmed. Lock the wallet, disable chat, or lose eligibility while relay sends are pending; confirm pending sends stop and no relay traffic continues.
 

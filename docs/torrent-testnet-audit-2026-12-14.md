@@ -102,7 +102,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Earnings | Strong | Lifetime totals, average yield, CSV export, and per-session payment-failure explanations with retry landed |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Strong | Independent daemons verified settlement and both refunds after a crash. Linux desktop wallets verified the live faucet, handoff and settlement after restart. |
-| Messaging | Implemented (Phase 2A, 2B-1 desktop, 2B-2 RPC/daemon, 2B-3 relay) | Noise IK messaging, requests, presence, address proof, threads/magnets, notifications, shared chat runtime, authenticated `/api/v1/chat` daemon/desktop RPC, and direct-first best-effort relay through up to 3 connected mutual peers landed; only public internet/NAT field validation remains. Relay sees encrypted frames plus source/target/timing/size metadata, is best effort with quotas and no store-and-forward, and adds no delivery state. Daemon public-testnet overlay is enabled |
+| Messaging | Verified on Linux daemons | [Public NAT field test](chat.md#public-nat-field-test): direct chat with a public peer, forced relay, requests, threads, magnets, and 8 KiB messages. Two independent NATs and desktop smoke testing remain open. |
 | Access policy | Verified | Configurable 100 VTR hold for add and resume; chat reuses it |
 
 ## 1. Download management
@@ -131,7 +131,7 @@ per-session payment failure mapping with retry has landed. Phase 2A desktop
 messaging, Phase 2B-1 desktop magnets and torrent/trade threads, Phase 2B-2
 shared runtime plus HTTP RPC/daemon chat, and Phase 2B-3 outbound chat relay
 sending have landed. The daemon public-testnet profile enables the overlay for
-chat. Only public internet/NAT field evidence remains for chat.
+chat. Section 5 records the public NAT field results and their limits.
 
 ## 2. Connectivity and compatibility
 
@@ -209,9 +209,9 @@ needs a signed off-chain layer.
 | VTR and BTC order book | Partial | `TradePage.tsx`, DEX handlers, atomic-swap protocol; live two-client public-testnet swap completed with separate-client funding import on daemons (`9b2f76f1…`) and Linux desktop (`9d2a49d6…`) | Native clipboard testing and UI polish |
 | Atomic-swap recovery | Verified on daemons and Linux desktop | Live claims after desktop restart and both daemon refunds after forced restart (`37aaf389…`) | Desktop refunds and more adversarial tests |
 | Shared BTC test environment | Verified | Public-testnet `btc` and `btc-faucet` deployed on `seed3.vtorrent.org` on 2026-12-17. Verified live HTTPS claims, SPV receipt, Linux desktop **Get test BTC** and independent swaps on daemon and desktop clients. | Cross-platform smoke testing |
-| Encrypted direct messages | Implemented (Phase 2A desktop, Phase 2B-2 RPC/daemon, Phase 2B-3 relay) | Noise IK sessions, stateless transport, store v3, `ChatEngine`, shared `vtorrent-chat-runtime` worker used by Tauri and RPC/daemon, `HotWalletData` v3 chat secrets, `/api/v1/chat` routes, real-overlay request/accept/message and two-client shared-runtime tests, overlay chat relay tags 0x13/0x14/0x15 with bounded route cache/quotas, direct-first runtime fallback, and three-node real-overlay relay tests | Public internet and NAT field evidence |
-| Contact discovery and blocking | Implemented (Phase 2A desktop, Phase 2B-2 RPC/daemon, Phase 2B-3 relay) | QR requests, explicit and crossed acceptance, block/mute, presence, address proof, and desktop notifications; the same lifecycle is exposed through `/api/v1/chat` with tests; handshake/contact frames use the same direct-first relay fallback | Public internet and NAT field validation |
-| Torrent and trade conversations | Implemented (Phase 2B-1 desktop, Phase 2B-2 RPC/daemon, Phase 2B-3 relay) | `vtorrent-chat/src/structured.rs`, `engine.rs`, store v3, structured thread/magnet send/receive/retry/restart tests, thread filter/summary tests, `/api/v1/chat` messages/threads handlers, `ChatPage.tsx`/`ChatMagnetCard.tsx` UI tests, and three-node real-overlay structured thread/magnet relay | Public internet and NAT field evidence |
+| Encrypted direct messages | Verified on Linux daemons | The shared `vtorrent-chat-runtime` passed direct and three-node overlay tests. A STUN client and a public peer exchanged 8 KiB messages. The same size passed over forced relay after `857ccc15`. | Direct discovery across independent NATs |
+| Contact discovery and blocking | Verified on Linux daemons | The public test covered contact acceptance through a relay, local endpoint confirmation, block and unblock, and lock during a send. | Desktop smoke with the default holding policy |
+| Torrent and trade conversations | Verified on Linux daemons | The clients exchanged a trade message and a torrent magnet card over the public relay. Both listed the expected threads. `ChatPage.tsx` and `ChatMagnetCard.tsx` have UI tests. | Desktop smoke across networks |
 
 Phase 2A delivers the reviewed chat core for the desktop: independent keys, encrypted
 history, Noise IK over the overlay, requests, delivery acknowledgements, presence, and
@@ -228,8 +228,13 @@ caching, and unchanged delivery state: only the recipient's chat Ack marks Deliv
 and failed attempts still end Unconfirmed. Relays see encrypted frames plus
 source/target/timing/size metadata (no plaintext, contacts, tokens, thread/magnet
 content, or anonymity), can drop/delay/correlate traffic, and provide no
-store-and-forward or offline delivery. Only public internet/NAT field evidence
-remains for chat; no chat wire, store, or RPC changes were made.
+store-and-forward or offline delivery.
+
+The [2026-12-18 UTC field test](chat.md#public-nat-field-test) exposed a delay
+that could outlast fragment reassembly. The shared worker now lets queued
+fragments share a failed direct connection attempt. The public relay ran the
+original binary throughout. The test used one NAT and disposable profiles with
+a zero holding threshold. The chat wire, store, and RPC formats stayed unchanged.
 
 ## 6. Access policy
 
@@ -377,4 +382,6 @@ machines with the shipped desktop build:
   on-chain). Both refunds confirmed after interruption on order `37aaf389…`.
   The Linux desktop **Get test BTC** click returned 0.1 BTC at block 1176.
 - The retired 22-hour window does not cover this branch.
-- The VTR threshold, the Phase 2A chat protocol, Phase 2B-1 desktop threads and magnets, Phase 2B-2 shared runtime plus HTTP RPC/daemon chat, and Phase 2B-3 outbound relay sending are implemented. For chat, only public internet/NAT field evidence remains. Relay sending is best effort through connected mutual peers, reveals encrypted frames and source/target/timing/size metadata to relays, can drop/delay/correlate traffic, and has no store-and-forward or anonymity.
+- Linux daemon chat passed direct and forced relay tests over the public internet.
+  Coverage across separate NATs and desktop smoke with the default 100 VTR
+  threshold remain open. See [field evidence](chat.md#public-nat-field-test).
