@@ -18,6 +18,8 @@ pub struct SwapScan {
     pub invalid_funding: bool,
     pub coinbase: bool,
     pub invalidated_anchor: bool,
+    /// Refund verified from the observed spend, independent of local submissions.
+    pub refund_txid: Option<[u8; 32]>,
     /// The preimage revealed by the maker's claim, if the spend of the funding
     /// output carried a valid 32-byte preimage matching the HTLC hash lock.
     ///
@@ -30,12 +32,12 @@ pub struct SwapScan {
 pub(super) struct SwapScanTracker {
     funding_txid: [u8; 32],
     script: bitcoin::ScriptBuf,
-    amount: u64,
-    hash_lock: [u8; 32],
+    htlc: crate::htlc::BtcHtlc,
     funding: Option<SwapAnchor>,
     spend: Option<SwapAnchor>,
     invalid_funding: bool,
     coinbase: bool,
+    refund_txid: Option<[u8; 32]>,
     preimage: Option<[u8; 32]>,
 }
 
@@ -44,12 +46,12 @@ impl SwapScanTracker {
         Ok(Self {
             funding_txid,
             script: htlc.build_script()?.to_p2wsh(),
-            amount: htlc.amount,
-            hash_lock: htlc.hash_lock,
+            htlc: htlc.clone(),
             funding: None,
             spend: None,
             invalid_funding: false,
             coinbase: false,
+            refund_txid: None,
             preimage: None,
         })
     }
@@ -63,7 +65,7 @@ impl SwapScanTracker {
         };
         if txid == self.funding_txid {
             self.invalid_funding = !tx.output.first().is_some_and(|output| {
-                output.value.to_sat() == self.amount && output.script_pubkey == self.script
+                output.value.to_sat() == self.htlc.amount && output.script_pubkey == self.script
             });
             self.coinbase = tx.is_coinbase();
             self.funding = Some(anchor.clone());
@@ -74,6 +76,10 @@ impl SwapScanTracker {
         });
         if let Some(input) = htlc_input {
             self.spend = Some(anchor);
+            self.refund_txid = self
+                .htlc
+                .verifies_refund(tx, self.funding_txid)
+                .then_some(txid);
             // A hash-lock claim reveals the preimage in the witness as a
             // 32-byte element whose SHA-256 equals the hash lock. Identify the
             // claim by the hash match alone: the true-branch selector may be
@@ -81,7 +87,7 @@ impl SwapScanTracker {
             for element in input.witness.iter() {
                 if let Ok(candidate) = <[u8; 32]>::try_from(element) {
                     if bitcoin::hashes::sha256::Hash::hash(&candidate).to_byte_array()
-                        == self.hash_lock
+                        == self.htlc.hash_lock
                     {
                         self.preimage = Some(candidate);
                         break;
@@ -121,6 +127,7 @@ impl BtcSync {
             invalid_funding: scan.invalid_funding,
             coinbase: scan.coinbase,
             invalidated_anchor: false,
+            refund_txid: scan.refund_txid,
             preimage: scan.preimage,
         })
     }
@@ -161,6 +168,50 @@ mod tests {
                 ..Default::default()
             }],
             output: vec![],
+        }
+    }
+
+    #[test]
+    fn recognizes_only_signed_refunds_to_the_contract_address() {
+        let network = bitcoin::Network::Regtest;
+        let htlc = crate::htlc::BtcHtlc {
+            hash_lock: [3; 32],
+            recipient: crate::keys::derive_address(&[1; 64], 0, network).unwrap(),
+            refund_address: crate::keys::derive_address(&[2; 64], 0, network).unwrap(),
+            expiry: 1_797_580_605,
+            amount: 50_000,
+            network,
+        };
+        let key = crate::keys::derive_wif(&[2; 64], 0, network).unwrap();
+        let unsigned = htlc
+            .build_refund_tx_at([9; 32], 5_000, htlc.expiry)
+            .unwrap();
+        let refund = htlc.sign_refund_tx(unsigned.clone(), &key).unwrap();
+        let mut tracker = SwapScanTracker::new(&htlc, [9; 32]).unwrap();
+        tracker.record(&refund, 775, [1; 32]);
+        assert_eq!(
+            tracker.refund_txid,
+            Some(refund.compute_txid().to_byte_array())
+        );
+        let mut redirected = unsigned.clone();
+        redirected.output[0].script_pubkey = bitcoin::ScriptBuf::new();
+        let other = crate::keys::derive_wif(&[1; 64], 0, network).unwrap();
+        let mut tampered = refund.clone();
+        tampered.output[0].value = bitcoin::Amount::from_sat(44_000);
+        let mut wrong_branch = refund.clone();
+        let mut stack = refund.input[0].witness.to_vec();
+        stack[2] = vec![1];
+        wrong_branch.input[0].witness = bitcoin::Witness::from_slice(&stack);
+        assert_eq!(wrong_branch.compute_txid(), refund.compute_txid());
+        for tx in [
+            wrong_branch,
+            htlc.sign_refund_tx(redirected, &key).unwrap(),
+            htlc.sign_refund_tx(unsigned.clone(), &other).unwrap(),
+            tampered,
+            unsigned,
+        ] {
+            tracker.record(&tx, 776, [2; 32]);
+            assert_eq!(tracker.refund_txid, None);
         }
     }
 

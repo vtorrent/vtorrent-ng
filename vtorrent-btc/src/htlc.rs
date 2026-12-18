@@ -387,6 +387,54 @@ impl BtcHtlc {
         Ok(tx)
     }
 
+    /// Recognize the wallet's refund template without assuming the peer's fee setting.
+    pub(crate) fn verifies_refund(&self, tx: &Transaction, funding: [u8; 32]) -> bool {
+        let ([input], [output]) = (tx.input.as_slice(), tx.output.as_slice()) else {
+            return false;
+        };
+        let value = output.value.to_sat();
+        if value == 0 || value >= self.amount || input.witness.len() != 4 {
+            return false;
+        }
+        let Ok(expected) = self.build_refund_tx_at(funding, self.amount - value, self.expiry)
+        else {
+            return false;
+        };
+        let Ok(script) = self.build_script() else {
+            return false;
+        };
+        let witness = &input.witness;
+        if tx.compute_txid() != expected.compute_txid()
+            || !witness[2].is_empty()
+            || &witness[3] != script.as_bytes()
+        {
+            return false;
+        }
+        let Ok(key) = bitcoin::PublicKey::from_slice(&witness[1]) else {
+            return false;
+        };
+        let Ok(sig) = bitcoin::ecdsa::Signature::from_slice(&witness[0]) else {
+            return false;
+        };
+        if sig.sighash_type != EcdsaSighashType::All
+            || address_hash160(&self.refund_address, self.network).ok()
+                != Some(key.pubkey_hash().to_byte_array())
+        {
+            return false;
+        }
+        let Ok(hash) = SighashCache::new(tx).p2wsh_signature_hash(
+            0,
+            &script,
+            Amount::from_sat(self.amount),
+            sig.sighash_type,
+        ) else {
+            return false;
+        };
+        Secp256k1::verification_only()
+            .verify_ecdsa(&hash.into(), &sig.signature, &key.inner)
+            .is_ok()
+    }
+
     /// Sign the refund transaction with the refund key.
     ///
     /// The witness is `<sig> <pubkey> <0> <witness_script>`: the empty element

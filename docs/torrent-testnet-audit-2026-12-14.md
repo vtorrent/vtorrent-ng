@@ -64,9 +64,17 @@ interoperability testing, a security review, or a soak on the final image.
   public-testnet swap using the new handoff: VTR funding
   `9b153ee9…be1c` (height `147187`), BTC funding `0245602e…5b60` (block `551`),
   maker BTC claim `0c1fd494…fe37` (block `562`), taker VTR claim
-  `4e2d205a…73a9` (height `147280`), both sides reporting claimed after 6+
-  confirmations. Interrupted/refund field recovery and live desktop GUI clicks
-  remain pending.
+  `4e2d205a…73a9` (height `147280`). Both claims had at least six confirmations.
+  Both clients reported VTR `claimed`. Only the taker reported BTC `claimed`.
+  The maker's last BTC status read `funded`.
+- [Crash recovery test](public-testnet.md#live-deployment-2026-12-09) on order
+  `37aaf389…4dc5`: both clients recovered after `SIGKILL` and rejected early
+  refunds. Bitcoin Core and both clients confirmed the taker's BTC refund
+  `d1d83e1e…db55` at block `775` with nine confirmations. The maker reported
+  `spent_elsewhere` for the same spend the taker reported as `refunded`.
+  A fresh SPV scan with the fix recognized the same refund without a local
+  refund ID at 19 confirmations. VTR refund verification and live desktop GUI
+  tests remain open.
 - Per-session incentive payment failures and retry landed on
   `feat/incentive-failure-mapping` (`e572fe60`) with targeted Rust and frontend
   tests and the full release gate above. `PeerBandwidthAccount` stores the
@@ -196,7 +204,7 @@ needs a signed off-chain layer.
 |---|---|---|---|
 | VTR and BTC order book | Partial | `TradePage.tsx`, DEX handlers, atomic-swap protocol; live two-client public-testnet swap completed with separate-client funding import (`9b2f76f1…`) | Interrupted/refund field recovery, desktop GUI swap field journey, and UI polish |
 | Atomic-swap recovery | Partial | Protocol, recovery handlers, and tests; separate-client BTC funding import (`POST /api/v1/swap/import-btc-funding`) and live two-daemon swap through funding/claim verified | Interrupted/refund field recovery and more adversarial tests |
-| Shared BTC test environment | Verified (two-client swap field journey complete) | Public-testnet compose `btc` + `btc-faucet` deployed on `seed3.vtorrent.org` on 2026-12-17; sidecar/unit/UI tests; bundle `testnet.json` `btc_peer`/`btc_faucet_url`; `start_node` peer validation/env precedence; `TestnetStatusCard` **Get test BTC**; live HTTPS status/claim/6 confirmations and daemon BTC SPV receive; separate release-daemon makers/takers completed a public-testnet swap (`9b153ee9…` VTR funding, `0245602e…` BTC funding, `0c1fd494…` BTC claim, `4e2d205a…` VTR claim) with both sides claimed | Live desktop GUI **Get test BTC** click and interrupted-swap recovery field evidence pending |
+| Shared BTC test environment | Verified (two-client swap field journey complete) | Public-testnet compose `btc` + `btc-faucet` deployed on `seed3.vtorrent.org` on 2026-12-17; sidecar/unit/UI tests; bundle `testnet.json` `btc_peer`/`btc_faucet_url`; `start_node` peer validation/env precedence; `TestnetStatusCard` **Get test BTC**; live HTTPS status/claim/6 confirmations and daemon BTC SPV receive; separate release daemons completed a public-testnet swap (`9b153ee9…` VTR funding, `0245602e…` BTC funding, `0c1fd494…` BTC claim, `4e2d205a…` VTR claim). Both claims confirmed on-chain. | Live desktop GUI **Get test BTC** click and interrupted-swap recovery field evidence pending |
 | Encrypted direct messages | Implemented (Phase 2A desktop, Phase 2B-2 RPC/daemon, Phase 2B-3 relay) | Noise IK sessions, stateless transport, store v3, `ChatEngine`, shared `vtorrent-chat-runtime` worker used by Tauri and RPC/daemon, `HotWalletData` v3 chat secrets, `/api/v1/chat` routes, real-overlay request/accept/message and two-client shared-runtime tests, overlay chat relay tags 0x13/0x14/0x15 with bounded route cache/quotas, direct-first runtime fallback, and three-node real-overlay relay tests | Public internet and NAT field evidence |
 | Contact discovery and blocking | Implemented (Phase 2A desktop, Phase 2B-2 RPC/daemon, Phase 2B-3 relay) | QR requests, explicit and crossed acceptance, block/mute, presence, address proof, and desktop notifications; the same lifecycle is exposed through `/api/v1/chat` with tests; handshake/contact frames use the same direct-first relay fallback | Public internet and NAT field validation |
 | Torrent and trade conversations | Implemented (Phase 2B-1 desktop, Phase 2B-2 RPC/daemon, Phase 2B-3 relay) | `vtorrent-chat/src/structured.rs`, `engine.rs`, store v3, structured thread/magnet send/receive/retry/restart tests, thread filter/summary tests, `/api/v1/chat` messages/threads handlers, `ChatPage.tsx`/`ChatMagnetCard.tsx` UI tests, and three-node real-overlay structured thread/magnet relay | Public internet and NAT field evidence |
@@ -361,8 +369,8 @@ machines with the shipped desktop build:
   2026-12-18 two independent release-daemon clients completed a live
   public-testnet swap using the new verified BTC funding import endpoint
   (`9b2f76f1…` order; VTR funding `9b153ee9…`, BTC funding `0245602e…`, maker
-  BTC claim `0c1fd494…`, taker VTR claim `4e2d205a…`; both sides `claimed` after
-  6+ confirmations). No interrupted/refund field recovery or live desktop GUI
+  BTC claim `0c1fd494…`, taker VTR claim `4e2d205a…`; both claims confirmed
+  on-chain). No interrupted/refund field recovery or live desktop GUI
   **Get test BTC** click ran yet.
 - The retired 22-hour window does not cover this branch.
 - The VTR threshold, the Phase 2A chat protocol, Phase 2B-1 desktop threads and magnets, Phase 2B-2 shared runtime plus HTTP RPC/daemon chat, and Phase 2B-3 outbound relay sending are implemented. For chat, only public internet/NAT field evidence remains. Relay sending is best effort through connected mutual peers, reveals encrypted frames and source/target/timing/size metadata to relays, can drop/delay/correlate traffic, and has no store-and-forward or anonymity.

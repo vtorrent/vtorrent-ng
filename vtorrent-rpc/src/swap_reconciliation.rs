@@ -196,7 +196,7 @@ pub fn observe_vtr(
     let Some(funding_txid) = swap.vtr_funding_txid else {
         return observation;
     };
-    let script = order
+    let contract = order
         .hash_lock
         .zip(order.taker_address.as_ref())
         .and_then(|(hash, taker)| {
@@ -209,14 +209,16 @@ pub fn observe_vtr(
                 order.expiry,
                 order.vtr_amount,
             )
-            .ok()?
-            .build_script()
             .ok()
         });
-    if script.is_none() {
+    let Some(contract) = contract else {
         observation.state = InvalidFunding;
         return observation;
-    }
+    };
+    let Ok(script) = contract.build_script() else {
+        observation.state = InvalidFunding;
+        return observation;
+    };
     let transaction = chain
         .get_transaction(&funding_txid)
         .map(|(tx, _, _)| tx)
@@ -229,9 +231,11 @@ pub fn observe_vtr(
         };
         return observation;
     };
-    if !transaction.outputs.first().is_some_and(|output| {
-        output.value == order.vtr_amount && Some(&output.script_pubkey) == script.as_ref()
-    }) {
+    if !transaction
+        .outputs
+        .first()
+        .is_some_and(|output| output.value == order.vtr_amount && output.script_pubkey == script)
+    {
         observation.state = InvalidFunding;
         return observation;
     }
@@ -289,7 +293,7 @@ pub fn observe_vtr(
                 } else {
                     ClaimConfirming
                 }
-            } else if swap.is_vtr_refund(&txid) {
+            } else if swap.is_vtr_refund(&txid) || confirmed_refund(&contract, &funding_txid, &tx) {
                 if settled {
                     Refunded
                 } else {
@@ -333,6 +337,33 @@ pub fn observe_vtr(
         };
     }
     observation
+}
+
+// The active chain already verified the PQ signature against the funding script.
+fn confirmed_refund(
+    contract: &Htlc,
+    funding: &[u8; 32],
+    tx: &vtorrent_node::block::Transaction,
+) -> bool {
+    let ([input], [output]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else {
+        return false;
+    };
+    if input.prev_txid != *funding
+        || input.prev_vout != 0
+        || input.script_sig != [0, 0]
+        || tx.lock_time != contract.expiry
+        || output.value == 0
+        || output.value >= contract.amount
+    {
+        return false;
+    }
+    contract
+        .build_refund_tx_unsigned(*funding, contract.amount - output.value)
+        .is_ok_and(|expected| {
+            tx.outputs == expected.outputs
+                && tx.claim_address == expected.claim_address
+                && tx.tx_type == expected.tx_type
+        })
 }
 
 /// Read current chain evidence without transmitting transactions or changing the journal.
@@ -491,6 +522,31 @@ pub async fn get_swap_deadlines(
     // Most urgent first.
     deadlines.sort_by_key(|d| d.seconds_remaining);
     Ok(Json(SwapDeadlinesResponse { now, deadlines }))
+}
+
+#[cfg(test)]
+#[test]
+fn counterparty_refund_requires_the_maker_output_and_refund_branch() {
+    let contract = Htlc::with_expiry_pq(
+        [7; 32],
+        "VQ2BZDB3MzX5CEKVCoFJpzqw4eisdEMJHh".into(),
+        "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+        "QejevRZD5h2GQ7kGxgCEUv76weKQ3akJ13".into(),
+        "QhcsVJb6dbxxYNMdropi6b1r1oktLpANrG".into(),
+        1_797_602_205,
+        100_000_000,
+    )
+    .unwrap();
+    let funding = [8; 32];
+    let mut tx = contract.build_refund_tx_unsigned(funding, 20_000).unwrap();
+    tx.inputs[0].sequence = u32::MAX - 2;
+    tx.inputs[0].script_sig = vec![0, 0];
+    assert!(confirmed_refund(&contract, &funding, &tx));
+    tx.inputs[0].script_sig = vec![0, 1];
+    assert!(!confirmed_refund(&contract, &funding, &tx));
+    tx.inputs[0].script_sig = vec![0, 0];
+    tx.outputs[0].script_pubkey.clear();
+    assert!(!confirmed_refund(&contract, &funding, &tx));
 }
 
 #[cfg(test)]

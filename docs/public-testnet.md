@@ -343,10 +343,34 @@ TESTNET_IMAGE=vtorrent/node:<tag> bash scripts/smoke/public-testnet-compose.sh
   - maker imported the taker's `btc_funding` terms, then claimed BTC in
     `0c1fd494…fe37` at block `562` (13+ confirmations);
   - the separate taker observed the revealed preimage and claimed VTR in
-    `4e2d205a…73a9` at VTR height `147280` (6+ confirmations), with both
-    daemons reporting VTR `claimed` / BTC `claimed`.
-  - The interrupted/refund field recovery journey and live desktop GUI click
-    path remain pending; the desktop copy/import UI is covered by component tests.
+    `4e2d205a…73a9` at VTR height `147280` (6+ confirmations). Both clients
+    reported VTR `claimed`. The taker reported BTC `claimed`. The maker's last
+    BTC status still read `funded`, despite the confirmed BTC claim.
+  - Component tests cover desktop copy and import. Live GUI validation remains open.
+- On 2026-12-18, two release daemons at `47e4c1d3` tested crash recovery on
+  order `37aaf389…4dc5`. The maker funded 1 test VTR (`753c5b04…ebc6`, height
+  `148399`). The taker funded 50,000 regtest sats (`60cd18cc…7323`, block `672`).
+  After the maker imported the funding terms, the operator sent `SIGKILL` to
+  both clients. Both recovered the original funding IDs and BTC terms after
+  restart and wallet unlock, without another import. The maker had no cached
+  BTC observation. Explicit `btc-reconcile` returned `funded` on both clients
+  with nine confirmations at block `680`. Both early refund requests returned
+  HTTP 400 because the contracts had not expired.
+  - BTC expired at 07:56:45 UTC. The taker submitted the refund after Bitcoin's
+    median time passed the expiry. Bitcoin Core confirmed that transaction
+    `d1d83e1ed840995e1783e2ef16c075270f737716c396689c61a99af11511db55`
+    spent output 0 of `60cd18cc…7323` and returned 45,000 sats to the taker's
+    refund address after a 5,000-sat fee. Both clients observed the same spend
+    at block `775` with nine confirmations.
+  - The test expected both clients to report `refunded`. The taker did. The
+    maker reported `spent_elsewhere` because `btc_reconciliation::observe`
+    recognizes a refund by its locally recorded transaction ID. Only the taker
+    submitted and recorded this refund on `47e4c1d3`. A separate read-only
+    SPV scan with the updated reconciliation code verified the refund witness
+    and payment and returned `refunded` with 19 confirmations and no local
+    refund ID. The original clients continued running the prior build.
+  - Both clients still reported VTR `funded`. The VTR refund remains pending
+    until after 13:56:45 UTC.
 
 ## Monitoring and producer watchdog
 

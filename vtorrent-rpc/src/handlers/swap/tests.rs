@@ -433,18 +433,11 @@ async fn reconciliation_does_not_infer_refund_from_expiry_and_detects_external_s
     );
     confirm_vtr(&state, refund.clone()).await;
     let external = status(&state, &id).await.unwrap();
-    assert_eq!(external.state, SpentElsewhere);
+    assert_eq!(external.state, RefundConfirming);
     assert_eq!(external.spend.unwrap().txid, hex::encode(refund.txid()));
-    state
-        .swaps
-        .write()
-        .await
-        .get_mut(&id)
-        .unwrap()
-        .vtr_refund_txid = Some(refund.txid());
-    assert_eq!(status(&state, &id).await.unwrap().state, RefundConfirming);
     add_confirmations(&state, 5).await;
     assert_eq!(status(&state, &id).await.unwrap().state, Refunded);
+    assert!(state.swaps.read().await[&id].vtr_refund_txid.is_none());
 }
 
 #[tokio::test]
@@ -1120,6 +1113,7 @@ async fn btc_reconciliation_fixture() -> (AppState, String, vtorrent_btc::sync::
         invalid_funding: false,
         coinbase: false,
         invalidated_anchor: false,
+        refund_txid: None,
         preimage: None,
     };
     (state, id, scan)

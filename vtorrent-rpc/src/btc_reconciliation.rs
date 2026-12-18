@@ -219,7 +219,7 @@ fn observe(
             } else {
                 ClaimConfirming
             }
-        } else if Some(spend.txid) == swap.btc_refund_txid {
+        } else if Some(spend.txid) == swap.btc_refund_txid || Some(spend.txid) == scan.refund_txid {
             if settled {
                 Refunded
             } else {
@@ -704,6 +704,7 @@ mod tests {
             invalid_funding: false,
             coinbase: false,
             invalidated_anchor: false,
+            refund_txid: None,
             preimage: None,
         };
         let observe =
@@ -728,6 +729,12 @@ mod tests {
         assert_eq!(observe(&scan).state, Claimed);
         scan.spend.as_mut().unwrap().txid = [7; 32];
         assert_eq!(observe(&scan).state, SpentElsewhere);
+        scan.refund_txid = Some([7; 32]);
+        assert_eq!(observe(&scan).state, Refunded);
+        scan.tip_height = 119;
+        assert_eq!(observe(&scan).state, RefundConfirming);
+        scan.preimage = Some([1; 32]);
+        assert_eq!(observe(&scan).state, ClaimConfirming);
         scan.funding = None;
         assert_eq!(observe(&scan).state, FundingNotObserved);
         assert!(observe(&scan).spend.is_some());
@@ -771,6 +778,7 @@ mod tests {
             invalid_funding: false,
             coinbase: false,
             invalidated_anchor: false,
+            refund_txid: None,
             preimage: None,
         };
         // Funding not observed: safe to release.

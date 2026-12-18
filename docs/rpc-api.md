@@ -935,6 +935,9 @@ and the equivalent refund states. Other states include `not_funded`,
 `spent_elsewhere`, and `spend_unknown`. Six active-chain confirmations are
 required for `funded`, `claimed`, and `refunded`; these are not irreversible
 finality guarantees. Expiry alone cannot produce a refund status.
+For a counterparty VTR refund, the client checks the confirmed spend of
+the contract output, the refund branch, lock time, and payment to the maker.
+An unrecorded mempool spend remains `competing_spend_pending` until mined.
 
 ### POST /api/v1/swap/reconcile
 
@@ -962,7 +965,10 @@ Other states: `funding_not_observed`, `invalid_funding`, `funding_immature`,
 `funding_confirming`, `claim_confirming`, `refund_confirming`, `spent_elsewhere`.
 Only the last 1,008 blocks are scanned, and no BTC mempool is queried. Missing
 funding is inconclusive, not proof of a refund or permission to reuse reserved
-inputs. Unknown spend IDs are not classified as local claims/refunds. The scan
+inputs. A fresh scan can recognize a counterparty refund without a local refund
+ID. It checks the refund transaction template, destination, witness script,
+branch selector, key and signature. Unrecognized spends remain `spent_elsewhere`.
+Run `btc-reconcile` to refresh an older cached `spent_elsewhere` result. The scan
 requires agreement from two compact-filter peer IPs outside regtest (one on
 regtest). Stale tips and incomplete/inconsistent scans fail without replacing
 the previous snapshot. This is dated SPV evidence, not irreversible finality.

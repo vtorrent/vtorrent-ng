@@ -572,7 +572,7 @@ async fn claim_refund_fork(claim_wins: bool, loser_confirmed: bool) {
     let expected = if claim_wins {
         VtrSettlementState::ClaimConfirming
     } else {
-        VtrSettlementState::SpentElsewhere
+        VtrSettlementState::RefundConfirming
     };
     assert_eq!(observed.state, expected);
     assert_eq!(
