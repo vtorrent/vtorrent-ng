@@ -8,6 +8,7 @@ use std::sync::Arc;
 use vtorrent_node::atomic_swap::{
     Htlc, SwapConfirmation, SwapOrder, SwapState, VtrSettlementState, VtrSwapObservation,
 };
+use vtorrent_node::block::Transaction;
 use vtorrent_node::chain::Chain;
 use vtorrent_node::mempool::Mempool;
 
@@ -81,14 +82,26 @@ pub async fn reconcile_swap(
 
 pub const SETTLEMENT_CONFIRMATIONS: u32 = 6;
 
-fn confirmation(chain: &Chain, txid: &[u8; 32]) -> Option<SwapConfirmation> {
-    let (_, block_hash, height) = chain.get_transaction(txid)?;
-    Some(SwapConfirmation {
-        txid: hex::encode(txid),
-        block_hash: hex::encode(block_hash),
-        height,
-        confirmations: chain.best_height().saturating_sub(height).saturating_add(1),
-    })
+fn confirmed_transaction(
+    chain: &Chain,
+    txid: &[u8; 32],
+) -> Option<(Transaction, SwapConfirmation)> {
+    let (tx, block_hash, height) = chain
+        .get_transaction(txid)
+        .map(|(tx, hash, height)| (tx.clone(), hash, height))
+        .or_else(|| chain.get_transaction_owned(txid))?;
+    if chain.block_hash_at_height(height) != Some(block_hash) || tx.txid() != *txid {
+        return None;
+    }
+    Some((
+        tx,
+        SwapConfirmation {
+            txid: hex::encode(txid),
+            block_hash: hex::encode(block_hash),
+            height,
+            confirmations: chain.best_height().saturating_sub(height).saturating_add(1),
+        },
+    ))
 }
 
 pub(crate) fn claim_preimage_matches(
@@ -219,9 +232,10 @@ pub fn observe_vtr(
         observation.state = InvalidFunding;
         return observation;
     };
-    let transaction = chain
-        .get_transaction(&funding_txid)
-        .map(|(tx, _, _)| tx)
+    let confirmed = confirmed_transaction(chain, &funding_txid);
+    let transaction = confirmed
+        .as_ref()
+        .map(|(tx, _)| tx)
         .or_else(|| mempool.get_transaction(&funding_txid));
     let Some(transaction) = transaction else {
         observation.state = if swap.vtr_funding_tx.is_some() {
@@ -239,13 +253,16 @@ pub fn observe_vtr(
         observation.state = InvalidFunding;
         return observation;
     }
-    let Some(funding) = confirmation(chain, &funding_txid) else {
+    let Some((_, funding)) = confirmed else {
         observation.state = FundingPending;
         return observation;
     };
     observation.funding = Some(funding.clone());
     if chain.get_utxo(&funding_txid, 0).is_none() {
-        let recorded_spend = [swap.vtr_claim_txid, swap.vtr_refund_txid]
+        let previous_spend = previous
+            .and_then(|obs| obs.spend.as_ref())
+            .and_then(|anchor| hex::decode(&anchor.txid).ok()?.try_into().ok());
+        let recorded_spend = [swap.vtr_claim_txid, swap.vtr_refund_txid, previous_spend]
             .into_iter()
             .flatten()
             .chain(
@@ -253,31 +270,32 @@ pub fn observe_vtr(
                     .iter()
                     .map(|r| r.transaction.txid()),
             )
-            .find(|txid| {
-                chain
-                    .get_transaction(txid)
-                    .is_some_and(|(tx, _, _)| observes_spend(tx, &funding_txid))
+            .find_map(|txid| {
+                confirmed_transaction(chain, &txid)
+                    .filter(|(tx, _)| observes_spend(tx, &funding_txid))
             });
-        let spend = recorded_spend
-            .or_else(|| {
-                (funding.height..=chain.best_height())
-                    .rev()
-                    .find_map(|height| {
-                        chain
-                            .get_block_at_height(height)?
-                            .transactions
-                            .iter()
-                            .find(|tx| observes_spend(tx, &funding_txid))
-                            .map(|tx| tx.txid())
-                    })
-            })
-            .and_then(|txid| {
-                chain
-                    .get_transaction(&txid)
-                    .map(|(tx, _, _)| (txid, tx.clone()))
-            });
-        if let Some((txid, tx)) = spend {
-            observation.spend = confirmation(chain, &txid);
+        let spend = recorded_spend.or_else(|| {
+            (funding.height..=chain.best_height())
+                .rev()
+                .find_map(|height| {
+                    let stored;
+                    let block = match chain.get_block_at_height(height) {
+                        Some(block) => block,
+                        None => {
+                            stored = chain.get_block_owned(&chain.block_hash_at_height(height)?)?;
+                            &stored
+                        }
+                    };
+                    block
+                        .transactions
+                        .iter()
+                        .find(|tx| observes_spend(tx, &funding_txid))
+                        .and_then(|tx| confirmed_transaction(chain, &tx.txid()))
+                })
+        });
+        if let Some((tx, anchor)) = spend {
+            let txid = tx.txid();
+            observation.spend = Some(anchor);
             let settled = observation
                 .spend
                 .as_ref()

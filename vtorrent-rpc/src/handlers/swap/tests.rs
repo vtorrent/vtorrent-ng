@@ -386,6 +386,16 @@ async fn reconciliation_distinguishes_submissions_confirmations_and_reorgs() {
 async fn reconciliation_does_not_infer_refund_from_expiry_and_detects_external_spends() {
     use crate::swap_reconciliation::status;
     use vtorrent_node::atomic_swap::VtrSettlementState::*;
+    use vtorrent_node::block::Block;
+    struct Archived(Vec<Block>);
+    impl vtorrent_node::chain::BlockBodySource for Archived {
+        fn block_body(&self, hash: &[u8; 32]) -> Option<Block> {
+            self.0.iter().find(|block| block.hash() == *hash).cloned()
+        }
+        fn block_body_at_height(&self, height: u32) -> Option<Block> {
+            self.0.get(height as usize).cloned()
+        }
+    }
     let (state, id, taker) = reconciliation_fixture().await;
     let now = vtorrent_core::time::now_secs();
     let mut order = state
@@ -435,7 +445,23 @@ async fn reconciliation_does_not_infer_refund_from_expiry_and_detects_external_s
     let external = status(&state, &id).await.unwrap();
     assert_eq!(external.state, RefundConfirming);
     assert_eq!(external.spend.unwrap().txid, hex::encode(refund.txid()));
-    add_confirmations(&state, 5).await;
+    {
+        let mut chain = state.chain.lock().await;
+        let bodies = (0..=chain.best_height())
+            .map(|h| chain.get_block_at_height(h).unwrap().clone())
+            .collect();
+        chain.set_body_source(std::sync::Arc::new(Archived(bodies)));
+        chain.set_max_reorg_depth(2);
+        chain.set_block_body_cache(7);
+    }
+    add_confirmations(&state, 7).await;
+    {
+        let chain = state.chain.lock().await;
+        for txid in [refund.inputs[0].prev_txid, refund.txid()] {
+            assert!(chain.get_transaction(&txid).is_none());
+            assert!(chain.get_transaction_owned(&txid).is_some());
+        }
+    }
     assert_eq!(status(&state, &id).await.unwrap().state, Refunded);
     assert!(state.swaps.read().await[&id].vtr_refund_txid.is_none());
 }

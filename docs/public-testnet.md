@@ -267,10 +267,9 @@ open regtest BTC swap state; it does not reset the VTR chain or VTR faucet.
 - [ ] Confirm the bundled `vtorrent-ui/public/testnet.json` points at
       `seed3.vtorrent.org:18448` and the matching `btc_faucet_url`; rebuild the
       desktop app after changing it.
-- [ ] Run a desktop **Get test BTC** claim and an independent-client swap journey
-      before marking live field validation complete. The two-release-daemon swap
-      journey completed on 2026-12-18; live desktop GUI clicks and
-      interrupted/refund recovery field evidence remain.
+- [x] Verify independent daemon clients can settle a swap and recover both
+      refunds after an interruption (2026-12-18).
+- [ ] Run **Get test BTC** and the swap journey through the live desktop GUI.
 
 ### Verification
 
@@ -369,8 +368,18 @@ TESTNET_IMAGE=vtorrent/node:<tag> bash scripts/smoke/public-testnet-compose.sh
     SPV scan with the updated reconciliation code verified the refund witness
     and payment and returned `refunded` with 19 confirmations and no local
     refund ID. The original clients continued running the prior build.
-  - Both clients still reported VTR `funded`. The VTR refund remains pending
-    until after 13:56:45 UTC.
+  - VTR expired at 13:56:45 UTC. By then the funding block had left the
+    4,096-block memory cache. The original maker reported `funding_prepared`
+    and the taker `funding_missing`, although both transaction lookups still
+    returned height `148399`. The test stopped before submission. After a
+    restart with store-backed reconciliation and the original journals,
+    both clients reported VTR `funded` and BTC `refunded`.
+  - The maker refunded output 0 of `753c5b04…ebc6` in transaction
+    `52a67a529209a421ff20b150ee6ad3ac5544c3603cdb82d077b3e5bceca61427`
+    at height `153878`. Seed1 confirmed the payment of 0.999 test VTR to the
+    maker after a 0.001 VTR fee. Both clients reported both legs `refunded`.
+    Final checks counted 14 VTR confirmations on the maker and 15 on the
+    taker, plus 368 BTC confirmations on each. Both test clients then stopped.
 
 ## Monitoring and producer watchdog
 

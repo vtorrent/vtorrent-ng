@@ -100,8 +100,10 @@ fixed-drip claim with six confirmations, duplicate/invalid rejection, Caddy 404
 isolation, and a local daemon BTC SPV receive were verified. The separate-client
 BTC funding import endpoint/UI landed on 2026-12-18, and two independent
 release-daemon clients completed a live public-testnet VTR/BTC swap with 6+
-confirmations on both chains. Interrupted/refund field recovery and live desktop
-GUI **Get test BTC**/swap clicks remain open release evidence.
+confirmations on both chains. In a second swap, both clients recovered after
+forced termination, rejected early refunds and verified both refunds after
+expiry with the reconciliation fixes. Live desktop **Get test BTC** and swap
+validation remain open.
 
 ## 5. Encrypted P2P messaging
 
