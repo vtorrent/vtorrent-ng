@@ -847,7 +847,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
 
         let spending_seed = cold.spending_seed.to_string();

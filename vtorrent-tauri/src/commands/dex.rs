@@ -172,14 +172,7 @@ pub async fn reconcile_btc_swap(
     state: tauri::State<'_, AppState>,
     order_id: String,
 ) -> Result<vtorrent_node::atomic_swap::BtcSwapObservation> {
-    let rpc = state
-        .node
-        .lock()
-        .await
-        .as_ref()
-        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
-        .rpc_state
-        .clone();
+    let rpc = state.command_rpc().await?;
     state.sync_swap_wallet(&rpc).await?;
     vtorrent_rpc::btc_reconciliation::reconcile(&rpc, &order_id)
         .await
@@ -191,14 +184,7 @@ pub async fn get_vtr_refund_history(
     state: tauri::State<'_, AppState>,
     order_id: String,
 ) -> Result<vtorrent_rpc::models::VtrRefundHistoryResponse> {
-    let rpc = state
-        .node
-        .lock()
-        .await
-        .as_ref()
-        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
-        .rpc_state
-        .clone();
+    let rpc = state.command_rpc().await?;
     vtorrent_rpc::refund_bump::history(&rpc, &order_id)
         .await
         .map_err(TauriError::from)
@@ -209,14 +195,7 @@ pub async fn bump_vtr_refund(
     state: tauri::State<'_, AppState>,
     req: vtorrent_rpc::models::VtrRefundBumpRequest,
 ) -> Result<vtorrent_rpc::models::VtrRefundBumpResponse> {
-    let rpc = state
-        .node
-        .lock()
-        .await
-        .as_ref()
-        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
-        .rpc_state
-        .clone();
+    let rpc = state.command_rpc().await?;
     let wif = crate::commands::wallet::authorize_wallet(
         state.inner(),
         &req.passphrase,
@@ -543,7 +522,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
         let rows = serde_json::to_value(get_dex_orders(state).await.unwrap()).unwrap();
         let details = &rows[0]["match_details"];
@@ -610,7 +589,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
 
         let error = import_swap_btc_funding(state.clone(), funding_args("wrong-pass"))

@@ -168,17 +168,6 @@ fn main() {
             use tauri::Manager;
             let state = app_handle.state::<AppState>();
             tauri::async_runtime::block_on(async {
-                {
-                    let guard = state.node.lock().await;
-                    if let Some(handle) = guard.as_ref() {
-                        if let Some(path) = &handle.mempool_path {
-                            let mempool = handle.rpc_state.mempool.lock().await;
-                            if let Err(error) = mempool.save_to(path) {
-                                tracing::warn!("mempool save on exit failed: {}", error);
-                            }
-                        }
-                    }
-                }
                 // Quiesce torrent engines, flush the incentive worker, and
                 // release the node on a normal window close.
                 if let Err(error) = commands::stop_node(state.clone()).await {

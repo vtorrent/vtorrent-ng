@@ -203,7 +203,7 @@ pub(crate) async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusR
     let rpc = {
         let guard = state.node.lock().await;
         match guard.as_ref() {
-            Some(handle) => handle.rpc_state.clone(),
+            Some(handle) => handle.command_rpc(),
             None => {
                 return Ok(ChatStatus {
                     state: ChatAccessState::Offline,
@@ -321,14 +321,7 @@ pub(crate) async fn get_chat_status_impl(state: &AppState) -> Result<ChatStatusR
 }
 
 pub(crate) async fn chat_access(state: &AppState) -> Result<ChatAccess> {
-    let rpc = {
-        let guard = state.node.lock().await;
-        guard
-            .as_ref()
-            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
-            .rpc_state
-            .clone()
-    };
+    let rpc = state.command_rpc().await?;
     if !rpc.is_wallet_unlocked().await {
         return Err(TauriError::WalletLocked);
     }
@@ -413,14 +406,7 @@ async fn disable_chat_impl(state: &AppState, now: u64) -> Result<()> {
 }
 
 pub(crate) async fn disable_chat_locked(state: &AppState, now: u64) -> Result<()> {
-    let rpc = {
-        let guard = state.node.lock().await;
-        guard
-            .as_ref()
-            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
-            .rpc_state
-            .clone()
-    };
+    let rpc = state.command_rpc().await?;
     if !rpc.is_wallet_unlocked().await {
         return Err(TauriError::WalletLocked);
     }
@@ -1059,7 +1045,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
         rpc
     }

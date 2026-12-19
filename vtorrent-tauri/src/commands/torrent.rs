@@ -276,7 +276,7 @@ pub(crate) async fn enable_desktop_seeder(
         advertised_port: None,
         max_connections: 32,
     };
-    tokio::spawn(async move {
+    rpc_state.torrent_tasks.spawn(async move {
         if let Err(error) = vtorrent_torrent::seed::run_seeder(listener, config, seeder_state).await
         {
             tracing::warn!("Desktop torrent seeder stopped: {error}");
@@ -285,7 +285,7 @@ pub(crate) async fn enable_desktop_seeder(
     if let Some(mapping_cancel) = mapping_cancel {
         let status = Arc::clone(&rpc_state.torrent_port_mapping);
         let port = listen.port();
-        tokio::spawn(async move {
+        rpc_state.torrent_tasks.spawn(async move {
             vtorrent_torrent::portmap::run_port_mapping(port, None, status, mapping_cancel).await;
         });
     }
@@ -648,13 +648,7 @@ pub async fn retry_torrent_incentive_payment(
     state: tauri::State<'_, AppState>,
     torrent_id: String,
 ) -> Result<serde_json::Value> {
-    let rpc_state = {
-        let guard = state.node.lock().await;
-        let handle = guard
-            .as_ref()
-            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
-        handle.rpc_state.clone()
-    };
+    let rpc_state = state.command_rpc().await?;
     vtorrent_rpc::incentive_failures::request_incentive_retry(&rpc_state, &torrent_id).await?;
     Ok(serde_json::json!({
         "success": true,
@@ -836,7 +830,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
 
         let error = remove_torrent(state, id.clone())
@@ -879,7 +873,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
 
         let sessions = get_torrent_sessions(state).await.unwrap();
@@ -942,7 +936,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
 
         let settings = get_torrent_settings(state).await.unwrap();
@@ -998,7 +992,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
 
         let settings = get_torrent_settings(state).await.unwrap();
@@ -1083,7 +1077,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
         let downloads = tempfile::tempdir().unwrap();
 
@@ -1198,7 +1192,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
 
         let settings = get_torrent_settings(state.clone()).await.unwrap();
@@ -1258,7 +1252,7 @@ mod tests {
             start_time: std::time::Instant::now(),
             mempool_path: None,
             stop: tokio::sync::watch::channel(false).0,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
 
         let unknown = retry_torrent_incentive_payment(state.clone(), "missing".into())

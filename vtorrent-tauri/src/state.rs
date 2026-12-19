@@ -50,8 +50,39 @@ pub struct NodeHandle {
     pub mempool_path: Option<std::path::PathBuf>,
     /// Asks the node event loop to exit so its listeners and locks release.
     pub stop: tokio::sync::watch::Sender<bool>,
-    /// Asks the incentive settlement worker to flush the journal and ledger.
-    pub incentive_shutdown: Option<crate::incentive::worker::IncentiveShutdown>,
+    pub tasks: NodeTasks,
+}
+
+/// Workers owned by a single run of the embedded node.
+#[derive(Default)]
+pub struct NodeTasks {
+    pub services: Vec<tokio_util::task::AbortOnDropHandle<()>>,
+    pub node_and_bridge: tokio::task::JoinSet<()>,
+    pub commands: tokio_util::task::TaskTracker,
+    pub incentive: Option<crate::incentive::worker::IncentiveShutdown>,
+}
+
+/// Keeps shutdown waiting for commands that release the node mutex during I/O.
+pub(crate) struct CommandRpc {
+    rpc: RpcAppState,
+    _active: tokio_util::task::task_tracker::TaskTrackerToken,
+}
+
+impl std::ops::Deref for CommandRpc {
+    type Target = RpcAppState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rpc
+    }
+}
+
+impl NodeHandle {
+    pub(crate) fn command_rpc(&self) -> CommandRpc {
+        CommandRpc {
+            rpc: self.rpc_state.clone(),
+            _active: self.tasks.commands.token(),
+        }
+    }
 }
 
 /// A running local HTTP tracker spawned from the bundled `vtorrent-tracker`.
@@ -179,6 +210,15 @@ impl AppState {
         &self,
     ) -> std::sync::TryLockResult<std::sync::MutexGuard<'_, ()>> {
         self.wallet_selection.try_lock()
+    }
+
+    pub(crate) async fn command_rpc(&self) -> crate::error::Result<CommandRpc> {
+        self.node
+            .lock()
+            .await
+            .as_ref()
+            .map(NodeHandle::command_rpc)
+            .ok_or_else(|| crate::error::TauriError::NodeError("Node not running".into()))
     }
 
     pub async fn sync_swap_wallet(&self, rpc: &RpcAppState) -> crate::error::Result<()> {

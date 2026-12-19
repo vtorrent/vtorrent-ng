@@ -430,7 +430,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     chain_epoch: Option<String>,
     btc_peer: Option<String>,
 ) -> Result<NodeInfoResult> {
-    use crate::state::NodeHandle;
+    use crate::state::{NodeHandle, NodeTasks};
     use vtorrent_node::node::{Node, NodeConfig};
     use vtorrent_rpc::state::AppState as RpcAppState;
 
@@ -611,7 +611,6 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
     *rpc_state.download_dir.write().await = data_dir.join("downloads");
     *rpc_state.btc_network.write().await = btc_network;
-    tokio::spawn(vtorrent_rpc::handlers::torrent::run_torrent_queue_supervisor(rpc_state.clone()));
     rpc_state
         .spv_chain
         .write()
@@ -692,29 +691,22 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     }
 
     let (chat_rx, overlay_watch) = node.enable_chat();
-    let handle = NodeHandle {
-        rpc_state: rpc_state.clone(),
-        network: network_name.to_string(),
-        start_time: std::time::Instant::now(),
-        mempool_path: Some(mempool_path.clone()),
-        stop: node.stop_handle(),
-        incentive_shutdown: Some(incentive_shutdown),
-    };
-    *node_guard = Some(handle);
+    let stop = node.stop_handle();
     let chat_worker = crate::chat_runtime::start_chat_worker(app, chat_rx, overlay_watch);
     *state.chat_worker.lock().await = Some(chat_worker.clone());
     *rpc_state.chat_runtime.write().await = Some(chat_worker);
     // Both swap reconcilers are required: the BTC loop observes the maker's
     // claim, records the preimage, and submits the taker's automatic VTR claim.
-    let _swap_services = vtorrent_rpc::services::spawn_swap_services(rpc_state.clone());
-    // The desktop previously created a BTC wallet but never synced headers or
-    // scanned for UTXOs. Use the same shared loop as the daemon.
-    tokio::spawn(vtorrent_rpc::btc_sync::run_sync_loop(std::sync::Arc::new(
-        rpc_state.clone(),
+    let mut services = vtorrent_rpc::services::spawn_swap_services(rpc_state.clone());
+    services.push(tokio::spawn(
+        vtorrent_rpc::handlers::torrent::run_torrent_queue_supervisor(rpc_state.clone()),
+    ));
+    services.push(tokio::spawn(vtorrent_rpc::btc_sync::run_sync_loop(
+        Arc::new(rpc_state.clone()),
     )));
     let mempool_for_saver = Arc::clone(&rpc_state.mempool);
     let mempool_path_for_saver = mempool_path.clone();
-    tokio::spawn(async move {
+    services.push(tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             let mempool = mempool_for_saver.lock().await;
@@ -722,8 +714,9 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
                 tracing::warn!("mempool save failed: {}", error);
             }
         }
-    });
+    }));
 
+    let mut node_and_bridge = tokio::task::JoinSet::new();
     {
         let blocks_staked = Arc::clone(&rpc_state.blocks_staked);
         let last_stake_time = Arc::clone(&rpc_state.last_stake_time);
@@ -734,7 +727,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
         let bridge_barrier = persistence_barrier.clone();
         let chain = Arc::clone(&rpc_state.chain);
         let catalog_state = rpc_state.clone();
-        tokio::spawn(async move {
+        node_and_bridge.spawn(async move {
             loop {
                 match node_rx.recv().await {
                     Ok(event) => match &*event {
@@ -902,10 +895,27 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
         });
     }
 
-    tokio::spawn(async move {
+    node_and_bridge.spawn(async move {
         if let Err(e) = node.start().await {
             tracing::error!("Node stopped with error: {}", e);
         }
+    });
+
+    *node_guard = Some(NodeHandle {
+        rpc_state,
+        network: network_name.to_string(),
+        start_time: std::time::Instant::now(),
+        mempool_path: Some(mempool_path),
+        stop,
+        tasks: NodeTasks {
+            services: services
+                .into_iter()
+                .map(tokio_util::task::AbortOnDropHandle::new)
+                .collect(),
+            node_and_bridge,
+            commands: Default::default(),
+            incentive: Some(incentive_shutdown),
+        },
     });
 
     tracing::info!("vTorrent node started in background");
@@ -920,7 +930,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
 #[tauri::command]
 pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
     let mut guard = state.node.lock().await;
-    let handle = guard
+    let mut handle = guard
         .take()
         .ok_or_else(|| TauriError::NodeError("Node is not running".into()))?;
     let chat_worker = state.chat_worker.lock().await.take();
@@ -932,40 +942,159 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
         .await;
     }
     *handle.rpc_state.chat_runtime.write().await = None;
-    // Stop the torrent engines before flushing the settlement worker. The
-    // engine finalizers persist resume bits and account records; the worker
-    // then sees the final debt state and saves the ledger.
-    let engine_cancels: Vec<_> = {
-        let mut cancels = handle.rpc_state.torrent_cancels.write().await;
-        cancels.drain().map(|(_, token)| token).collect()
-    };
-    for token in engine_cancels {
-        token.cancel();
+    for task in &handle.tasks.services {
+        task.abort();
     }
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    if let Some(incentive) = handle.incentive_shutdown {
-        crate::incentive::worker::shutdown(incentive).await;
+    for task in handle.tasks.services {
+        if let Err(error) = task.await {
+            if !error.is_cancelled() {
+                tracing::error!("Desktop service failed: {error}");
+            }
+        }
     }
-    let _ = handle.stop.send(true);
+    handle.tasks.commands.close();
+    handle.tasks.commands.wait().await;
+    // A blocking recovery write owns this lock even if its caller was cancelled.
+    drop(handle.rpc_state.swap_recovery_lock.lock().await);
+
+    handle.rpc_state.torrent_tasks.close();
     if let Some(cancel) = state
         .torrent_seeder_cancel
         .lock()
-        .map_err(|_| TauriError::NodeError("torrent seeder lock poisoned".into()))?
+        .unwrap_or_else(|error| error.into_inner())
         .take()
     {
         cancel.cancel();
     }
     *handle.rpc_state.torrent_seeder.write().await = None;
-    // Give the event loop a moment to drop its listeners before the caller
-    // opens a wallet or starts a new node.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    tracing::info!("vTorrent node stop requested from the desktop");
+    for (_, cancel) in handle.rpc_state.torrent_cancels.write().await.drain() {
+        cancel.cancel();
+    }
+    handle.rpc_state.torrent_tasks.wait().await;
+    if let Some(incentive) = handle.tasks.incentive {
+        crate::incentive::worker::shutdown(incentive).await;
+    }
+
+    // Dropping the node closes the event channel. Drain queued blocks and
+    // reorgs before releasing the store and allowing the next start.
+    let _ = handle.stop.send(true);
+    while let Some(result) = handle.tasks.node_and_bridge.join_next().await {
+        if let Err(error) = result {
+            tracing::error!("Desktop node or event bridge failed: {error}");
+        }
+    }
+    if let Some(path) = &handle.mempool_path {
+        if let Err(error) = handle.rpc_state.mempool.lock().await.save_to(path) {
+            tracing::warn!("mempool save on stop failed: {error}");
+        }
+    }
+    tracing::info!("Desktop node stopped");
     Ok(())
 }
 
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stop_waits_for_an_active_desktop_command_to_release_the_store() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let rpc_state = vtorrent_rpc::state::AppState::new();
+        let chain = Arc::downgrade(&rpc_state.chain);
+        let book = rpc_state.order_book.clone().write_owned().await;
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state,
+            network: "vtorrent-regtest".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            tasks: Default::default(),
+        });
+        let mut query = Box::pin(crate::commands::dex::get_vtr_refund_history(
+            state.clone(),
+            "missing".into(),
+        ));
+        tokio::select! {
+            biased;
+            _ = &mut query => panic!("lookup did not wait for the order book"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert!(
+            state.node.try_lock().is_ok(),
+            "the lookup should leave other commands responsive"
+        );
+        let mut stop = Box::pin(stop_node(state));
+        tokio::select! {
+            biased;
+            _ = &mut stop => panic!("stop returned while a command retained the chain"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(book);
+        assert!(query.await.is_err());
+        stop.await.unwrap();
+        assert!(chain.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_node_releases_torrent_waiting_for_tracker() {
+        use tauri::Manager;
+        use vtorrent_torrent::metainfo::{MagnetLink, Metainfo};
+        use vtorrent_torrent::session::TorrentSession;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let rpc = vtorrent_rpc::state::AppState::new();
+        let chain = Arc::downgrade(&rpc.chain);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let magnet = MagnetLink::parse(&format!(
+            "magnet:?xt=urn:btih:{}&tr=http://{}/announce",
+            "a1".repeat(20),
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let session = TorrentSession::new(Metainfo::from_magnet_link(&magnet), String::new());
+        let id = rpc
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = super::tests::START_NODE_TEST_LOCK.lock().await;
+        let previous = vtorrent_torrent::tracker::private_targets_allowed();
+        vtorrent_torrent::tracker::set_allow_private_tracker_targets(true);
+        vtorrent_rpc::handlers::torrent::start_or_queue_torrent(&rpc, &id, dir.path().to_owned())
+            .await;
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc,
+            network: "vtorrent-regtest".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            tasks: Default::default(),
+        });
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept()).await;
+        vtorrent_torrent::tracker::set_allow_private_tracker_targets(previous);
+        let (_stalled, _) = accepted.unwrap().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), stop_node(state))
+            .await
+            .expect("stop waited for a tracker timeout")
+            .unwrap();
+        assert!(
+            chain.upgrade().is_none(),
+            "a stalled tracker kept the old chain open"
+        );
+    }
 
     #[tokio::test]
     async fn stop_node_releases_the_handle_and_signals_the_loop() {
@@ -977,18 +1106,32 @@ mod stop_tests {
         app.manage(AppState::new());
         let state = app.state::<AppState>();
         let (stop, stopped) = tokio::sync::watch::channel(false);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mempool.json");
+        std::fs::write(&path, b"stale").unwrap();
+        let rpc_state = vtorrent_rpc::state::AppState::new();
+        let journal_write = rpc_state.swap_recovery_lock.clone().lock_owned().await;
         *state.node.lock().await = Some(crate::state::NodeHandle {
-            rpc_state: vtorrent_rpc::state::AppState::new(),
+            rpc_state,
             network: "vtorrent-mainnet".into(),
             start_time: std::time::Instant::now(),
-            mempool_path: None,
+            mempool_path: Some(path.clone()),
             stop,
-            incentive_shutdown: None,
+            tasks: Default::default(),
         });
 
-        stop_node(state.clone()).await.unwrap();
+        let mut stopping = Box::pin(stop_node(state.clone()));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), &mut stopping)
+                .await
+                .is_err(),
+            "stop returned before a pending recovery write finished"
+        );
+        drop(journal_write);
+        stopping.await.unwrap();
         assert!(state.node.lock().await.is_none(), "handle must be released");
         assert!(*stopped.borrow(), "the event loop must be told to stop");
+        assert_eq!(std::fs::read(path).unwrap(), b"[]");
 
         let error = stop_node(state).await.expect_err("a second stop must fail");
         assert!(error.to_string().contains("not running"), "{error}");

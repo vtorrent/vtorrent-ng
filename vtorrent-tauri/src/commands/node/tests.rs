@@ -1,6 +1,6 @@
 use super::*;
 
-static START_NODE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static START_NODE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[test]
 fn rejects_legacy_desktop_btc_state() {
@@ -704,6 +704,99 @@ fn faucet_error_uses_the_rpc_message_not_the_json_wrapper() {
     assert!(!text.contains("\"code\""), "{text}");
 }
 
+async fn start_testnet_node<R: tauri::Runtime + 'static>(
+    app: &tauri::AppHandle<R>,
+    dir: &std::path::Path,
+) -> Result<NodeInfoResult> {
+    use tauri::Manager;
+
+    let _guard = START_NODE_TEST_LOCK.lock().await;
+    std::env::set_var("VTORRENT_TEST_NODE_DATA_DIR", dir.join("node"));
+    std::env::set_var("VTORRENT_TEST_NODE_LISTEN", "127.0.0.1:0");
+    let result = start_node_with_app(
+        app.clone(),
+        app.state::<AppState>(),
+        Some("testnet".into()),
+        Some(vec!["127.0.0.1:9".into()]),
+        Some("journey-epoch".into()),
+        Some("127.0.0.1:9".into()),
+    )
+    .await;
+    std::env::remove_var("VTORRENT_TEST_NODE_DATA_DIR");
+    std::env::remove_var("VTORRENT_TEST_NODE_LISTEN");
+    result
+}
+
+#[tokio::test]
+async fn desktop_reopens_wallet_and_chain_after_stop() {
+    use crate::commands::wallet::{create_wallet, lock_wallet, open_wallet};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::tempdir().unwrap();
+    state.set_app_data_dir(dir.path().to_owned());
+    let path = dir.path().join("wallet.vtr").to_string_lossy().into_owned();
+    let pass = "restart-test-pass";
+    let wallet = create_wallet(state.clone(), pass.into(), path.clone()).unwrap();
+    let first = start_testnet_node(app.handle(), dir.path()).await.unwrap();
+    assert!(first.running);
+    assert!(matches!(
+        load_btc_wallet_for_node(&state, bitcoin::Network::Regtest),
+        Err(TauriError::Wallet(message)) if message.contains("in use")
+    ));
+    let mempool = {
+        let node = state.node.lock().await;
+        Arc::downgrade(&node.as_ref().unwrap().rpc_state.mempool)
+    };
+    stop_node(state.clone()).await.unwrap();
+    lock_wallet(state.clone()).await.unwrap();
+    let reopened = open_wallet(state.clone(), path, pass.into(), None)
+        .await
+        .unwrap();
+    assert_eq!(reopened.default_address, wallet.default_address);
+    let second = start_testnet_node(app.handle(), dir.path()).await.unwrap();
+    assert!(second.running);
+    assert_eq!(second.best_block_hash, first.best_block_hash);
+    assert!(
+        mempool.upgrade().is_none(),
+        "old mempool saver survived stop"
+    );
+    stop_node(state).await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_desktop_start_releases_chain_for_retry() {
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let dir = tempfile::tempdir().unwrap();
+    app.state::<AppState>()
+        .set_app_data_dir(dir.path().to_owned());
+    let data = dir.path().join("node/testnet");
+    prepare_testnet_data_dir(&data, Some("journey-epoch")).unwrap();
+    let legacy = data.join("incentive-live.json");
+    std::fs::write(&legacy, b"{}").unwrap();
+    let error = start_testnet_node(app.handle(), dir.path())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("legacy incentive-live.json"));
+    std::fs::remove_file(legacy).unwrap();
+    assert!(
+        start_testnet_node(app.handle(), dir.path())
+            .await
+            .unwrap()
+            .running
+    );
+    stop_node(app.state::<AppState>()).await.unwrap();
+}
+
 /// Backend journey for the testnet card: create the wallet, start the public
 /// testnet node, claim the faucet over HTTP, quote/send, and confirm the send.
 ///
@@ -800,25 +893,9 @@ async fn desktop_journey_create_join_faucet_send() {
     .unwrap();
     let address = info.default_address.expect("wallet address");
 
-    // Keep the node out of ~/.vtorrent and off the daemon's fixed P2P port.
-    let node = {
-        let _guard = START_NODE_TEST_LOCK.lock().await;
-        std::env::set_var("VTORRENT_TEST_NODE_DATA_DIR", dir.join("node"));
-        std::env::set_var("VTORRENT_TEST_NODE_LISTEN", "127.0.0.1:0");
-        let node = start_node_with_app(
-            app.handle().clone(),
-            state.clone(),
-            Some("testnet".into()),
-            Some(vec!["127.0.0.1:9".into()]),
-            Some("journey-epoch".into()),
-            Some("127.0.0.1:9".into()),
-        )
+    let node = start_testnet_node(app.handle(), &dir)
         .await
         .expect("testnet node starts");
-        std::env::remove_var("VTORRENT_TEST_NODE_DATA_DIR");
-        std::env::remove_var("VTORRENT_TEST_NODE_LISTEN");
-        node
-    };
     assert!(node.running);
 
     let (chain, mempool, rpc_state) = {
