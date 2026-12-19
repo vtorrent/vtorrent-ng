@@ -768,16 +768,16 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
         StdMutex::new(HashMap::new());
     // Only the send schedule belongs to the connection. The peer account
     // owns both cumulative counters and their epoch across reconnects.
-    let mut next_receipt = std::time::Instant::now() + RECEIPT_RETRY;
+    let mut next_receipt = tokio::time::Instant::now() + RECEIPT_RETRY;
     let mut receipt_pending = false;
-    let mut last_frame_at = std::time::Instant::now();
+    let mut idle_deadline = tokio::time::Instant::now() + CONNECTION_IDLE_TIMEOUT;
 
     loop {
         if state.cancel.is_cancelled() {
             return Ok(());
         }
-        if std::time::Instant::now() >= next_receipt {
-            next_receipt = std::time::Instant::now() + RECEIPT_RETRY;
+        if tokio::time::Instant::now() >= next_receipt {
+            next_receipt = tokio::time::Instant::now() + RECEIPT_RETRY;
             if receipt_pending
                 && last_receipt_at.is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
             {
@@ -805,34 +805,14 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
             }
         }
 
-        // Wake for the next receipt even when the peer is idle: a fast
-        // download finishes and the connection then blocks in `recv` forever,
-        // so a pure idle timeout would never let the receipt timer fire.
-        let wait = next_receipt
-            .saturating_duration_since(std::time::Instant::now())
-            .min(CONNECTION_IDLE_TIMEOUT)
-            .max(Duration::from_millis(50));
-        let message = match tokio::select! {
+        let message = tokio::select! {
             _ = torrent.cancel.cancelled() => return Ok(()),
             _ = state.cancel.cancelled() => return Ok(()),
-            result = tokio::time::timeout(wait, conn.recv()) => result,
-        } {
-            Ok(result) => {
-                last_frame_at = std::time::Instant::now();
-                result?
-            }
-            Err(_) => {
-                // No frame arrived; loop to emit a due receipt, then idle out
-                // only after a real inactivity window.
-                if std::time::Instant::now() >= next_receipt {
-                    continue;
-                }
-                if last_frame_at.elapsed() >= CONNECTION_IDLE_TIMEOUT {
-                    return Ok(());
-                }
-                continue;
-            }
+            _ = tokio::time::sleep_until(idle_deadline) => return Ok(()),
+            _ = tokio::time::sleep_until(next_receipt) => continue,
+            result = conn.recv() => result?,
         };
+        idle_deadline = tokio::time::Instant::now() + CONNECTION_IDLE_TIMEOUT;
         match message {
             PeerMessage::Extended { id: 0, payload } => {
                 if let Some(Ok(Value::Dict(dict))) =
@@ -950,7 +930,7 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
                         // Sign promptly: a fast download can finish before the
                         // periodic tick, and a peer that never receives a
                         // receipt can never verify what it owes us.
-                        next_receipt = std::time::Instant::now();
+                        next_receipt = tokio::time::Instant::now();
                     }
                 }
             }
@@ -1190,6 +1170,71 @@ mod tests {
         }
     }
 
+    async fn test_seed(info: &Metainfo, dir: &std::path::Path, signer: String) -> SeederState {
+        let state = SeederState {
+            registry: Default::default(),
+            sessions: Default::default(),
+            limits: Arc::new(TorrentRateLimiter::new(0, 0)),
+            seed_ratio_target: Default::default(),
+            wallet_wif: Default::default(),
+            our_peer_id: [1; 20],
+            receipt_throttle: Default::default(),
+            cancel: CancellationToken::new(),
+        };
+        let session = crate::session::TorrentSession::new(info.clone(), signer);
+        let id = state.sessions.write().await.add_session(session).unwrap();
+        state
+            .registry
+            .register(id, info.clone(), dir.into(), None)
+            .await;
+        state
+    }
+
+    async fn connect_to_seed(
+        listener: Arc<tokio::net::TcpListener>,
+        state: SeederState,
+        info_hash: [u8; 20],
+    ) -> (PeerConnection, tokio::task::JoinHandle<Result<()>>) {
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, addr) = listener.accept().await.unwrap();
+            serve_connection(stream, addr, state).await
+        });
+        let conn = PeerConnection::connect_with_mode(
+            address,
+            info_hash,
+            [2; 20],
+            crate::mse::MseMode::Off,
+        )
+        .await
+        .unwrap();
+        (conn, server)
+    }
+
+    #[tokio::test]
+    async fn receipt_ticks_do_not_keep_an_idle_connection_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = metainfo([3; 20], &[42; 64]);
+        let state = test_seed(&info, dir.path(), String::new()).await;
+        let listener = Arc::new(bind_seeder("127.0.0.1:0".parse().unwrap()).await.unwrap());
+        let (mut conn, mut server) = connect_to_seed(listener, state, info.info_hash).await;
+        while !matches!(
+            conn.recv().await.unwrap(),
+            PeerMessage::Extended { id: 0, .. }
+        ) {}
+
+        tokio::time::pause();
+        assert!(tokio::time::timeout(Duration::from_secs(299), &mut server)
+            .await
+            .is_err());
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .expect("receipt timer kept an idle connection open past 300 seconds")
+            .unwrap()
+            .unwrap();
+        assert!(conn.recv().await.is_err());
+    }
+
     #[tokio::test]
     async fn reconnecting_receives_cumulative_signed_uploads_in_the_same_epoch() {
         use vtorrent_core::{address::Address, network::mainnet};
@@ -1209,42 +1254,15 @@ mod tests {
                 crate::engine_disk::write_piece_to_disk(&info, dir.path(), index, &[42; 64]).await
             );
         }
-        let state = SeederState {
-            registry: Arc::new(SeederRegistry::new()),
-            sessions: Arc::new(RwLock::new(SessionManager::new())),
-            limits: Arc::new(TorrentRateLimiter::new(0, 0)),
-            seed_ratio_target: Arc::new(RwLock::new(0.0)),
-            wallet_wif: Arc::new(RwLock::new(Some(zeroize::Zeroizing::new(
-                key.to_wif(mainnet::SECRET_KEY_PREFIX),
-            )))),
-            our_peer_id: [1; 20],
-            receipt_throttle: Default::default(),
-            cancel: CancellationToken::new(),
-        };
-        let session = crate::session::TorrentSession::new(info.clone(), signer.clone());
-        let id = state.sessions.write().await.add_session(session).unwrap();
-        state
-            .registry
-            .register(id, info.clone(), dir.path().into(), None)
-            .await;
+        let state = test_seed(&info, dir.path(), signer.clone()).await;
+        *state.wallet_wif.write().await = Some(zeroize::Zeroizing::new(
+            key.to_wif(mainnet::SECRET_KEY_PREFIX),
+        ));
         let listener = Arc::new(bind_seeder("127.0.0.1:0".parse().unwrap()).await.unwrap());
         let mut first_epoch = None;
         for index in 0..2 {
-            let address = listener.local_addr().unwrap();
-            let listener = listener.clone();
-            let state = state.clone();
-            let server = tokio::spawn(async move {
-                let (stream, addr) = listener.accept().await.unwrap();
-                serve_connection(stream, addr, state).await
-            });
-            let mut conn = PeerConnection::connect_with_mode(
-                address,
-                info.info_hash,
-                [2; 20],
-                crate::mse::MseMode::Off,
-            )
-            .await
-            .unwrap();
+            let (mut conn, server) =
+                connect_to_seed(listener.clone(), state.clone(), info.info_hash).await;
             for message in [
                 PeerMessage::Extended {
                     id: 0,
