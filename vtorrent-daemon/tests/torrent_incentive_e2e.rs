@@ -47,10 +47,12 @@ use tokio::sync::oneshot;
 use vtorrent_core::address::Address;
 use vtorrent_core::keys::PrivateKey;
 use vtorrent_core::receipt::{BandwidthReceipt, SignedBandwidthReceipt};
+use vtorrent_torrent::engine::PeerConnection;
 use vtorrent_torrent::incentive::calculate_owed_for_bytes;
 use vtorrent_torrent::metadata::{
     build_ut_vtr_address, build_ut_vtr_handshake, encode_receipt, parse_ut_vtr_address,
 };
+use vtorrent_torrent::mse::MseMode;
 use vtorrent_torrent::peer_wire::PeerMessage;
 use vtorrent_torrent::tracker::{AnnounceEvent, AnnounceRequest, HttpTracker};
 
@@ -189,42 +191,6 @@ fn read_intents(path: &Path) -> Vec<Value> {
     }
 }
 
-async fn write_message(stream: &mut TcpStream, message: &PeerMessage) -> Result<(), String> {
-    stream
-        .write_all(&message.encode())
-        .await
-        .map_err(|error| error.to_string())
-}
-
-async fn read_message(
-    stream: &mut TcpStream,
-    buffer: &mut Vec<u8>,
-    timeout: Duration,
-) -> Result<PeerMessage, String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some((message, consumed)) =
-            PeerMessage::decode(buffer).map_err(|error| error.to_string())?
-        {
-            buffer.drain(..consumed);
-            return Ok(message);
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("timed out waiting for a peer message".into());
-        }
-        let mut chunk = [0u8; 8192];
-        let read = tokio::time::timeout(remaining, stream.read(&mut chunk))
-            .await
-            .map_err(|_| "timed out waiting for a peer message".to_string())?
-            .map_err(|error| error.to_string())?;
-        if read == 0 {
-            return Err("peer closed the connection".into());
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-    }
-}
-
 struct SeederConfig {
     info_hash: [u8; 20],
     data: Arc<Vec<u8>>,
@@ -240,39 +206,23 @@ struct SeederOutcome {
 }
 
 async fn serve_peer(
-    mut stream: TcpStream,
+    stream: TcpStream,
     config: SeederConfig,
     data_complete: oneshot::Sender<()>,
     send_receipt: oneshot::Receiver<()>,
 ) -> Result<SeederOutcome, String> {
-    let mut handshake = [0u8; 68];
     eprintln!("seeder: waiting for the daemon handshake");
-    stream
-        .read_exact(&mut handshake)
+    let (info_hash, peer_id, mut conn) =
+        PeerConnection::accept_with_mode(stream, &[config.info_hash], MseMode::Prefer)
+            .await
+            .map_err(|error| error.to_string())?;
+    if info_hash != config.info_hash {
+        return Err("daemon requested the wrong torrent".into());
+    }
+    eprintln!("seeder: accepted daemon peer {}", hex::encode(peer_id));
+    conn.accept_reply(info_hash, [0x53; 20])
         .await
         .map_err(|error| error.to_string())?;
-    eprintln!("seeder: read the daemon handshake");
-    let peer_id = match PeerMessage::decode_handshake(&handshake)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "incomplete handshake".to_string())?
-        .0
-    {
-        PeerMessage::Handshake {
-            info_hash, peer_id, ..
-        } if info_hash == config.info_hash => peer_id,
-        other => return Err(format!("unexpected handshake: {other:?}")),
-    };
-    eprintln!("seeder: accepted daemon peer {}", hex::encode(peer_id));
-
-    write_message(
-        &mut stream,
-        &PeerMessage::Handshake {
-            info_hash: config.info_hash,
-            peer_id: [0x53; 20],
-            reserved: [0, 0, 0, 0, 0, 0x10, 0, 0],
-        },
-    )
-    .await?;
     eprintln!("seeder: sent handshake");
 
     // Real clients (including vTorrent's own seeder) announce their pieces
@@ -280,39 +230,35 @@ async fn serve_peer(
     // engine must not lose this message while it looks for the extension
     // handshake, or it will never learn that the peer has any piece.
     let piece_count = config.data.len().div_ceil(PIECE_LENGTH);
-    write_message(
-        &mut stream,
-        &PeerMessage::Bitfield {
+    for message in [
+        PeerMessage::Bitfield {
             bits: full_bitfield(piece_count),
         },
-    )
-    .await?;
-    write_message(&mut stream, &PeerMessage::Unchoke).await?;
-    write_message(
-        &mut stream,
-        &PeerMessage::Extended {
+        PeerMessage::Unchoke,
+        PeerMessage::Extended {
             id: 0,
             payload: build_ut_vtr_handshake(1),
         },
-    )
-    .await?;
-    write_message(
-        &mut stream,
-        &PeerMessage::Extended {
+        PeerMessage::Extended {
             id: 1,
             payload: build_ut_vtr_address(&config.address),
         },
-    )
-    .await?;
+    ] {
+        conn.send(&message)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     eprintln!("seeder: sent bitfield, unchoke, extension handshake, address");
 
-    let mut buffer = Vec::new();
     let mut requested = HashSet::new();
     let mut served = 0usize;
     let mut leecher_address = None;
     eprintln!("seeder: waiting for daemon peer messages");
     while served < config.data.len() {
-        let message = read_message(&mut stream, &mut buffer, Duration::from_secs(120)).await?;
+        let message = tokio::time::timeout(Duration::from_secs(120), conn.recv())
+            .await
+            .map_err(|_| "timed out waiting for a peer message".to_string())?
+            .map_err(|error| error.to_string())?;
         match message {
             PeerMessage::Extended { id: 1, payload } => {
                 let address = parse_ut_vtr_address(&payload).map_err(|error| error.to_string())?;
@@ -342,7 +288,9 @@ async fn serve_peer(
                 if requested.insert(key) {
                     served = served.saturating_add(data.len());
                 }
-                write_message(&mut stream, &PeerMessage::Piece { index, begin, data }).await?;
+                conn.send(&PeerMessage::Piece { index, begin, data })
+                    .await
+                    .map_err(|error| error.to_string())?;
             }
             other => eprintln!("seeder: received {other:?}"),
         }
@@ -391,14 +339,12 @@ async fn serve_peer(
         pubkey,
         signature,
     };
-    write_message(
-        &mut stream,
-        &PeerMessage::Extended {
-            id: 2,
-            payload: encode_receipt(&envelope),
-        },
-    )
-    .await?;
+    conn.send(&PeerMessage::Extended {
+        id: 2,
+        payload: encode_receipt(&envelope),
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     tracing::info!(
         served_bytes = served,
         signer = %config.address,
@@ -485,6 +431,8 @@ impl Daemon {
                 "--testnet",
                 "--isolated",
                 "--no-dht",
+                "--vtr-min-holding-age-secs",
+                "0",
                 "--rpc-addr",
                 &format!("127.0.0.1:{rpc_port}"),
                 "--listen",
@@ -886,10 +834,7 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
         .find(|output| output["script_pubkey"].as_str() == Some(seeder_script_hex.as_str()))
         .and_then(|output| output["value_satoshis"].as_u64())
         .expect("seeder payment output");
-    assert_eq!(
-        paid_satoshis, expected_satoshis,
-        "payment amount mismatch: {payment_tx}"
-    );
+    assert_eq!(paid_satoshis, expected_satoshis, "payment amount mismatch");
     assert_eq!(
         payment_tx["block_height"],
         Value::Null,
@@ -931,10 +876,7 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
     daemon.stop().await;
 
     let intents = read_intents(&intent_path);
-    assert!(
-        intents.is_empty() || intents.len() == 1,
-        "unexpected intents: {intents:?}"
-    );
+    assert!(intents.len() <= 1, "unexpected extra payment intents");
     if let Some(intent) = intents.first() {
         assert_eq!(
             intent["peer_address"].as_str(),
@@ -968,13 +910,7 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
         }
     })
     .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "restart never recovered the pending debt; ledger: {}; log:\n{}",
-            std::fs::read_to_string(&ledger_path).unwrap_or_default(),
-            restarted.logs()
-        )
-    });
+    .expect("restart never recovered the pending debt");
 
     for round in 0..3 {
         let mempool = restarted.get("/api/v1/mempool").await;
@@ -999,16 +935,21 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
                     && output["value_satoshis"].as_u64() == Some(expected_satoshis)
             })
         });
-        assert!(still_paid, "payment disappeared after restart: {tx}");
+        assert!(
+            still_paid,
+            "payment {payment_txid} disappeared after restart"
+        );
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 
     let sessions = restarted.get("/api/v1/torrent/sessions").await;
-    assert_eq!(
-        sessions.as_array().map(Vec::len),
-        Some(0),
-        "torrent sessions must not survive a restart: {sessions}"
-    );
+    let restored = sessions.as_array().expect("restored torrent sessions");
+    assert_eq!(restored.len(), 1, "expected one restored torrent");
+    assert_eq!(restored[0]["info_hash"], hex::encode(info_hash));
+    assert_eq!(restored[0]["state"], "Seeding");
+    assert_eq!(restored[0]["downloaded_bytes"], TORRENT_SIZE as u64);
+    assert_eq!(restored[0]["vtr_pending_owed_satoshis"], 0);
+    assert_eq!(restored[0]["vtr_settled_paid_satoshis"], 0);
 
     let restart_log = restarted.logs();
     assert_eq!(
@@ -1036,20 +977,17 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
     assert_eq!(
         ledger["emitted_total"].as_u64(),
         Some(expected_satoshis),
-        "budget must reflect exactly one payment: {ledger}"
+        "budget must reflect exactly one payment"
     );
 
     let journal = std::fs::read_to_string(&journal_path).expect("read journal");
     assert!(
         journal_has_pending_txid(&journal, &payment_txid),
-        "journal lost the pending txid after restart:\n{journal}"
+        "journal lost the pending txid after restart"
     );
 
     let intents = read_intents(&intent_path);
-    assert!(
-        intents.is_empty() || intents.len() == 1,
-        "unexpected intents after restart: {intents:?}"
-    );
+    assert!(intents.len() <= 1, "unexpected extra intents after restart");
     if let Some(intent) = intents.first() {
         assert!(value_is_txid(&intent["txid"], &txid_bytes(&payment_txid)));
     }

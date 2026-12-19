@@ -39,9 +39,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use vtorrent_core::receipt::BandwidthReceipt;
+use vtorrent_torrent::engine_disk::{resume_file_path, write_piece_to_disk};
 use vtorrent_torrent::metadata::{
     build_ut_vtr_address, build_ut_vtr_handshake, parse_ut_vtr_address,
 };
+use vtorrent_torrent::metainfo::Metainfo;
 use vtorrent_torrent::peer_wire::PeerMessage;
 
 const COIN: u64 = 100_000_000;
@@ -155,28 +157,17 @@ async fn read_message(
 
 /// Write the torrent's data, ownership marker, and a full resume bitfield into
 /// the daemon's download directory, exactly as a completed download leaves them.
-fn stage_complete_torrent(data_dir: &Path, info_hash: [u8; 20], data: &[u8]) {
-    let name = "seeder-e2e.bin";
+async fn stage_complete_torrent(data_dir: &Path, torrent: &[u8], data: &[u8]) {
+    let info = Metainfo::from_bytes(torrent).expect("parse test torrent");
     let downloads = data_dir.join("downloads");
-    let base = downloads.join(name);
-    std::fs::create_dir_all(&base).expect("create torrent dir");
-    std::fs::write(
-        base.join(".vtorrent-torrent"),
-        format!("v1:{}\n", hex::encode(info_hash)),
-    )
-    .expect("write ownership marker");
-    std::fs::write(base.join(name), data).expect("write torrent data");
-    let piece_count = data.len().div_ceil(PIECE_LENGTH);
-    let mut bits = vec![0u8; piece_count.div_ceil(8)];
-    for index in 0..piece_count {
+    std::fs::create_dir_all(&downloads).expect("create downloads dir");
+    let mut bits = vec![0u8; (info.piece_count as usize).div_ceil(8)];
+    for (index, piece) in data.chunks(PIECE_LENGTH).enumerate() {
+        assert!(write_piece_to_disk(&info, &downloads, index as u32, piece).await);
         bits[index / 8] |= 0x80 >> (index % 8);
     }
-    std::fs::create_dir_all(&downloads).expect("create downloads dir");
-    std::fs::write(
-        downloads.join(format!("{}.vtorrent", hex::encode(info_hash))),
-        bits,
-    )
-    .expect("write resume bitfield");
+    std::fs::write(resume_file_path(&downloads, &info.info_hash), bits)
+        .expect("write resume bitfield");
 }
 
 /// A tracker that hands the client the daemon's seeder address.
@@ -251,6 +242,8 @@ impl Daemon {
                 "--testnet",
                 "--isolated",
                 "--no-dht",
+                "--vtr-min-holding-age-secs",
+                "0",
                 "--rpc-addr",
                 &format!("127.0.0.1:{rpc_port}"),
                 "--listen",
@@ -634,7 +627,7 @@ async fn seeder_serves_a_verified_torrent_to_an_inbound_peer() {
     // This is the state a real node reaches after finishing a download, and it
     // also exercises the engine's resume-bitfield verification on the way to
     // registering the torrent for seeding.
-    stage_complete_torrent(&data_dir, info_hash, &data);
+    stage_complete_torrent(&data_dir, &torrent, &data).await;
 
     let daemon = Daemon::start(&daemon_bin, &data_dir, "seeder.log", torrent_port).await;
 
