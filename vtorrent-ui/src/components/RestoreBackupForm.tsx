@@ -109,6 +109,7 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
             remove the second factor.
           </p>
           <input
+            aria-label="Current wallet passphrase"
             type="password"
             className="input-field"
             placeholder="Current wallet passphrase"
@@ -116,6 +117,7 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
             onChange={event => setCurrentPassphrase(event.target.value)}
           />
           <input
+            aria-label="Current wallet 2FA code"
             type="text"
             className="input-field font-mono tracking-widest text-center"
             placeholder="Current 000000"

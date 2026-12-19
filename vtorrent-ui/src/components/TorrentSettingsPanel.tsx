@@ -303,7 +303,7 @@ export default function TorrentSettingsPanel({
         </label>
       )}
       {isTauri() && (
-        <p className="text-xs text-gray-500">
+        <p className="text-xs text-gray-400">
           The mapping preference applies the next time inbound seeding starts.
         </p>
       )}

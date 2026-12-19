@@ -130,7 +130,7 @@ export default function TorrentFilesPanel({
             <span className="min-w-0 flex-1 truncate text-gray-300" title={file.path}>
               {file.path}
             </span>
-            <span className="font-mono text-gray-500">{formatSize(file.length)}</span>
+            <span className="font-mono text-gray-400">{formatSize(file.length)}</span>
             <select
               className="input-field text-xs py-1"
               value={priorities[index] ?? file.priority}

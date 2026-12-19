@@ -156,6 +156,7 @@ describe('torrent controls', () => {
   it('shows the VTR holding requirement in the add form', () => {
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: /Add Torrent/ }))
+    expect(screen.getByRole('textbox', { name: 'Magnet Link' })).toBeVisible()
     expect(screen.getByText(/Downloads require holding 100 VTR\./)).toBeInTheDocument()
   })
 
@@ -220,7 +221,8 @@ describe('torrent controls', () => {
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: /Remove Test torrent/ }))
     expect(await screen.findByText(/Force-remove/)).toBeInTheDocument()
-    fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), {
+    expect(screen.getByLabelText(/2FA code/)).toBeVisible()
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), {
       target: { value: 'journey-webdriver-pass' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Force remove' }))

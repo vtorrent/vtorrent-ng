@@ -514,6 +514,32 @@ describe('ChatPage', () => {
     await waitFor(() => expect(screen.queryByTestId('chat-offline')).not.toBeInTheDocument())
   })
 
+  it('keeps message history in the keyboard tab order', async () => {
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [acceptedContact()] })
+    chat.listMessages.mockResolvedValue([makeMessage({ body: 'Earlier message' })])
+    renderChatPage()
+
+    const history = await screen.findByRole('region', { name: 'Message history' })
+    await waitFor(() => expect(history).toHaveTextContent('Earlier message'))
+    expect(history.tabIndex).toBe(0)
+    history.focus()
+    expect(history).toHaveFocus()
+  })
+
+  it('keeps chat fields named when their placeholders disappear', async () => {
+    chat.status.mockResolvedValue(enabledStatus)
+    chat.profile.mockResolvedValue({ ...profile, contacts: [acceptedContact()] })
+    renderChatPage()
+
+    for (const name of ['Contact code', 'Local name (optional)', 'Your VTR address', 'Message']) {
+      const field = await screen.findByRole('textbox', { name })
+      fireEvent.change(field, { target: { value: 'draft' } })
+      expect(field).toHaveValue('draft')
+      expect(field).toHaveAccessibleName(name)
+    }
+  })
+
   it('renders message bodies as text', async () => {
     const accepted = makeContact({
       outgoingRequest: true,

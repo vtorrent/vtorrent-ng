@@ -59,7 +59,7 @@ export default function BtcRepairCard({
         value={passphrase}
         onChange={e => setPassphrase(e.target.value)}
         placeholder="Wallet passphrase"
-        className="input text-xs w-full"
+        className="input-field text-xs"
         autoComplete="current-password"
       />
       <input
@@ -68,7 +68,7 @@ export default function BtcRepairCard({
         value={otp}
         onChange={e => setOtp(e.target.value)}
         placeholder="2FA code (if enabled)"
-        className="input text-xs w-full"
+        className="input-field text-xs"
         autoComplete="one-time-code"
       />
       <label className="flex items-start gap-2 text-xs text-gray-400">

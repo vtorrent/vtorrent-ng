@@ -241,7 +241,7 @@ export default function TorrentPage() {
             <p className="text-xs text-gray-400">Lifetime earned</p>
           </div>
           <p className="font-mono font-bold text-vtorrent-300">{formatVTR(earnings.lifetimeEarnedSats)}</p>
-          <p className="text-[11px] text-gray-500 mt-1">
+          <p className="text-[11px] text-gray-400 mt-1">
             {earnings.yieldSatsPerGiB > 0
               ? `≈ ${formatVTR(earnings.yieldSatsPerGiB)}/GiB`
               : earnings.uploadedBytes > 0 ? `${formatSize(earnings.uploadedBytes)} uploaded` : 'No uploads yet'}
@@ -301,6 +301,7 @@ export default function TorrentPage() {
             type="password"
             className="input-field text-sm"
             placeholder="Wallet passphrase"
+            aria-label="Wallet passphrase"
             value={forcePassphrase}
             onChange={event => setForcePassphrase(event.target.value)}
             autoFocus
@@ -309,6 +310,7 @@ export default function TorrentPage() {
             type="text"
             className="input-field text-sm"
             placeholder="2FA code (if enabled)"
+            aria-label="2FA code (if enabled)"
             value={forceOtp}
             onChange={event => setForceOtp(event.target.value)}
           />
@@ -356,8 +358,9 @@ export default function TorrentPage() {
               />
             </div>
             <div>
-              <label className="label">Magnet Link</label>
+              <label className="label" htmlFor="torrent-magnet">Magnet Link</label>
               <input
+                id="torrent-magnet"
                 type="text"
                 className="input-field font-mono text-sm"
                 placeholder="magnet:?xt=urn:btih:..."
@@ -492,7 +495,7 @@ export default function TorrentPage() {
                     </div>
                   </div>
 
-                  <details className="text-[11px] text-gray-500 mb-3">
+                  <details className="text-[11px] text-gray-400 mb-3">
                     <summary className="cursor-pointer select-none">Peers and trackers</summary>
                     <div className="mt-1 space-y-1">
                       {torrent.peers.length > 0 ? (

@@ -6,73 +6,91 @@
 //
 //   pnpm exec playwright test e2e/states.spec.ts
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { NAV, PUBLIC } from './screens'
 
-const PUBLIC = ['/', '/create', '/import', '/restore']
+type State = 'hover' | 'placeholder' | 'value' | 'focus'
+type Offender = { screen: string; state: State; text: string; ratio: number; needed: number }
 
-const NAV = [
-  'Dashboard',
-  'Activity',
-  'Bitcoin',
-  'Claim VTR',
-  'Staking',
-  'Torrents',
-  'Earnings',
-  'P2P Trade',
-  'Governance',
-  'Security',
-  'Settings',
-]
-
-type Offender = { screen: string; state: string; text: string; ratio: number; needed: number }
+function measure(control: Locator, state: State) {
+  return control.evaluate(contrastOf, state)
+}
 
 /** Runs in the page against one element. */
-function contrastOf(el: Element): { ratio: number; needed: number } {
+function contrastOf(el: Element, state: State) {
   const parse = (value: string): [number, number, number, number] => {
     const m = value.match(/rgba?\(([^)]+)\)/)
-    if (!m) return [0, 0, 0, 0]
+    if (!m) throw new Error(`Unsupported CSS color: ${value}`)
     const parts = m[1].split(/[ ,/]+/).filter(Boolean).map(Number)
     return [parts[0], parts[1], parts[2], parts.length > 3 ? parts[3] : 1]
   }
   const channel = (v: number) => {
     const c = v / 255
-    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
   }
   const luminance = ([r, g, b]: [number, number, number, number]) =>
     0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
 
-  const style = getComputedStyle(el)
-  const fg = parse(style.color)
-  let node: Element | null = el
-  let bg: [number, number, number, number] = [0, 0, 0, 1]
-  while (node) {
-    const [r, g, b, a] = parse(getComputedStyle(node).backgroundColor)
-    if (a > 0.95) {
-      bg = [r, g, b, a]
-      break
+  for (const animation of el.getAnimations()) {
+    if (animation instanceof CSSTransition) animation.finish()
+  }
+  const style = getComputedStyle(el, state === 'placeholder' ? '::placeholder' : null)
+  let fg = parse(style.color)
+  if (state === 'focus') {
+    fg = parse(style.outlineColor)
+    if (style.outlineStyle === 'none' || parseFloat(style.outlineWidth) < 2 || !fg[3]) {
+      // Chromium serializes Tailwind rings as zero-offset, unblurred shadows.
+      const rings = style.boxShadow.matchAll(/(rgba?\([^)]+\)) 0px 0px 0px ([\d.]+)px/g)
+      const outer = [...rings].filter(match => Number(match[2]) >= 2).at(-1)
+      fg = outer ? parse(outer[1]) : [0, 0, 0, 0]
     }
+  }
+  let node: Element | null = state === 'focus' ? el.parentElement : el
+  const bg: [number, number, number, number] = [0, 0, 0, 1]
+  let remaining = 1
+  while (node && remaining > 0) {
+    const [r, g, b, a] = parse(getComputedStyle(node).backgroundColor)
+    bg[0] += remaining * a * r
+    bg[1] += remaining * a * g
+    bg[2] += remaining * a * b
+    remaining *= 1 - a
     node = node.parentElement
   }
+  const alpha = fg[3] * Number(style.opacity)
+  for (let i = 0; i < 3; i++) fg[i] = alpha * fg[i] + (1 - alpha) * bg[i]
   const [hi, lo] = [luminance(fg), luminance(bg)].sort((x, y) => y - x)
   const px = parseFloat(style.fontSize)
   const bold = Number(style.fontWeight) >= 700
   return {
-    ratio: Number(((hi + 0.05) / (lo + 0.05)).toFixed(2)),
+    ratio: (hi + 0.05) / (lo + 0.05),
     // WCAG AA: large text is 3:1, everything else 4.5:1.
-    needed: px >= 24 || (bold && px >= 18.66) ? 3 : 4.5,
+    needed: state === 'focus' || px >= 24 || (bold && px >= 18.66) ? 3 : 4.5,
   }
 }
 
-async function hoverContrast(page: Page, screen: string): Promise<Offender[]> {
-  const handles = await page.locator('button:not([disabled]), a[href]').all()
+async function fieldContrast(page: Page, screen: string): Promise<Offender[]> {
   const offenders: Offender[] = []
+  for (const field of await page.locator(':placeholder-shown:enabled:visible').all()) {
+    const text = await field.getAttribute('placeholder')
+    if (!text?.trim()) continue
+    for (const state of ['placeholder', 'value'] as const) {
+      const { ratio, needed } = await measure(field, state)
+      if (ratio < needed) offenders.push({ screen, state, text, ratio, needed })
+    }
+  }
+  return offenders
+}
+
+async function controlContrast(page: Page, screen: string): Promise<Offender[]> {
+  const handles = await page.locator('button:not([disabled]), a[href]').all()
+  const offenders = await fieldContrast(page, screen)
   for (const handle of handles) {
     if (!(await handle.isVisible())) continue
     const text = (await handle.innerText().catch(() => '')).trim()
     if (!text) continue
-    await handle.hover({ timeout: 2000 }).catch(() => {})
-    const measured = await handle.evaluate(contrastOf).catch(() => null)
-    if (measured && measured.ratio + 0.05 < measured.needed) {
+    await handle.hover({ timeout: 2000 })
+    const measured = await measure(handle, 'hover')
+    if (measured.ratio < measured.needed) {
       offenders.push({ screen, state: 'hover', text, ratio: measured.ratio, needed: measured.needed })
     }
   }
@@ -86,33 +104,19 @@ async function focusRing(page: Page, screen: string): Promise<string[]> {
   // or pass vacuously depending on the browser's last-interaction heuristic.
   const problems: string[] = []
   await page.mouse.move(0, 0)
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  })
 
   for (let i = 0; i < 45; i++) {
     await page.keyboard.press('Tab')
-    const state = await page.evaluate(() => {
-      const el = document.activeElement as HTMLElement | null
-      if (!el || el === document.body) return null
-      const s = getComputedStyle(el)
-      return {
-        label:
-          (el.innerText ?? '').trim().slice(0, 40) ||
-          el.getAttribute('aria-label') ||
-          el.getAttribute('placeholder') ||
-          el.getAttribute('name') ||
-          el.tagName.toLowerCase(),
-        style: s.outlineStyle,
-        width: parseFloat(s.outlineWidth || '0'),
-        shadow: s.boxShadow,
-        ring: s.getPropertyValue('--tw-ring-color'),
-      }
-    })
-    if (!state) break
-    const visible =
-      (state.style !== 'none' && state.width >= 2) ||
-      (state.shadow !== 'none' && state.shadow !== '')
-    if (!visible) {
-      problems.push(`${screen}: no visible focus indicator on "${state.label}"`)
+    const active = page.locator(':focus')
+    if (!(await active.count())) break
+    const { ratio, needed } = await measure(active, 'focus')
+    if (ratio < needed) {
+      const label = await active.evaluate(el => el.getAttribute('aria-label') ||
+        el.getAttribute('placeholder') || el.id || el.tagName.toLowerCase())
+      problems.push(`${screen}: focus on "${label}" ${ratio.toFixed(2)}:1 (needs ${needed}:1)`)
     }
   }
   return problems
@@ -131,7 +135,7 @@ async function createWallet(page: Page) {
 }
 
 for (const theme of ['legacy', 'modern'] as const) {
-  test(`hover contrast and focus rings hold (${theme} theme)`, async ({ page }) => {
+  test(`placeholder and hover contrast and focus rings hold (${theme} theme)`, async ({ page }) => {
     test.setTimeout(180_000)
     await page.addInitScript((name) => {
       try {
@@ -147,7 +151,7 @@ for (const theme of ['legacy', 'modern'] as const) {
     for (const route of PUBLIC) {
       await page.goto(route)
       await page.waitForTimeout(400)
-      offenders.push(...(await hoverContrast(page, `${route} (${theme})`)))
+      offenders.push(...(await controlContrast(page, `${route} (${theme})`)))
       focus.push(...(await focusRing(page, `${route} (${theme})`)))
     }
 
@@ -158,21 +162,37 @@ for (const theme of ['legacy', 'modern'] as const) {
       await expect(link).toBeVisible()
       await link.click()
       await page.waitForTimeout(800)
-      offenders.push(...(await hoverContrast(page, `${label} (${theme})`)))
+      offenders.push(...(await controlContrast(page, `${label} (${theme})`)))
       focus.push(...(await focusRing(page, `${label} (${theme})`)))
+      if (label === 'Dashboard') {
+        await page.getByRole('button', { name: 'Send VTR', exact: true }).click()
+        const close = page.getByRole('button', { name: 'Close send dialog' })
+        await expect(close).toBeVisible()
+        offenders.push(...(await fieldContrast(page, `Send VTR (${theme})`)))
+        await close.focus()
+        focus.push(...(await focusRing(page, `Send VTR (${theme})`)))
+        await page.getByPlaceholder('V… or Q…').fill('VRecipient1234567890')
+        await page.getByPlaceholder('0.00000000', { exact: true }).fill('1.5')
+        await page.getByRole('button', { name: 'Review', exact: true }).click()
+        await expect(page.getByRole('button', { name: 'Confirm & Send' })).toBeDisabled()
+        offenders.push(...(await fieldContrast(page, `Send review (${theme})`)))
+        await close.focus()
+        focus.push(...(await focusRing(page, `Send review (${theme})`)))
+        await close.click()
+      }
     }
 
     if (offenders.length > 0) {
       console.log(
-        '[states] hover contrast:\n' +
-          offenders.map(o => `  ${o.screen}: "${o.text}" ${o.ratio}:1 (needs ${o.needed}:1)`).join('\n')
+        '[states] control contrast:\n' +
+          offenders.map(o => `  ${o.screen} ${o.state}: "${o.text}" ${o.ratio.toFixed(2)}:1 (needs ${o.needed}:1)`).join('\n')
       )
     }
     if (focus.length > 0) {
       console.log('[states] focus:\n' + focus.map(f => `  ${f}`).join('\n'))
     }
 
-    expect(offenders, 'hover states below the contrast floor').toEqual([])
+    expect(offenders, 'controls below the contrast floor').toEqual([])
     expect(focus, 'controls without a visible focus indicator').toEqual([])
   })
 }

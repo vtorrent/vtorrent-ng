@@ -116,9 +116,9 @@ describe('swap workspace', () => {
   it('matches from the maker wallet with the taker keys', async () => {
     render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe', status: 'open' }]} onRefresh={vi.fn()} />)
     expect(await screen.findByText('Match this order')).toBeInTheDocument()
-    fireEvent.change(screen.getByPlaceholderText('Taker VTR address'), { target: { value: 'VTaker' } })
-    fireEvent.change(screen.getByPlaceholderText('Taker PQ address'), { target: { value: 'QTaker' } })
-    fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), {
+    fireEvent.change(screen.getByLabelText('Taker VTR address'), { target: { value: 'VTaker' } })
+    fireEvent.change(screen.getByLabelText('Taker PQ address'), { target: { value: 'QTaker' } })
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), {
       target: { value: 'password' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Match order' }))
@@ -133,8 +133,8 @@ describe('swap workspace', () => {
   it('guides the taker to fund BTC with their refund address', async () => {
     render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
     expect(await screen.findByText('Fund the BTC side')).toBeInTheDocument()
-    expect(screen.getByDisplayValue('bcrt1qtest')).toBeInTheDocument()
-    fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), { target: { value: 'test-pass' } })
+    expect(screen.getByLabelText('BTC refund address')).toHaveValue('bcrt1qtest')
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'test-pass' } })
     fireEvent.click(screen.getByRole('button', { name: 'Fund BTC' }))
     await waitFor(() => expect(backend.fundBtc).toHaveBeenCalledWith({
       orderId: 'order-1',
@@ -174,6 +174,8 @@ describe('swap workspace', () => {
     backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry: 100, secondsRemaining: -1, atRisk: true }])
     render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
     await screen.findByText('Refund BTC')
+    expect(screen.getByLabelText('Wallet passphrase')).toBeVisible()
+    expect(screen.getByLabelText('2FA code (if enabled)')).toBeVisible()
     expect(screen.queryByText('Refund VTR')).toBeNull()
   })
 
@@ -197,7 +199,8 @@ describe('swap workspace', () => {
     backend.claimBtc.mockResolvedValue({ txid: 'btc-spend' })
     render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
     const claim = await screen.findByRole('button', { name: 'Claim BTC' })
-    fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), { target: { value: 'pw' } })
+    expect(screen.getByLabelText('Action 2FA code (if enabled)')).toBeVisible()
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'pw' } })
     fireEvent.click(claim)
     await screen.findByText('BTC claim submitted.')
     expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
@@ -299,7 +302,7 @@ describe('swap workspace', () => {
     const onRefresh = vi.fn()
     render(<SwapWorkspace orders={[makerOrder]} onRefresh={onRefresh} />)
     expect(await screen.findByText('Waiting for BTC funding')).toBeInTheDocument()
-    fireEvent.change(screen.getByPlaceholderText("Paste the taker's BTC funding JSON"), {
+    fireEvent.change(screen.getByLabelText("Taker's BTC funding JSON"), {
       target: {
         value: JSON.stringify({
           order_id: 'order-1',
@@ -309,7 +312,7 @@ describe('swap workspace', () => {
         }),
       },
     })
-    fireEvent.change(screen.getByPlaceholderText('Maker wallet passphrase'), {
+    fireEvent.change(screen.getByLabelText('Maker wallet passphrase'), {
       target: { value: 'maker-pass' },
     })
     fireEvent.click(screen.getByTestId('import-btc-funding'))

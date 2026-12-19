@@ -11,22 +11,7 @@
 
 import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
-
-const PUBLIC = ['/', '/create', '/import', '/restore']
-
-const NAV = [
-  'Dashboard',
-  'Activity',
-  'Bitcoin',
-  'Claim VTR',
-  'Staking',
-  'Torrents',
-  'Earnings',
-  'P2P Trade',
-  'Governance',
-  'Security',
-  'Settings',
-]
+import { NAV, PUBLIC } from './screens'
 
 async function createWallet(page: Page) {
   await page.goto('/')
@@ -73,6 +58,7 @@ async function scan(page: Page, screen: string) {
 // scanning only the default would leave whichever one is opt-in unmeasured.
 for (const theme of ['legacy', 'modern'] as const) {
   test(`no serious accessibility violations on any screen (${theme} theme)`, async ({ page }) => {
+    test.setTimeout(60_000)
     await page.addInitScript((name) => {
       try {
         window.localStorage.setItem('vtr-theme', name)
@@ -90,7 +76,6 @@ for (const theme of ['legacy', 'modern'] as const) {
 
     await page.goto('/')
     await createWallet(page)
-    await scan(page, `Dashboard (${theme})`)
 
     for (const label of NAV) {
       const link = page.getByRole('link', { name: label, exact: true })

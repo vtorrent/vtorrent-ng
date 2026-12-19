@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DashboardPage from './DashboardPage'
 
 const wallet = vi.hoisted(() => ({
+  has2FA: false,
   quote: vi.fn(),
   send: vi.fn(),
 }))
@@ -23,7 +24,7 @@ vi.mock('../hooks/useWallet', () => ({
     defaultAddress: 'VTestAddress1234567890',
     totalBalance: 100_000_000,
     legacyImportCount: 0,
-    has2FA: false,
+    has2FA: wallet.has2FA,
     generateAddress: vi.fn(),
     quoteVtr: wallet.quote,
     sendVtr: wallet.send,
@@ -78,9 +79,13 @@ describe('send review', () => {
     })
     wallet.send.mockResolvedValue('a'.repeat(64))
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    wallet.has2FA = false
+    cleanup()
+  })
 
-  it('shows the backend quote before sending', async () => {
+  it.each([false, true])('shows the backend quote before sending (2FA: %s)', async has2FA => {
+    wallet.has2FA = has2FA
     render(
       <MemoryRouter>
         <DashboardPage />
@@ -88,10 +93,10 @@ describe('send review', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Send VTR' }))
-    fireEvent.change(screen.getByPlaceholderText('V… or Q…'), {
+    fireEvent.change(screen.getByLabelText('Recipient Address'), {
       target: { value: 'VRecipient1234567890' },
     })
-    fireEvent.change(screen.getByPlaceholderText('0.00000000'), {
+    fireEvent.change(screen.getByLabelText('Amount (VTR)'), {
       target: { value: '1.5' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Review' }))
@@ -107,9 +112,13 @@ describe('send review', () => {
 
     const confirm = screen.getByRole('button', { name: 'Confirm & Send' })
     expect(confirm).toBeDisabled()
-    fireEvent.change(screen.getByPlaceholderText('Required for every send'), {
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), {
       target: { value: 'test-pass' },
     })
+    if (has2FA) {
+      expect(confirm).toBeDisabled()
+      fireEvent.change(screen.getByLabelText('2FA code'), { target: { value: '123456' } })
+    }
     expect(confirm).not.toBeDisabled()
     fireEvent.click(confirm)
     await waitFor(() => expect(wallet.send).toHaveBeenCalledWith(
@@ -117,7 +126,7 @@ describe('send review', () => {
       150_000_000,
       'quote-1',
       'test-pass',
-      undefined
+      has2FA ? '123456' : undefined
     ))
     expect(await screen.findByText('Transaction Sent')).toBeInTheDocument()
     expect(screen.getByText('a'.repeat(64))).toBeInTheDocument()

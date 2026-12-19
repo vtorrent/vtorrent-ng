@@ -182,8 +182,9 @@ export default function ImportWizardPage() {
 
             <div className="space-y-4">
               <div>
-                <label className="label">Legacy Wallet Passphrase</label>
+                <label className="label" htmlFor="import-legacy-passphrase">Legacy Wallet Passphrase</label>
                 <input
+                  id="import-legacy-passphrase"
                   type="password"
                   className="input-field"
                   placeholder="Leave blank if wallet was not encrypted"
@@ -194,8 +195,9 @@ export default function ImportWizardPage() {
               </div>
 
               <div>
-                <label className="label">New Wallet Passphrase</label>
+                <label className="label" htmlFor="import-new-passphrase">New Wallet Passphrase</label>
                 <input
+                  id="import-new-passphrase"
                   type="password"
                   className="input-field"
                   placeholder="Choose a passphrase for the new wallet"

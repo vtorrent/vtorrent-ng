@@ -36,7 +36,7 @@ export function ClaimedMagnetMetadata({
 }: ClaimedMagnetMetadataProps): JSX.Element {
   return (
     <div className="space-y-0.5">
-      <p className="text-[10px] uppercase tracking-wide text-gray-500">{heading}</p>
+      <p className="text-[10px] uppercase tracking-wide text-gray-400">{heading}</p>
       <p>
         <span className="text-gray-400">Claimed name: </span>
         <span data-testid={nameTestId} className="break-words text-gray-200">
@@ -113,7 +113,7 @@ export default function ChatMagnetCard({
           data-testid={`chat-magnet-download-${messageId}`}
           disabled={!canDownload}
           onClick={() => void handleDownload()}
-          className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+          className="btn-primary px-3 py-1.5 text-xs font-medium"
         >
           Download
         </button>

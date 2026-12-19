@@ -102,6 +102,7 @@ export default function NetworkPicker({ network, onChange, seeds, onSeedsChange 
           </div>
           {showSeeds && (
             <input
+              aria-label="Custom seed peers"
               type="text"
               className="input-field font-mono mt-2"
               placeholder="127.0.0.1:22526"

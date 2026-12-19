@@ -61,7 +61,7 @@
     color-scheme: dark;
   }
 
-  :where(a, button, [role='button'], input, select, textarea):focus-visible {
+  :where(a, button, [role='button'], input, select, textarea, [tabindex='0']):focus-visible {
     outline: 2px solid rgb(var(--vt-400));
     outline-offset: 2px;
   }
@@ -117,7 +117,7 @@
     border-color: rgb(var(--vt-700) / 0.5);
   }
   .btn-secondary:focus {
-    --tw-ring-color: rgb(var(--vt-700));
+    --tw-ring-color: rgb(var(--vt-400));
   }
 
   .btn-danger {
@@ -128,12 +128,12 @@
   .input-field {
     background-color: rgb(var(--nv-800));
     border: 1px solid rgb(var(--vt-900) / 0.6);
-    @apply text-gray-100 placeholder-gray-500 rounded-lg px-4 py-2.5 w-full
+    @apply text-gray-100 placeholder-gray-400 rounded-lg px-4 py-2.5 w-full
            focus:outline-none focus:ring-2 focus:border-transparent
            transition-all duration-150;
   }
   .input-field:focus {
-    --tw-ring-color: rgb(var(--vt-500));
+    --tw-ring-color: rgb(var(--vt-400));
   }
 
   .input-invalid {

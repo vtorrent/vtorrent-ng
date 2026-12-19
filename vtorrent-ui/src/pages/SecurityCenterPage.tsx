@@ -213,8 +213,9 @@ export default function SecurityCenterPage() {
 
             <form onSubmit={handleVerify2FA} className="space-y-3">
               <div>
-                <label className="label">Verification Code</label>
+                <label className="label" htmlFor="totp-verify">Verification Code</label>
                 <input
+                  id="totp-verify"
                   data-testid="totp-verify"
                   type="text"
                   className="input-field font-mono tracking-widest text-center text-lg"
@@ -285,6 +286,7 @@ export default function SecurityCenterPage() {
                   autoFocus
                 />
                 <input
+                  aria-label="Code to disable 2FA"
                   type="text"
                   className="input-field font-mono tracking-widest text-center"
                   placeholder="000000"

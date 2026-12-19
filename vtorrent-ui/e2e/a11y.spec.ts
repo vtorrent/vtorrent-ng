@@ -7,20 +7,7 @@
 // Runs against the browser mock, the same way the journey spec does.
 
 import { expect, test, type Page } from '@playwright/test'
-
-const NAV = [
-  'Dashboard',
-  'Activity',
-  'Bitcoin',
-  'Claim VTR',
-  'Staking',
-  'Torrents',
-  'Earnings',
-  'P2P Trade',
-  'Governance',
-  'Security',
-  'Settings',
-]
+import { NAV } from './screens'
 
 async function createWallet(page: Page) {
   await page.goto('/')
@@ -73,7 +60,6 @@ test('every screen exposes names for its controls', async ({ page }) => {
   page.on('pageerror', e => pageErrors.push(e.message))
 
   await createWallet(page)
-  await assertAccessibleNames(page, 'Dashboard')
 
   for (const label of NAV) {
     const link = page.getByRole('link', { name: label, exact: true })

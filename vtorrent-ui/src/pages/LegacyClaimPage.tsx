@@ -131,7 +131,7 @@ export default function LegacyClaimPage() {
               placeholder="V…"
               value={legacyAddress}
               onChange={e => setLegacyAddress(e.target.value)}
-              className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-vtorrent-500/50 font-mono"
+              className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-400 focus:border-vtorrent-500/50 font-mono"
             />
             <p className="text-xs text-gray-400">
               Enter the legacy address that held VTR before the migration snapshot.
@@ -227,7 +227,7 @@ export default function LegacyClaimPage() {
               placeholder="5… or K… or L…"
               value={wifKey}
               onChange={e => setWifKey(e.target.value)}
-              className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-vtorrent-500/50 font-mono"
+              className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-400 focus:border-vtorrent-500/50 font-mono"
             />
             <p className="text-xs text-gray-400">
               Your WIF key is used locally to sign the claim transaction. It is never sent to any server.
@@ -241,9 +241,10 @@ export default function LegacyClaimPage() {
             </label>
             {keys.length > 0 ? (
               <select
+                id="claim-recipient"
                 value={recipientAddress}
                 onChange={e => setRecipientAddress(e.target.value)}
-                className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:border-vtorrent-500/50"
+                className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:border-vtorrent-500/50"
               >
                 {keys.map(k => (
                   <option key={k.address} value={k.address}>{k.address}</option>
@@ -256,7 +257,7 @@ export default function LegacyClaimPage() {
                 placeholder="V…"
                 value={recipientAddress}
                 onChange={e => setRecipientAddress(e.target.value)}
-                className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-vtorrent-500/50 font-mono"
+                className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-400 focus:border-vtorrent-500/50 font-mono"
               />
             )}
           </div>

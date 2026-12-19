@@ -368,11 +368,12 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       actionBody = `Check both taker addresses before locking ${formatVTR(selected.offerAmountSatoshis)} for ${formatAsset(selected.requestAmountSatoshis, selected.requestAsset)}.`
       actionControls = (
         <div className="space-y-3">
-          <input className="input-field" placeholder="Taker VTR address" value={recipient} onChange={e => setRecipient(e.target.value.trim())} disabled={busy} />
-          <input className="input-field" placeholder="Taker PQ address" value={recipientPq} onChange={e => setRecipientPq(e.target.value.trim())} disabled={busy} />
+          <input className="input-field" aria-label="Taker VTR address" placeholder="Taker VTR address" value={recipient} onChange={e => setRecipient(e.target.value.trim())} disabled={busy} />
+          <input className="input-field" aria-label="Taker PQ address" placeholder="Taker PQ address" value={recipientPq} onChange={e => setRecipientPq(e.target.value.trim())} disabled={busy} />
           <input
             type="password"
             className="input-field"
+            aria-label="Wallet passphrase"
             placeholder="Wallet passphrase"
             value={passphrase}
             onChange={event => setPassphrase(event.target.value)}
@@ -381,6 +382,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
           <input
             type="text"
             className="input-field"
+            aria-label="2FA code (if enabled)"
             placeholder="2FA code (if enabled)"
             value={otpCode}
             onChange={event => setOtpCode(event.target.value)}
@@ -429,6 +431,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
           <div className="space-y-3">
             <input
               className="input-field font-mono"
+              aria-label="BTC refund address"
               placeholder="BTC refund address"
               value={effectiveBtcRefundAddress}
               onChange={event => setBtcRefundAddress(event.target.value)}
@@ -437,6 +440,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
             <input
               type="password"
               className="input-field"
+              aria-label="Wallet passphrase"
               placeholder="Wallet passphrase"
               value={passphrase}
               onChange={event => setPassphrase(event.target.value)}
@@ -467,6 +471,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
             <textarea
               className="input-field font-mono text-xs"
               rows={4}
+              aria-label="Taker's BTC funding JSON"
               placeholder="Paste the taker's BTC funding JSON"
               value={btcFundingImportJson}
               onChange={event => setBtcFundingImportJson(event.target.value)}
@@ -475,6 +480,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
             <input
               type="password"
               className="input-field"
+              aria-label="Maker wallet passphrase"
               placeholder="Maker wallet passphrase"
               value={passphrase}
               onChange={event => setPassphrase(event.target.value)}
@@ -483,6 +489,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
             <input
               type="text"
               className="input-field"
+              aria-label="Maker 2FA code (if enabled)"
               placeholder="Maker 2FA code (if enabled)"
               value={otpCode}
               onChange={event => setOtpCode(event.target.value)}
@@ -514,7 +521,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       actionBody = maker ? 'Claiming BTC reveals the secret to the taker.' : 'Use the secret verified from the BTC claim.'
       actionControls = (
         <div className="space-y-3">
-          <input type="password" className="input-field" placeholder="Wallet passphrase" value={passphrase} onChange={e => setPassphrase(e.target.value)} />
+          <input type="password" className="input-field" aria-label="Wallet passphrase" placeholder="Wallet passphrase" value={passphrase} onChange={e => setPassphrase(e.target.value)} />
           <button type="button" className="btn-primary w-full" disabled={!passphrase || busy}
             onClick={() => runAction(
               async () => {
@@ -542,6 +549,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
           <input
             type="password"
             className="input-field"
+            aria-label="Wallet passphrase"
             placeholder="Wallet passphrase"
             value={passphrase}
             onChange={event => setPassphrase(event.target.value)}
@@ -550,6 +558,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
           <input
             type="text"
             className="input-field"
+            aria-label="2FA code (if enabled)"
             placeholder="2FA code (if enabled)"
             value={otpCode}
             onChange={event => setOtpCode(event.target.value)}
@@ -613,6 +622,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
           <textarea
             className="input-field font-mono text-xs"
             rows={4}
+            aria-label="Maker's match response JSON"
             placeholder="Paste the maker's match response JSON"
             value={importJson}
             onChange={event => setImportJson(event.target.value)}
@@ -621,6 +631,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
           <input
             type="password"
             className="input-field"
+            aria-label="Import wallet passphrase"
             placeholder="Import wallet passphrase"
             value={passphrase}
             onChange={event => setPassphrase(event.target.value)}
@@ -629,6 +640,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
           <input
             type="text"
             className="input-field"
+            aria-label="Import 2FA code (if enabled)"
             placeholder="2FA code (if enabled)"
             value={otpCode}
             onChange={event => setOtpCode(event.target.value)}
@@ -796,7 +808,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
                   </div>
                 </div>
                 {actionControls && !expired && !refunded && (role === 'taker' || btcFunded) && (
-                  <input className="input-field" placeholder="Action 2FA code (if enabled)" value={otpCode} onChange={e => setOtpCode(e.target.value)} />
+                  <input className="input-field" aria-label="Action 2FA code (if enabled)" placeholder="Action 2FA code (if enabled)" value={otpCode} onChange={e => setOtpCode(e.target.value)} />
                 )}
                 {actionControls}
               </div>

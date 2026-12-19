@@ -286,8 +286,9 @@ export default function WelcomePage() {
 
             <form onSubmit={handleUnlock} className="space-y-4">
               <div>
-                <label className="label">Passphrase</label>
+                <label className="label" htmlFor="unlock-passphrase">Passphrase</label>
                 <input
+                  id="unlock-passphrase"
                   type="password"
                   className={`input-field${error ? ' input-invalid' : ''}`}
                   placeholder="Enter your wallet passphrase"
@@ -299,11 +300,12 @@ export default function WelcomePage() {
               </div>
 
               <div>
-                <label className="label">
+                <label className="label" htmlFor="unlock-otp">
                   2FA Code
                   <span className="text-gray-400 font-normal ml-1">(if enabled)</span>
                 </label>
                 <input
+                  id="unlock-otp"
                   type="text"
                   className="input-field font-mono tracking-widest"
                   placeholder="000000"

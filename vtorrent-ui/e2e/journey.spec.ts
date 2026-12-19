@@ -11,27 +11,9 @@
 import { expect, test, type Page } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
+import { NAV } from './screens'
 
 const SHOTS = path.resolve(process.cwd(), 'e2e/screenshots')
-
-/**
- * The sidebar, in order. Navigating by clicking is deliberate: a full page
- * load clears the in-memory wallet and the guard bounces back to "/", which
- * is correct protection and also the reason this test must not use goto().
- */
-const NAV = [
-  'Dashboard',
-  'Activity',
-  'Bitcoin',
-  'Claim VTR',
-  'Staking',
-  'Torrents',
-  'Earnings',
-  'P2P Trade',
-  'Governance',
-  'Security',
-  'Settings',
-]
 
 function slug(label: string): string {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, '-')
@@ -65,10 +47,12 @@ test.describe('desktop journey', () => {
     page.on('pageerror', e => pageErrors.push(e.message))
 
     await createWallet(page)
-    await page.screenshot({ path: path.join(SHOTS, '00-dashboard.png'), fullPage: true })
+    const sidebar = page.getByRole('navigation', { name: 'Primary' })
+    await expect(sidebar.getByRole('link')).toHaveCount(NAV.length)
 
+    // Reloading would clear the in-memory wallet and trigger the route guard.
     for (const [index, label] of NAV.entries()) {
-      const link = page.getByRole('link', { name: label, exact: true })
+      const link = sidebar.getByRole('link', { name: label, exact: true })
       await expect(link, `sidebar is missing "${label}"`).toBeVisible()
       await link.click()
       await page.waitForTimeout(1200)
@@ -84,7 +68,7 @@ test.describe('desktop journey', () => {
       const text = (await main.innerText()).trim()
       expect(text.length, `"${label}" rendered an empty main region`).toBeGreaterThan(20)
 
-      const file = `${String(index + 1).padStart(2, '0')}-${slug(label)}.png`
+      const file = `${String(index).padStart(2, '0')}-${slug(label)}.png`
       await page.screenshot({ path: path.join(SHOTS, file), fullPage: true })
     }
 

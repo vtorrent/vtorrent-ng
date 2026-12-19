@@ -180,7 +180,7 @@ export default function DiscoverPage() {
       <div className="card grid gap-3 sm:grid-cols-[1fr_auto_auto]">
         <label className="relative block">
           <span className="sr-only">Search torrents</span>
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <input
             className="input-field pl-9"
             placeholder="Search by name or publisher"
@@ -257,7 +257,7 @@ export default function DiscoverPage() {
                     {shortHash(entry.infoHash)} · {formatBytes(entry.totalSize)} · block{' '}
                     {entry.blockHeight} · {trackerHost(entry)}
                   </p>
-                  <p className="text-[11px] text-gray-500 mt-1 flex flex-wrap items-center gap-2">
+                  <p className="text-[11px] text-gray-400 mt-1 flex flex-wrap items-center gap-2">
                     {entry.publisher ? (
                       <button
                         type="button"

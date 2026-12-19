@@ -148,7 +148,7 @@ export default function PqWithdrawPanel({
             <div><span className="text-gray-400">Fee: </span>{formatVTR(quote.feeSatoshis)}</div>
             <div><span className="text-gray-400">Change: </span>{formatVTR(quote.changeSatoshis)}</div>
           </div>
-          <div className="font-mono text-gray-500 break-all">
+          <div className="font-mono text-gray-400 break-all">
             {quote.utxoTxid}:{quote.utxoVout}
           </div>
 

@@ -775,7 +775,7 @@ export default function ChatPage() {
                 type="button"
                 disabled={busy}
                 onClick={handleEnable}
-                className="rounded-lg bg-vtorrent-500 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+                className="btn-primary px-4 py-2 text-sm font-medium"
               >
                 Enable chat
               </button>
@@ -824,7 +824,7 @@ export default function ChatPage() {
                   >
                     {profile.qr}
                   </code>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-gray-400">
                     Expires {formatExpiry(profile.qrExpiresAt)}. Share it privately.
                   </p>
                   <div className="flex gap-2">
@@ -891,6 +891,7 @@ export default function ChatPage() {
               </p>
               <textarea
                 data-testid="chat-import-qr"
+                aria-label="Contact code"
                 value={qr}
                 onChange={event => setQr(event.target.value)}
                 rows={4}
@@ -899,6 +900,7 @@ export default function ChatPage() {
               />
               <input
                 data-testid="chat-import-alias"
+                aria-label="Local name (optional)"
                 value={alias}
                 onChange={event => setAlias(event.target.value)}
                 maxLength={64}
@@ -920,7 +922,7 @@ export default function ChatPage() {
                 type="button"
                 disabled={busy || !qr.trim()}
                 onClick={handleImport}
-                className="rounded-lg bg-vtorrent-500 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+                className="btn-primary px-4 py-2 text-sm font-medium"
               >
                 Save contact
               </button>
@@ -964,19 +966,19 @@ export default function ChatPage() {
                             {unreadCount > 0 && (
                               <span
                                 data-testid={`chat-unread-${contact.signingKey}`}
-                                className="rounded-full bg-vtorrent-500 px-1.5 py-0.5 text-[10px] font-medium text-white"
+                                className="rounded-full bg-vtorrent-500 px-1.5 py-0.5 text-[10px] font-medium text-[color:rgb(var(--btn-fg))]"
                               >
                                 {unreadCount}
                               </span>
                             )}
                           </p>
-                          <p className="font-mono text-xs text-gray-500">
+                          <p className="font-mono text-xs text-gray-400">
                             {shortKey(contact.signingKey)}
                           </p>
                           {contact.endpoint && (
                             <p
                               data-testid={`chat-contact-endpoint-${contact.signingKey}`}
-                              className="font-mono text-xs text-gray-500"
+                              className="font-mono text-xs text-gray-400"
                             >
                               {contact.endpoint}
                             </p>
@@ -1071,7 +1073,7 @@ export default function ChatPage() {
                       {contactStatusLabel(selectedContact)}
                     </p>
                     {selectedContact.endpoint && (
-                      <p data-testid="chat-contact-endpoint" className="text-xs text-gray-500">
+                      <p data-testid="chat-contact-endpoint" className="text-xs text-gray-400">
                         Endpoint{' '}
                         <code className="font-mono text-gray-400">
                           {selectedContact.endpoint}
@@ -1142,7 +1144,7 @@ export default function ChatPage() {
                     >
                       <div>
                         <h3 className="text-xs font-medium text-gray-200">Verify wallet address</h3>
-                        <p className="text-[11px] text-gray-500">
+                        <p className="text-[11px] text-gray-400">
                           Show that a VTR address belongs to your chat identity. Nothing is signed
                           or sent until you confirm the exact message.
                         </p>
@@ -1150,6 +1152,7 @@ export default function ChatPage() {
                       <div className="flex flex-wrap gap-2">
                         <input
                           data-testid="chat-proof-address"
+                          aria-label="Your VTR address"
                           value={proofAddress}
                           onChange={event => setProofAddress(event.target.value)}
                           placeholder="Your VTR address"
@@ -1186,7 +1189,7 @@ export default function ChatPage() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void handleConfirmProof()}
-                                className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                                className="btn-primary px-3 py-1.5 text-xs font-medium"
                               >
                                 Confirm
                               </button>
@@ -1229,7 +1232,7 @@ export default function ChatPage() {
                         type="button"
                         disabled={busy}
                         onClick={() => void handleConfirmEndpoint(selectedContact.signingKey)}
-                        className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                        className="btn-primary px-3 py-1.5 text-xs font-medium"
                       >
                         Confirm
                       </button>
@@ -1246,7 +1249,7 @@ export default function ChatPage() {
                         type="button"
                         disabled={busy || !routeAvailable}
                         onClick={() => handleAccept(selectedContact.signingKey)}
-                        className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                        className="btn-primary px-3 py-1.5 text-xs font-medium"
                       >
                         Accept
                       </button>
@@ -1274,7 +1277,7 @@ export default function ChatPage() {
                           type="button"
                           disabled={busy || !routeAvailable || !endpointReady}
                           onClick={() => handleRequest(selectedContact.signingKey)}
-                          className="rounded-lg bg-vtorrent-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                          className="btn-primary px-3 py-1.5 text-xs font-medium"
                         >
                           Send request
                         </button>
@@ -1292,10 +1295,13 @@ export default function ChatPage() {
 
                   <div
                     data-testid="chat-messages"
+                    role="region"
+                    aria-label="Message history"
+                    tabIndex={0}
                     className="max-h-80 space-y-3 overflow-y-auto rounded-lg border border-navy-800 bg-navy-950/40 p-3"
                   >
                     {orderedMessages.length === 0 ? (
-                      <p className="text-xs text-gray-500">No messages yet.</p>
+                      <p className="text-xs text-gray-400">No messages yet.</p>
                     ) : (
                       orderedMessages.map(message => {
                         const outgoing = message.direction === 'outgoing'
@@ -1363,6 +1369,7 @@ export default function ChatPage() {
                     >
                       <textarea
                         data-testid="chat-message-input"
+                        aria-label="Message"
                         value={draft}
                         onChange={event =>
                           setDraftState({
@@ -1384,7 +1391,7 @@ export default function ChatPage() {
                         data-testid="chat-send"
                         type="submit"
                         disabled={busy || !messagingAllowed || (!draft.trim() && !magnetDraft)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-vtorrent-500 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+                        className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium"
                       >
                         <Send size={13} /> Send
                       </button>

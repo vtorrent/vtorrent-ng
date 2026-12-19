@@ -199,31 +199,33 @@ function SendModal({ onClose, onSent }: SendModalProps) {
 
               <div className="space-y-3 border-t border-navy-800 pt-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1.5">
+                  <label htmlFor="send-passphrase" className="block text-xs text-gray-400 mb-1.5">
                     Wallet passphrase
                   </label>
                   <input
+                    id="send-passphrase"
                     type="password"
                     value={passphrase}
                     onChange={e => setPassphrase(e.target.value)}
                     placeholder="Required for every send"
-                    className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder-gray-700 focus:outline-none focus:border-vtorrent-600 transition-colors"
+                    className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder-gray-400 focus:border-vtorrent-600 transition-colors"
                     disabled={status === 'sending'}
                   />
                 </div>
                 {has2FA && (
                   <div>
-                    <label className="block text-xs text-gray-400 mb-1.5">
+                    <label htmlFor="send-otp" className="block text-xs text-gray-400 mb-1.5">
                       2FA code
                     </label>
                     <input
+                      id="send-otp"
                       type="text"
                       inputMode="numeric"
                       autoComplete="one-time-code"
                       value={otpCode}
                       onChange={e => setOtpCode(e.target.value)}
                       placeholder="6-digit code"
-                      className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-700 focus:outline-none focus:border-vtorrent-600 transition-colors"
+                      className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-400 focus:border-vtorrent-600 transition-colors"
                       disabled={status === 'sending'}
                     />
                   </div>
@@ -271,27 +273,29 @@ function SendModal({ onClose, onSent }: SendModalProps) {
           ) : (
             <>
               <div>
-                <label className="block text-xs text-gray-400 mb-1.5">Recipient Address</label>
+                <label htmlFor="send-recipient" className="block text-xs text-gray-400 mb-1.5">Recipient Address</label>
                 <input
+                  id="send-recipient"
                   type="text"
                   value={toAddress}
                   onChange={e => setToAddress(e.target.value)}
                   placeholder="V… or Q…"
-                  className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-700 focus:outline-none focus:border-vtorrent-600 transition-colors"
+                  className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-400 focus:border-vtorrent-600 transition-colors"
                   disabled={quoting}
                 />
               </div>
 
               <div>
-                <label className="block text-xs text-gray-400 mb-1.5">Amount (VTR)</label>
+                <label htmlFor="send-amount" className="block text-xs text-gray-400 mb-1.5">Amount (VTR)</label>
                 <div className="relative">
                   <input
+                    id="send-amount"
                     type="text"
                     inputMode="decimal"
                     value={amount}
                     onChange={e => setAmount(e.target.value)}
                     placeholder="0.00000000"
-                    className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-700 focus:outline-none focus:border-vtorrent-600 transition-colors pr-14"
+                    className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-400 focus:border-vtorrent-600 transition-colors pr-14"
                     disabled={quoting}
                   />
                   <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 font-medium">

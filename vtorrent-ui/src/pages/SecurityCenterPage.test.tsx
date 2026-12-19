@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SecurityCenterPage from './SecurityCenterPage'
 
 const wallet = vi.hoisted(() => ({
+  has2FA: false,
   enable: vi.fn<(passphrase: string) => Promise<{ uri: string; secret: string }>>(),
   verify: vi.fn<(code: string, passphrase: string) => Promise<boolean>>(),
   disable: vi.fn<(code: string) => Promise<void>>(),
@@ -13,7 +14,7 @@ const wallet = vi.hoisted(() => ({
 
 vi.mock('../hooks/useWallet', () => ({
   useWallet: () => ({
-    has2FA: false,
+    has2FA: wallet.has2FA,
     enable2FA: wallet.enable,
     verify2FA: wallet.verify,
     disable2FA: wallet.disable,
@@ -31,6 +32,7 @@ vi.mock('qrcode.react', () => ({
 describe('2FA enrollment', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    wallet.has2FA = false
     wallet.enable.mockResolvedValue({
       uri: 'otpauth://totp/vTorrent-Wallet?secret=JBSWY3DPEHPK3PXP',
       secret: 'JBSWY3DPEHPK3PXP',
@@ -47,7 +49,7 @@ describe('2FA enrollment', () => {
     expect(await screen.findByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument()
     expect(wallet.enable).toHaveBeenCalledWith('pw')
 
-    fireEvent.change(screen.getByTestId('totp-verify'), { target: { value: '123456' } })
+    fireEvent.change(screen.getByLabelText('Verification Code'), { target: { value: '123456' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Enable 2FA' }))
 
     expect(await screen.findByText(/Invalid code/)).toBeInTheDocument()
@@ -59,5 +61,14 @@ describe('2FA enrollment', () => {
 
     await waitFor(() => expect(screen.getByText('2FA Successfully Enabled')).toBeInTheDocument())
     expect(wallet.verify).toHaveBeenLastCalledWith('654321', 'pw')
+  })
+
+  it('distinguishes restore credentials from the code to disable 2FA', () => {
+    wallet.has2FA = true
+    render(<MemoryRouter><SecurityCenterPage /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: 'Disable 2FA...' }))
+    expect(screen.getByLabelText('Code to disable 2FA')).toBeVisible()
+    expect(screen.getByLabelText('Current wallet passphrase')).toBeVisible()
+    expect(screen.getByLabelText('Current wallet 2FA code')).toBeVisible()
   })
 })

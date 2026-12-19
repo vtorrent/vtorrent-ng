@@ -6,22 +6,7 @@
 // control has a real label, aria-label, or aria-labelledby.
 
 import { expect, test, type Page } from '@playwright/test'
-
-const PUBLIC = ['/', '/create', '/import', '/restore']
-
-const PROTECTED = [
-  'Dashboard',
-  'Activity',
-  'Bitcoin',
-  'Claim VTR',
-  'Staking',
-  'Torrents',
-  'Earnings',
-  'P2P Trade',
-  'Governance',
-  'Security',
-  'Settings',
-]
+import { NAV, PUBLIC } from './screens'
 
 type Offender = { screen: string; tag: string; type: string; hint: string }
 
@@ -54,7 +39,6 @@ async function unlabelledControls(page: Page, screen: string): Promise<Offender[
         hint:
           (el.getAttribute('placeholder') ?? '') ||
           (el.getAttribute('data-testid') ?? '') ||
-          (el.textContent ?? '').trim().slice(0, 40) ||
           '(no hint)',
       })
     }
@@ -73,22 +57,82 @@ async function createWallet(page: Page) {
   await page.waitForURL(/\/dashboard/, { timeout: 20_000 })
 }
 
-test('every form control has a name that survives typing', async ({ page }) => {
+test('wallet setup and unlock fields have persistent names', async ({ page }) => {
   const offenders: Offender[] = []
 
   for (const route of PUBLIC) {
     await page.goto(route)
     await page.waitForTimeout(400)
     offenders.push(...(await unlabelledControls(page, route)))
+    if (route === '/') {
+      await page.getByText('Open Wallet', { exact: true }).click()
+      await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible()
+      offenders.push(...(await unlabelledControls(page, 'Unlock')))
+    }
+    if (route === '/create') {
+      await page.getByTestId('network-testnet').click()
+      await page.getByRole('button', { name: /Custom seed peers/ }).click()
+      await expect(page.getByRole('button', { name: 'Detect local' })).toBeVisible()
+      offenders.push(...(await unlabelledControls(page, 'Testnet peers')))
+    }
+    if (route === '/import') {
+      await page.locator('input[type=file]').setInputFiles({
+        name: 'example.dat', mimeType: 'application/octet-stream', buffer: Buffer.from('fixture'),
+      })
+      await page.getByRole('button', { name: 'Continue' }).click()
+      await expect(page.getByText('New Wallet Passphrase', { exact: true })).toBeVisible()
+      offenders.push(...(await unlabelledControls(page, 'Import wallet')))
+    }
   }
+  expect(offenders).toEqual([])
+})
 
+test('every form control has a name that survives typing', async ({ page }) => {
+  const offenders: Offender[] = []
   await createWallet(page)
-  for (const label of PROTECTED) {
+  for (const label of NAV) {
     const link = page.getByRole('link', { name: label, exact: true })
     await expect(link, `sidebar is missing "${label}"`).toBeVisible()
     await link.click()
     await page.waitForTimeout(700)
     offenders.push(...(await unlabelledControls(page, label)))
+    if (label === 'Dashboard') {
+      await page.getByRole('button', { name: 'Send VTR', exact: true }).click()
+      const close = page.getByRole('button', { name: 'Close send dialog' })
+      await expect(close).toBeVisible()
+      offenders.push(...(await unlabelledControls(page, 'Send VTR')))
+      await close.click()
+      const newAddress = page.getByRole('button', { name: 'New Address' })
+      await newAddress.click()
+      await newAddress.click()
+      await expect(page.getByRole('button', { name: /^Copy address / })).toHaveCount(2)
+    }
+    if (label === 'Claim VTR') {
+      await page.route('**/api/v1/claim/check', route => route.fulfill({
+        json: { address: 'test-address', claimable_satoshis: 1, already_claimed: false },
+      }))
+      await page.getByLabel('Legacy VTR Address').fill('test-address')
+      await page.getByRole('button', { name: 'Check Balance' }).click()
+      await page.getByRole('button', { name: 'Proceed to Claim' }).click()
+      await expect(page.getByRole('button', { name: 'Submit Claim' })).toBeDisabled()
+      await expect(page.getByRole('combobox')).toBeVisible()
+      offenders.push(...(await unlabelledControls(page, 'Review claim')))
+    }
+    if (label === 'Torrents') {
+      await page.getByRole('button', { name: 'Add Torrent' }).click()
+      await expect(page.getByRole('button', { name: 'Add & Start' })).toBeVisible()
+      offenders.push(...(await unlabelledControls(page, 'Add Torrent')))
+    }
+    if (label === 'P2P Trade') {
+      await page.getByRole('button', { name: 'Create Order' }).click()
+      await expect(page.getByRole('button', { name: 'Place Sell Order' })).toBeDisabled()
+      offenders.push(...(await unlabelledControls(page, 'Create Order')))
+      await page.getByRole('button', { name: 'Swap', exact: true }).click()
+      await page.getByText('Import a match from another node').click()
+      await page.getByText('Advanced swap controls').click()
+      await expect(page.getByPlaceholder('Hex order ID')).toBeVisible()
+      offenders.push(...(await unlabelledControls(page, 'Swap')))
+    }
   }
 
   if (offenders.length > 0) {

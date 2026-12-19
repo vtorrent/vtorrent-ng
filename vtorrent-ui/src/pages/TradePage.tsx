@@ -327,8 +327,9 @@ export default function TradePage() {
           <p className="text-sm mb-4">Sell VTR for BTC. To buy VTR, share your addresses from the Swap tab with the maker.</p>
           <div className="space-y-4">
             <div>
-              <label className="label">Amount (VTR)</label>
+              <label className="label" htmlFor="sale-amount">Amount (VTR)</label>
               <input
+                id="sale-amount"
                 type="number"
                 className="input-field font-mono"
                 placeholder="0.00000000"
@@ -337,8 +338,9 @@ export default function TradePage() {
               />
             </div>
             <div>
-              <label className="label">Price per VTR (BTC)</label>
+              <label className="label" htmlFor="sale-price">Price per VTR (BTC)</label>
               <input
+                id="sale-price"
                 type="number"
                 className="input-field font-mono"
                 placeholder="0.00000000"
@@ -355,8 +357,8 @@ export default function TradePage() {
               <Info size={13} className="flex-shrink-0 mt-0.5 text-gray-400" />
               <p>Only match after checking both recipient addresses. Matching locks your VTR.</p>
             </div>
-            <input className="input-field" type="password" placeholder="Maker wallet passphrase" value={password} onChange={e => setPassword(e.target.value)} />
-            <input className="input-field" placeholder="2FA code (if enabled)" value={otp} onChange={e => setOtp(e.target.value)} />
+            <input className="input-field" type="password" aria-label="Maker wallet passphrase" placeholder="Maker wallet passphrase" value={password} onChange={e => setPassword(e.target.value)} />
+            <input className="input-field" aria-label="2FA code (if enabled)" placeholder="2FA code (if enabled)" value={otp} onChange={e => setOtp(e.target.value)} />
             {placementError && <p role="alert" className="text-red-400">{placementError}</p>}
             <button disabled={!terms || !password || !defaultAddress || !defaultPqAddress || placing}
               className="btn-primary w-full" onClick={placeSale}>
@@ -400,7 +402,7 @@ export default function TradePage() {
                       </div>
                       <p className="text-xs text-gray-400 mt-0.5">{createdAgo(order.createdAt)}</p>
                       {order.makerPqAddress && (
-                        <p className="text-[10px] text-gray-500 font-mono mt-0.5" title={order.makerPqAddress}>
+                        <p className="text-[10px] text-gray-400 font-mono mt-0.5" title={order.makerPqAddress}>
                           Refund key {order.makerPqAddress.slice(0, 10)}…{order.makerPqAddress.slice(-6)}
                         </p>
                       )}
@@ -462,8 +464,9 @@ export default function TradePage() {
 
             <div className="space-y-4">
             <div>
-              <label className="label">Order ID</label>
+              <label className="label" htmlFor="swap-order-id">Order ID</label>
               <input
+                id="swap-order-id"
                 className="input-field font-mono"
                 placeholder="Hex order ID"
                 value={swapOrderId}
@@ -472,8 +475,9 @@ export default function TradePage() {
             </div>
 
             <div>
-              <label className="label">Wallet passphrase (VTR claim and refund replacement)</label>
+              <label className="label" htmlFor="swap-passphrase">Wallet passphrase (VTR claim and refund replacement)</label>
               <input
+                id="swap-passphrase"
                 type="password"
                 className="input-field"
                 placeholder="Wallet passphrase"
@@ -483,6 +487,7 @@ export default function TradePage() {
               <input
                 type="text"
                 className="input-field mt-2"
+                aria-label="Advanced swap 2FA code (if enabled)"
                 placeholder="2FA code (if enabled)"
                 value={takerOtp}
                 onChange={e => setTakerOtp(e.target.value)}
@@ -493,8 +498,9 @@ export default function TradePage() {
             </div>
 
             <div>
-              <label className="label">BTC Refund Address</label>
+              <label className="label" htmlFor="swap-btc-refund">BTC Refund Address</label>
               <input
+                id="swap-btc-refund"
                 className="input-field font-mono"
                 placeholder="bc1q…"
                 value={btcRefundAddress}
@@ -503,8 +509,9 @@ export default function TradePage() {
             </div>
 
             <div>
-              <label className="label">Preimage (hex, for claim)</label>
+              <label className="label" htmlFor="swap-preimage">Preimage (hex, for claim)</label>
               <input
+                id="swap-preimage"
                 className="input-field font-mono"
                 placeholder="64 hex chars"
                 value={preimage}

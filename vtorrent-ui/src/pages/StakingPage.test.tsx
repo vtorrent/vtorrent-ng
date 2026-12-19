@@ -6,6 +6,7 @@ import type { ColdStakeKeys, PqColdStakeKeys, PqColdStakeSpendQuote } from '../h
 import StakingPage from './StakingPage'
 
 const backend = vi.hoisted(() => ({
+  addresses: vi.fn<() => { address: string }[]>(),
   create: vi.fn<(locktime?: number, passphrase?: string) => Promise<ColdStakeKeys>>(),
   fund: vi.fn<(script: string, amount: number, passphrase?: string, otp?: string) => Promise<string>>(),
   createPq: vi.fn<(locktime?: number, passphrase?: string, label?: string) => Promise<PqColdStakeKeys>>(),
@@ -37,7 +38,7 @@ vi.mock('../hooks/useNode', () => ({
 }))
 
 vi.mock('../hooks/useWallet', () => ({
-  useWallet: () => ({ keys: [], totalBalance: 0, defaultAddress: 'VDefaultAddress' }),
+  useWallet: () => ({ keys: backend.addresses(), totalBalance: 0, defaultAddress: 'VDefaultAddress' }),
   formatVTR: (satoshis: number) => `${satoshis / 100_000_000} VTR`,
 }))
 
@@ -107,6 +108,7 @@ function saveSpendingKey() {
 describe('cold-stake panel', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    backend.addresses.mockReturnValue([])
     backend.desktop.mockReturnValue(false)
     backend.create.mockResolvedValue(keys)
     backend.fund.mockResolvedValue('test-funding-txid')
@@ -118,6 +120,15 @@ describe('cold-stake panel', () => {
     backend.start.mockResolvedValue({ owned: true })
   })
   afterEach(cleanup)
+
+  it('labels the staking address selector when the wallet has several addresses', () => {
+    backend.addresses.mockReturnValue([{ address: 'VDefaultAddress' }, { address: 'VSecondAddress' }])
+    render(<StakingPage />)
+    const selector = screen.getByRole('combobox', { name: 'Staking Address' })
+    fireEvent.change(selector, { target: { value: 'VSecondAddress' } })
+    expect(selector).toHaveValue('VSecondAddress')
+    expect(backend.start).not.toHaveBeenCalled()
+  })
 
   it('generates keys and funds the displayed raw script in browser mode', async () => {
     render(<StakingPage />)
@@ -140,9 +151,9 @@ describe('cold-stake panel', () => {
     render(<StakingPage />)
     await generate()
     saveSpendingKey()
-    fireEvent.change(screen.getByPlaceholderText('Wallet passphrase'), { target: { value: 'wallet-pass' } })
-    fireEvent.change(screen.getByPlaceholderText('2FA code (if enabled)'), { target: { value: '123456' } })
-    fireEvent.change(screen.getByPlaceholderText('Amount (VTR)'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'wallet-pass' } })
+    fireEvent.change(screen.getByLabelText('2FA code (if enabled)'), { target: { value: '123456' } })
+    fireEvent.change(screen.getByLabelText('Amount (VTR)'), { target: { value: '1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Fund cold stake' }))
     await waitFor(() => expect(backend.fund).toHaveBeenCalledWith(keys.scriptPubkey, 100_000_000, 'wallet-pass', '123456'))
     expect(await screen.findByText('Funding txid: test-funding-txid')).toBeInTheDocument()
@@ -230,7 +241,7 @@ describe('cold-stake panel', () => {
     backend.desktop.mockReturnValue(true)
     render(<StakingPage />)
     fireEvent.click(screen.getByRole('button', { name: 'Run a staking node' }))
-    fireEvent.change(screen.getByTestId('cold-stake-delegate-package'), {
+    fireEvent.change(screen.getByLabelText('Staking package'), {
       target: {
         value: JSON.stringify({
           kind: 'vtorrent-cold-stake-pq-staking',

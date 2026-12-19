@@ -210,11 +210,12 @@ export default function StakingPage() {
       {/* Address selector (only shown when not staking) */}
       {!isEnabled && addressOptions.length > 1 && (
         <div className="space-y-2">
-          <label className="text-xs font-medium text-gray-400">Staking Address</label>
+          <label className="text-xs font-medium text-gray-400" htmlFor="staking-address">Staking Address</label>
           <select
+            id="staking-address"
             value={selectedAddress || addressOptions[0]}
             onChange={e => setSelectedAddress(e.target.value)}
-            className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:border-vtorrent-500/50"
+            className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:border-vtorrent-500/50"
           >
             {addressOptions.map(addr => (
               <option key={addr} value={addr}>{addr}</option>
@@ -606,6 +607,7 @@ function ColdStakePanel() {
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <input
           data-testid="cold-stake-amount"
+          aria-label="Amount (VTR)"
           value={amount}
           onChange={e => setAmount(e.target.value)}
           placeholder="Amount (VTR)"
@@ -613,6 +615,7 @@ function ColdStakePanel() {
         />
         <input
           data-testid="cold-stake-passphrase"
+          aria-label="Wallet passphrase"
           type="password"
           value={passphrase}
           onChange={e => setPassphrase(e.target.value)}
@@ -621,6 +624,7 @@ function ColdStakePanel() {
         />
         <input
           data-testid="cold-stake-otp"
+          aria-label="2FA code (if enabled)"
           type="text"
           inputMode="numeric"
           autoComplete="one-time-code"
@@ -814,7 +818,7 @@ function ColdStakePanel() {
                 <div key={contract.scriptPubkey} className="border border-navy-700 rounded-lg p-2 space-y-1">
                   <div className="text-gray-300">{contract.label ?? 'PQ cold-stake contract'}</div>
                   <div className="font-mono text-gray-400 break-all">{contract.stakingAddress}</div>
-                  <div className="font-mono text-gray-500 break-all">{contract.scriptPubkey}</div>
+                  <div className="font-mono text-gray-400 break-all">{contract.scriptPubkey}</div>
                   <div className="flex flex-wrap gap-2">
                     <button className="btn-secondary text-xs" onClick={() => startExisting(contract)}>Start staking</button>
                     <button className="btn-secondary text-xs" onClick={() => selectContract(contract)}>Fund</button>
@@ -955,6 +959,7 @@ function ColdStakePanel() {
           </p>
           <textarea
             data-testid="cold-stake-delegate-package"
+            aria-label="Staking package"
             value={delegatePackage}
             onChange={event => setDelegatePackage(event.target.value)}
             placeholder='{"kind":"vtorrent-cold-stake-pq-staking", ...}'
