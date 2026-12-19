@@ -5,7 +5,7 @@ Status: Phase 2A, Phase 2B-1, Phase 2B-2, and Phase 2B-3 implemented. Desktop cl
 ## What works
 
 - Each wallet has an independent chat identity per network: a secp256k1 contact-signing key, an X25519 Noise key, and a random history key. None derive from the wallet seed or a spending key. Desktop chat stores them in the encrypted desktop wallet (`WalletData` v5); daemon/RPC chat stores them in the encrypted hot wallet (`HotWalletData` v3). Both hosts use the same `vtorrent-chat-runtime` worker, `ChatEngine`, store format, access gates, retries, and thread behavior.
-- Chat is disabled by default. Enabling it requires an unlocked wallet and the same holding policy as torrent downloads: 100 VTR on public testnet and mainnet, zero on local regtest. The VTR is not spent.
+- Chat is disabled by default. Enabling it requires an unlocked wallet and the same holding policy as torrent downloads. The desktop defaults to 100 VTR held for one hour on public testnet, 100 VTR held for 24 hours on mainnet, and zero on local regtest. The daemon defaults to 100 VTR held for one hour. Enabling chat does not spend the VTR.
 - A contact code is a private `vtrchat1:` invitation that expires after 24 hours and can be rotated or revoked by disabling chat. Phase 2A codes include the overlay node ID and an endpoint when the overlay exposes one. The raw invitation token is never returned separately or logged. A changed key for an existing contact requires explicit replacement confirmation. Loopback, private, link-local, CGNAT, unspecified, multicast, broadcast, and ULA endpoints are treated as local network endpoints: the desktop shows the endpoint and requires confirmation before dialing it. Global endpoints and codes without an endpoint are allowed automatically.
 - Scanning a code saves a preview. Choosing **Send request** starts the encrypted handshake and presents the token. The recipient must explicitly accept before either side can send text. Crossed requests require acceptance on both sides. Declining consumes the invitation.
 - Messages use `Noise_IK_25519_ChaChaPoly_SHA256` over the existing overlay UDP sessions, with stateless nonces, a replay window, authenticated frame metadata, and bounded reassembly. There is no TCP or plaintext fallback.
@@ -44,6 +44,18 @@ The desktop checks wallet unlock and `require_vtr_holding` before every chat rea
 The desktop public-testnet profile enables the overlay. The daemon enables the overlay on the public-testnet profile and on mainnet or legacy `--testnet` profiles unless `--isolated` is set; regtest is isolated with the overlay disabled for local-only chat. The daemon starts the shared runtime on every profile, mapping public testnet and legacy testnet to the testnet chat network, regtest to regtest, and mainnet to mainnet. The desktop also installs its shared runtime handle in the in-process RPC state so desktop `/api/v1/chat` routes use the desktop wallet and host.
 
 If the overlay is unavailable, profile and network commands return an offline error; local history listing, thread summaries, and disabling chat remain available while unlocked and eligible. On wallet lock, wallet switch, import overwrite, disable, eligibility loss, or overlay loss, the chat worker drops its engine, sessions, handshakes, retries, and queued network work. The desktop UI polls chat status every two seconds, stops profile and message polling, ignores live events, and clears the QR code, contacts, conversation history, drafts, proof previews, and unread state whenever chat is not enabled or status/profile loading fails. RPC clients poll status and history and must discard cached chat data on the same access transitions. The gate is local client policy. A modified client can skip it, and a chat recipient cannot verify the sender's balance.
+
+### If the recipient locks the wallet
+
+Locking drops the recipient's chat session. The sender can still retry on the
+old session after the recipient unlocks. In a two-desktop Linux test, those
+retries ended **Unconfirmed** and the recipient had no copy.
+
+Once both clients are online, locking and unlocking the **sender's** desktop
+wallet restarts its chat engine. It retries unconfirmed messages with their
+original IDs. In the test, the recipient stored one copy and the sender
+showed **Delivered** after the Ack. Sending the same text as a new message
+creates a different ID and can produce a duplicate.
 
 ## Storage and backup
 

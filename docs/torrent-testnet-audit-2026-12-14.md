@@ -89,8 +89,38 @@ interoperability testing, a security review, or a soak on the final image.
   failures with ledger debts by info hash; Torrent rows show the notice and
   Retry payment action; Earnings shows a failed-session attention note; and CSV
   export includes the failure columns. See `docs/rpc-api.md`.
-- The previous 168-hour window was retired at 22 hours. No soak currently covers
-  this branch.
+- The maintainer retired `release-bf0c6800` on 2026-12-14 at 00:41:45 UTC,
+  after 22 hours and 22 minutes. None of that time counts toward the next
+  168-hour soak. No soak currently covers this branch.
+
+### Linux desktop checks, 2026-12-19
+
+Two desktop profiles ran in separate network namespaces on one Linux host.
+They used a local tracker, a local STUN responder, and a private chain with
+the public-testnet holding policy. The tests used real output ages.
+
+- On the `8a42baac` package, young outputs did not qualify. After one hour,
+  wallets with 100 and 100.01 VTR could add the same magnet and open chat.
+  Wallets with 0 and 99.99 VTR could do neither.
+- On the `5783c429` package, three wallet lock and reopen cycles released the
+  chain database, BTC writer lock, and node listener. Both chat clients kept
+  eight unique messages after restart, including 8 KiB texts in both
+  directions. The test also covered muting, presence, address proof consent,
+  and a trade thread with a synthetic reference. It placed no order.
+- A development build reproduced [one-sided session loss](chat.md#if-the-recipient-locks-the-wallet).
+  The sender recovered the original message ID after restarting chat. Blocking
+  prevented reimport. Unblocking and restarting left the contact removed.
+- A development build with the receipt fixes transferred a 16 MiB file in 64
+  pieces. The downloader paid 781,250 base units. After damage to 48 pieces,
+  it kept 16 good pieces and paid 585,937 for the 12 MiB repair. A separate
+  restart kept eight pieces and paid 683,593 for the remaining 14 MiB. Each
+  payment had a 1,000-unit fee and six confirmations. The two wallets and a
+  separate node agreed on the outputs. The tests checked the CSV data before
+  the native save dialog.
+- Tracker loss and peer loss both recovered in the original session. The
+  tracker test split payment into two 8 MiB windows. The seeder credited
+  15.25 MiB and 0.75 MiB separately, leaving a one-unit rounding difference.
+  See [receipt accounting](torrent-seeding.md#reading-earnings-and-payments).
 
 ## Summary
 
@@ -102,7 +132,7 @@ interoperability testing, a security review, or a soak on the final image.
 | Earnings | Strong | Lifetime totals, average yield, CSV export, and per-session payment-failure explanations with retry landed |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
 | Exchange | Strong | Independent daemons verified settlement and both refunds after a crash. Linux desktop wallets verified the live faucet, handoff and settlement after restart. |
-| Messaging | Verified on Linux daemons | [Public NAT field test](chat.md#public-nat-field-test): direct chat with a public peer, forced relay, requests, threads, magnets, and 8 KiB messages. Two independent NATs and desktop smoke testing remain open. |
+| Messaging | Verified on Linux | [Public daemon test](chat.md#public-nat-field-test) and [isolated desktops](#linux-desktop-checks-2026-12-19). Independent consumer NATs remain untested. |
 | Access policy | Verified | Configurable 100 VTR hold for add and resume; chat reuses it |
 
 ## 1. Download management
@@ -209,9 +239,9 @@ needs a signed off-chain layer.
 | VTR and BTC order book | Partial | `TradePage.tsx`, DEX handlers, atomic-swap protocol; live two-client public-testnet swap completed with separate-client funding import on daemons (`9b2f76f1…`) and Linux desktop (`9d2a49d6…`) | Native clipboard testing and UI polish |
 | Atomic-swap recovery | Verified on daemons and Linux desktop | Live claims after desktop restart and both daemon refunds after forced restart (`37aaf389…`) | Desktop refunds and more adversarial tests |
 | Shared BTC test environment | Verified | Public-testnet `btc` and `btc-faucet` deployed on `seed3.vtorrent.org` on 2026-12-17. Verified live HTTPS claims, SPV receipt, Linux desktop **Get test BTC** and independent swaps on daemon and desktop clients. | Cross-platform smoke testing |
-| Encrypted direct messages | Verified on Linux daemons | The shared `vtorrent-chat-runtime` passed direct and three-node overlay tests. A STUN client and a public peer exchanged 8 KiB messages. The same size passed over forced relay after `857ccc15`. | Direct discovery across independent NATs |
-| Contact discovery and blocking | Verified on Linux daemons | The public test covered contact acceptance through a relay, local endpoint confirmation, block and unblock, and lock during a send. | Desktop smoke with the default holding policy |
-| Torrent and trade conversations | Verified on Linux daemons | The clients exchanged a trade message and a torrent magnet card over the public relay. Both listed the expected threads. `ChatPage.tsx` and `ChatMagnetCard.tsx` have UI tests. | Desktop smoke across networks |
+| Encrypted direct messages | Verified on Linux | Two desktops exchanged 8 KiB messages. Daemons exchanged the same size directly with a public peer and over forced relay after `857ccc15`. | Direct discovery across independent NATs |
+| Contact discovery and blocking | Verified on Linux | The public daemon test covered relay acceptance. The desktops checked local endpoint confirmation, the default holding policy, blocking, and restart. | Receiver-only unlock can leave messages unconfirmed. |
+| Torrent and trade conversations | Verified on Linux | The public relay carried both types. Desktops verified thread routing and received a magnet without starting a download. | Desktop smoke across networks |
 
 Phase 2A delivers the reviewed chat core for the desktop: independent keys, encrypted
 history, Noise IK over the overlay, requests, delivery acknowledgements, presence, and
@@ -282,9 +312,9 @@ with per-file priorities, the VTR holding gate, and the Discover MVP landed on
 local daemon BTC SPV receive. On 2026-12-18 the separate-client BTC funding
 handoff enabled two independent release-daemon clients to complete a live
 public-testnet VTR/BTC swap with 6+ confirmations on both chains. A second swap
-verified crash recovery and both refunds. Remaining checks include desktop
-refunds, Linux and Windows smoke journeys, and a fresh full gate plus a new
-soak on the final image.
+verified crash recovery and both refunds. The [Linux desktop checks](#linux-desktop-checks-2026-12-19)
+used isolated networks. Desktop refunds, cross-platform testing, and the
+full release check and soak on the final image remain open.
 
 | Item | Size | Why |
 |---|---|---|
@@ -382,6 +412,6 @@ machines with the shipped desktop build:
   on-chain). Both refunds confirmed after interruption on order `37aaf389…`.
   The Linux desktop **Get test BTC** click returned 0.1 BTC at block 1176.
 - The retired 22-hour window does not cover this branch.
-- Linux daemon chat passed direct and forced relay tests over the public internet.
-  Coverage across separate NATs and desktop smoke with the default 100 VTR
-  threshold remain open. See [field evidence](chat.md#public-nat-field-test).
+- Linux daemon chat passed [direct and forced relay tests](chat.md#public-nat-field-test)
+  over the public internet. The desktop tests used a single Linux host.
+  Separate consumer NATs and automatic port mapping on a home router remain open.

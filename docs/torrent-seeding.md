@@ -18,8 +18,13 @@ vtorrent-daemon \
 #   --torrent-announce-port 22630
 ```
 
-A completed torrent is registered automatically. `GET /api/v1/torrent/settings`
-reports `seeding: true` and `seeded_torrents`. `DELETE /api/v1/torrent/:id`
+On the desktop, enable inbound seeding in **Torrents**. This starts the
+desktop listener without a separate daemon. The daemon uses `--torrent-listen`.
+
+Only a fully verified, active seed is registered. Pausing stops serving it.
+Finishing a selection of files does not make missing pieces available.
+`GET /api/v1/torrent/settings` reports `seeding: true` and `seeded_torrents`.
+`DELETE /api/v1/torrent/:id`
 removes a session, cancels its open connections, and stops serving it. The RPC
 refuses the request while the session has unpaid or in-flight incentive
 payments; see the on-call runbook.
@@ -29,22 +34,22 @@ spend the last staking-eligible UTXO: doing so would stop the node from staking
 until the payment confirmed. Fund a small separate amount (or split the stake)
 before enabling automatic incentive payments.
 
-Unlock the wallet (`POST /api/v1/wallet/unlock`) before serving: the seeder
-signs a cumulative `BandwidthReceipt` per connection with the hot wallet, and a
-locked wallet can only upload bytes no VTorrent peer can verify or pay for.
+Unlock the wallet (`POST /api/v1/wallet/unlock`) before serving. The seeder
+needs it to sign `BandwidthReceipt` messages. Each peer account keeps its
+cumulative counters and receipt epoch across connections to the same torrent.
 
 ## What the seeder enforces
 
 | Limit | Value |
 |---|---|
 | Concurrent inbound connections | `--torrent-max-connections` (default 32) |
-| Concurrent connections per source IP | 8 |
-| Largest block served | 32 KiB |
+| Concurrent connections per IPv4 address or IPv6 `/64` | 8 |
+| Block size | 16 KiB, with a shorter final block when needed |
 | Largest inbound frame | 256 KiB |
-| Idle connection timeout | 300 s |
-| Peer receipt verification | at most every 30 s per peer address, across reconnects |
-| Our receipt cadence | when the reported total advances, at most every 30 s |
-| Tracker re-announce | every 30 minutes, checked every 60 s |
+| Idle connection timeout | 300 s after the last inbound frame |
+| Peer receipt verification | at most once per 25 s per connection and per peer address, including reconnects |
+| Our receipt cadence | after the first upload, then at least 30 s apart per connection when the total advances |
+| Tracker re-announce | every 30 minutes, checked every 5 s |
 
 It also applies the shared upload limiter, the session seed-ratio target, and
 the same address policy as the downloader (loopback, private, and link-local
@@ -64,22 +69,51 @@ is cached for 60 s so a corrupt piece cannot be re-read once per request.
   verification is cached for the process lifetime, so a file modified after
   verification is not re-checked (protect the download directory); failures
   are retried after 60 s.
-- A peer that does not advertise BEP-10 is refused. BEP-10 support alone does
-  not pay: a client that never sends a `ut_vtr_receipt` address can still
-  download, so the payment is voluntary after the fact. Set an upload limit and
-  treat `vtr_earned_satoshis` as a measure, not a guarantee.
+- Peers must advertise BEP-10. They can still download without providing a
+  payment address through `ut_vtr` or a receipt through `ut_vtr_receipt`.
+  Set an upload limit if you need to bound unpaid traffic.
 - Receipts from the downloading peer are verified (`peer` names our address,
   `signer` is the peer, `info_hash` must match this torrent, windows and
   settlement ids are bounded) and recorded in the same incentive account and
   journal as the download path. Our earnings are recorded for settlement
   visibility; the downloading peer's payment loop is what actually pays them.
 
+## Reading earnings and payments
+
+The rate is 0.5 VTR per GiB. The downloader pays for verified pieces backed by
+the seeder's signed byte count. Buffered blocks can finish a piece later. They
+do not count toward payment until the piece verifies. If the two estimates
+differ by at most 5%, settlement uses the smaller amount. A larger difference
+withholds payment until a later receipt agrees.
+
+The first matching receipt can settle on the next worker pass. Later windows
+become eligible after five minutes or 10 MiB of unsettled traffic. A payment
+requires at least 10,000 base units and enough budget and spendable funds.
+
+The seeder counts only uploads the peer acknowledges in a signed receipt as
+settled earnings. Other uploads remain pending, including blocks the peer
+discarded during an interruption. **Earnings** and **Export CSV** show settled
+amounts separately from pending estimates. The seeder's estimate is not proof
+of payment. Check the wallet for the actual output. The downloader counts a
+payment as paid after six confirmations.
+
+Each side rounds down to whole base units for each settlement. For example,
+16 MiB settles for 781,250 units in one window. If a receipt covers 15.5 MiB,
+the first window pays 756,835 units. The remaining 0.5 MiB can settle for
+24,414 units after a matching receipt and the next five-minute interval.
+
 ## Restarting
 
-Torrent sessions are in-memory. Finished data and its resume bitfield remain on
-disk, but the seeder starts empty after a daemon restart; re-add each torrent
-with `POST /api/v1/torrent/add` to serve it again. A production seed node should
-include that step in its restart procedure.
+The daemon and desktop rebuild sessions from `<data-dir>/torrents.json`.
+Keep the `torrents/` sidecars, the payload and its resume bitfield together
+with the saved configuration. A magnet's sidecar preserves its trackers and
+the verified info dictionary. Changing the default download directory leaves
+existing sessions at their saved paths.
+
+Restart the daemon with `--torrent-listen` and unlock the wallet. Previously
+active torrents resume and verify their data. Manually paused sessions stay
+paused. Check `seeded_torrents` before directing peers to this node. Pending
+payments recover separately from the live transfer counters.
 
 ## Verification
 
@@ -91,9 +125,14 @@ exactly the uploaded byte count, that it signs a receipt covering those bytes,
 and that an unknown info-hash is refused.
 
 `vtorrent-daemon/tests/torrent_incentive_e2e.rs` covers the other direction:
-the daemon downloads from a mock seeder that announces its bitfield
-immediately after the wire handshake, then settles the signed receipt and pays
-exactly once across a restart.
+the daemon downloads from a test seeder that accepts the default encrypted
+handshake and immediately announces its bitfield. The test checks that the
+daemon restores the completed torrent and the same pending payment after a
+restart, with one transaction in the mempool and one budget charge.
+
+Both isolated regtest fixtures fund a new wallet with 200 VTR. They pass
+`--vtr-min-holding-age-secs 0` to test transfers immediately. The default
+100 VTR threshold still applies.
 
 Both tests **require** the candidate binary and its digest; they fail rather
 than falling back to an old binary:
@@ -113,11 +152,11 @@ unshare -rn sh -c '
 
 1. Start the fleet with `SEED_TORRENT=1`; every node listens on container port
    22630.
-2. On the first node, place a completed torrent in its container data dir:
-   create `/tmp/vtr-release-fleet/downloads/<name>/`, copy `<name>` and the
-   `.vtorrent-torrent` marker (`v1:<info-hash>`) into it, and copy a fully set
-   `downloads/<info-hash>.vtorrent` resume bitfield. Use `docker cp` or
-   `docker exec`; the paths are container-local.
+2. Place the complete payload in the first node's download directory. For a
+   single file, use `/tmp/vtr-release-fleet/downloads/<name>`; for a multi-file
+   torrent, place the files under `downloads/<name>/` at their relative paths.
+   The daemon verifies the pieces and creates the ownership marker and resume
+   bitfield when you add the torrent. The paths are container-local.
 3. Run an HTTP tracker where the containers can reach it (the Docker host
    gateway or an in-network container) that returns the first node's container
    address and port. A tracker bound only to `127.0.0.1` is unreachable from
