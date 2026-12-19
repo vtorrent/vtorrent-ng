@@ -46,6 +46,9 @@ const VTR_STATE_LABELS: Record<string, string> = {
   spend_unknown: 'Spend unknown',
 }
 
+// Settlement can see older funding than the fresh BTC claim scan in vtorrent-btc.
+const BTC_CLAIM_SCAN_BLOCKS = 1_008
+
 const BTC_STATE_LABELS: Record<string, string> = {
   funding_not_observed: 'Not observed',
   invalid_funding: 'Invalid funding',
@@ -338,6 +341,8 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   ]) : ''
   const vtrFunded = (vtr?.funding?.confirmations ?? 0) >= 6
   const btcFunded = Boolean(btc?.funding || btcFunding)
+  const btcFundingDepth = btc?.funding?.confirmations ?? 0
+  const btcClaimPending = btcClaimSubmitted || selected?.btcClaimRecorded
   const btcFundingDetailsText = selected && btcFunding
     ? JSON.stringify({
         order_id: selected.id,
@@ -513,8 +518,15 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
           </div>
         )
       }
+    } else if (btc?.state === 'funding_not_observed' && btc.scanStart > 1) {
+      actionTitle = 'BTC funding not observed'
+      actionBody = `The BTC scan started at block ${btc.scanStart}. Check the original funding height. Do not fund this swap again.`
+    } else if (!btcClaimPending && btc?.state === 'funded' && btcFundingDepth > BTC_CLAIM_SCAN_BLOCKS) {
+      const leg = role === 'maker' ? 'VTR' : 'BTC'
+      actionTitle = 'BTC funding is outside the claim window'
+      actionBody = `BTC claims require funding in the last ${BTC_CLAIM_SCAN_BLOCKS.toLocaleString()} blocks. After your ${leg} deadline, refresh chain state to check refund eligibility.`
     } else if (role === 'maker'
-      ? !btcClaimSubmitted && !selected.btcClaimRecorded && btc?.state === 'funded' && (btc.funding?.confirmations ?? 0) >= 6
+      ? !btcClaimPending && btc?.state === 'funded' && btcFundingDepth >= 6
       : btcClaimed) {
       const maker = role === 'maker'
       actionTitle = maker ? 'Claim BTC' : 'Claim VTR'

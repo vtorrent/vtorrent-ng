@@ -73,7 +73,7 @@ const fundedVtr: SwapChainStatus = {
   },
 }
 
-const fundedBoth: SwapChainStatus = {
+const fundedBoth = {
   ...fundedVtr,
   btc: {
     network: 'regtest',
@@ -86,6 +86,18 @@ const fundedBoth: SwapChainStatus = {
     spend: null,
     reorgCount: 0,
   },
+} satisfies SwapChainStatus
+
+function fundedAtDepth(confirmations: number): SwapChainStatus {
+  return {
+    ...fundedBoth,
+    btc: {
+      ...fundedBoth.btc,
+      scanStart: 1,
+      tipHeight: 1_310 + confirmations - 1,
+      funding: { ...fundedBoth.btc.funding, height: 1_310, confirmations },
+    },
+  }
 }
 
 describe('swap workspace', () => {
@@ -169,14 +181,59 @@ describe('swap workspace', () => {
     expect(screen.getByTestId('import-btc-funding')).toBeInTheDocument()
   })
 
-  it('offers only BTC refund to a taker after BTC expiry', async () => {
-    backend.status.mockResolvedValue(fundedBoth)
+  it.each([6, 1_108])('offers only BTC refund to a taker after BTC expiry at depth %i', async depth => {
+    backend.status.mockResolvedValue(fundedAtDepth(depth))
     backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry: 100, secondsRemaining: -1, atRisk: true }])
     render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
     await screen.findByText('Refund BTC')
     expect(screen.getByLabelText('Wallet passphrase')).toBeVisible()
     expect(screen.getByLabelText('2FA code (if enabled)')).toBeVisible()
     expect(screen.queryByText('Refund VTR')).toBeNull()
+  })
+
+  it('keeps the last eligible funding block available for a maker claim', async () => {
+    backend.status.mockResolvedValue(fundedAtDepth(1_008))
+    const btcExpiry = Math.floor(Date.now() / 1000) + 7_200
+    backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry, secondsRemaining: 7_200 }])
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe', expiresAt: btcExpiry + 21_600 }]} onRefresh={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: 'Claim BTC' })).toBeVisible()
+  })
+
+  it.each([
+    { role: 'maker', depth: 1_009, secondsRemaining: 7_200 },
+    { role: 'maker', depth: 1_108, secondsRemaining: -1 },
+    { role: 'taker', depth: 1_108, secondsRemaining: 60 },
+  ])('withholds claims and early refunds for the $role at depth $depth', async ({ role, depth, secondsRemaining }) => {
+    backend.status.mockResolvedValue(fundedAtDepth(depth))
+    const btcExpiry = Math.floor(Date.now() / 1000) + secondsRemaining
+    backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry, secondsRemaining }])
+    const makerAddress = role === 'maker' ? 'VMe' : order.makerAddress
+    render(<SwapWorkspace orders={[{ ...order, makerAddress, expiresAt: btcExpiry + 21_600 }]} onRefresh={vi.fn()} />)
+    await screen.findByText(/refund deadline:/)
+    expect(screen.queryByRole('button', { name: /^(Claim|Refund) (BTC|VTR)$/ })).toBeNull()
+    expect(screen.queryByLabelText('Wallet passphrase')).toBeNull()
+    expect(screen.getByText('BTC funding is outside the claim window')).toBeVisible()
+    expect(screen.getByText(role === 'maker' ? /After your VTR deadline/ : /After your BTC deadline/)).toBeVisible()
+  })
+
+  it('offers the maker only the VTR refund after its own deadline with older BTC funding', async () => {
+    backend.status.mockResolvedValue(fundedAtDepth(1_108))
+    const expiresAt = Math.floor(Date.now() / 1000) - 1
+    backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry: expiresAt - 21_600, secondsRemaining: -21_601 }])
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe', expiresAt }]} onRefresh={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: 'Refund VTR' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Refund BTC' })).toBeNull()
+  })
+
+  it('explains the scan boundary when expired funding is no longer visible', async () => {
+    backend.status.mockResolvedValue({ ...fundedBoth, btc: {
+      ...fundedBoth.btc, state: 'funding_not_observed', scanStart: 1_311, tipHeight: 5_342, funding: null,
+    } })
+    backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry: 100, secondsRemaining: -1 }])
+    render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    await screen.findByText(/BTC scan started at block 1311/)
+    expect(screen.queryByRole('button', { name: /^(Fund|Refund|Claim) BTC$/ })).toBeNull()
   })
 
   it('rejects a stale observation from a different order', async () => {
