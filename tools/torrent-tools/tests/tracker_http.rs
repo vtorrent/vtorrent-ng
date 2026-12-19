@@ -2,6 +2,7 @@
 //! shared `HttpTracker` client, malformed-query rejection, and peer expiry.
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -539,6 +540,34 @@ fn integer(value: &Value, key: &[u8]) -> i64 {
     }
 }
 
+async fn stop_after_seed_snapshot(
+    task: tokio::task::JoinHandle<()>,
+    path: &Path,
+    info_hash: &[u8; 20],
+) {
+    // The first snapshot can be empty if the persistence timer fires before the announce.
+    let config = TrackerConfig {
+        state_file: Some(path.to_owned()),
+        peer_timeout: Duration::from_secs(60),
+        ..TrackerConfig::default()
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = Tracker::new(config.clone()).unwrap();
+        let counts = snapshot.handle().peer_counts(info_hash);
+        if counts == (1, 0) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "snapshot did not contain the announced seeder: {counts:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn snapshot_persists_and_reloads_swarm_state() {
     set_allow_private_tracker_targets(true);
@@ -565,8 +594,7 @@ async fn snapshot_persists_and_reloads_swarm_state() {
         ))
         .await
         .expect("announce");
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    task.abort();
+    stop_after_seed_snapshot(task, &path, &info_hash).await;
     assert!(path.is_file(), "snapshot file was not written");
 
     let reloaded = Tracker::new(TrackerConfig {
@@ -604,8 +632,7 @@ async fn snapshot_drops_peers_older_than_the_timeout() {
         ))
         .await
         .expect("announce");
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    task.abort();
+    stop_after_seed_snapshot(task, &path, &info_hash).await;
     // Snapshot ages are stored in whole seconds; wait past a full second so
     // the reload deterministically sees an expired peer.
     tokio::time::sleep(Duration::from_millis(2200)).await;
