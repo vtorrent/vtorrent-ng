@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use vtorrent_torrent::engine::run_engine;
 use vtorrent_torrent::limits::TorrentRateLimiter;
-use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
+use vtorrent_torrent::metainfo::{info_dict_bytes, MagnetLink, Metainfo, TorrentFile};
 use vtorrent_torrent::seed::{bind_seeder, run_seeder, SeederConfig, SeederRegistry, SeederState};
 use vtorrent_torrent::session::{SessionManager, SessionState, TorrentSession};
 
@@ -231,39 +231,22 @@ async fn live_swarm_downloads_and_verifies() {
     );
 }
 
-fn single_file_metainfo(tracker_url: String, data: &[u8]) -> Metainfo {
-    let pieces: Vec<[u8; 20]> = data
-        .chunks(PIECE_LEN)
-        .map(|chunk| {
-            let digest = Sha1::digest(chunk);
-            let mut piece = [0u8; 20];
-            piece.copy_from_slice(&digest);
-            piece
-        })
-        .collect();
-    Metainfo {
-        info_hash: [0x5B; 20],
-        name: "single-file.bin".into(),
-        total_size: data.len() as u64,
-        piece_length: PIECE_LEN as u64,
-        piece_count: pieces.len() as u32,
-        pieces,
-        announce: Some(tracker_url),
-        announce_list: Vec::new(),
-        files: vec![TorrentFile {
-            path: vec!["single-file.bin".into()],
-            length: data.len() as u64,
-            md5sum: None,
-        }],
-        created_at: None,
-        comment: Some("vtorrent single-file live swarm test".into()),
-        single_file: true,
-        is_private: false,
+fn single_file_info(data: &[u8]) -> Vec<u8> {
+    let mut raw = format!(
+        "d4:name15:single-file.bin6:lengthi{}e12:piece lengthi{PIECE_LEN}e6:pieces{}:",
+        data.len(),
+        data.len().div_ceil(PIECE_LEN) * 20
+    )
+    .into_bytes();
+    for piece in data.chunks(PIECE_LEN) {
+        raw.extend_from_slice(&Sha1::digest(piece));
     }
+    raw.extend_from_slice(b"7:privatei1ee");
+    raw
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn live_swarm_downloads_a_single_file_at_the_download_root() {
+async fn live_swarm_downloads_a_single_file_at_the_download_root_and_keeps_magnet_trackers() {
     vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Require);
     vtorrent_torrent::tracker::set_allow_private_tracker_targets(true);
 
@@ -276,7 +259,18 @@ async fn live_swarm_downloads_a_single_file_at_the_download_root() {
     let seeder_addr = listener.local_addr().unwrap();
     let tracker_addr = spawn_tracker(seeder_addr).await;
     let tracker_url = format!("http://127.0.0.1:{}/announce", tracker_addr.port());
-    let metainfo = single_file_metainfo(tracker_url, &data);
+    let raw_info = single_file_info(&data);
+    let metainfo =
+        Metainfo::from_bytes(&[b"d4:info".as_slice(), &raw_info, b"e"].concat()).unwrap();
+    let backup = format!("http://{tracker_addr}/backup?x=1&y=2");
+    let magnet = MagnetLink::parse(&format!(
+        "magnet:?xt=urn:btih:{}&tr={}&tr={}",
+        hex::encode(metainfo.info_hash),
+        urlencoding::encode(&tracker_url),
+        urlencoding::encode(&backup),
+    ))
+    .unwrap();
+    let sidecar = leecher_dir.path().join("fetched.torrent");
 
     let seeder_sessions = Arc::new(RwLock::new(SessionManager::new()));
     let mut seeder_session = TorrentSession::new(metainfo.clone(), WALLET.into());
@@ -288,7 +282,7 @@ async fn live_swarm_downloads_a_single_file_at_the_download_root() {
             "single-file-seeder".into(),
             metainfo.clone(),
             seeder_dir.path().to_path_buf(),
-            None,
+            Some(raw_info.clone()),
         )
         .await;
     let seeder_cancel = CancellationToken::new();
@@ -313,7 +307,7 @@ async fn live_swarm_downloads_a_single_file_at_the_download_root() {
     ));
 
     let leecher_sessions = Arc::new(RwLock::new(SessionManager::new()));
-    let leecher_session = TorrentSession::new(metainfo, WALLET.into());
+    let leecher_session = TorrentSession::new(Metainfo::from_magnet_link(&magnet), WALLET.into());
     let leecher_id = leecher_session.id.clone();
     leecher_sessions.write().await.add_session(leecher_session);
     let cancel = CancellationToken::new();
@@ -326,7 +320,7 @@ async fn live_swarm_downloads_a_single_file_at_the_download_root() {
         Arc::new(RwLock::new(0.0)),
         cancel.clone(),
         None,
-        None,
+        Some(sidecar.clone()),
     ));
 
     let completed = tokio::time::timeout(Duration::from_secs(50), async {
@@ -386,6 +380,12 @@ async fn live_swarm_downloads_a_single_file_at_the_download_root() {
         !nested,
         "single-file torrent must not create a name/name path"
     );
+    let saved = std::fs::read(sidecar).unwrap();
+    assert_eq!(info_dict_bytes(&saved).unwrap(), raw_info);
+    let restored = Metainfo::from_bytes(&saved).unwrap();
+    assert_eq!(restored.info_hash, magnet.info_hash);
+    assert!(restored.is_private);
+    assert_eq!(restored.all_trackers(), [tracker_url, backup]);
     assert_eq!(
         result.as_deref(),
         Some(data.as_slice()),

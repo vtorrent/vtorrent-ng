@@ -828,10 +828,6 @@ pub async fn run_engine(
     // If this is a magnet link (no pieces), fetch the info dict from a peer.
     let mut metainfo = metainfo;
     if metainfo.pieces.is_empty() {
-        // The info dict has no tracker list; keep the magnet's own trackers so
-        // the completed torrent can still announce itself after registration.
-        let magnet_announce = metainfo.announce.clone();
-        let magnet_announce_list = metainfo.announce_list.clone();
         let metadata_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         for peer in peers
             .iter()
@@ -851,7 +847,7 @@ pub async fn run_engine(
             if let Ok(Ok(mut conn)) = connected {
                 let fetch = tokio::time::timeout_at(
                     metadata_deadline,
-                    fetch_metadata_from_peer(&mut conn, metainfo.info_hash),
+                    fetch_metadata_from_peer(&mut conn, &metainfo),
                 );
                 let Some(fetched) = cancel.run_until_cancelled(fetch).await else {
                     return;
@@ -870,12 +866,6 @@ pub async fn run_engine(
                 tracing::warn!("Magnet metadata fetch timed out; continuing without peers");
                 break;
             }
-        }
-        if metainfo.announce.is_none() {
-            metainfo.announce = magnet_announce;
-        }
-        if metainfo.announce_list.is_empty() {
-            metainfo.announce_list = magnet_announce_list;
         }
         // Persist the fetched metainfo back into the session.
         {
@@ -2320,7 +2310,7 @@ async fn send_bandwidth_receipt(
 /// if the peer does not support the extension or the data fails validation.
 async fn fetch_metadata_from_peer(
     conn: &mut PeerConnection,
-    expected_info_hash: [u8; 20],
+    magnet: &Metainfo,
 ) -> Option<(Metainfo, Vec<u8>)> {
     use crate::metadata;
     use sha1::{Digest as _, Sha1};
@@ -2420,19 +2410,28 @@ async fn fetch_metadata_from_peer(
     // metadata and we would download attacker-chosen content under this
     // magnet's identity.
     let computed: [u8; 20] = Sha1::digest(&info_dict).into();
-    if computed != expected_info_hash {
+    if computed != magnet.info_hash {
         tracing::warn!(
             "ut_metadata info_hash mismatch: got {}, expected {}",
             hex::encode(computed),
-            hex::encode(expected_info_hash)
+            hex::encode(magnet.info_hash)
         );
         return None;
     }
 
-    // Wrap the raw info dict in a minimal torrent structure so the standard
-    // parser (which expects a top-level "info" key) can read it.
+    // Restarts use this file instead of the magnet. Trackers belong outside
+    // the verified info dictionary, whose exact bytes determine the hash.
     let mut wrapped = Vec::with_capacity(info_dict.len() + 10);
-    wrapped.extend_from_slice(b"d4:info");
+    wrapped.push(b'd');
+    if let Some(url) = &magnet.announce {
+        wrapped.extend_from_slice(b"8:announce");
+        wrapped.extend_from_slice(&serde_bencode::to_bytes(url).ok()?);
+    }
+    if magnet.announce_list.iter().any(|tier| !tier.is_empty()) {
+        wrapped.extend_from_slice(b"13:announce-list");
+        wrapped.extend_from_slice(&serde_bencode::to_bytes(&magnet.announce_list).ok()?);
+    }
+    wrapped.extend_from_slice(b"4:info");
     wrapped.extend_from_slice(&info_dict);
     wrapped.extend_from_slice(b"e");
     Metainfo::from_bytes(&wrapped)
