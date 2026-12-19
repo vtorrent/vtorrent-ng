@@ -6,7 +6,7 @@
 // control has a real label, aria-label, or aria-labelledby.
 
 import { expect, test, type Page } from '@playwright/test'
-import { NAV, PUBLIC } from './screens'
+import { createAddressChoices, NAV, openClaimReview, PUBLIC } from './screens'
 
 type Offender = { screen: string; tag: string; type: string; hint: string }
 
@@ -102,21 +102,14 @@ test('every form control has a name that survives typing', async ({ page }) => {
       await expect(close).toBeVisible()
       offenders.push(...(await unlabelledControls(page, 'Send VTR')))
       await close.click()
-      const newAddress = page.getByRole('button', { name: 'New Address' })
-      await newAddress.click()
-      await newAddress.click()
-      await expect(page.getByRole('button', { name: /^Copy address / })).toHaveCount(2)
+      await createAddressChoices(page)
     }
     if (label === 'Claim VTR') {
-      await page.route('**/api/v1/claim/check', route => route.fulfill({
-        json: { address: 'test-address', claimable_satoshis: 1, already_claimed: false },
-      }))
-      await page.getByLabel('Legacy VTR Address').fill('test-address')
-      await page.getByRole('button', { name: 'Check Balance' }).click()
-      await page.getByRole('button', { name: 'Proceed to Claim' }).click()
-      await expect(page.getByRole('button', { name: 'Submit Claim' })).toBeDisabled()
-      await expect(page.getByRole('combobox')).toBeVisible()
+      await openClaimReview(page)
       offenders.push(...(await unlabelledControls(page, 'Review claim')))
+    }
+    if (label === 'Staking') {
+      await expect(page.getByRole('combobox', { name: 'Staking Address' })).toBeVisible()
     }
     if (label === 'Torrents') {
       await page.getByRole('button', { name: 'Add Torrent' }).click()

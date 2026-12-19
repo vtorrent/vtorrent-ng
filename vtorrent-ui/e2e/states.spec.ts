@@ -7,7 +7,7 @@
 //   pnpm exec playwright test e2e/states.spec.ts
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { NAV, PUBLIC } from './screens'
+import { createAddressChoices, NAV, openClaimReview, PUBLIC } from './screens'
 
 type State = 'hover' | 'placeholder' | 'value' | 'focus'
 type Offender = { screen: string; state: State; text: string; ratio: number; needed: number }
@@ -98,11 +98,12 @@ async function controlContrast(page: Page, screen: string): Promise<Offender[]> 
   return offenders
 }
 
-async function focusRing(page: Page, screen: string): Promise<string[]> {
+async function focusRing(page: Page, screen: string, required: string[] = []): Promise<string[]> {
   // Focus is walked with the Tab key, not element.focus(): :focus-visible only
   // matches keyboard focus, so a programmatic focus would either miss the ring
   // or pass vacuously depending on the browser's last-interaction heuristic.
   const problems: string[] = []
+  const missing = new Set(required)
   await page.mouse.move(0, 0)
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
@@ -112,6 +113,7 @@ async function focusRing(page: Page, screen: string): Promise<string[]> {
     await page.keyboard.press('Tab')
     const active = page.locator(':focus')
     if (!(await active.count())) break
+    if (missing.size) missing.delete(await active.getAttribute('id') ?? '')
     const { ratio, needed } = await measure(active, 'focus')
     if (ratio < needed) {
       const label = await active.evaluate(el => el.getAttribute('aria-label') ||
@@ -119,6 +121,7 @@ async function focusRing(page: Page, screen: string): Promise<string[]> {
       problems.push(`${screen}: focus on "${label}" ${ratio.toFixed(2)}:1 (needs ${needed}:1)`)
     }
   }
+  for (const id of missing) problems.push(`${screen}: Tab did not reach #${id}`)
   return problems
 }
 
@@ -163,22 +166,29 @@ for (const theme of ['legacy', 'modern'] as const) {
       await link.click()
       await page.waitForTimeout(800)
       offenders.push(...(await controlContrast(page, `${label} (${theme})`)))
-      focus.push(...(await focusRing(page, `${label} (${theme})`)))
+      const required = label === 'Staking' ? ['staking-address'] : []
+      focus.push(...(await focusRing(page, `${label} (${theme})`, required)))
       if (label === 'Dashboard') {
         await page.getByRole('button', { name: 'Send VTR', exact: true }).click()
         const close = page.getByRole('button', { name: 'Close send dialog' })
         await expect(close).toBeVisible()
         offenders.push(...(await fieldContrast(page, `Send VTR (${theme})`)))
         await close.focus()
-        focus.push(...(await focusRing(page, `Send VTR (${theme})`)))
+        focus.push(...(await focusRing(page, `Send VTR (${theme})`, ['send-recipient', 'send-amount'])))
         await page.getByPlaceholder('V… or Q…').fill('VRecipient1234567890')
         await page.getByPlaceholder('0.00000000', { exact: true }).fill('1.5')
         await page.getByRole('button', { name: 'Review', exact: true }).click()
         await expect(page.getByRole('button', { name: 'Confirm & Send' })).toBeDisabled()
         offenders.push(...(await fieldContrast(page, `Send review (${theme})`)))
         await close.focus()
-        focus.push(...(await focusRing(page, `Send review (${theme})`)))
+        focus.push(...(await focusRing(page, `Send review (${theme})`, ['send-passphrase'])))
         await close.click()
+        await createAddressChoices(page)
+      }
+      if (label === 'Claim VTR') {
+        await openClaimReview(page)
+        offenders.push(...(await fieldContrast(page, `Claim review (${theme})`)))
+        focus.push(...(await focusRing(page, `Claim review (${theme})`, ['legacy-wif', 'claim-recipient'])))
       }
     }
 
