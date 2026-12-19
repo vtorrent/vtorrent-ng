@@ -55,14 +55,18 @@ it. Bytes transferred after the last peer receipt are not receipt-verified and
 are not recoverable after a crash. Session eviction and `remove_torrent` refuse
 while debt or an in-flight payment exists.
 
-**Inbound torrent seeding:** off by default. Torrent sessions are in-memory;
-after a restart, re-add each torrent to resume serving. BEP-10 is required, but
+**Inbound torrent seeding:** off by default. After a restart, start the daemon
+with `--torrent-listen` and unlock the wallet to resume saved sessions.
+BEP-10 is required, but
 BEP-10 alone does not pay: a client that never sends a `ut_vtr_receipt` can still
 download, so the payment is voluntary after the fact. Keep an upload limit and
-treat `vtr_earned_satoshis` as a measure, not a guarantee. `--torrent-listen` opens
+treat `vtr_earned_satoshis` as an estimate until the wallet receives payment.
+`--torrent-listen` opens
 `--torrent-listen-addr` (default `0.0.0.0:22630`) to inbound peers, and a
 completed torrent is registered for serving when the download finishes. Use
-`--torrent-announce-port` when a NAT maps a different public port. The seeder
+`--torrent-announce-port` for a manually forwarded public port. With UPnP,
+the seeder advertises the gateway's assigned port to HTTP trackers. See
+[inbound seeding](torrent-seeding.md) for setup and discovery limits. The seeder
 re-hashes every piece against the metainfo before its first block is sent, only
 answers info-hashes it holds, caps concurrent connections
 (`--torrent-max-connections`, default 32), honours the upload limiter and the

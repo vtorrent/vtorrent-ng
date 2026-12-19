@@ -14,12 +14,26 @@ vtorrent-daemon \
   --torrent-listen-addr 0.0.0.0:22630 \
   --torrent-max-connections 32
 
-# Add only when NAT maps a different public port:
-#   --torrent-announce-port 22630
+# For a manual forward from public TCP 32022 to local TCP 22630, add:
+#   --torrent-port-mapping off --torrent-announce-port 32022
 ```
 
-On the desktop, enable inbound seeding in **Torrents**. This starts the
-desktop listener without a separate daemon. The daemon uses `--torrent-listen`.
+On the desktop, open **Torrents**. Choose **Map my port automatically (UPnP)**,
+save the settings, then enable inbound seeding. If seeding is already on,
+disable and enable it again to apply the change. A saved choice takes
+precedence over `VTR_TORRENT_PORT_MAPPING=off`.
+
+The daemon tries UPnP with `--torrent-listen` unless you pass `--testnet`,
+`--regtest`, `--torrent-port-mapping off`, or a different announce port.
+If the router assigns a different TCP port, the seeder sends that port to
+HTTP trackers on its next scan. If the lease lapses, it advertises the
+listening port again. Check the endpoint in **Torrents** or [torrent
+settings](rpc-api.md#get-apiv1torrentsettings). A router can grant a mapping
+even when an upstream NAT or firewall blocks inbound traffic. Test with a
+peer outside your network.
+
+Use an HTTP tracker for discovery. The BitTorrent DHT `announce_peer` request
+currently fails to decode. See [torrent status](torrent-status.md).
 
 Only a fully verified, active seed is registered. Pausing stops serving it.
 Finishing a selection of files does not make missing pieces available.
@@ -49,7 +63,7 @@ cumulative counters and receipt epoch across connections to the same torrent.
 | Idle connection timeout | 300 s after the last inbound frame |
 | Peer receipt verification | at most once per 25 s per connection and per peer address, including reconnects |
 | Our receipt cadence | after the first upload, then at least 30 s apart per connection when the total advances |
-| Tracker re-announce | every 30 minutes, checked every 5 s |
+| HTTP tracker re-announce | every 30 minutes or on a port change, checked every 5 s |
 
 It also applies the shared upload limiter, the session seed-ratio target, and
 the same address policy as the downloader (loopback, private, and link-local

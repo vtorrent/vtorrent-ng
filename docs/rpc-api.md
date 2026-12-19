@@ -661,9 +661,13 @@ Returns the download directory, rate limits, seed-ratio target, whether this
 node accepts inbound connections (`seeding`), how many completed torrents it
 serves (`seeded_torrents`), the peer encryption policy, and the automatic port
 mapping status (`port_mapping`: enabled, mapped, internal/external port,
-external address, and error). Inbound seeding is opt-in (`--torrent-listen`)
-and off by default; automatic mapping is skipped on regtest/local testnet and
-can be disabled with `--torrent-port-mapping off`.
+external address, and error). Inbound seeding is off by default. With
+`--torrent-listen`, the daemon requests a UPnP mapping unless you specify
+`--regtest`, `--testnet`, `--torrent-port-mapping off`, or an announce port
+that differs from the listening port. When `mapped` is true, the seeder
+advertises `external_port` to HTTP trackers. A lost lease clears
+`external_address` and restores the listening port. See [inbound
+seeding](torrent-seeding.md) for manual forwarding.
 
 Sessions and settings are persisted in `<data-dir>/torrents.json`; `.torrent`
 sources are stored under `<data-dir>/torrents/`. Sessions restored while the

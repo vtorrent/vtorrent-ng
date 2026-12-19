@@ -958,15 +958,7 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
     drop(handle.rpc_state.swap_recovery_lock.lock().await);
 
     handle.rpc_state.torrent_tasks.close();
-    if let Some(cancel) = state
-        .torrent_seeder_cancel
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .take()
-    {
-        cancel.cancel();
-    }
-    *handle.rpc_state.torrent_seeder.write().await = None;
+    crate::commands::torrent::stop_desktop_seeder(state.inner(), &handle.rpc_state).await;
     for (_, cancel) in handle.rpc_state.torrent_cancels.write().await.drain() {
         cancel.cancel();
     }

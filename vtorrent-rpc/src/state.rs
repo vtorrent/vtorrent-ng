@@ -223,11 +223,9 @@ pub struct AppState {
     pub torrent_resume_on_unlock: Arc<RwLock<std::collections::HashSet<String>>>,
     /// Desktop setting: accept inbound torrent connections after a restart.
     pub torrent_seeding_requested: Arc<RwLock<bool>>,
-    /// Port advertised to torrent trackers. Zero means not listening.
-    /// Matches the inbound seeder's listen port so a node's own seeder entry
-    /// is recognisable.
+    /// Bound or manually forwarded port before automatic mapping. Zero when stopped.
     pub torrent_announce_port: Arc<AtomicU16>,
-    /// Automatic UPnP/PCP/NAT-PMP status for the inbound seeder.
+    /// Automatic UPnP status for the inbound seeder.
     pub torrent_port_mapping: Arc<RwLock<vtorrent_torrent::portmap::PortMappingStatus>>,
     /// Minimum confirmed VTR holding for torrent downloads and chat. Zero
     /// disables the check. The daemon and desktop set the policy at startup;

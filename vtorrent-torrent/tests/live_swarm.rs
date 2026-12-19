@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use vtorrent_torrent::engine::run_engine;
 use vtorrent_torrent::limits::TorrentRateLimiter;
 use vtorrent_torrent::metainfo::{info_dict_bytes, MagnetLink, Metainfo, TorrentFile};
+use vtorrent_torrent::portmap::PortMappingStatus;
 use vtorrent_torrent::seed::{bind_seeder, run_seeder, SeederConfig, SeederRegistry, SeederState};
 use vtorrent_torrent::session::{SessionManager, SessionState, TorrentSession};
 
@@ -100,8 +101,87 @@ async fn spawn_tracker(seeder: SocketAddr) -> SocketAddr {
     addr
 }
 
+#[tokio::test]
+async fn tracker_follows_a_changed_or_lost_tcp_mapping() {
+    vtorrent_torrent::tracker::set_allow_private_tracker_targets(true);
+    let tracker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = bind_seeder("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let listen_addr = listener.local_addr().unwrap();
+    let mut info = metainfo(
+        format!("http://{}/announce", tracker.local_addr().unwrap()),
+        b"seed",
+    );
+    info.is_private = true;
+    let sessions = Arc::new(RwLock::new(SessionManager::new()));
+    let session = TorrentSession::new(info.clone(), WALLET.into());
+    let id = sessions.write().await.add_session(session).unwrap();
+    let mapping = Arc::new(RwLock::new(PortMappingStatus {
+        enabled: true,
+        internal_port: listen_addr.port(),
+        ..Default::default()
+    }));
+    let registry = Arc::new(SeederRegistry::with_port_mapping(mapping.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    registry
+        .register(id, info, dir.path().to_owned(), None)
+        .await;
+    let cancel = CancellationToken::new();
+    let seeder = tokio::spawn(run_seeder(
+        listener,
+        SeederConfig {
+            listen_addr,
+            advertised_port: None,
+            max_connections: 1,
+        },
+        SeederState {
+            registry,
+            sessions,
+            limits: Arc::new(TorrentRateLimiter::new(0, 0)),
+            seed_ratio_target: Default::default(),
+            wallet_wif: Default::default(),
+            our_peer_id: [7; 20],
+            receipt_throttle: Default::default(),
+            cancel: cancel.clone(),
+        },
+    ));
+
+    let mut ports = (32022..=32024).filter(|&port| port != listen_addr.port());
+    let assignments = [None, ports.next(), ports.next(), None];
+    for (i, external) in assignments.into_iter().enumerate() {
+        {
+            let mut status = mapping.write().await;
+            status.mapped = external.is_some();
+            status.external_port = external.unwrap_or(listen_addr.port());
+            status.external_address = external.map(|_| "203.0.113.5".to_owned());
+        }
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(9), tracker.accept())
+            .await
+            .expect("announce before the normal 30-minute interval")
+            .unwrap();
+        let mut request = String::new();
+        let mut stream = tokio::io::BufReader::new(stream);
+        tokio::io::AsyncBufReadExt::read_line(&mut stream, &mut request)
+            .await
+            .unwrap();
+        let expected = external.unwrap_or(listen_addr.port());
+        assert!(request.contains(&format!("&port={expected}&")), "{request}");
+        assert_eq!(
+            request.contains("&event=started"),
+            i == 0,
+            "announce {i} on port {expected}"
+        );
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nd8:intervali1800e5:peers0:e")
+            .await
+            .unwrap();
+    }
+    cancel.cancel();
+    seeder.await.unwrap().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_swarm_downloads_and_verifies() {
+    vtorrent_torrent::dht::set_dht_enabled(false);
     // Both ends are this client. Require MSE so the live path cannot silently
     // fall back to plaintext.
     vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Require);
@@ -247,6 +327,7 @@ fn single_file_info(data: &[u8]) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_swarm_downloads_a_single_file_at_the_download_root_and_keeps_magnet_trackers() {
+    vtorrent_torrent::dht::set_dht_enabled(false);
     vtorrent_torrent::mse::set_mode(vtorrent_torrent::mse::MseMode::Require);
     vtorrent_torrent::tracker::set_allow_private_tracker_targets(true);
 

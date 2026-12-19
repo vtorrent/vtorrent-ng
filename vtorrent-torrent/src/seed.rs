@@ -26,6 +26,7 @@ use crate::metadata::{
 };
 use crate::metainfo::Metainfo;
 use crate::peer_wire::{valid_block_request, PeerMessage};
+use crate::portmap::PortMappingStatus;
 use crate::session::SessionManager;
 use crate::tracker::{tracker_target_allowed_with, AnnounceEvent, AnnounceRequest, HttpTracker};
 use serde_bencode::value::Value;
@@ -202,11 +203,20 @@ impl SeedTorrent {
 #[derive(Default)]
 pub struct SeederRegistry {
     entries: RwLock<HashMap<[u8; 20], Arc<SeedTorrent>>>,
+    port_mapping: Arc<RwLock<PortMappingStatus>>,
 }
 
 impl SeederRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Share the listener's live mapping with the tracker announcer.
+    pub fn with_port_mapping(port_mapping: Arc<RwLock<PortMappingStatus>>) -> Self {
+        Self {
+            port_mapping,
+            ..Self::default()
+        }
     }
 
     /// Info hashes this seeder can serve, used to match an inbound MSE handshake.
@@ -588,7 +598,7 @@ pub async fn run_seeder(
 /// The first announce for a torrent is `started`, later ones carry no event.
 fn spawn_tracker_announces(
     tasks: &mut tokio::task::JoinSet<()>,
-    port: u16,
+    fallback_port: u16,
     peer_id: [u8; 20],
     registry: Arc<SeederRegistry>,
     sessions: Arc<RwLock<SessionManager>>,
@@ -596,6 +606,7 @@ fn spawn_tracker_announces(
 ) {
     tasks.spawn(async move {
         let mut announced: HashMap<[u8; 20], std::time::Instant> = HashMap::new();
+        let mut last_port = fallback_port;
         loop {
             // Evicted sessions must not be announced forever. Prune the
             // registry before taking the announce snapshot. Capture the cutoff
@@ -612,13 +623,20 @@ fn spawn_tracker_announces(
             };
             registry.retain_sessions(&live_sessions, prune_cutoff).await;
             let torrents = registry.snapshot().await;
+            let port = registry
+                .port_mapping
+                .read()
+                .await
+                .announce_port(fallback_port);
+            let port_changed = port != last_port;
+            last_port = port;
             let now = std::time::Instant::now();
             for torrent in &torrents {
                 let first = !announced.contains_key(&torrent.metainfo.info_hash);
                 let due = announced
                     .get(&torrent.metainfo.info_hash)
                     .is_none_or(|last| now.duration_since(*last) >= ANNOUNCE_INTERVAL);
-                if due {
+                if port_changed || due {
                     let event = if first {
                         AnnounceEvent::Started
                     } else {

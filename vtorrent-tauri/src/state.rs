@@ -162,8 +162,8 @@ pub struct AppState {
     pub prepared_sends: Mutex<HashMap<String, PreparedSend>>,
     /// P2PQCS withdrawal quotes awaiting the cold-key signing step.
     pub prepared_pq_spends: Mutex<HashMap<String, PreparedPqSpend>>,
-    /// Cancels the desktop's optional inbound torrent seeder.
-    pub torrent_seeder_cancel: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    /// The listener and mapper must both finish before a seeder restart.
+    pub desktop_seeder: TokioMutex<Option<vtorrent_rpc::services::TorrentSeeder>>,
     /// Local tracker child, if the user started one.
     pub tracker: TokioMutex<Option<TrackerProcess>>,
     /// Bounded restart budget for a crashed tracker child.
@@ -303,7 +303,7 @@ impl AppState {
             cold_stake_scripts: Mutex::new(HashSet::new()),
             prepared_sends: Mutex::new(HashMap::new()),
             prepared_pq_spends: Mutex::new(HashMap::new()),
-            torrent_seeder_cancel: Mutex::new(None),
+            desktop_seeder: TokioMutex::new(None),
             tracker: TokioMutex::new(None),
             tracker_restarts: Mutex::new(TrackerRestart::default()),
             incentive_budget_sats: AtomicU64::new(
@@ -358,6 +358,13 @@ impl AppState {
             .torrent_port_mapping_enabled
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn use_torrent_port_mapping(&self) -> bool {
+        self.torrent_port_mapping_enabled().unwrap_or_else(|| {
+            !std::env::var("VTR_TORRENT_PORT_MAPPING")
+                .is_ok_and(|mode| mode.trim().eq_ignore_ascii_case("off"))
+        })
     }
 
     /// Apply and persist the desktop automatic port-mapping choice. The

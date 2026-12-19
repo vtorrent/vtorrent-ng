@@ -90,7 +90,7 @@ describe('torrent settings panel', () => {
   it('saves the automatic port-mapping preference', async () => {
     ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
     render(<TorrentSettingsPanel {...settings} />)
-    fireEvent.click(screen.getByTestId('torrent-port-mapping-enabled'))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Map my port automatically (UPnP)' }))
     fireEvent.click(screen.getByTestId('torrent-settings-save'))
     await waitFor(() =>
       expect(backend.set).toHaveBeenCalledWith(
@@ -107,14 +107,14 @@ describe('torrent settings panel', () => {
           enabled: true,
           mapped: true,
           internalPort: 22630,
-          externalPort: 22630,
+          externalPort: 32022,
           externalAddress: '203.0.113.5',
           error: null,
         }}
       />,
     )
     expect(screen.getByTestId('port-mapping')).toHaveTextContent(
-      'Port mapping active at 203.0.113.5:22630.',
+      'Port mapping active at 203.0.113.5:32022.',
     )
   })
 
@@ -127,12 +127,12 @@ describe('torrent settings panel', () => {
           internalPort: 22630,
           externalPort: 22630,
           externalAddress: null,
-          error: 'no UPnP/NAT-PMP gateway responded',
+          error: 'no UPnP gateway responded',
         }}
       />,
     )
     expect(screen.getByTestId('port-mapping')).toHaveTextContent(
-      'no UPnP/NAT-PMP gateway responded',
+      'no UPnP gateway responded',
     )
   })
 

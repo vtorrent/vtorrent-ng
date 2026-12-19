@@ -21,8 +21,13 @@ claim more than the shipped code.
 - **Daemon**: RPC add/list/pause/resume/remove/force-remove/settings, and an
   opt-in inbound seeder (`--torrent-listen`, default off) that re-hashes pieces
   before serving them and serves the exact raw BEP-9 info dict when the
-  original `.torrent` sidecar is registered. Registered torrents are advertised
-  through trackers and the public DHT (`announce_peer`).
+  original `.torrent` sidecar is registered. The seeder advertises torrents
+  through HTTP trackers. A local decode of the BitTorrent DHT `announce_peer`
+  request failed because the argument dictionary lacks a terminator. The
+  request also sets `implied_port=1` even though the DHT uses a separate UDP
+  socket. Use an HTTP tracker until peers can discover the TCP port via DHT.
+  This issue concerns seeder announcements. The engine uses `get_peers` for
+  lookups.
 - **Session and settings persistence**: the RPC daemon and desktop write
   `<data-dir>/torrents.json` with the source, wallet address, per-session
   download directory, paused state, creation time, rate limits, seed ratio,
@@ -106,16 +111,14 @@ claim more than the shipped code.
   shows an average satoshi-per-GiB yield from uploaded bytes, and counts
   sessions that need attention. Export CSV includes per-session status,
   transfer bytes, earnings, pending and settled amounts, and failure text.
-- **Automatic inbound port mapping.** When the seeder is enabled on a public
-  network, the daemon or desktop asks the router for a TCP mapping with UPnP,
-  PCP, or NAT-PMP through the `portmapper` client, which renews the lease and
-  watches for external-address changes. The settings surface reports whether a
-  mapping is active, its external endpoint, or the failure reason. Local
-  testnet/regtest and `--torrent-port-mapping off` skip mapping; an
-  `--torrent-announce-port` different from the bound port requires manual
-  forwarding. The desktop has a persisted toggle in the torrent settings
-  panel (and `VTR_TORRENT_PORT_MAPPING=off` as a fresh-profile fallback); the
-  toggle applies when inbound seeding next starts.
+- **Automatic inbound port mapping.** The seeder requests a TCP mapping via
+  UPnP. The settings show the external endpoint or the failure reason. The
+  seeder updates HTTP trackers on the next scan after the port changes.
+  Download attempts use the current port, including on retries. See
+  [seeding instructions](torrent-seeding.md) for opt-out and manual forwarding.
+  PCP and NAT-PMP are disabled. In isolated tests, `portmapper` 0.20.3
+  changed the PCP nonce on renewal and attempted to remove a UDP mapping
+  when releasing a TCP lease through NAT-PMP.
 - **IPv6 DHT nodes.** The DHT lookup uses a dual-stack UDP socket, parses
   `nodes6` routing entries and 18-byte IPv6 peer values, advertises `n4`/`n6`
   in `want`, and normalizes IPv4-mapped sources for the socket. Hosts without
@@ -301,9 +304,10 @@ claim more than the shipped code.
 - Move downloaded data: tests cover single-file and multi-file layouts, the
   forced copy path, ownership refusal, existing-destination refusal, SHA-1
   rollback on a corrupt payload, and the RPC source-map update.
-- Port mapping: unit tests cover external-address updates, mapping loss, and
-  the announce-port override. The UPnP/PCP/NAT-PMP client itself was not
-  exercised against a consumer router in this environment; a field test remains.
+- Port mapping: a loopback HTTP tracker checks port assignment, reassignment
+  and loss. Tests also cover manual forwarding and listener shutdown. An
+  isolated UPnP gateway verified the desktop's tracker port and lease removal.
+  A consumer router and an independent external peer still need a field test.
 - PEX: `ut_pex` negotiation with Transmission 4.1.5
   (`peer_pex_id=Some(1)`), inbound PEX parsing, and a two-seeder vTorrent
   swarm. Unit tests cover IPv4/IPv6 encode/decode, flags, zero ports, and

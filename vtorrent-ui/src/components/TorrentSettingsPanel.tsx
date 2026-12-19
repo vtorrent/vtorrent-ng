@@ -29,7 +29,7 @@ export function PortMappingNotice({ mapping }: { mapping?: TorrentSettings['port
     >
       {mapping.mapped
         ? `Port mapping active at ${endpoint}.`
-        : mapping.error ?? 'Searching for a UPnP/NAT-PMP gateway…'}
+        : mapping.error ?? 'Searching for a UPnP gateway…'}
     </p>
   )
 }
@@ -299,7 +299,7 @@ export default function TorrentSettingsPanel({
             disabled={saving}
             onChange={event => setMappingDraft(event.target.checked)}
           />
-          Map my port automatically (UPnP/NAT-PMP)
+          Map my port automatically (UPnP)
         </label>
       )}
       {isTauri() && (

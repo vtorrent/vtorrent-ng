@@ -21,8 +21,8 @@ interoperability testing, a security review, or a soak on the final image.
 - `cargo test -p vtorrent-rpc --lib handlers::torrent` passed 43 tests,
   including the access gate, recheck, file-priority, queue, limit, catalog,
   encryption-setting, sequential, and move paths.
-- Port-mapping status/override tests pass. The UPnP/PCP/NAT-PMP client was not
-  exercised against a consumer router in this environment.
+- Port-mapping status and override tests pass. A consumer router still needs
+  a field test.
 - The dual-stack seeder test accepts IPv4 and IPv6 loopback connections when
   the host supports dual-stack. DHT tests cover `nodes6`, 18-byte IPv6 peer
   values, `n4`/`n6` want flags, and a live IPv6 loopback lookup. The seven holding tests cover the funded balance, age, staking-pool
@@ -121,13 +121,27 @@ the public-testnet holding policy. The tests used real output ages.
   tracker test split payment into two 8 MiB windows. The seeder credited
   15.25 MiB and 0.75 MiB separately, leaving a one-unit rounding difference.
   See [receipt accounting](torrent-seeding.md#reading-earnings-and-payments).
+- The `5a8e1c10` Linux package passed 12 scenarios across 34 desktop windows.
+  All 14 CSV files saved to disk matched the live session fields. For 12 of
+  them the test also compared every byte with the browser's export. A third
+  profile downloaded all 64 pieces from the restarted downloader after the
+  original publisher went offline. Its 781,250-unit payment stayed pending
+  through restarts before mining and at five confirmations. It settled at six,
+  with one budget charge and no repeat payment. Silent and partial-frame peers
+  disconnected after 300 seconds. A complete keepalive at 20 seconds moved the
+  disconnect to 320 seconds.
+- With a simulated UPnP gateway, the same package displayed TCP 32022 but sent
+  22630 to the HTTP tracker. A corrected development build sent 32022 on the
+  next scan, removed the lease on disable, and reacquired it after an immediate
+  restart. The test also covered a same-port lease and saved opt-out. The
+  gateway had no uplink. This test cannot establish internet reachability.
 
 ## Summary
 
 | Area | State | Testnet decision |
 |---|---|---|
 | Core download and resume | Strong | Queue, limits, sequential order, and verified moves landed |
-| Peer discovery | Strong | Private isolation, PEX, automatic port mapping, and IPv6 DHT landed |
+| Peer discovery | Partial | Use HTTP trackers. DHT seeder announcements and consumer-router testing remain open. |
 | Client compatibility | Verified | Transmission 4.1.5 and qBittorrent 5.3.1 verified in both directions with MSE/PE |
 | Earnings | Strong | Lifetime totals, average yield, CSV export, and per-session payment-failure explanations with retry landed |
 | Decentralized discovery | Partial | Discover MVP landed; add profiles, favorites, ratings, and moderation |
@@ -156,8 +170,8 @@ the public-testnet holding policy. The tests used real output ages.
 
 The core download path and per-file controls are in place. File selection,
 priorities, sequential order, and verified moves cover the everyday
-client-parity gaps. Automatic port mapping now covers home seeding, and
-per-session payment failure mapping with retry has landed. Phase 2A desktop
+client-parity gaps. The seeder supports UPnP, and users can retry failed
+payments per session. Phase 2A desktop
 messaging, Phase 2B-1 desktop magnets and torrent/trade threads, Phase 2B-2
 shared runtime plus HTTP RPC/daemon chat, and Phase 2B-3 outbound chat relay
 sending have landed. The daemon public-testnet profile enables the overlay for
@@ -169,10 +183,10 @@ chat. Section 5 records the public NAT field results and their limits.
 |---|---|---|---|
 | HTTP and UDP trackers | Verified | `tracker.rs`, `udp.rs`; tracker tests | None |
 | Multiple tracker failover | Verified | Up to eight attempts within a 120-second deadline (`engine.rs`) | Expose per-tracker status |
-| DHT peer discovery | Verified | `dht.rs`; engine fallback when trackers return no peers | Add private-torrent exclusion |
+| DHT peer discovery | Partial | Engine `get_peers` fallback and private-torrent exclusion | Fix and verify the [BitTorrent `announce_peer` request](torrent-status.md) |
 | Peer exchange (PEX) | Verified | BEP-11 `ut_pex` negotiation, added/added6 parsing, bounded discovery queue; disabled for private torrents | Send dropped lists and surface PEX peers in diagnostics |
 | IPv6 | Verified | Compact tracker peers (`peers6`), dual-stack seeder accept, and IPv6 DHT `nodes6`/peer values | None |
-| UPnP and NAT-PMP | Partial | `portmapper` (UPnP/PCP/NAT-PMP), automatic renewal, persisted desktop toggle, and settings status; skipped on local testnet/regtest | Field-test a consumer router |
+| Port mapping | Partial | UPnP, persisted desktop choice and settings status. PCP and NAT-PMP are disabled. | Test a consumer router with an external peer |
 | Encrypted peer connections | Verified | MSE/PE (RC4, 1024-byte discard) in `mse.rs`; `off`/`prefer`/`require`; persisted desktop setting; `supportcrypto=1` announces; Transmission and qBittorrent showed `encrypted=true` in both directions | Per-peer encryption status in diagnostics |
 | Web seeds | Missing | `Metainfo` has no `url-list` or `httpseeds` field | Add BEP-17 and BEP-19 |
 | BitTorrent v2 and hybrid | Missing | `Metainfo` models v1 only | Add v2 after v1 interop is stable |

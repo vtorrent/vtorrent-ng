@@ -666,6 +666,15 @@ pub async fn run_torrent_queue_supervisor(state: AppState) {
     }
 }
 
+async fn tracker_port(state: &AppState) -> u16 {
+    let mapping = state.torrent_port_mapping.read().await;
+    mapping.announce_port(
+        state
+            .torrent_announce_port
+            .load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 /// Spawn the download/seed engine for a session and register it with the
 /// inbound seeder when it completes. Shared by the daemon RPC and the desktop
 /// Tauri commands so pause/resume/add all use the same completion path.
@@ -714,9 +723,6 @@ pub async fn spawn_torrent_engine(
         .insert(session_id.clone(), Arc::clone(&limits));
     let seed_ratio_target = Arc::clone(&state.seed_ratio_target);
     let local_wif = state.wallet_wif.read().await.clone();
-    // Read the advertised port on every attempt: the desktop can enable or
-    // disable its seeder while a download is retrying.
-    let announce_port = Arc::clone(&state.torrent_announce_port);
     let metadata_path = {
         let info_hash = {
             let guard = state.torrent_sessions.read().await;
@@ -816,7 +822,7 @@ pub async fn spawn_torrent_engine(
                 sid.clone(),
                 engine_sessions.clone(),
                 download_dir.clone(),
-                announce_port.load(std::sync::atomic::Ordering::Relaxed),
+                tracker_port(&state_for_metadata).await,
                 Arc::clone(&limits),
                 Arc::clone(&seed_ratio_target),
                 cancel.clone(),
@@ -1926,19 +1932,25 @@ mod tests {
     use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
     use vtorrent_torrent::session::TorrentSession;
 
-    #[test]
-    fn a_cloned_state_shares_the_advertised_torrent_port() {
+    #[tokio::test]
+    async fn download_attempts_use_the_current_advertised_torrent_port() {
         let state = AppState::new();
         let clone = state.clone();
         clone
             .torrent_announce_port
             .store(22_630, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            state
-                .torrent_announce_port
-                .load(std::sync::atomic::Ordering::Relaxed),
-            22_630
-        );
+        assert_eq!(tracker_port(&state).await, 22_630);
+        *clone.torrent_port_mapping.write().await = vtorrent_torrent::portmap::PortMappingStatus {
+            enabled: true,
+            mapped: true,
+            internal_port: 22_630,
+            external_port: 32_022,
+            external_address: Some("203.0.113.5".into()),
+            error: None,
+        };
+        assert_eq!(tracker_port(&state).await, 32_022);
+        clone.torrent_port_mapping.write().await.mapped = false;
+        assert_eq!(tracker_port(&state).await, 22_630);
     }
 
     fn test_metainfo() -> Metainfo {

@@ -127,7 +127,7 @@ export interface TorrentSettingsUpdate {
   incentivePaymentCapSats: number
   /** Peer encryption policy. Applies immediately. */
   torrentEncryption: TorrentEncryption
-  /** Automatic UPnP/NAT-PMP mapping for the desktop seeder. */
+  /** Automatic UPnP mapping for the desktop seeder. */
   portMappingEnabled?: boolean
 }
 
@@ -146,7 +146,7 @@ export interface TorrentSettings extends TorrentSettingsUpdate {
   settlementFailedDebts?: number
   /** Persisted automatic port-mapping preference. */
   portMappingEnabled?: boolean
-  /** Automatic UPnP/PCP/NAT-PMP state for the inbound seeder. */
+  /** Automatic UPnP state for the inbound seeder. */
   portMapping?: {
     enabled: boolean
     mapped: boolean

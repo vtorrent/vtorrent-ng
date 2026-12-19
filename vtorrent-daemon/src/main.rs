@@ -642,6 +642,7 @@ async fn main() -> anyhow::Result<()> {
     // Inbound seeding. Off unless the operator publishes a port. The registry
     // is shared with the RPC layer so a completed download becomes servable
     // and a removed session stops being served.
+    let mut torrent_seeder = None;
     if cli.torrent_listen {
         let listen_addr: std::net::SocketAddr = cli.torrent_listen_addr.parse().map_err(|e| {
             anyhow::anyhow!(
@@ -655,63 +656,23 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::bail!("--torrent-announce-port must be between 1 and 65535");
             }
         }
-        // Advertise the port inbound peers can actually reach. The torrent
-        // engine used a fixed 6881 before, which also hid the node's own
-        // seeder entry from the self-exclusion check.
-        // Bind before publishing the registry: a bind failure must fail
-        // startup, not report `seeding: true` while accepting nothing.
         let listener = vtorrent_torrent::seed::bind_seeder_auto(listen_addr).await?;
-        // With an ephemeral listen port (0), only the bound listener knows the
-        // number that peers can use.
-        let bound_port = listener.local_addr()?.port();
-        rpc_state.torrent_announce_port.store(
-            cli.torrent_announce_port.unwrap_or(bound_port),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        let registry = std::sync::Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
-        *rpc_state.torrent_seeder.write().await = Some(std::sync::Arc::clone(&registry));
-        let seeder_cancel = tokio_util::sync::CancellationToken::new();
-        let seeder_state = vtorrent_torrent::seed::SeederState {
-            registry,
-            sessions: std::sync::Arc::clone(&rpc_state.torrent_sessions),
-            limits: std::sync::Arc::clone(&rpc_state.torrent_limits),
-            seed_ratio_target: std::sync::Arc::clone(&rpc_state.seed_ratio_target),
-            // The hot wallet is restored locked, so the signing key is read
-            // from shared state per receipt: it starts working after unlock
-            // and stops when the wallet is locked again.
-            wallet_wif: std::sync::Arc::clone(&rpc_state.wallet_wif),
-            our_peer_id: vtorrent_torrent::peer_wire::random_peer_id(),
-            receipt_throttle: std::sync::Arc::new(std::sync::Mutex::new(
-                std::collections::HashMap::new(),
-            )),
-            cancel: seeder_cancel.clone(),
-        };
+        let registry = Arc::new(vtorrent_torrent::seed::SeederRegistry::with_port_mapping(
+            Arc::clone(&rpc_state.torrent_port_mapping),
+        ));
         let seeder_config = vtorrent_torrent::seed::SeederConfig {
             listen_addr,
             advertised_port: cli.torrent_announce_port,
             max_connections: cli.torrent_max_connections.clamp(1, 1024),
         };
-        tokio::spawn(async move {
-            if let Err(error) =
-                vtorrent_torrent::seed::run_seeder(listener, seeder_config, seeder_state).await
-            {
-                tracing::error!("Torrent seeder failed: {}", error);
-            }
-        });
-        if cli.torrent_port_mapping == "auto" && !cli.regtest && !cli.testnet {
-            let status = std::sync::Arc::clone(&rpc_state.torrent_port_mapping);
-            let mapping_cancel = seeder_cancel.clone();
-            let announce_port = cli.torrent_announce_port;
-            tokio::spawn(async move {
-                vtorrent_torrent::portmap::run_port_mapping(
-                    bound_port,
-                    announce_port,
-                    status,
-                    mapping_cancel,
-                )
-                .await;
-            });
-        }
+        torrent_seeder = Some(vtorrent_rpc::services::TorrentSeeder::start(
+            &rpc_state,
+            listener,
+            Arc::clone(&registry),
+            seeder_config,
+            cli.torrent_port_mapping == "auto" && !cli.regtest && !cli.testnet,
+        )?);
+        *rpc_state.torrent_seeder.write().await = Some(registry);
         if cli.torrent_port_mapping == "auto" && (cli.regtest || cli.testnet) {
             tracing::info!("Automatic torrent port mapping is off in local testnet/regtest mode");
         }
@@ -2183,6 +2144,9 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    if let Some(seeder) = torrent_seeder {
+        seeder.stop(&rpc_state_for_shutdown).await;
+    }
     tracing::info!("vTorrent daemon stopped.");
     Ok(())
 }
