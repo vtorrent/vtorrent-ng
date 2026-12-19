@@ -192,6 +192,15 @@ pub async fn broadcast_transaction(
     let tx: vtorrent_node::block::Transaction = bincode::deserialize(&raw).map_err(|e| {
         RpcError::BadRequest(format!("raw_tx is not a valid vTorrent transaction: {}", e))
     })?;
+    let result = admit_and_relay(&state, tx).await?;
+    tracing::info!(txid = %result.txid, relayed = result.relayed, "Raw transaction accepted for broadcast");
+    Ok(Json(result))
+}
+
+pub(super) async fn admit_and_relay(
+    state: &AppState,
+    tx: vtorrent_node::block::Transaction,
+) -> RpcResult<BroadcastTransactionResponse> {
     let txid = tx.txid();
 
     {
@@ -216,13 +225,11 @@ pub async fn broadcast_transaction(
         Some(sender) => sender.try_send(tx).is_ok(),
         None => false,
     };
-    tracing::info!(txid = %hex::encode(txid), relayed, "Raw transaction accepted for broadcast");
-
-    Ok(Json(BroadcastTransactionResponse {
+    Ok(BroadcastTransactionResponse {
         txid: hex::encode(txid),
         accepted: true,
         relayed,
-    }))
+    })
 }
 
 pub async fn get_mempool(State(state): State<Arc<AppState>>) -> RpcResult<Json<MempoolResponse>> {

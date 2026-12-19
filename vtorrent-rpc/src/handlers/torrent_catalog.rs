@@ -652,12 +652,38 @@ pub async fn announce_catalog_inner(
         req.otp_code.as_deref(),
     )
     .await?;
-    let hash_bytes = hex::decode(req.info_hash.trim())
+    let wif = state
+        .wallet_wif
+        .read()
+        .await
+        .clone()
+        .ok_or(RpcError::WalletLocked)?;
+    announce_catalog_with_wif(
+        state,
+        &req.info_hash,
+        req.name,
+        req.total_size,
+        req.category.as_deref(),
+        &wif,
+    )
+    .await
+}
+
+/// Publish with the key authorized by the calling wallet's credential verifier.
+pub async fn announce_catalog_with_wif(
+    state: &AppState,
+    info_hash: &str,
+    name: String,
+    total_size: u64,
+    category: Option<&str>,
+    wif: &str,
+) -> RpcResult<AnnounceCatalogResponse> {
+    let hash_bytes = hex::decode(info_hash.trim())
         .map_err(|_| RpcError::BadRequest("info_hash must be 40 hex characters".into()))?;
     let info_hash: [u8; 20] = hash_bytes
         .try_into()
         .map_err(|_| RpcError::BadRequest("info_hash must be 40 hex characters".into()))?;
-    if req.total_size == 0 {
+    if total_size == 0 {
         return Err(RpcError::BadRequest(
             "total_size must be greater than zero".into(),
         ));
@@ -668,8 +694,8 @@ pub async fn announce_catalog_inner(
         .await
         .clone()
         .ok_or(RpcError::WalletLocked)?;
-    let category = category_code(req.category.as_deref().unwrap_or("other"));
-    let script = announcement_script(&info_hash, &req.name, req.total_size, category)
+    let category = category_code(category.unwrap_or("other"));
+    let script = announcement_script(&info_hash, &name, total_size, category)
         .map_err(RpcError::BadRequest)?;
     let tracker = {
         let sessions = state.torrent_sessions.read().await;
@@ -685,12 +711,6 @@ pub async fn announce_catalog_inner(
             scripts.push((script, 1u64));
         }
     }
-    let wif = state
-        .wallet_wif
-        .read()
-        .await
-        .clone()
-        .ok_or(RpcError::WalletLocked)?;
     let (spendable, stakeable) = super::spendable_and_stakeable(state, &change_address).await;
     let tx = vtorrent_wallet_service::build_governance_payments_with_reserve(
         &spendable,
@@ -698,11 +718,10 @@ pub async fn announce_catalog_inner(
         &scripts,
         &change_address,
         vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
-        &[wif.as_str()],
+        &[wif],
     )
     .map_err(|error| RpcError::BadRequest(error.to_string()))?;
     check_announce_cooldown(state, &change_address).map_err(RpcError::BadRequest)?;
-    let txid = tx.txid();
     let fee_satoshis: u64 = tx
         .inputs
         .iter()
@@ -714,12 +733,12 @@ pub async fn announce_catalog_inner(
         })
         .sum::<u64>()
         .saturating_sub(tx.outputs.iter().map(|output| output.value).sum::<u64>());
-    crate::swap_recovery::submit_vtr(state, &tx).await?;
+    let submitted = super::blockchain::admit_and_relay(state, tx).await?;
     Ok(AnnounceCatalogResponse {
-        txid: hex::encode(txid),
+        txid: submitted.txid,
         info_hash: hex::encode(info_hash),
-        total_size: req.total_size,
-        name: req.name,
+        total_size,
+        name,
         fee_satoshis,
     })
 }

@@ -335,6 +335,56 @@ async fn test_wallet_lock_unlock() {
 }
 
 #[tokio::test]
+async fn catalog_announcement_requires_hot_wallet_auth_and_mempool_admission() {
+    let mut state = testnet_state();
+    let (tx, mut relayed) = tokio::sync::mpsc::channel(1);
+    state.tx_submit = Some(tx);
+    let app = build_router(state.clone());
+    let wif = vtorrent_core::keys::PrivateKey::from_bytes([9; 32], true)
+        .unwrap()
+        .to_wif(198);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/import",
+        serde_json::json!({
+            "wif": wif, "passphrase": "catalog-test-pass"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/unlock",
+        serde_json::json!({
+            "passphrase": "catalog-test-pass", "timeout_secs": 300
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let address = state.wallet_change_address.read().await.clone().unwrap();
+    let script = vtorrent_wallet::tx_builder::output_script_for_address(&address).unwrap();
+    {
+        let mut chain = state.chain.lock().await;
+        let mut pool = state.mempool.lock().await;
+        vtorrent_node::testnet::build_testnet_block(&mut chain, &mut pool, &script, 100_000_000)
+            .unwrap();
+        *pool = vtorrent_node::mempool::Mempool::with_byte_limit(100, 1);
+    }
+    let route = "/api/v1/torrent/catalog/announce";
+    let mut request = serde_json::json!({
+        "info_hash": "2a".repeat(20), "name": "sample", "total_size": 4096, "passphrase": "incorrect"
+    });
+    let (status, _) = post_json(app.clone(), route, request.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    request["passphrase"] = "catalog-test-pass".into();
+    let (status, body) = post_json(app, route, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("mempool byte budget"));
+    assert!(relayed.try_recv().is_err());
+    assert_eq!(state.mempool.lock().await.size(), 0);
+}
+
+#[tokio::test]
 async fn test_send_requires_unlock() {
     let app = build_router(AppState::new());
     let (status, _body) = post_json(
