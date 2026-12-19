@@ -499,9 +499,8 @@ pub fn btc_leg_needs_monitoring(swap: &SwapState) -> bool {
 
 /// Interval between automatic BTC settlement scans.
 ///
-/// Each scan is a full BIP-158 pass over the last 1,008 blocks with up to three
-/// peers (up to 120s), so this is deliberately much slower than the 30s VTR
-/// reconciler. BTC blocks are ~10 minutes, so 5 minutes is ample.
+/// Each BIP-158 scan can take up to 120 seconds, so this runs less often
+/// than the 30-second VTR reconciler.
 const BTC_RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Periodically scan every swap with a live BTC leg.

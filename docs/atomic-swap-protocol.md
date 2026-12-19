@@ -353,12 +353,18 @@ Headers are followed by parent height with ancestor locators so a higher-work
 competing branch can invalidate old anchors. Changed wallet/contract metadata
 or failed scans cannot replace the previous journaled observation.
 
-This is an explicit, dated SPV snapshot, not automatic BTC monitoring or full-node
-transaction validation. Scans cover the latest 1,008 blocks only, with no BTC
-mempool query. `funding_not_observed` may mean unconfirmed, outside that window,
-or absent from the observed branch; it does not prove a failed broadcast or make
-an input safe to reuse. Results depend on the selected peers and remain subject
-to eclipse attacks and later reorgs. Observations persist in the encrypted
+Settlement scans cover up to 4,032 recent blocks on Bitcoin regtest and 1,008
+on other networks. The shared public testnet can mine more than 1,008 regtest
+blocks before the BTC refund deadline. Funding imports and BTC claims still
+require fresh verification within the latest 1,008 blocks on every network.
+The scan includes the tip and excludes genesis. If the wallet has pruned part
+of the required range, the scan fails.
+
+This SPV snapshot excludes the BTC mempool. `funding_not_observed` can mean
+the funding is unconfirmed, outside the scan window, or absent from the observed
+branch. It does not prove a failed broadcast or make an input safe to reuse.
+Results depend on the selected peers and remain subject to eclipse attacks
+and later reorgs. Observations persist in the encrypted
 recovery journal when enabled. No secrets/witnesses are returned; no transaction
 is signed, rebroadcast, fee-bumped, deleted, or automatically claimed, and no
 input reservation is released. BTC claim replacement lineage is tracked; BTC refunds are not replaceable by design.

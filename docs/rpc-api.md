@@ -986,10 +986,12 @@ height, and confirmations. Six confirmations are required for `funded`,
 
 Other states: `funding_not_observed`, `invalid_funding`, `funding_immature`,
 `funding_confirming`, `claim_confirming`, `refund_confirming`, `spent_elsewhere`.
-Only the last 1,008 blocks are scanned, and no BTC mempool is queried. Missing
-funding is inconclusive, not proof of a refund or permission to reuse reserved
-inputs. A fresh scan can recognize a counterparty refund without a local refund
-ID. It checks the refund transaction template, destination, witness script,
+The scan covers up to 4,032 recent blocks on Bitcoin regtest and 1,008 on all
+other networks. `scan_start` and `tip_height` are inclusive. BTC funding imports
+and claims retain the 1,008-block limit on every network. The scan excludes the
+BTC mempool. Missing funding neither proves a refund nor permits reuse of
+reserved inputs. A fresh scan can recognize a counterparty refund without a
+local refund ID. It checks the transaction template, destination, witness script,
 branch selector, key and signature. Unrecognized spends remain `spent_elsewhere`.
 Run `btc-reconcile` to refresh an older cached `spent_elsewhere` result. The scan
 requires agreement from two compact-filter peer IPs outside regtest (one on

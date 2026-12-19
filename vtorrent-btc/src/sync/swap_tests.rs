@@ -22,6 +22,15 @@ fn contract() -> crate::htlc::BtcHtlc {
 }
 
 fn chain(htlc: &crate::htlc::BtcHtlc, case: &str) -> (Vec<Block>, [u8; 32]) {
+    chain_at(htlc, case, 1, if case == "shallow" { 5 } else { 6 })
+}
+
+fn chain_at(
+    htlc: &crate::htlc::BtcHtlc,
+    case: &str,
+    funding_height: u32,
+    tip_height: u32,
+) -> (Vec<Block>, [u8; 32]) {
     let mut funding = Transaction {
         version: bitcoin::transaction::Version::TWO,
         lock_time: bitcoin::absolute::LockTime::ZERO,
@@ -69,15 +78,14 @@ fn chain(htlc: &crate::htlc::BtcHtlc, case: &str) -> (Vec<Block>, [u8; 32]) {
     let mut blocks = vec![bitcoin::blockdata::constants::genesis_block(
         bitcoin::Network::Regtest,
     )];
-    let count = if case == "shallow" { 5 } else { 6 };
-    for height in 1..=count {
+    for height in 1..=tip_height {
         let mut coinbase = blocks[0].txdata[0].clone();
         coinbase.lock_time = bitcoin::absolute::LockTime::from_height(height).unwrap();
         let mut txdata = vec![coinbase];
-        if height == 1 {
+        if height == funding_height {
             txdata.push(funding.clone());
         }
-        if height == 6 && matches!(case, "spent" | "wallet_spent") {
+        if height == tip_height && matches!(case, "spent" | "wallet_spent") {
             txdata.push(Transaction {
                 version: bitcoin::transaction::Version::TWO,
                 lock_time: bitcoin::absolute::LockTime::ZERO,
@@ -168,6 +176,14 @@ async fn serve(listener: TcpListener, blocks: Vec<Block>, case: &'static str) {
         .iter()
         .map(|b| BlockFilter::new_script_filter(b, |_| Ok(script.clone())).unwrap())
         .collect();
+    let mut previous = FilterHeader::all_zeros();
+    let filter_headers: Vec<_> = filters
+        .iter()
+        .map(|filter| {
+            previous = filter.filter_header(&previous);
+            previous
+        })
+        .collect();
     while let Ok(message) = recv(&mut stream).await {
         let response = match message {
             NetworkMessage::Version(mut version) => {
@@ -190,7 +206,11 @@ async fn serve(listener: TcpListener, blocks: Vec<Block>, case: &'static str) {
                     .iter()
                     .find_map(|hash| blocks.iter().position(|b| b.block_hash() == *hash))
                     .unwrap_or(0);
-                let mut headers: Vec<_> = blocks[common + 1..].iter().map(|b| b.header).collect();
+                let mut headers: Vec<_> = blocks[common + 1..]
+                    .iter()
+                    .take(2_000)
+                    .map(|b| b.header)
+                    .collect();
                 if case == "malformed_suffix" {
                     let mut orphan = blocks.last().unwrap().header;
                     orphan.prev_blockhash = bitcoin::BlockHash::all_zeros();
@@ -209,7 +229,12 @@ async fn serve(listener: TcpListener, blocks: Vec<Block>, case: &'static str) {
                 NetworkMessage::CFCheckpt(CFCheckpt {
                     filter_type: 0,
                     stop_hash: req.stop_hash,
-                    filter_headers: vec![],
+                    filter_headers: filter_headers
+                        .iter()
+                        .step_by(1_000)
+                        .skip(1)
+                        .copied()
+                        .collect(),
                 })
             }
             NetworkMessage::GetCFHeaders(req) => {
@@ -222,11 +247,9 @@ async fn serve(listener: TcpListener, blocks: Vec<Block>, case: &'static str) {
                     .iter()
                     .position(|block| block.block_hash() == req.stop_hash)
                     .unwrap();
-                let previous = filters[..start]
-                    .iter()
-                    .fold(FilterHeader::all_zeros(), |header, filter| {
-                        filter.filter_header(&header)
-                    });
+                let previous = start
+                    .checked_sub(1)
+                    .map_or_else(FilterHeader::all_zeros, |i| filter_headers[i]);
                 NetworkMessage::CFHeaders(CFHeaders {
                     filter_type: 0,
                     stop_hash: req.stop_hash,
@@ -245,7 +268,11 @@ async fn serve(listener: TcpListener, blocks: Vec<Block>, case: &'static str) {
                 if case == "disconnect" {
                     break;
                 }
-                for height in req.start_height as usize..blocks.len() {
+                let end = blocks
+                    .iter()
+                    .position(|block| block.block_hash() == req.stop_hash)
+                    .unwrap();
+                for height in req.start_height as usize..=end {
                     if case == "wallet_partial" && height > 1 {
                         break;
                     }
@@ -1075,6 +1102,100 @@ fn extend_empty(blocks: &mut Vec<Block>, target: u32) {
             block.header.nonce += 1;
         }
         blocks.push(block);
+    }
+}
+
+#[test]
+fn only_regtest_settlement_scans_include_older_blocks() {
+    use bitcoin::Network::*;
+
+    for network in [Bitcoin, Testnet, Testnet4, Signet, Regtest] {
+        assert_eq!(swap_scan_start(network, 5_341, true), 4_334);
+        let expected = if network == Regtest { 1_310 } else { 4_334 };
+        assert_eq!(swap_scan_start(network, 5_341, false), expected);
+    }
+}
+
+#[tokio::test]
+async fn regtest_settlement_recovers_expired_funding_within_a_bounded_scan() {
+    let mut htlc = contract();
+    htlc.expiry = NOW as u32 + 1_500;
+    let wallet = crate::wallet::BtcWallet::with_network([1; 64], htlc.network);
+    let mut previous = Vec::new();
+    for (tip, start, observed) in [
+        (2_417, 1, true),
+        (5_341, 1_310, true),
+        (5_342, 1_311, false),
+    ] {
+        let (blocks, txid) = chain_at(&htlc, "valid", 1_310, tip);
+        let now = u64::from(blocks.last().unwrap().header.time);
+        assert!(now > u64::from(htlc.expiry));
+        let funding = SwapAnchor {
+            txid,
+            block_hash: blocks[1_310].block_hash().to_byte_array(),
+            height: 1_310,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve(listener, blocks, "valid"));
+        let scan = wallet
+            .observe_swap(&htlc, txid, &[addr], now, &previous)
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(scan.tip_height, tip);
+        assert_eq!(scan.funding, observed.then_some(funding), "tip {tip}");
+        assert_eq!(scan.scan_start, start);
+        assert!(!scan.invalidated_anchor && !scan.invalid_funding);
+        assert!(scan.spend.is_none());
+        assert_eq!(wallet.balance(), 0);
+        assert_eq!(wallet.best_height(), 0);
+        previous = scan.funding.into_iter().collect();
+    }
+}
+
+#[tokio::test]
+async fn regtest_settlement_tracks_a_later_spend_of_older_funding() {
+    let htlc = contract();
+    let (blocks, txid) = chain_at(&htlc, "spent", 1_310, 2_594);
+    let spend = SwapAnchor {
+        txid: blocks[2_594].txdata[1].compute_txid().to_byte_array(),
+        block_hash: blocks[2_594].block_hash().to_byte_array(),
+        height: 2_594,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, blocks, "spent"));
+    let wallet = crate::wallet::BtcWallet::with_network([1; 64], htlc.network);
+    let scan = wallet
+        .observe_swap(&htlc, txid, &[addr], NOW, &[])
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(scan.funding.map(|a| a.height), Some(1_310));
+    assert_eq!(scan.spend, Some(spend));
+    assert!(scan.refund_txid.is_none() && scan.preimage.is_none());
+}
+
+#[tokio::test]
+async fn regtest_claim_verification_stays_within_1008_blocks() {
+    let htlc = contract();
+    let wallet = crate::wallet::BtcWallet::with_network([1; 64], htlc.network);
+    for depth in [1_008, 1_009] {
+        let (blocks, txid) = chain_at(&htlc, "valid", 1, depth);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve(listener, blocks, "valid"));
+        let result = wallet.verify_swap_funding(&htlc, txid, &[addr], NOW).await;
+        server.await.unwrap();
+        if depth == 1_008 {
+            result.unwrap();
+        } else {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("outside the scan window"));
+        }
     }
 }
 

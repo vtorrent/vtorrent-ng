@@ -31,12 +31,22 @@ pub const DNS_SEEDS: &[&str] = &[
 pub const BTC_SWAP_CONFIRMATIONS: u32 = 6;
 /// Minimum time before BTC refund eligibility when revealing the secret.
 pub const MIN_BTC_CLAIM_WINDOW: u32 = 3600;
-/// Bound each claim scan; older funding fails closed and needs separate recovery.
 const SWAP_SCAN_BLOCKS: u32 = 1_008;
+/// Shared regtest can mine more than 1,008 blocks before a refund becomes due.
+const REGTEST_SETTLEMENT_SCAN_BLOCKS: u32 = 4_032;
 const MAX_SWAP_TIP_AGE: u64 = 2 * 3600;
 
 mod swap_observation;
 pub use swap_observation::{SwapAnchor, SwapScan};
+
+fn swap_scan_start(network: bitcoin::Network, tip_height: u32, require_claim_window: bool) -> u32 {
+    let blocks = if network == bitcoin::Network::Regtest && !require_claim_window {
+        REGTEST_SETTLEMENT_SCAN_BLOCKS
+    } else {
+        SWAP_SCAN_BLOCKS
+    };
+    tip_height.saturating_sub(blocks - 1).max(1)
+}
 
 /// Resolve DNS seeds to socket addresses.
 pub async fn resolve_seeds() -> Result<Vec<SocketAddr>> {
@@ -267,7 +277,7 @@ impl BtcSync {
             }
             (hash, tip.height)
         };
-        let start = tip_height.saturating_sub(SWAP_SCAN_BLOCKS - 1).max(1);
+        let start = swap_scan_start(self.network, tip_height, require_claim_window);
         let mut last_error = BtcError::Sync("BTC contract scan did not complete".into());
         for peer in &mut peers {
             *self.utxos.lock() = UtxoSet::new();
