@@ -242,9 +242,8 @@ impl SeederRegistry {
         }
     }
 
-    /// Register only if no *live* session with a different id owns the
-    /// info-hash. A completion callback that read a session before a
-    /// remove/re-add must not replace the newer session's entry.
+    /// Check for pauses and removals under the registry lock so a late
+    /// completion cannot undo an unregister or replace a newer live seed.
     pub async fn register_if_live(
         &self,
         session_id: String,
@@ -262,13 +261,16 @@ impl SeederRegistry {
             HashSet::new(),
         ));
         let mut entries = self.entries.write().await;
+        let sessions = sessions.read().await;
+        if !sessions
+            .get_session(&session_id)
+            .is_ok_and(|session| session.metainfo.info_hash == info_hash && session.can_seed())
+        {
+            return false;
+        }
         if let Some(existing) = entries.get(&info_hash) {
             if existing.session_id != session_id
-                && sessions
-                    .read()
-                    .await
-                    .get_session(&existing.session_id)
-                    .is_ok()
+                && sessions.get_session(&existing.session_id).is_ok()
             {
                 return false;
             }

@@ -158,18 +158,31 @@ impl TorrentSession {
             (self.bytes_downloaded, self.metainfo.total_size)
         };
         if total == 0 {
-            return 100.0;
+            return if self.is_complete() { 100.0 } else { 0.0 };
         }
         (done as f64 / total as f64 * 100.0).clamp(0.0, 100.0)
     }
 
     /// Check if the selected download is complete.
     pub fn is_complete(&self) -> bool {
-        if self.selected_bytes_total > 0 {
+        if self.metainfo.piece_length == 0 {
+            // An unresolved magnet has no metadata, even if it carries a size hint.
+            false
+        } else if self.selected_bytes_total > 0 {
             self.selected_bytes_done >= self.selected_bytes_total
         } else {
             self.bytes_downloaded >= self.metainfo.total_size
         }
+    }
+
+    /// Only a running seed with resolved metadata may accept inbound peers.
+    pub fn can_seed(&self) -> bool {
+        self.state == SessionState::Seeding
+            && self.is_complete()
+            && self.metainfo.total_size > 0
+            && self.bytes_downloaded == self.metainfo.total_size
+            && self.metainfo.piece_count > 0
+            && self.metainfo.pieces.len() == self.metainfo.piece_count as usize
     }
 
     /// Estimated seconds remaining at the current download speed. `None` when
@@ -565,6 +578,35 @@ mod tests {
             single_file: false,
             is_private: false,
         }
+    }
+
+    #[test]
+    fn unresolved_magnet_has_no_completed_bytes_or_progress() {
+        let magnet = crate::metainfo::MagnetLink::parse(&format!(
+            "magnet:?xt=urn:btih:{}&dn=sample",
+            "ab".repeat(20)
+        ))
+        .unwrap();
+        let session = TorrentSession::new(Metainfo::from_magnet_link(&magnet), String::new());
+        assert_eq!(session.progress(), 0.0);
+        assert!(!session.is_complete());
+    }
+
+    #[test]
+    fn finished_selection_does_not_advertise_missing_pieces() {
+        let mut info = make_metainfo();
+        info.pieces = vec![[1; 20]; info.piece_count as usize];
+        let mut session = TorrentSession::new(info, String::new());
+        session.state = SessionState::Seeding;
+        session.selected_bytes_total = session.metainfo.total_size / 2;
+        session.selected_bytes_done = session.selected_bytes_total;
+        session.bytes_downloaded = session.selected_bytes_done;
+        assert!(session.is_complete());
+        assert!(!session.can_seed());
+        session.bytes_downloaded = session.metainfo.total_size;
+        assert!(session.can_seed());
+        session.state = SessionState::Paused;
+        assert!(!session.can_seed());
     }
 
     #[test]

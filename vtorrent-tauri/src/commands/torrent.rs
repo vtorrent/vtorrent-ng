@@ -194,11 +194,36 @@ pub async fn set_torrent_settings(
     get_torrent_settings(state).await
 }
 
+async fn desktop_seed_candidates(
+    rpc_state: &vtorrent_rpc::state::AppState,
+) -> Vec<(
+    String,
+    vtorrent_torrent::metainfo::Metainfo,
+    std::path::PathBuf,
+)> {
+    let download_dir = rpc_state.download_dir.read().await.clone();
+    let sessions = rpc_state.torrent_sessions.read().await;
+    let sources = rpc_state.torrent_sources.read().await;
+    sessions
+        .list_sessions()
+        .iter()
+        .filter(|session| session.can_seed())
+        .map(|session| {
+            let dir = sources
+                .get(&session.id)
+                .and_then(|source| source.download_dir.as_ref())
+                .unwrap_or(&download_dir);
+            (session.id.clone(), session.metainfo.clone(), dir.clone())
+        })
+        .collect()
+}
+
 pub(crate) async fn enable_desktop_seeder(
     state: &crate::state::AppState,
     rpc_state: &vtorrent_rpc::state::AppState,
 ) -> Result<()> {
-    if rpc_state.torrent_seeder.read().await.is_some() {
+    let mut seeder = rpc_state.torrent_seeder.write().await;
+    if seeder.is_some() {
         return Ok(());
     }
     let listen: std::net::SocketAddr = "0.0.0.0:22630".parse().unwrap();
@@ -206,23 +231,7 @@ pub(crate) async fn enable_desktop_seeder(
         .await
         .map_err(|error| TauriError::Torrent(error.to_string()))?;
     let registry = Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
-    let download_dir = rpc_state.download_dir.read().await.clone();
-    let completed: Vec<(String, vtorrent_torrent::metainfo::Metainfo)> = {
-        let sessions = rpc_state.torrent_sessions.read().await;
-        sessions
-            .list_sessions()
-            .iter()
-            .filter_map(|session| {
-                let metainfo = &session.metainfo;
-                let usable = session.is_complete()
-                    && metainfo.total_size > 0
-                    && metainfo.piece_count > 0
-                    && metainfo.pieces.len() == metainfo.piece_count as usize;
-                usable.then(|| (session.id.clone(), metainfo.clone()))
-            })
-            .collect()
-    };
-    for (id, metainfo) in completed {
+    for (id, metainfo, download_dir) in desktop_seed_candidates(rpc_state).await {
         let info_dict = rpc_state
             .torrent_state_path
             .as_ref()
@@ -236,7 +245,13 @@ pub(crate) async fn enable_desktop_seeder(
                 vtorrent_torrent::metainfo::info_dict_bytes(&data).map(|bytes| bytes.to_vec())
             });
         registry
-            .register(id, metainfo, download_dir.clone(), info_dict)
+            .register_if_live(
+                id,
+                metainfo,
+                download_dir,
+                info_dict,
+                &rpc_state.torrent_sessions,
+            )
             .await;
     }
     // Matches the seeder's listener so the node recognises its own endpoint.
@@ -245,7 +260,8 @@ pub(crate) async fn enable_desktop_seeder(
     rpc_state
         .torrent_announce_port
         .store(listen.port(), std::sync::atomic::Ordering::Relaxed);
-    *rpc_state.torrent_seeder.write().await = Some(Arc::clone(&registry));
+    *seeder = Some(Arc::clone(&registry));
+    drop(seeder);
     let cancel = tokio_util::sync::CancellationToken::new();
     let mapping_enabled = state
         .torrent_port_mapping_enabled()
@@ -792,6 +808,44 @@ mod tests {
             .unwrap()
             .unpaid_satoshis = MIN_PAYMENT_SATS;
         assert!(ensure_torrent_removable(&session).is_err());
+    }
+
+    #[tokio::test]
+    async fn enabling_seeding_preserves_the_original_download_directory() {
+        use vtorrent_torrent::session::SessionState;
+
+        let rpc = vtorrent_rpc::state::AppState::new();
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("adopted");
+        *rpc.download_dir.write().await = original.clone();
+        for (hash, state) in [(1, SessionState::Seeding), (2, SessionState::Paused)] {
+            let mut info = test_metainfo();
+            info.info_hash = [hash; 20];
+            info.pieces = vec![[0; 20]; info.piece_count as usize];
+            let mut session = TorrentSession::new(info, String::new());
+            session.bytes_downloaded = session.metainfo.total_size;
+            session.selected_bytes_done = session.selected_bytes_total;
+            session.state = state;
+            let id = rpc
+                .torrent_sessions
+                .write()
+                .await
+                .add_session(session)
+                .unwrap();
+            rpc.torrent_sources.write().await.insert(
+                id,
+                vtorrent_rpc::state::TorrentSource {
+                    source_type: "file".into(),
+                    source: "fixture.torrent".into(),
+                    download_dir: Some(original.clone()),
+                },
+            );
+        }
+        *rpc.download_dir.write().await = dir.path().join("new-default");
+        let candidates = desktop_seed_candidates(&rpc).await;
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].1.info_hash, [1; 20]);
+        assert_eq!(candidates[0].2, original);
     }
 
     #[test]

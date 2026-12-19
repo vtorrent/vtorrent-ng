@@ -749,10 +749,14 @@ pub async fn spawn_torrent_engine(
                 .ok()
                 .map(|session| session.metainfo.clone())
         };
+        let mut verified_pieces = 0;
         if let Some(metainfo) = adopt_metainfo.filter(|info| !info.name.is_empty()) {
             match vtorrent_torrent::engine_disk::adopt_for_download(&metainfo, &download_dir, &cancel).await {
                 Ok(0) => {}
-                Ok(verified) => tracing::info!(info_hash = %hex::encode(metainfo.info_hash), verified, "Adopted existing torrent pieces"),
+                Ok(verified) => {
+                    verified_pieces = verified;
+                    tracing::info!(info_hash = %hex::encode(metainfo.info_hash), verified, "Adopted existing torrent pieces");
+                }
                 Err(_) if cancel.is_cancelled() => return,
                 Err(error) => tracing::debug!(info_hash = %hex::encode(metainfo.info_hash), "Existing torrent data was not adopted: {error}"),
             }
@@ -775,10 +779,33 @@ pub async fn spawn_torrent_engine(
                 )
                 .await
                 {
+                    let progress = if attempt == 0 {
+                        let (info, priorities) = {
+                            let guard = engine_sessions.read().await;
+                            let Ok(session) = guard.get_session(&sid) else { return };
+                            (session.metainfo.clone(), session.file_priorities.clone())
+                        };
+                        Some(verified_progress(&info, &priorities, &download_dir, verified_pieces))
+                    } else {
+                        None
+                    };
                     let mut guard = engine_sessions.write().await;
                     if let Ok(session) = guard.get_session_mut(&sid) {
-                        session.state = SessionState::Paused;
-                        session.error = Some(error);
+                        if cancel.is_cancelled() || session.state == SessionState::Paused {
+                            return;
+                        }
+                        if let Some((bytes, total, done)) = progress {
+                            session.bytes_downloaded = bytes;
+                            session.selected_bytes_total = total;
+                            session.selected_bytes_done = done;
+                        }
+                        if attempt == 0 && verified_pieces > 0 && verified_pieces == session.metainfo.piece_count {
+                            session.state = SessionState::Seeding;
+                            session.error = None;
+                        } else {
+                            session.state = SessionState::Paused;
+                            session.error = Some(error);
+                        }
                         session.download_speed = 0;
                         session.upload_speed = 0;
                     }
@@ -925,22 +952,14 @@ pub async fn spawn_torrent_engine(
         if let Some(seeder) = seeder {
             // Read the metainfo *after* the engine: a magnet link starts with
             // an empty stub and is only filled in once BEP-9 metadata arrives.
-            // Registering the captured stub would report a seed that serves
-            // nothing (and a failed magnet has total_size 0, which would make
-            // `is_complete` trivially true).
+            // Never re-register a paused session based on stale resume bits.
             let completed = {
                 let guard = engine_sessions.read().await;
                 guard
                     .get_session(&seeder_session_id)
                     .ok()
-                    .and_then(|session| {
-                        let metainfo = &session.metainfo;
-                        let usable = session.is_complete()
-                            && metainfo.total_size > 0
-                            && metainfo.piece_count > 0
-                            && metainfo.pieces.len() == metainfo.piece_count as usize;
-                        usable.then(|| metainfo.clone())
-                    })
+                    .filter(|session| session.can_seed())
+                    .map(|session| session.metainfo.clone())
             };
             if let Some(metainfo) = completed {
                 let info_hash = metainfo.info_hash;
@@ -961,27 +980,9 @@ pub async fn spawn_torrent_engine(
                     )
                     .await;
                 if registered {
-                    // A DELETE can land between the completeness check and the
-                    // registration. Undo the entry if the session is already gone.
-                    if engine_sessions
-                        .read()
-                        .await
-                        .get_session(&seeder_session_id)
-                        .is_ok()
-                    {
-                        tracing::info!(
-                            info_hash = %hex::encode(info_hash),
-                            "Torrent complete; now serving it to inbound peers"
-                        );
-                    } else {
-                        seeder
-                            .unregister_session(&info_hash, &seeder_session_id)
-                            .await;
-                    }
-                } else {
-                    tracing::debug!(
+                    tracing::info!(
                         info_hash = %hex::encode(info_hash),
-                        "A newer session is already serving this torrent"
+                        "Torrent complete; now serving it to inbound peers"
                     );
                 }
             }
@@ -1174,6 +1175,28 @@ fn selection_progress(
     }
 }
 
+fn verified_progress(
+    metainfo: &vtorrent_torrent::metainfo::Metainfo,
+    priorities: &[FilePriority],
+    download_dir: &std::path::Path,
+    verified_pieces: u32,
+) -> (u64, u64, u64) {
+    let (total, done) = selection_progress(metainfo, priorities, download_dir);
+    // A scan with no matches leaves any old bitfield in place. A complete
+    // scan may skip rewriting it if the data already has an ownership marker.
+    if verified_pieces == 0 {
+        (0, total, 0)
+    } else if verified_pieces == metainfo.piece_count {
+        (metainfo.total_size, total, total)
+    } else {
+        (
+            verified_bytes_from_resume(metainfo, download_dir),
+            total,
+            done,
+        )
+    }
+}
+
 async fn session_download_dir(state: &AppState, id: &str) -> PathBuf {
     let source_dir = {
         let sources = state.torrent_sources.read().await;
@@ -1230,18 +1253,8 @@ pub async fn recheck_torrent_session(
         vtorrent_torrent::engine_disk::adopt_partial_torrent(&metainfo, &download_dir)
             .await
             .map_err(|error| format!("Could not recheck {}: {error}", metainfo.name))?;
-    // adopt_partial_torrent rewrites the resume bitfield only when it verified
-    // at least one piece. Do not read a stale bitfield when nothing matched.
-    let verified_bytes = if verified_pieces == 0 {
-        0
-    } else {
-        verified_bytes_from_resume(&metainfo, &download_dir)
-    };
-    let (selected_total, mut selected_done) =
-        selection_progress(&metainfo, &priorities, &download_dir);
-    if verified_pieces == 0 {
-        selected_done = 0;
-    }
+    let (verified_bytes, selected_total, selected_done) =
+        verified_progress(&metainfo, &priorities, &download_dir, verified_pieces);
 
     {
         let mut sessions = state.torrent_sessions.write().await;
@@ -2082,6 +2095,115 @@ mod tests {
         tokio::time::advance(HOLDING_RECHECK_INTERVAL).await;
         let error = watch.await.unwrap();
         assert!(error.contains("100.00 VTR"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn unresolved_magnet_resume_rejects_a_holding_shortfall_before_queueing() {
+        let mut state = AppState::new();
+        state.vtr_min_holding_sats = 100 * 100_000_000;
+        let magnet = vtorrent_torrent::metainfo::MagnetLink::parse(&format!(
+            "magnet:?xt=urn:btih:{}",
+            "ab".repeat(20)
+        ))
+        .unwrap();
+        let mut session = TorrentSession::new(Metainfo::from_magnet_link(&magnet), String::new());
+        session.state = SessionState::Paused;
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        let error = resume_torrent_session(&state, &id).await.unwrap_err();
+        assert!(error.contains("100.00 VTR"));
+        assert!(state.torrent_cancels.read().await.is_empty());
+        assert_eq!(
+            state
+                .torrent_sessions
+                .read()
+                .await
+                .get_session(&id)
+                .unwrap()
+                .state,
+            SessionState::Paused
+        );
+    }
+
+    #[tokio::test]
+    async fn late_engine_completion_cannot_register_a_paused_seed() {
+        let state = AppState::new();
+        let seeder = vtorrent_torrent::seed::SeederRegistry::new();
+        let info = recheck_metainfo();
+        let mut session = TorrentSession::new(info.clone(), String::new());
+        session.selected_bytes_done = info.total_size;
+        session.bytes_downloaded = info.total_size;
+        session.state = SessionState::Seeding;
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        pause_torrent_session(&state, &id).await.unwrap();
+        assert!(
+            !seeder
+                .register_if_live(id, info, PathBuf::new(), None, &state.torrent_sessions)
+                .await
+        );
+        assert!(seeder.info_hashes().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_verified_complete_files_resume_seeding_after_a_holding_shortfall() {
+        for (payload, expected, done) in [
+            (b"goodgood", SessionState::Seeding, 8),
+            (b"goodoops", SessionState::Paused, 4),
+            (b"oopsoops", SessionState::Paused, 0),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = AppState::new();
+            state.vtr_min_holding_sats = 100 * 100_000_000;
+            *state.download_dir.write().await = dir.path().to_owned();
+            let seeder = Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
+            *state.torrent_seeder.write().await = Some(seeder.clone());
+            std::fs::create_dir(dir.path().join("payload")).unwrap();
+            std::fs::write(dir.path().join("payload/data"), payload).unwrap();
+            let mut info = recheck_metainfo();
+            info.files[0].length = 8;
+            info.total_size = 8;
+            info.piece_count = 2;
+            info.pieces.push(info.pieces[0]);
+            let mut session = TorrentSession::new(info, String::new());
+            session.state = SessionState::Paused;
+            session.selected_bytes_done = 8;
+            let id = state
+                .torrent_sessions
+                .write()
+                .await
+                .add_session(session)
+                .unwrap();
+            resume_torrent_session(&state, &id).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !state.torrent_tasks.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let sessions = state.torrent_sessions.read().await;
+            let session = sessions.get_session(&id).unwrap();
+            assert_eq!(session.state, expected);
+            assert_eq!(session.is_complete(), expected == SessionState::Seeding);
+            assert_eq!(session.selected_bytes_done, done);
+            assert_eq!(session.error.is_some(), expected == SessionState::Paused);
+            assert_eq!(
+                seeder
+                    .info_hashes()
+                    .await
+                    .contains(&session.metainfo.info_hash),
+                expected == SessionState::Seeding
+            );
+        }
     }
 
     #[tokio::test]
