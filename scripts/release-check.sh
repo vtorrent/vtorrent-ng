@@ -38,9 +38,17 @@ echo "== source =="
 git rev-parse HEAD
 git status --short
 
+if [[ ! -e Cargo.lock ]]; then
+    cp release/Cargo.lock Cargo.lock
+fi
+if ! cmp -s release/Cargo.lock Cargo.lock; then
+    echo "error: Cargo.lock differs from release/Cargo.lock; review the diff before running the release check" >&2
+    exit 1
+fi
+
 echo "== rust format/clippy =="
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 if [[ "${RUN_AUDIT:-1}" == "1" ]]; then
     echo "== dependency audit =="
@@ -59,7 +67,7 @@ if [[ "${FAST_GATE:-0}" == "1" ]]; then
     "$ROOT/scripts/test-fast.sh"
 else
     echo "== workspace tests =="
-    cargo test --workspace --all-features
+    cargo test --locked --workspace --all-features
 fi
 
 echo "== frontend =="

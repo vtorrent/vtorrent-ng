@@ -41,10 +41,11 @@ done
 rm -rf "$HOME_DIR"
 mkdir -p "$HOME_DIR/.config" "$HOME_DIR/.local/share" "$HOME_DIR/.cache"
 XVFB_PID=""
+OPENBOX_PID=""
 DRIVER_PID=""
 cleanup() {
     [[ -n "$DRIVER_PID" ]] && kill "$DRIVER_PID" 2>/dev/null || true
-    pkill -x openbox 2>/dev/null || true
+    [[ -n "$OPENBOX_PID" ]] && kill "$OPENBOX_PID" 2>/dev/null || true
     [[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" 2>/dev/null || true
     if [[ "${KEEP_E2E_HOME:-0}" != "1" ]]; then
         rm -rf "$HOME_DIR"
@@ -56,6 +57,7 @@ Xvfb ":$DISPLAY_NUM" -screen 0 1280x1024x24 >"$LOG_DIR/xvfb.log" 2>&1 &
 XVFB_PID=$!
 sleep 2
 DISPLAY=":$DISPLAY_NUM" openbox --sm-disable >"$LOG_DIR/openbox.log" 2>&1 &
+OPENBOX_PID=$!
 sleep 1
 
 fixture_env=()

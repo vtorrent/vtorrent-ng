@@ -7134,6 +7134,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vtorrent-chat-runtime"
+version = "2.0.0"
+dependencies = [
+ "hex",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "vtorrent-chat",
+ "vtorrent-core",
+ "vtorrent-node",
+]
+
+[[package]]
 name = "vtorrent-cli"
 version = "2.0.0"
 dependencies = [
@@ -7198,6 +7215,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vtorrent-btc",
+ "vtorrent-chat-runtime",
  "vtorrent-core",
  "vtorrent-node",
  "vtorrent-onion",
@@ -7355,8 +7373,11 @@ dependencies = [
  "tower-http 0.5.2",
  "tracing",
  "vtorrent-btc",
+ "vtorrent-chat",
+ "vtorrent-chat-runtime",
  "vtorrent-core",
  "vtorrent-node",
+ "vtorrent-overlay",
  "vtorrent-p2p",
  "vtorrent-pq",
  "vtorrent-script",
@@ -7457,11 +7478,13 @@ dependencies = [
  "tokio",
  "tokio-util",
  "totp-rs",
+ "tower 0.4.13",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
  "vtorrent-btc",
  "vtorrent-chat",
+ "vtorrent-chat-runtime",
  "vtorrent-core",
  "vtorrent-migrate",
  "vtorrent-node",

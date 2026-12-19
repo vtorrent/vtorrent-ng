@@ -19,6 +19,8 @@ COPY release/Cargo.lock ./Cargo.lock
 # All workspace members must be present for `cargo build` to resolve the
 # workspace — even crates the daemon does not depend on (e.g. vtorrent-tauri).
 COPY vtorrent-core ./vtorrent-core
+COPY vtorrent-chat ./vtorrent-chat
+COPY vtorrent-chat-runtime ./vtorrent-chat-runtime
 COPY vtorrent-wallet ./vtorrent-wallet
 COPY vtorrent-migrate ./vtorrent-migrate
 COPY vtorrent-snapshot ./vtorrent-snapshot

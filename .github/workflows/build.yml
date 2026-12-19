@@ -404,6 +404,11 @@ jobs:
 
       - name: Use release lockfile
         run: cp release/Cargo.lock Cargo.lock
+      - name: Stage desktop torrent tools for the bundle target
+        shell: bash
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: ./scripts/build-desktop-torrent-tools.sh
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
