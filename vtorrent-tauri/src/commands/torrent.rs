@@ -22,6 +22,8 @@ pub struct TorrentSettingsResult {
     pub seeding: bool,
     /// Completed torrents currently served to inbound peers.
     pub seeded_torrents: usize,
+    pub vtr_min_holding_sats: u64,
+    pub vtr_min_holding_age_secs: u64,
     /// Current peer encryption policy: `off`, `prefer`, or `require`.
     pub torrent_encryption: String,
     /// Last incentive settlement failure across ledger debts.
@@ -94,6 +96,8 @@ pub async fn get_torrent_settings(
         incentive_payment_cap_sats: state.incentive_payment_cap_sats(),
         seeding,
         seeded_torrents,
+        vtr_min_holding_sats: handle.rpc_state.vtr_min_holding_sats,
+        vtr_min_holding_age_secs: handle.rpc_state.vtr_min_holding_age_secs,
         torrent_encryption: vtorrent_torrent::mse::mode().as_str().to_string(),
         settlement_last_error,
         settlement_next_attempt_at,
@@ -1164,7 +1168,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn add_torrent_requires_the_configured_vtr_holding() {
+    async fn torrent_settings_report_the_holding_policy_enforced_on_add() {
         use tauri::Manager;
 
         let app = tauri::test::mock_builder()
@@ -1183,8 +1187,8 @@ mod tests {
         *state.wallet_path.lock().unwrap() = Some(wallet_path);
 
         let mut rpc = vtorrent_rpc::state::AppState::new();
-        rpc.vtr_min_holding_sats = 1;
-        rpc.vtr_min_holding_age_secs = 0;
+        rpc.vtr_min_holding_sats = 2_500_000_000;
+        rpc.vtr_min_holding_age_secs = 900;
         *rpc.wallet_change_address.write().await = Some(address.clone());
         *rpc.wallet_wif.write().await = Some(zeroize::Zeroizing::new(wif));
         *rpc.wallet_unlock_expiry.write().await = Some(0);
@@ -1197,6 +1201,11 @@ mod tests {
             incentive_shutdown: None,
         });
 
+        let settings = get_torrent_settings(state.clone()).await.unwrap();
+        let response = serde_json::to_value(settings).unwrap();
+        assert_eq!(response["vtrMinHoldingSats"], 2_500_000_000_u64);
+        assert_eq!(response["vtrMinHoldingAgeSecs"], 900);
+
         let source = format!(
             "magnet:?xt=urn:btih:{}&dn=holding-gate.bin",
             "ab".repeat(20)
@@ -1205,7 +1214,9 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("requires holding at least"),
+            error
+                .to_string()
+                .contains("requires holding at least 25.00 VTR"),
             "{error}"
         );
         assert!(rpc.torrent_sessions.read().await.list_sessions().is_empty());
