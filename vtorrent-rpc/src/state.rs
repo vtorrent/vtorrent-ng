@@ -192,6 +192,8 @@ pub struct AppState {
     /// Cancellation tokens for active torrent engine tasks, keyed by session id.
     pub torrent_cancels:
         Arc<RwLock<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>>,
+    /// Tracks running engines, including paused engines still saving their final state.
+    pub torrent_tasks: tokio_util::task::TaskTracker,
     /// Inbound seeder registry when the operator enabled `--torrent-listen`.
     /// Registered torrents are served to inbound peers.
     pub torrent_seeder: Arc<RwLock<Option<Arc<vtorrent_torrent::seed::SeederRegistry>>>>,
@@ -423,6 +425,7 @@ impl AppState {
             torrent_limits: Arc::new(vtorrent_torrent::limits::TorrentRateLimiter::new(0, 0)),
             seed_ratio_target: Arc::new(RwLock::new(0.0)),
             torrent_cancels: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            torrent_tasks: Default::default(),
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
             incentive_ledger_path: None,
@@ -535,6 +538,7 @@ impl AppState {
             torrent_limits: Arc::new(vtorrent_torrent::limits::TorrentRateLimiter::new(0, 0)),
             seed_ratio_target: Arc::new(RwLock::new(0.0)),
             torrent_cancels: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            torrent_tasks: Default::default(),
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
             incentive_ledger_path: None,

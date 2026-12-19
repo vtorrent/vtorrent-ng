@@ -775,12 +775,14 @@ pub async fn run_engine(
     let announce_deadline = tokio::time::Instant::now() + ANNOUNCE_DEADLINE;
     let peer_id = crate::peer_wire::random_peer_id(); // unique per session/process
     let trackers: Vec<String> = trackers.into_iter().take(MAX_TRACKER_ATTEMPTS).collect();
-    let mut peers = match tokio::time::timeout_at(
+    let announce = tokio::time::timeout_at(
         announce_deadline,
         announce_trackers(announce_port, &trackers, &metainfo, peer_id, left),
-    )
-    .await
-    {
+    );
+    let Some(announced) = cancel.run_until_cancelled(announce).await else {
+        return;
+    };
+    let mut peers = match announced {
         Ok(Some(p)) => p,
         Ok(None) => {
             let mut guard = sessions.write().await;
@@ -798,10 +800,14 @@ pub async fn run_engine(
     // If no peers were found via trackers, fall back to DHT (BEP-5), unless
     // the torrent is private or the node runs with --no-dht or --isolated.
     if peers.is_empty() && metainfo.may_use_dht() && crate::dht::dht_enabled() {
-        let dht = crate::dht::DhtClient::with_default_bootstrap_async().await;
-        if let Ok(Ok(dht_peers)) =
+        let lookup = async {
+            let dht = crate::dht::DhtClient::with_default_bootstrap_async().await;
             tokio::time::timeout_at(announce_deadline, dht.get_peers(&metainfo.info_hash)).await
-        {
+        };
+        let Some(result) = cancel.run_until_cancelled(lookup).await else {
+            return;
+        };
+        if let Ok(Ok(dht_peers)) = result {
             peers = dht_peers;
         }
     }
@@ -835,17 +841,21 @@ pub async fn run_engine(
             let Some(addr) = peer_socket_addr(peer) else {
                 continue;
             };
-            let connected = tokio::time::timeout_at(
+            let connect = tokio::time::timeout_at(
                 metadata_deadline,
                 PeerConnection::connect(addr, metainfo.info_hash, peer_id),
-            )
-            .await;
+            );
+            let Some(connected) = cancel.run_until_cancelled(connect).await else {
+                return;
+            };
             if let Ok(Ok(mut conn)) = connected {
-                let fetched = tokio::time::timeout_at(
+                let fetch = tokio::time::timeout_at(
                     metadata_deadline,
                     fetch_metadata_from_peer(&mut conn, metainfo.info_hash),
-                )
-                .await;
+                );
+                let Some(fetched) = cancel.run_until_cancelled(fetch).await else {
+                    return;
+                };
                 if let Ok(Some((full, raw_torrent))) = fetched {
                     if let Some(path) = metadata_path.as_ref() {
                         if let Err(error) = write_metadata_sidecar(path, &raw_torrent).await {
@@ -934,6 +944,9 @@ pub async fn run_engine(
         // Phase 2: verify each claimed piece against disk (async, no lock).
         let mut unverified: Vec<u32> = Vec::new();
         for i in claimed {
+            if cancel.is_cancelled() {
+                return;
+            }
             if !piece_on_disk_matches(&metainfo, &download_dir, i).await {
                 unverified.push(i);
             }
@@ -1069,6 +1082,14 @@ pub async fn run_engine(
     loop {
         let mut new_pex: Option<SocketAddr> = None;
         tokio::select! {
+            _ = shared_cancel.cancelled() => {
+                // A stalled peer must not prevent writing the final resume bitfield.
+                let drain = async { while tasks.join_next().await.is_some() {} };
+                if tokio::time::timeout(Duration::from_secs(2), drain).await.is_err() {
+                    tasks.shutdown().await;
+                }
+                break;
+            }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {
                 pool.task_finished();
             }

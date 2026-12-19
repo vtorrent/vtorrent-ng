@@ -5,6 +5,7 @@ use crate::engine::FileLayout;
 use crate::metainfo::Metainfo;
 use crate::scheduler::PieceTracker;
 use tokio::io::AsyncWriteExt;
+use tokio_util::sync::CancellationToken;
 
 pub fn resume_file_path(
     download_dir: &std::path::Path,
@@ -891,10 +892,44 @@ async fn ensure_torrent_marker(
     }
 }
 
+/// Check for reusable data before starting the engine. Stop between piece
+/// reads, never in the middle of a marker or resume-file write.
+pub async fn adopt_for_download(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+    cancel: &CancellationToken,
+) -> std::io::Result<u32> {
+    match adopt_complete(metainfo, download_dir, cancel).await {
+        Ok(()) => Ok(metainfo.piece_count),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            match adopt_owned_pieces(metainfo, download_dir, cancel).await? {
+                0 => adopt_unowned_pieces(metainfo, download_dir, cancel).await,
+                verified => Ok(verified),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn check_cancelled(cancel: &CancellationToken) -> std::io::Result<()> {
+    if cancel.is_cancelled() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
 /// Adopt a complete legacy download only after verifying every torrent piece.
 pub async fn adopt_existing_torrent(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
+) -> std::io::Result<()> {
+    adopt_complete(metainfo, download_dir, &CancellationToken::new()).await
+}
+
+async fn adopt_complete(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+    cancel: &CancellationToken,
 ) -> std::io::Result<()> {
     let invalid = || {
         std::io::Error::new(
@@ -925,10 +960,12 @@ pub async fn adopt_existing_torrent(
         .await
         .ok_or_else(invalid)?;
     for piece in 0..metainfo.piece_count {
+        check_cancelled(cancel)?;
         if !piece_on_disk_matches(metainfo, download_dir, piece).await {
             return Err(invalid());
         }
     }
+    check_cancelled(cancel)?;
     let marker = marker_path(&base, metainfo);
     match read_marker(&marker).await {
         Ok(value) if value == marker_value(&metainfo.info_hash) => return Ok(()),
@@ -968,6 +1005,14 @@ pub async fn adopt_existing_torrent(
 pub async fn adopt_partial_torrent(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
+) -> std::io::Result<u32> {
+    adopt_owned_pieces(metainfo, download_dir, &CancellationToken::new()).await
+}
+
+async fn adopt_owned_pieces(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+    cancel: &CancellationToken,
 ) -> std::io::Result<u32> {
     let invalid = || {
         std::io::Error::new(
@@ -1010,11 +1055,13 @@ pub async fn adopt_partial_torrent(
     let mut tracker = PieceTracker::new(metainfo.piece_count);
     let mut verified = 0;
     for piece in 0..metainfo.piece_count {
+        check_cancelled(cancel)?;
         if piece_on_disk_matches(metainfo, download_dir, piece).await {
             tracker.mark_have(piece);
             verified += 1;
         }
     }
+    check_cancelled(cancel)?;
     if verified == 0 {
         return Ok(0);
     }
@@ -1038,6 +1085,14 @@ pub async fn adopt_partial_torrent(
 pub async fn adopt_unowned_partial_torrent(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
+) -> std::io::Result<u32> {
+    adopt_unowned_pieces(metainfo, download_dir, &CancellationToken::new()).await
+}
+
+async fn adopt_unowned_pieces(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+    cancel: &CancellationToken,
 ) -> std::io::Result<u32> {
     let invalid = || {
         std::io::Error::new(
@@ -1105,11 +1160,13 @@ pub async fn adopt_unowned_partial_torrent(
     let mut tracker = PieceTracker::new(metainfo.piece_count);
     let mut verified = 0u32;
     for piece in 0..metainfo.piece_count {
+        check_cancelled(cancel)?;
         if piece_on_disk_matches(metainfo, download_dir, piece).await {
             tracker.mark_have(piece);
             verified += 1;
         }
     }
+    check_cancelled(cancel)?;
     if verified == 0 {
         return Ok(0);
     }

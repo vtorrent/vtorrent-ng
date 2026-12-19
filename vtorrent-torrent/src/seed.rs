@@ -500,7 +500,9 @@ pub async fn run_seeder(
         "Torrent seeder listening for inbound peers"
     );
 
+    let mut tasks = tokio::task::JoinSet::new();
     spawn_tracker_announces(
+        &mut tasks,
         advertised_port,
         state.our_peer_id,
         Arc::clone(&state.registry),
@@ -512,7 +514,11 @@ pub async fn run_seeder(
     let per_ip: Arc<StdMutex<HashMap<std::net::IpAddr, usize>>> =
         Arc::new(StdMutex::new(HashMap::new()));
     loop {
-        let permit = match slots.clone().acquire_owned().await {
+        while tasks.try_join_next().is_some() {}
+        let permit = match tokio::select! {
+            _ = state.cancel.cancelled() => break,
+            result = slots.clone().acquire_owned() => result,
+        } {
             Ok(permit) => permit,
             Err(_) => break,
         };
@@ -551,7 +557,7 @@ pub async fn run_seeder(
             ip,
         };
         let state = state.clone();
-        tokio::spawn(async move {
+        tasks.spawn(async move {
             let _ip_slot = ip_slot;
             if let Err(error) = serve_connection(stream, addr, state).await {
                 tracing::debug!(peer = %addr, "Inbound torrent peer ended: {}", error);
@@ -560,6 +566,14 @@ pub async fn run_seeder(
         });
     }
 
+    drop(listener);
+    let drain = async { while tasks.join_next().await.is_some() {} };
+    if tokio::time::timeout(Duration::from_secs(2), drain)
+        .await
+        .is_err()
+    {
+        tasks.shutdown().await;
+    }
     tracing::info!("Torrent seeder stopped");
     Ok(())
 }
@@ -570,13 +584,14 @@ pub async fn run_seeder(
 /// discoverable immediately instead of waiting for the next 30-minute tick.
 /// The first announce for a torrent is `started`, later ones carry no event.
 fn spawn_tracker_announces(
+    tasks: &mut tokio::task::JoinSet<()>,
     port: u16,
     peer_id: [u8; 20],
     registry: Arc<SeederRegistry>,
     sessions: Arc<RwLock<SessionManager>>,
     cancel: CancellationToken,
 ) {
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let mut announced: HashMap<[u8; 20], std::time::Instant> = HashMap::new();
         loop {
             // Evicted sessions must not be announced forever. Prune the
@@ -685,7 +700,14 @@ async fn announce_to_trackers(
 /// Serve one inbound peer connection.
 async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederState) -> Result<()> {
     let known = state.registry.info_hashes().await;
-    let (info_hash, peer_id, mut conn) = PeerConnection::accept(stream, &known).await?;
+    let Some(handshake) = state
+        .cancel
+        .run_until_cancelled(PeerConnection::accept(stream, &known))
+        .await
+    else {
+        return Ok(());
+    };
+    let (info_hash, peer_id, mut conn) = handshake?;
     tracing::debug!(
         peer = %addr,
         encrypted = conn.is_encrypted(),

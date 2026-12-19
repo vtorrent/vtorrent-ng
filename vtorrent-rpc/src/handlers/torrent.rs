@@ -736,7 +736,10 @@ pub async fn spawn_torrent_engine(
     let state_for_metadata = state.clone();
     let sid = session_id.clone();
     let engine_sessions = Arc::clone(&sessions);
-    tokio::spawn(async move {
+    state.torrent_tasks.spawn(async move {
+        if cancel.is_cancelled() || state_for_metadata.torrent_tasks.is_closed() {
+            return;
+        }
         // Adoption is best effort and runs in the engine task so adding a
         // torrent returns without hashing a large existing download.
         let adopt_metainfo = {
@@ -746,57 +749,12 @@ pub async fn spawn_torrent_engine(
                 .ok()
                 .map(|session| session.metainfo.clone())
         };
-        if let Some(metainfo) = adopt_metainfo.as_ref() {
-            if !metainfo.name.is_empty() {
-                match vtorrent_torrent::engine_disk::adopt_existing_torrent(metainfo, &download_dir)
-                    .await
-                {
-                    Ok(()) => tracing::info!(
-                        info_hash = %hex::encode(metainfo.info_hash),
-                        "Adopted existing torrent data"
-                    ),
-                    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                        match vtorrent_torrent::engine_disk::adopt_partial_torrent(
-                            metainfo,
-                            &download_dir,
-                        )
-                        .await
-                        {
-                            Ok(0) => {
-                                match vtorrent_torrent::engine_disk::adopt_unowned_partial_torrent(
-                                    metainfo,
-                                    &download_dir,
-                                )
-                                .await
-                                {
-                                    Ok(0) => {}
-                                    Ok(verified) => tracing::info!(
-                                        info_hash = %hex::encode(metainfo.info_hash),
-                                        verified,
-                                        "Adopted verified unowned partial torrent data"
-                                    ),
-                                    Err(error) => tracing::debug!(
-                                        info_hash = %hex::encode(metainfo.info_hash),
-                                        "Unowned partial torrent data was not adopted: {error}"
-                                    ),
-                                }
-                            }
-                            Ok(verified) => tracing::info!(
-                                info_hash = %hex::encode(metainfo.info_hash),
-                                verified,
-                                "Adopted verified pieces from a partial torrent"
-                            ),
-                            Err(error) => tracing::debug!(
-                                info_hash = %hex::encode(metainfo.info_hash),
-                                "Partial torrent data was not adopted: {error}"
-                            ),
-                        }
-                    }
-                    Err(error) => tracing::debug!(
-                        info_hash = %hex::encode(metainfo.info_hash),
-                        "Existing torrent data was not adopted: {error}"
-                    ),
-                }
+        if let Some(metainfo) = adopt_metainfo.filter(|info| !info.name.is_empty()) {
+            match vtorrent_torrent::engine_disk::adopt_for_download(&metainfo, &download_dir, &cancel).await {
+                Ok(0) => {}
+                Ok(verified) => tracing::info!(info_hash = %hex::encode(metainfo.info_hash), verified, "Adopted existing torrent pieces"),
+                Err(_) if cancel.is_cancelled() => return,
+                Err(error) => tracing::debug!(info_hash = %hex::encode(metainfo.info_hash), "Existing torrent data was not adopted: {error}"),
             }
         }
 
@@ -807,6 +765,9 @@ pub async fn spawn_torrent_engine(
         let mut attempt = 0;
         let mut last_bytes = 0u64;
         loop {
+            if cancel.is_cancelled() {
+                break;
+            }
             if state_for_metadata.vtr_min_holding_sats > 0 {
                 if let Err(error) = crate::handlers::wallet::require_vtr_holding(
                     &state_for_metadata,
@@ -929,7 +890,10 @@ pub async fn spawn_torrent_engine(
                         delay_secs = delay,
                         "Torrent engine returned without completing; retrying with backoff"
                     );
-                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(delay)) => {}
+                    }
                 }
                 EngineStep::Fail => {
                     let progress = if total > 0 {
@@ -2263,6 +2227,37 @@ mod tests {
             single_file: false,
             is_private: false,
         }
+    }
+
+    #[tokio::test]
+    async fn cancelling_during_verification_does_not_adopt_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new();
+        let mut info = recheck_metainfo();
+        info.piece_count = 128;
+        info.total_size = 512;
+        info.files[0].length = 512;
+        info.pieces = vec![info.pieces[0]; 128];
+        std::fs::create_dir(dir.path().join("payload")).unwrap();
+        std::fs::write(dir.path().join("payload/data"), b"good".repeat(128)).unwrap();
+        let session = TorrentSession::new(info, String::new());
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        start_or_queue_torrent(&state, &id, dir.path().to_owned()).await;
+        let sessions = state.torrent_sessions.write().await;
+        tokio::task::yield_now().await;
+        state.torrent_cancels.read().await[&id].cancel();
+        drop(sessions);
+        state.torrent_tasks.close();
+        state.torrent_tasks.wait().await;
+        assert!(
+            !dir.path().join("payload/.vtorrent-torrent").exists(),
+            "cancelled engine claimed the directory"
+        );
     }
 
     #[tokio::test]
