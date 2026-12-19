@@ -14,16 +14,7 @@ describe('vTorrent desktop restart journey', () => {
         document.getElementById('card-open')?.click()
       })
     }
-    try {
-      await pass.waitForDisplayed({ timeout: 30000 })
-    } catch (error) {
-      console.log(`restart url: ${await browser.getUrl()}`)
-      console.log(`restart source: ${(await browser.getPageSource()).slice(0, 4000)}`)
-      await browser.saveScreenshot(
-        '/home/pnoch/Development/vtorrent-ng/target/desktop-e2e/restart-failure.png',
-      )
-      throw error
-    }
+    await pass.waitForDisplayed({ timeout: 30000 })
     await pass.setValue('journey-webdriver-pass')
     await $('button[type="submit"]').click()
 

@@ -2,17 +2,7 @@
 describe('vTorrent desktop testnet journey', () => {
   it('creates a wallet and drives the faucet button', async () => {
     const createCard = await $('#card-create')
-    try {
-      await createCard.waitForDisplayed({ timeout: 30000 })
-    } catch (error) {
-      console.log(`title: ${await browser.getTitle()}`)
-      console.log(`url: ${await browser.getUrl()}`)
-      console.log(`source: ${(await browser.getPageSource()).slice(0, 1200)}`)
-      await browser.saveScreenshot(
-        '/home/pnoch/Development/vtorrent-ng/target/desktop-e2e/failure.png',
-      )
-      throw error
-    }
+    await createCard.waitForDisplayed({ timeout: 30000 })
     await createCard.click()
 
     const testnet = await $('[data-testid="network-testnet"]')
@@ -26,22 +16,14 @@ describe('vTorrent desktop testnet journey', () => {
     const statusCard = await $('[data-testid="testnet-status-card"]')
     await statusCard.waitForDisplayed({ timeout: 90000 })
 
-    try {
-      await browser.waitUntil(async () => {
-        const text = await statusCard.getText()
-        const match = text.match(/height (\d+)/)
-        return match ? Number(match[1]) > 100 : false
-      }, {
-        timeout: 120000,
-        timeoutMsg: 'desktop node did not advance past height 1',
-      })
-    } catch (error) {
-      console.log(`status: ${await statusCard.getText()}`)
-      await browser.saveScreenshot(
-        '/home/pnoch/Development/vtorrent-ng/target/desktop-e2e/failure-sync.png',
-      )
-      throw error
-    }
+    await browser.waitUntil(async () => {
+      const text = await statusCard.getText()
+      const match = text.match(/height (\d+)/)
+      return match ? Number(match[1]) > 100 : false
+    }, {
+      timeout: 120000,
+      timeoutMsg: 'desktop node did not advance past height 100',
+    })
 
     const claim = await $('[data-testid="testnet-faucet-claim"]')
     await claim.waitForEnabled({ timeout: 90000 })
