@@ -146,7 +146,15 @@ describe('torrent controls', () => {
   it('shows the VTR holding requirement in the add form', () => {
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: /Add Torrent/ }))
-    expect(screen.getByText(/Downloads require holding 100 VTR/)).toBeInTheDocument()
+    expect(screen.getByText(/Downloads require holding 100 VTR\./)).toBeInTheDocument()
+  })
+
+  it('explains how to enable inbound seeding on the daemon separately from settlement', () => {
+    renderPage()
+    expect(screen.queryByTestId('torrent-seeding-toggle')).not.toBeInTheDocument()
+    expect(screen.getByText(/Inbound seeding is off/)).toHaveTextContent('--torrent-listen')
+    expect(screen.getByText(/0\.5 VTR per GiB/)).toBeInTheDocument()
+    expect(screen.queryByText(/automatic settlement require the daemon/)).not.toBeInTheDocument()
   })
 
   it('brackets IPv6 peer addresses in the diagnostics', () => {

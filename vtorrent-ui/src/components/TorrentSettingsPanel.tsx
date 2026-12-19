@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { AlertCircle, CheckCircle, Gauge, RefreshCw } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
-import { setTorrentSeeding, setTorrentSettings, useTorrentSettings, type TorrentEncryption, type TorrentSettings } from '../hooks/useNode'
+import { setTorrentSeeding, setTorrentSettings, type useTorrentSettings, type TorrentEncryption, type TorrentSettings } from '../hooks/useNode'
 
 const COIN_SATS = 100_000_000
 
@@ -61,8 +61,9 @@ export function SettlementNotice({
   )
 }
 
-export default function TorrentSettingsPanel() {
-  const { data: settings, loading, error, refresh } = useTorrentSettings(30_000)
+export default function TorrentSettingsPanel({
+  data: settings, loading, error, refresh,
+}: ReturnType<typeof useTorrentSettings>) {
   const [dirDraft, setDirDraft] = useState<string | null>(null)
   const [downloadDraft, setDownloadDraft] = useState<string | null>(null)
   const [uploadDraft, setUploadDraft] = useState<string | null>(null)

@@ -8,26 +8,27 @@ const backend = vi.hoisted(() => ({
   set: vi.fn(),
 }))
 
+const settings = {
+  data: {
+    downloadDir: '/tmp/downloads',
+    downloadLimitBytesPerSec: 0,
+    uploadLimitBytesPerSec: 0,
+    seedRatioTarget: 0,
+    incentiveBudgetSats: 1_000_000_000,
+    incentivePaymentCapSats: 100_000_000,
+    portMappingEnabled: true,
+    seeding: false,
+    seededTorrents: 0,
+    vtrMinHoldingSats: 0,
+    vtrMinHoldingAgeSecs: 0,
+    torrentEncryption: 'prefer' as const,
+  },
+  loading: false,
+  error: null,
+  refresh: vi.fn(),
+}
+
 vi.mock('../hooks/useNode', () => ({
-  useTorrentSettings: () => ({
-    data: {
-      downloadDir: '/tmp/downloads',
-      downloadLimitBytesPerSec: 0,
-      uploadLimitBytesPerSec: 0,
-      seedRatioTarget: 0,
-      incentiveBudgetSats: 1_000_000_000,
-      incentivePaymentCapSats: 100_000_000,
-      portMappingEnabled: true,
-      seeding: false,
-      seededTorrents: 0,
-      vtrMinHoldingSats: 0,
-      vtrMinHoldingAgeSecs: 0,
-      torrentEncryption: 'prefer',
-    },
-    loading: false,
-    error: null,
-    refresh: vi.fn(),
-  }),
   setTorrentSettings: backend.set,
   setTorrentSeeding: vi.fn(),
 }))
@@ -40,7 +41,7 @@ describe('torrent settings panel', () => {
   afterEach(cleanup)
 
   it('saves the directory, limits, and seed ratio', async () => {
-    render(<TorrentSettingsPanel />)
+    render(<TorrentSettingsPanel {...settings} />)
     fireEvent.change(screen.getByTestId('torrent-download-dir'), {
       target: { value: '/tmp/torrents' },
     })
@@ -75,7 +76,7 @@ describe('torrent settings panel', () => {
   })
 
   it('saves the peer encryption mode', async () => {
-    render(<TorrentSettingsPanel />)
+    render(<TorrentSettingsPanel {...settings} />)
     fireEvent.change(screen.getByTestId('torrent-encryption'), {
       target: { value: 'require' },
     })
@@ -88,7 +89,7 @@ describe('torrent settings panel', () => {
 
   it('saves the automatic port-mapping preference', async () => {
     ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
-    render(<TorrentSettingsPanel />)
+    render(<TorrentSettingsPanel {...settings} />)
     fireEvent.click(screen.getByTestId('torrent-port-mapping-enabled'))
     fireEvent.click(screen.getByTestId('torrent-settings-save'))
     await waitFor(() =>
@@ -151,7 +152,7 @@ describe('torrent settings panel', () => {
   })
 
   it('rejects a settlement cap above the budget without invoking the backend', async () => {
-    render(<TorrentSettingsPanel />)
+    render(<TorrentSettingsPanel {...settings} />)
     fireEvent.change(screen.getByTestId('torrent-incentive-budget'), {
       target: { value: '1' },
     })

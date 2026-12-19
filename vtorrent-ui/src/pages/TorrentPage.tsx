@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { describeError } from '../api'
+import { describeError, isTauri } from '../api'
 import {
   Upload, Download, Play, Pause, Trash2, Plus,
   Coins, TrendingUp, HardDrive, Users, RefreshCw, AlertCircle, Wrench, ListChecks, Gauge, Timer,
@@ -75,7 +75,8 @@ function EmptyState({ title, action }: { title: string; action: string }) {
 export default function TorrentPage() {
   const navigate = useNavigate()
   const { data: sessions, loading, error, refresh } = useTorrentSessions(5_000)
-  const { data: torrentSettings } = useTorrentSettings(30_000)
+  const settings = useTorrentSettings(30_000)
+  const torrentSettings = settings.data
   const inboundSeeding = torrentSettings?.seeding ?? false
   const showSeedingNote = torrentSettings !== null && !inboundSeeding
   const [showAdd, setShowAdd] = useState(false)
@@ -276,12 +277,13 @@ export default function TorrentPage() {
         </p>
       )}
 
-      <TorrentSettingsPanel />
+      <TorrentSettingsPanel {...settings} />
 
       {showSeedingNote && (
         <p className="text-xs text-amber-300">
-          Inbound seeding is off. Completed downloads are not served to peers;
-          enable it in Torrent settings.
+          Inbound seeding is off. {isTauri()
+            ? 'Enable it in Torrent settings to share completed downloads.'
+            : <>Start the daemon with <code>--torrent-listen</code> to share completed downloads.</>}
         </p>
       )}
 
@@ -402,9 +404,9 @@ export default function TorrentPage() {
           <div>
             <p className="text-vtorrent-300 font-medium text-sm mb-1">How VTR Incentives Work</p>
             <p className="text-gray-400 text-xs leading-relaxed">
-              <strong className="text-gray-300">Seeders earn VTR</strong> — for every GB you upload, you receive VTR proportional to your upload ratio.
-              <strong className="text-gray-300"> Leechers pay VTR</strong> — downloads from incentivized peers are settled against signed bandwidth receipts.
-              The daemon settles these payments periodically on-chain. The desktop app manages downloads and settings; inbound seeding and automatic settlement require the daemon with <code>--torrent-listen</code> and the incentive ledger enabled.
+              Downloaders pay seeders 0.5 VTR per GiB of data recorded in signed bandwidth receipts.{' '}
+              {isTauri() ? 'The desktop app' : 'The daemon'} settles payments automatically on-chain
+              within your budget and per-payment cap. Inbound seeding can stay off for payments.
             </p>
           </div>
         </div>
