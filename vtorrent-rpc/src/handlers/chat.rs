@@ -963,8 +963,15 @@ mod tests {
         let (transport, _sent_rx) = TestTransport::new([0xB1; 32]);
         let _runtime = install_runtime(&state, Some(Arc::new(transport))).await;
 
+        assert!(state.chat_secrets.read().await.is_empty());
         let (status, profile) = post(&state, "/api/v1/chat/enable", serde_json::json!({})).await;
         assert_eq!(status, StatusCode::OK, "{profile}");
+        assert!(dir.path().join("wallet.json").is_file());
+        assert!(state
+            .chat_secrets
+            .read()
+            .await
+            .contains_key(NETWORK.as_str()));
         assert_eq!(profile["enabled"], true);
         assert!(profile["qr"].as_str().unwrap().starts_with("vtrchat1:"));
         let worker_key = profile["signing_key"].as_str().unwrap().to_string();
@@ -2066,6 +2073,10 @@ mod tests {
         *state.wallet_encrypted.write().await =
             Some(vtorrent_wallet::encryption::encrypt_wallet(&plaintext, PASS).unwrap());
         unlock_with_passphrase(&state, PASS, None, 0).await.unwrap();
+        crate::chat_wallet::ensure_chat_secrets(&state, NETWORK, unix_now())
+            .await
+            .expect("prepare the wallet identity before timed overlay commands");
+        assert!(dir.join("wallet.json").is_file());
         state
     }
 
