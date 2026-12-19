@@ -99,6 +99,7 @@ pub struct PeerManager {
     advertised_height: Arc<AtomicU32>,
     /// Our listen address.
     pub listen_addr: String,
+    listeners: tokio::task::JoinSet<()>,
     /// Connected peers: addr → Peer.
     peers: HashMap<SocketAddr, Peer>,
     /// Channel for receiving peer events.
@@ -233,6 +234,7 @@ impl PeerManager {
             best_height,
             advertised_height: Arc::new(AtomicU32::new(best_height)),
             listen_addr: listen_addr.to_string(),
+            listeners: tokio::task::JoinSet::new(),
             peers: HashMap::new(),
             event_rx,
             event_tx,
@@ -271,7 +273,7 @@ impl PeerManager {
         let accept_nonces = self.sent_version_nonces.clone();
         let network_magic = self.network_magic;
 
-        tokio::spawn(async move {
+        self.listeners.spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((stream, peer_addr)) => {
@@ -333,6 +335,11 @@ impl PeerManager {
         });
 
         Ok(())
+    }
+
+    /// Release the listening sockets before another node binds the same ports.
+    pub async fn stop_listening(&mut self) {
+        self.listeners.shutdown().await;
     }
 
     /// Connect to a specific peer address.
@@ -1158,6 +1165,32 @@ mod tests {
 
     fn test_addr(port: u16) -> SocketAddr {
         format!("127.0.0.1:{}", port).parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn dropping_manager_releases_idle_listener() {
+        let addr = TcpListener::bind(test_addr(0))
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut pm = PeerManager::new_testnet(0, &addr.to_string());
+        pm.start().await.unwrap();
+        assert!(TcpListener::bind(addr).await.is_err());
+        drop(pm);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match TcpListener::bind(addr).await {
+                    Ok(_) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                        tokio::task::yield_now().await
+                    }
+                    Err(e) => panic!("rebind failed: {e}"),
+                }
+            }
+        })
+        .await
+        .expect("the idle listener must stop without another inbound connection");
     }
 
     #[tokio::test]

@@ -1055,7 +1055,7 @@ impl Node {
         loop {
             if *self.stop_rx.borrow() {
                 tracing::info!("Node stop requested; leaving the event loop");
-                break Ok(());
+                break;
             }
             tokio::select! {
                 // Cooperative stop: a Tauri or daemon caller can ask the node
@@ -1063,7 +1063,7 @@ impl Node {
                 changed = self.stop_rx.changed() => {
                     if changed.is_ok() && *self.stop_rx.borrow() {
                         tracing::info!("Node stop requested; leaving the event loop");
-                        break Ok(());
+                        break;
                     }
                 }
                 // Poll peer events every 100ms
@@ -1353,6 +1353,8 @@ impl Node {
                 }
             }
         }
+        self.peer_manager.stop_listening().await;
+        Ok(())
     }
 
     /// Bootstrap peer discovery using the BitTorrent DHT network AND
