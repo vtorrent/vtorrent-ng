@@ -45,6 +45,11 @@ const torrent = vi.hoisted(() => ({
   vtrNextPaymentRetryAt: 0,
 }))
 
+const sessionRequest = vi.hoisted((): { loading: boolean; error: string | null } => ({
+  loading: false,
+  error: null,
+}))
+
 const pageMocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   retryPayment: vi.fn(),
@@ -52,9 +57,8 @@ const pageMocks = vi.hoisted(() => ({
 
 vi.mock('../hooks/useNode', () => ({
   useTorrentSessions: () => ({
-    data: [torrent],
-    loading: false,
-    error: null,
+    data: sessionRequest.loading ? [] : [torrent],
+    ...sessionRequest,
     refresh: pageMocks.refresh,
   }),
   addTorrent: vi.fn(),
@@ -117,7 +121,13 @@ function readChatState(): Record<string, unknown> {
 }
 
 describe('torrent controls', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    sessionRequest.loading = false
+    sessionRequest.error = null
+    torrent.uploadedBytes = 0
+    torrent.vtrPendingEarnedSatoshis = 0
+  })
 
   it('pauses a running torrent', async () => {
     renderPage()
@@ -165,7 +175,28 @@ describe('torrent controls', () => {
   it('shows the lifetime earnings summary and export control', () => {
     renderPage()
     expect(screen.getByText('Lifetime earned')).toBeInTheDocument()
-    expect(screen.getByTestId('torrent-export-earnings')).toBeInTheDocument()
+    expect(screen.getByText('No uploads yet')).toBeInTheDocument()
+    expect(screen.getByTestId('torrent-export-earnings')).toBeEnabled()
+  })
+
+  it('distinguishes pending uploads from a session with no uploads', () => {
+    torrent.uploadedBytes = 16 * 1024 * 1024
+    torrent.vtrPendingEarnedSatoshis = 781_250
+    renderPage()
+    expect(screen.queryByText(/No uploads yet/)).not.toBeInTheDocument()
+    expect(screen.getByText('16.0 MB uploaded · pending +0.0078125 VTR')).toBeInTheDocument()
+  })
+
+  it('prevents exporting an empty CSV while the first session request is pending', () => {
+    sessionRequest.loading = true
+    renderPage()
+    expect(screen.getByTestId('torrent-export-earnings')).toBeDisabled()
+  })
+
+  it('prevents exporting stale earnings if the session request failed', () => {
+    sessionRequest.error = 'Node unavailable'
+    renderPage()
+    expect(screen.getByTestId('torrent-export-earnings')).toBeDisabled()
   })
 
   it('shows the ETA and opens per-torrent limits', () => {

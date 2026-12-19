@@ -208,7 +208,8 @@ export default function TorrentPage() {
           </button>
           <button
             onClick={() => downloadTorrentEarningsCsv(sessions)}
-            className="btn-secondary flex items-center gap-2 text-xs"
+            disabled={loading || error !== null}
+            className="btn-secondary flex items-center gap-2 text-xs disabled:opacity-50"
             data-testid="torrent-export-earnings"
             title="Download a CSV of torrent earnings and failures"
           >
@@ -243,7 +244,7 @@ export default function TorrentPage() {
           <p className="text-[11px] text-gray-500 mt-1">
             {earnings.yieldSatsPerGiB > 0
               ? `≈ ${formatVTR(earnings.yieldSatsPerGiB)}/GiB`
-              : 'No uploads yet'}
+              : earnings.uploadedBytes > 0 ? `${formatSize(earnings.uploadedBytes)} uploaded` : 'No uploads yet'}
             {earnings.pendingEarnedSats > 0 && ` · pending +${formatVTR(earnings.pendingEarnedSats)}`}
           </p>
         </div>

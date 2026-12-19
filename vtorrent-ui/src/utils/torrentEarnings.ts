@@ -14,8 +14,7 @@ export interface TorrentEarningsSummary {
   errored: number
 }
 
-/// Aggregate the per-session incentive fields. `vtrEarnedSatoshis` is lifetime
-/// earned and already includes pending amounts; do not add pending on top.
+/// The node reports settled earnings separately from pending estimates.
 export function summarizeTorrentEarnings(sessions: TorrentSession[]): TorrentEarningsSummary {
   const total = (pick: (session: TorrentSession) => number) =>
     sessions.reduce((sum, session) => sum + pick(session), 0)
