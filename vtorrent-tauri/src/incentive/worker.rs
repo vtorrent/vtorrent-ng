@@ -29,9 +29,12 @@ pub const DEFAULT_INCENTIVE_BUDGET_SATS: u64 = 10 * vtorrent_torrent::incentive:
 /// Daemon-default per-payment cap (1 VTR).
 pub const DEFAULT_INCENTIVE_PAYMENT_CAP_SATS: u64 = vtorrent_torrent::incentive::COIN;
 
-/// Sends a shutdown request; the worker acknowledges after flushing the journal
-/// and saving the ledger.
-pub type IncentiveShutdown = mpsc::Sender<oneshot::Sender<()>>;
+/// Owns the settlement loop and its payment worker for one unlocked wallet.
+#[derive(Debug)]
+pub struct IncentiveShutdown {
+    stop: oneshot::Sender<()>,
+    tasks: tokio::task::JoinSet<()>,
+}
 
 /// Open the durable incentive state, reconcile a previous process's payments,
 /// and start the settlement loop.
@@ -272,7 +275,8 @@ pub async fn start(
     let payment_tx_submit = rpc_state.tx_submit.clone();
     let intent_store_for_worker = intent_store.clone();
     let (payment_result_tx, mut payment_result_rx) = mpsc::unbounded_channel::<PaymentResult>();
-    tokio::spawn(async move {
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async move {
         while let Some(payment) = payment_receiver.recv().await {
             let peer_address = payment.peer_address.clone();
             let staking_address = payment_staking_address.read().await.clone();
@@ -390,31 +394,20 @@ pub async fn start(
     let mut emitted_total = ledger.emitted_total;
     let ledger_path = incentive_ledger_path;
     let intent_store_for_settlement = intent_store;
-    let (ledger_tx, mut ledger_shutdown_rx) = mpsc::channel::<oneshot::Sender<()>>(1);
+    let (stop, mut ledger_shutdown_rx) = oneshot::channel();
     // Periodic torrent incentive settlement — runs every 5 minutes; the loop
     // itself polls every 5 seconds so payment results and txids are drained
     // promptly. `needs_settlement` enforces the settlement cadence.
     let torrent_sessions_for_settlement = Arc::clone(&rpc_state.torrent_sessions);
     let incentive_retry_requests = Arc::clone(&rpc_state.incentive_retry_requests);
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(5));
         let mut last_saved_budget = emitted_total;
         loop {
             tokio::select! {
+                biased;
+                _ = &mut ledger_shutdown_rx => break,
                 _ = interval.tick() => {}
-                Some(ack) = ledger_shutdown_rx.recv() => {
-                    let flush_journal = journal.clone();
-                    let _ = tokio::task::spawn_blocking(move || flush_journal.flush()).await;
-                    journal_set_budget(&journal, emitted_total).await;
-                    ledger.emitted_total = emitted_total;
-                    if let Err(error) = ledger.save(&ledger_path) {
-                        tracing::error!(
-                            "Could not save the incentive ledger at shutdown: {error:#}"
-                        );
-                    }
-                    let _ = ack.send(());
-                    break;
-                }
             }
             let mut results = Vec::new();
             while let Ok(result) = payment_result_rx.try_recv() {
@@ -776,8 +769,40 @@ pub async fn start(
                 tracing::info!("Torrent incentive: settled {} peer accounts", settled);
             }
         }
+
+        // Finish reserved payments without starting a new settlement round.
+        drop(payment_sender);
+        let mut results = Vec::new();
+        while let Some(result) = payment_result_rx.recv().await {
+            results.push(result);
+        }
+        let now = vtorrent_core::time::now_secs();
+        let (_, ledger_intents) = apply_ledger_payment_results(&mut ledger, &results, now, &mut emitted_total);
+        let (updates, session_intents) = {
+            let mut sessions = torrent_sessions_for_settlement.write().await;
+            apply_session_payment_results(&mut sessions, &results, now, &mut emitted_total)
+        };
+        let mut durable = true;
+        for (hash, peer, account) in updates {
+            durable &= journal_upsert(&journal, hash, &peer, account.receipt_epoch, &account).await;
+        }
+        durable &= journal_set_budget(&journal, emitted_total).await;
+        if !matches!(tokio::task::spawn_blocking(move || journal.flush()).await, Ok(Ok(()))) {
+            tracing::error!("Could not flush the incentive journal at shutdown");
+            durable = false;
+        }
+        ledger.emitted_total = emitted_total;
+        if let Err(error) = ledger.save(&ledger_path) {
+            tracing::error!("Could not save the incentive ledger at shutdown: {error:#}");
+        } else if durable {
+            for key in ledger_intents.into_iter().chain(session_intents) {
+                if let Err(error) = intent_store_for_settlement.remove(&key) {
+                    tracing::warn!("Could not remove a completed payment intent: {error:#}");
+                }
+            }
+        }
     });
-    Ok(ledger_tx)
+    Ok(IncentiveShutdown { stop, tasks })
 }
 
 fn select_due_ledger_payments(
@@ -1038,9 +1063,21 @@ async fn journal_set_budget(journal: &Arc<dyn IncentiveJournal>, emitted_total: 
 /// Flush the journal and save the ledger, bounded so a wedged worker cannot
 /// hang node shutdown.
 pub async fn shutdown(worker: IncentiveShutdown) {
-    let (ack_tx, ack_rx) = oneshot::channel();
-    if worker.send(ack_tx).await.is_ok() {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(15), ack_rx).await;
+    let IncentiveShutdown { stop, mut tasks } = worker;
+    let _ = stop.send(());
+    let drain = async {
+        while let Some(result) = tasks.join_next().await {
+            if let Err(error) = result {
+                tracing::error!("Incentive task failed: {error}");
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(15), drain)
+        .await
+        .is_err()
+    {
+        tracing::error!("Incentive shutdown timed out; retaining payment intents for recovery");
+        tasks.shutdown().await;
     }
 }
 
@@ -1170,11 +1207,61 @@ mod tests {
     async fn shutdown_flushes_state() {
         let directory = tempfile::tempdir().unwrap();
         let state = RpcAppState::new();
+        let chain = Arc::downgrade(&state.chain);
+        let mut session = TorrentSession::new(test_metainfo([0x27; 20]), "VWallet".into());
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        account.unpaid_satoshis = MIN_PAYMENT_SATS;
+        session.incentive_accounts.insert("VPeer".into(), account);
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        let staking = state.staking_address.clone().write_owned().await;
 
         let worker = start_for_test(&state, directory.path()).await.unwrap();
-        shutdown(worker).await;
-
-        assert!(directory.path().join("incentive-ledger.json").exists());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let sessions = state.torrent_sessions.read().await;
+                if sessions.get_session(&id).unwrap().incentive_accounts["VPeer"].payment_in_flight
+                {
+                    break;
+                }
+                drop(sessions);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("payment was never reserved");
+        drop(state);
+        let mut stopping = tokio::spawn(shutdown(worker));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut stopping)
+                .await
+                .is_err(),
+            "shutdown returned while a payment was still blocked"
+        );
+        drop(staking);
+        stopping.await.unwrap();
+        assert!(
+            chain.upgrade().is_none(),
+            "payment worker still owns the chain"
+        );
+        let ledger =
+            IncentiveLedger::load(&directory.path().join("incentive-ledger.json")).unwrap();
+        assert_eq!(
+            ledger.emitted_total, 0,
+            "the failed payment must release its reservation"
+        );
+        let saved = journal_account_from_disk(
+            &directory.path().join("incentive-journal.jsonl"),
+            [0x27; 20],
+            "VPeer",
+        )
+        .unwrap();
+        assert_eq!(saved["payment_in_flight"], false);
+        assert_eq!(saved["unpaid_satoshis"], MIN_PAYMENT_SATS);
     }
 
     fn journal_account_from_disk(
