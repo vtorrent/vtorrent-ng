@@ -296,6 +296,12 @@ pub struct TorrentPeerResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct CatalogPreview {
+    pub name: String,
+    pub tracker: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TorrentSessionResponse {
     pub id: String,
     pub name: String,
@@ -316,6 +322,8 @@ pub struct TorrentSessionResponse {
     pub eta_secs: Option<u64>,
     pub peers: Vec<TorrentPeerResponse>,
     pub trackers: Vec<String>,
+    #[serde(default)]
+    pub catalog_preview: Option<CatalogPreview>,
     pub download_limit_bytes_per_sec: u64,
     pub upload_limit_bytes_per_sec: u64,
     /// Request pieces in ascending order instead of rarest-first.
@@ -1089,6 +1097,7 @@ mod models_tests {
             eta_secs: None,
             peers: vec![],
             trackers: vec![],
+            catalog_preview: None,
             download_limit_bytes_per_sec: 0,
             upload_limit_bytes_per_sec: 0,
             sequential: false,
@@ -1120,10 +1129,12 @@ mod models_tests {
 
         let mut legacy = serde_json::to_value(&resp).unwrap();
         let object = legacy.as_object_mut().unwrap();
+        object.remove("catalog_preview");
         object.remove("vtr_failed_payment_peers");
         object.remove("vtr_last_payment_error");
         object.remove("vtr_next_payment_retry_at");
         let legacy_back: TorrentSessionResponse = serde_json::from_value(legacy).unwrap();
+        assert!(legacy_back.catalog_preview.is_none());
         assert_eq!(legacy_back.vtr_failed_payment_peers, 0);
         assert_eq!(legacy_back.vtr_last_payment_error, None);
         assert_eq!(legacy_back.vtr_next_payment_retry_at, 0);

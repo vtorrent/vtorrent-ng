@@ -187,28 +187,34 @@ claim more than the shipped code.
   `--state-file`/`--persist-interval` snapshot swarms across restarts (stale
   peers are dropped using the snapshot timestamp).
 - **On-chain catalog**: announcements are standard 1-sat OP_RETURN outputs
-  (`VTRT` + version + type + info hash + size + name, max 80 bytes). A second
-  type-tagged OP_RETURN in the same transaction carries the live session's
-  tracker URL; the indexer joins it to the primary record. The RPC exposes
+  (`VTRT` + version + type + info hash + size + category + flags + name length
+  + name, max 80 bytes). An optional second output carries one tracker URL.
+  The indexer joins it to the primary record. The RPC exposes
   `GET /api/v1/torrent/catalog` and `POST /api/v1/torrent/catalog/announce`;
   the daemon/desktop index new blocks into `torrent-catalog.json`, roll back
   entries on reorg, and the desktop Torrent Tools page lists entries, adds them
-  as magnet links (with the tracker when present), and announces a live
-  session. A fresh index scans a bounded recent history (50,000 blocks by
-  default, configurable to 1,000,000), not the whole chain; announcements have
-  a five-minute per-wallet cooldown.
+  as magnet links (with the tracker when present), and lets you choose a
+  complete public seed. A fresh index scans the last 50,000 blocks by default,
+  configurable up to 1,000,000. Each wallet has a five-minute cooldown between
+  announcements.
   The index keeps a bounded undo history of replaced and evicted rows, up to
   the configured entry limit. On restart a cursor whose block hash no longer
   matches the chain triggers a fresh scan within the configured history window.
   Older rows outside those bounds may require a wider rescan.
-  Announcements cost a normal fee and are permanent/public; the announcing
-  wallet and torrent name are visible on-chain.
+  Before signing, review the name, full info hash, size, category and tracker.
+  The listing permanently links these details to the publishing wallet.
+  Both desktop and HTTP check that the full torrent is verified, public and
+  still seeding. A partial selection at 100% does not qualify.
 
 ## Limits and not-wired behavior
 
-- The catalog tracker OP_RETURN is capped at 74 URL bytes; longer tracker URLs
-  are omitted and the magnet falls back to DHT. The record is type-tagged;
-  pre-release announcements in the older untyped layout are not migrated.
+- The catalog includes the first plain tracker endpoint that fits in 74 bytes.
+  It skips credentials, queries, fragments and paths other than `/` or
+  `/announce`. A bare host with an optional port also qualifies. Check the
+  hostname for private details. Without an eligible tracker, the desktop warns
+  before publishing. Downloaders may find no peers on public testnet because
+  DHT is disabled there. Existing typed listings remain readable. The indexer
+  skips the older untyped layout.
 - Version 2 announcements reserve two bytes for category and flags, leaving 43
   bytes for the name. Version 1 records still show, with category `other` and an
   unknown publisher.

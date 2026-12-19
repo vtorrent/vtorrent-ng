@@ -2,6 +2,7 @@ use crate::{
     error::{Result, TauriError},
     state::AppState,
 };
+use vtorrent_rpc::handlers::torrent_catalog::CatalogSelection;
 
 #[tauri::command]
 pub async fn list_torrent_catalog(
@@ -41,8 +42,10 @@ pub async fn get_torrent_catalog_availability(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn announce_torrent_catalog(
     state: tauri::State<'_, AppState>,
+    selection: CatalogSelection,
     info_hash: String,
     name: String,
     total_size: u64,
@@ -74,6 +77,7 @@ pub async fn announce_torrent_catalog(
         name,
         total_size,
         category.as_deref(),
+        Some(&selection),
         &wif,
     )
     .await
@@ -87,7 +91,13 @@ mod tests {
     use tauri::Manager;
     use tokio::sync::Mutex;
     use vtorrent_node::{chain::Chain, consensus::COIN, mempool::Mempool};
-    use vtorrent_rpc::handlers::torrent_catalog::{decode_announcement, op_return_payload};
+    use vtorrent_rpc::handlers::torrent_catalog::{
+        decode_announcement, decode_tracker, op_return_payload,
+    };
+    use vtorrent_torrent::{
+        metainfo::Metainfo,
+        session::{SessionState, TorrentSession},
+    };
 
     #[tokio::test]
     async fn catalog_announcement_authenticates_the_desktop_wallet_before_signing() {
@@ -120,6 +130,20 @@ mod tests {
         rpc.tx_submit = Some(tx);
         state.sync_swap_wallet(&rpc).await.unwrap();
         let active_key = rpc.wallet_wif.clone();
+        let sessions = rpc.torrent_sessions.clone();
+        let cooldowns = rpc.catalog_announce_cooldowns.clone();
+        let mut meta = Metainfo::from_bytes(
+            b"d4:infod6:lengthi4096e4:name6:sample12:piece lengthi4096e6:pieces20:12345678901234567890ee",
+        ).unwrap();
+        let hash = meta.info_hash;
+        let tracker = "https://tracker.example/announce";
+        meta.announce = Some("https://tracker.example/announce?token=synthetic".into());
+        meta.announce_list = vec![vec![tracker.into()]];
+        let mut seed = TorrentSession::new(meta, address.clone());
+        seed.state = SessionState::Seeding;
+        seed.bytes_downloaded = 4096;
+        seed.selected_bytes_done = 4096;
+        let id = seed.id.clone();
         *state.node.lock().await = Some(crate::state::NodeHandle {
             rpc_state: rpc,
             network: "vtorrent-testnet".into(),
@@ -128,15 +152,26 @@ mod tests {
             stop: tokio::sync::watch::channel(false).0,
             tasks: Default::default(),
         });
-        let publish = |password: &str, otp| {
+        let submit = |password: &str, otp, selection| {
             announce_torrent_catalog(
                 state.clone(),
-                "2a".repeat(20),
+                selection,
+                hex::encode(hash),
                 "sample".into(),
                 4096,
                 Some("software".into()),
                 password.into(),
                 otp,
+            )
+        };
+        let publish = |password: &str, otp| {
+            submit(
+                password,
+                otp,
+                CatalogSelection {
+                    session_id: id.clone(),
+                    tracker: Some(tracker.into()),
+                },
             )
         };
         let wallet = state.wallet.lock().unwrap().take();
@@ -159,6 +194,40 @@ mod tests {
             Err(TauriError::WalletLocked)
         ));
         *active_key.write().await = original;
+
+        assert!(matches!(
+            publish(pass, None).await,
+            Err(TauriError::Torrent(_))
+        ));
+        seed.metainfo.is_private = true;
+        sessions.write().await.add_session(seed).unwrap();
+        assert!(matches!(
+            publish(pass, None).await,
+            Err(TauriError::Torrent(_))
+        ));
+        sessions
+            .write()
+            .await
+            .get_session_mut(&id)
+            .unwrap()
+            .metainfo
+            .is_private = false;
+        for selection in [
+            CatalogSelection {
+                session_id: "removed".into(),
+                tracker: Some(tracker.into()),
+            },
+            CatalogSelection {
+                session_id: id.clone(),
+                tracker: None,
+            },
+        ] {
+            assert!(matches!(
+                submit(pass, None, selection).await,
+                Err(TauriError::Torrent(_))
+            ));
+        }
+        assert!(cooldowns.lock().unwrap().is_empty());
 
         let (used_code, secret) = {
             let mut guard = state.wallet.lock().unwrap();
@@ -203,12 +272,18 @@ mod tests {
             .outputs
             .iter()
             .find_map(|output| decode_announcement(op_return_payload(&output.script_pubkey)?));
-        assert_eq!(announcement, Some(([42; 20], "sample".into(), 4096, 5)));
+        assert_eq!(announcement, Some((hash, "sample".into(), 4096, 5)));
+        let published = transaction
+            .outputs
+            .iter()
+            .find_map(|o| decode_tracker(op_return_payload(&o.script_pubkey)?));
+        assert_eq!(published.as_deref(), Some(tracker));
+        assert_eq!(response.tracker, published);
         assert!(transaction
             .outputs
             .iter()
             .any(|output| output.script_pubkey == script
-                && output.value + response.fee_satoshis + 1 == COIN));
+                && output.value + response.fee_satoshis + 2 == COIN));
 
         assert!(matches!(
             publish(pass, Some(fresh)).await,

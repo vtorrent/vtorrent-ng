@@ -21,14 +21,19 @@ function shortHash(hash: string): string {
 }
 
 export default function TorrentCatalogPanel() {
-  const { data: sessions, loading: sessionsLoading } = useTorrentSessions(10_000)
+  const { data: sessions, loading: sessionsLoading, error: sessionsError } = useTorrentSessions(10_000)
+  const seeds = sessionsLoading || sessionsError ? [] : sessions.flatMap(session => {
+    if (!session.catalogPreview) return []
+    const { id, infoHash, name, sizeBytes, catalogPreview } = session
+    return [{ id, infoHash, name, sizeBytes, catalogPreview }]
+  })
   const [entries, setEntries] = useState<TorrentCatalogEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [adding, setAdding] = useState('')
   const [added, setAdded] = useState('')
   const [copied, setCopied] = useState('')
-  const [selected, setSelected] = useState('')
+  const [selected, setSelected] = useState<typeof seeds[number] | undefined>()
   const [passphrase, setPassphrase] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [announcing, setAnnouncing] = useState(false)
@@ -108,24 +113,38 @@ export default function TorrentCatalogPanel() {
     }
   }
 
-  const active = (sessions ?? []).filter(session => session.state !== 'Stopped')
-  const chosen = active.find(session => session.id === selected) ?? active[0]
+  const chooseSession = (id: string) => {
+    setSelected(seeds.find(seed => seed.id === id))
+    setPassphrase('')
+    setOtpCode('')
+    setAnnounceError('')
+    setAnnouncement('')
+  }
+
+  const chosen = selected && seeds.find(seed =>
+    seed.id === selected.id && seed.infoHash === selected.infoHash &&
+    seed.name === selected.name && seed.sizeBytes === selected.sizeBytes &&
+    seed.catalogPreview.name === selected.catalogPreview.name &&
+    seed.catalogPreview.tracker === selected.catalogPreview.tracker,
+  )
+  if (selected && !chosen) chooseSession('')
 
   const handleAnnounce = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!chosen) return
+    if (!chosen || announcing || !passphrase.trim()) return
     setAnnouncing(true)
     setAnnounceError('')
     setAnnouncement('')
     const submit = () =>
-      announceTorrentCatalog(
-        chosen.infoHash,
-        chosen.name,
-        chosen.sizeBytes,
+      announceTorrentCatalog({
+        infoHash: chosen.infoHash,
+        name: chosen.name,
+        totalSize: chosen.sizeBytes,
+        selection: { sessionId: chosen.id, tracker: chosen.catalogPreview.tracker },
         passphrase,
-        otpCode || undefined,
+        otpCode: otpCode || undefined,
         category,
-      )
+      })
     try {
       let result
       try {
@@ -186,7 +205,7 @@ export default function TorrentCatalogPanel() {
         <p className="text-xs text-gray-400">Loading announcements…</p>
       ) : entries.length === 0 ? (
         <p className="text-xs text-gray-400">
-          No on-chain announcements indexed yet. Announce a live session below.
+          No on-chain announcements indexed yet.
         </p>
       ) : (
         <ul className="space-y-2" data-testid="torrent-catalog-list">
@@ -228,12 +247,14 @@ export default function TorrentCatalogPanel() {
       )}
 
       <form onSubmit={handleAnnounce} className="space-y-3 border-t border-navy-700/60 pt-4">
-        <p className="text-xs font-medium text-gray-300">Announce a live session</p>
+        <p className="text-xs font-medium text-gray-300">Announce a public torrent</p>
         {sessionsLoading ? (
           <p className="text-xs text-gray-400">Loading sessions…</p>
-        ) : active.length === 0 ? (
+        ) : sessionsError ? (
+          <p className="text-xs text-red-400">{sessionsError}</p>
+        ) : seeds.length === 0 ? (
           <p className="text-xs text-gray-400">
-            Add or start a torrent first; only live sessions can be announced.
+            Start seeding a complete public torrent to announce it here.
           </p>
         ) : (
           <>
@@ -246,9 +267,12 @@ export default function TorrentCatalogPanel() {
                 data-testid="torrent-catalog-session"
                 className="input-field"
                 value={chosen?.id ?? ''}
-                onChange={event => setSelected(event.target.value)}
+                onChange={event => chooseSession(event.target.value)}
+                disabled={announcing}
+                required
               >
-                {active.map(session => (
+                <option value="">Choose a torrent</option>
+                {seeds.map(session => (
                   <option key={session.id} value={session.id}>
                     {session.name} · {shortHash(session.infoHash)}
                   </option>
@@ -265,6 +289,7 @@ export default function TorrentCatalogPanel() {
                 className="input-field"
                 value={category}
                 onChange={event => setCategory(event.target.value)}
+                disabled={announcing || !chosen}
               >
                 {['other', 'movies', 'tv', 'music', 'games', 'software', 'books', 'adult'].map(
                   option => (
@@ -275,6 +300,20 @@ export default function TorrentCatalogPanel() {
                 )}
               </select>
             </div>
+            {chosen && (
+              <div className="space-y-1 text-xs text-gray-300 break-all" data-testid="torrent-catalog-preview">
+                <p>This permanent public listing links your wallet to the torrent. Check for private details before signing.</p>
+                <p>Name: <bdi className="whitespace-pre-wrap">{chosen.catalogPreview.name}</bdi></p>
+                <p>Info hash: <span className="font-mono">{chosen.infoHash}</span></p>
+                <p>Size: {chosen.sizeBytes} bytes · Category: {category}</p>
+                {chosen.catalogPreview.tracker ? (
+                  <p>Tracker: <span className="font-mono">{chosen.catalogPreview.tracker}</span></p>
+                ) : (
+                  <p className="text-amber-300">No tracker will be published. Downloaders may not find peers.</p>
+                )}
+                <p>Cost: {chosen.catalogPreview.tracker ? '2 sats' : '1 sat'} plus the network fee.</p>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="label" htmlFor="torrent-catalog-passphrase">
@@ -288,6 +327,7 @@ export default function TorrentCatalogPanel() {
                   value={passphrase}
                   onChange={event => setPassphrase(event.target.value)}
                   autoComplete="current-password"
+                  disabled={announcing || !chosen}
                   required
                 />
               </div>
@@ -305,14 +345,10 @@ export default function TorrentCatalogPanel() {
                   value={otpCode}
                   onChange={event => setOtpCode(event.target.value.replace(/\D/g, ''))}
                   placeholder="000000"
+                  disabled={announcing || !chosen}
                 />
               </div>
             </div>
-            <p className="text-[11px] text-gray-400">
-              The announcement is a 1-sat OP_RETURN plus the network fee. It is permanent and
-              public; the announcing wallet and the torrent name are visible on-chain. Do not
-              include private data in the name.
-            </p>
             {announceError && (
               <p className="text-xs text-red-400" data-testid="torrent-catalog-announce-error">
                 {announceError}

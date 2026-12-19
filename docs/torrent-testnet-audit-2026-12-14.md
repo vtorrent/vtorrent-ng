@@ -236,7 +236,7 @@ ignored by the listing endpoints.
 | Favorites and watchlists | Missing | No local lists | Add local storage first |
 | Duplicate detection | Verified | Discover warns on matching normalized name and size | Similar-name matching is basic |
 | One-click add | Verified | Catalog add button creates a magnet | Gated by the new VTR policy |
-| One-click publish | Partial | Announce a live session with passphrase and TOTP, with a category | Add a guided publish flow |
+| Publish from Torrent Tools | Partial | Explicit public seed selection, preview, passphrase and optional TOTP. Both signing paths reject private and incomplete seeds. | Verify on independent machines |
 | Community filtering and moderation | Missing | No filters or blocklists | Add local blocklists before shared lists |
 
 The catalog now carries a category in version 2, and the indexer derives a
@@ -368,12 +368,14 @@ machines with the shipped desktop build:
 4. Start a download that cannot fit on disk. See a clear refusal before any data
    is written.
 5. Force a recheck after deleting one piece. Confirm the client repairs the file.
-6. Publish a torrent on client A. Find it by name and category on client B.
-   Download it without a central listing service.
+6. Select a complete public seed on client A. Compare the preview with the
+   listing on client B, then download it. Repeat with a synthetic tracker token.
+   Check the omission warning and confirm the listing contains no tracker.
 7. Repeat the transfer with qBittorrent or Transmission as the seeder, then as
    the leecher.
 8. Stop the tracker during a transfer. Confirm DHT discovery continues.
-9. Mark a torrent private. Confirm it does not announce to DHT or PEX.
+9. Mark a torrent private. Confirm it stays out of DHT, PEX and the catalog.
+   Check that a rejected publication leaves the wallet balance unchanged.
 10. Restart during a transfer. Confirm resume, then seed and receive a reward.
 11. Trade VTR for BTC on the shared test environment, then interrupt and recover
     one swap.

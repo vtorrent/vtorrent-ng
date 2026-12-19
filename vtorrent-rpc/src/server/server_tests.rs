@@ -334,10 +334,12 @@ async fn test_wallet_lock_unlock() {
     assert_eq!(body["success"], true);
 }
 
-#[tokio::test]
-async fn catalog_announcement_requires_hot_wallet_auth_and_mempool_admission() {
+async fn catalog_publisher() -> (
+    AppState,
+    tokio::sync::mpsc::Receiver<vtorrent_node::block::Transaction>,
+) {
     let mut state = testnet_state();
-    let (tx, mut relayed) = tokio::sync::mpsc::channel(1);
+    let (tx, relayed) = tokio::sync::mpsc::channel(1);
     state.tx_submit = Some(tx);
     let app = build_router(state.clone());
     let wif = vtorrent_core::keys::PrivateKey::from_bytes([9; 32], true)
@@ -368,20 +370,189 @@ async fn catalog_announcement_requires_hot_wallet_auth_and_mempool_admission() {
         let mut pool = state.mempool.lock().await;
         vtorrent_node::testnet::build_testnet_block(&mut chain, &mut pool, &script, 100_000_000)
             .unwrap();
-        *pool = vtorrent_node::mempool::Mempool::with_byte_limit(100, 1);
     }
-    let route = "/api/v1/torrent/catalog/announce";
-    let mut request = serde_json::json!({
-        "info_hash": "2a".repeat(20), "name": "sample", "total_size": 4096, "passphrase": "incorrect"
-    });
-    let (status, _) = post_json(app.clone(), route, request.clone()).await;
+    (state, relayed)
+}
+
+const CATALOG_ANNOUNCE: &str = "/api/v1/torrent/catalog/announce";
+
+fn catalog_seed() -> vtorrent_torrent::session::TorrentSession {
+    use vtorrent_torrent::{
+        metainfo::Metainfo,
+        session::{SessionState, TorrentSession},
+    };
+    let meta = Metainfo::from_bytes(
+        b"d4:infod6:lengthi4096e4:name6:sample12:piece lengthi4096e6:pieces20:12345678901234567890ee",
+    ).unwrap();
+    let mut seed = TorrentSession::new(meta, String::new());
+    seed.state = SessionState::Seeding;
+    seed.selected_bytes_done = 4096;
+    seed.bytes_downloaded = 4096;
+    seed
+}
+
+fn catalog_request(seed: &vtorrent_torrent::session::TorrentSession) -> serde_json::Value {
+    serde_json::json!({
+        "info_hash": seed.metainfo.info_hash_hex(), "name": seed.metainfo.name,
+        "total_size": 4096, "passphrase": "catalog-test-pass"
+    })
+}
+
+#[tokio::test]
+async fn catalog_announcement_requires_hot_wallet_auth_and_mempool_admission() {
+    let (state, mut relayed) = catalog_publisher().await;
+    let app = build_router(state.clone());
+    *state.mempool.lock().await = vtorrent_node::mempool::Mempool::with_byte_limit(100, 1);
+    let seed = catalog_seed();
+    let mut request = catalog_request(&seed);
+    request["passphrase"] = "incorrect".into();
+    let (status, _) = post_json(app.clone(), CATALOG_ANNOUNCE, request.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    state
+        .torrent_sessions
+        .write()
+        .await
+        .add_session(seed)
+        .unwrap();
     request["passphrase"] = "catalog-test-pass".into();
-    let (status, body) = post_json(app, route, request).await;
+    let (status, body) = post_json(app, CATALOG_ANNOUNCE, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.to_string().contains("mempool byte budget"));
     assert!(relayed.try_recv().is_err());
     assert_eq!(state.mempool.lock().await.size(), 0);
+}
+
+#[tokio::test]
+async fn catalog_rejects_missing_private_unresolved_partial_paused_and_mismatched_seeds() {
+    use vtorrent_torrent::session::SessionState;
+    let (state, mut relayed) = catalog_publisher().await;
+    let app = build_router(state.clone());
+    for case in [
+        "missing",
+        "private",
+        "magnet",
+        "partial",
+        "selection",
+        "paused",
+        "stopped",
+        "name",
+        "size",
+    ] {
+        let mut seed = catalog_seed();
+        let mut request = catalog_request(&seed);
+        match case {
+            "missing" => (),
+            "private" => seed.metainfo.is_private = true,
+            "magnet" => {
+                seed.metainfo.piece_length = 0;
+                seed.metainfo.piece_count = 0;
+                seed.metainfo.pieces.clear();
+            }
+            "partial" | "selection" => {
+                seed.selected_bytes_total = 2048;
+                seed.selected_bytes_done = 2048;
+                if case == "partial" {
+                    seed.bytes_downloaded = 2048;
+                }
+            }
+            "paused" => seed.state = SessionState::Paused,
+            "stopped" => seed.state = SessionState::Stopped,
+            "name" => request["name"] = "different".into(),
+            "size" => request["total_size"] = 2048.into(),
+            _ => unreachable!(),
+        }
+        let id = seed.id.clone();
+        if case != "missing" {
+            state
+                .torrent_sessions
+                .write()
+                .await
+                .add_session(seed)
+                .unwrap();
+            if !matches!(case, "name" | "size") {
+                let (_, rows) = get(app.clone(), "/api/v1/torrent/sessions").await;
+                assert!(
+                    rows[0]
+                        .get("catalog_preview")
+                        .is_some_and(serde_json::Value::is_null),
+                    "{case}"
+                );
+            }
+        }
+        let (status, _) = post_json(app.clone(), CATALOG_ANNOUNCE, request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}");
+        assert!(relayed.try_recv().is_err());
+        assert_eq!(state.mempool.lock().await.size(), 0);
+        assert!(state.catalog_announce_cooldowns.lock().unwrap().is_empty());
+        state.torrent_sessions.write().await.remove_session(&id);
+    }
+}
+
+#[tokio::test]
+async fn catalog_publishes_the_first_plain_tracker_shown_in_the_preview() {
+    use crate::handlers::torrent_catalog::{decode_tracker, op_return_payload};
+    let (state, mut relayed) = catalog_publisher().await;
+    let app = build_router(state.clone());
+    let mut seed = catalog_seed();
+    seed.metainfo.announce = Some("https://tracker.example/custom/announce".into());
+    let plain = "https://backup.example/announce";
+    seed.metainfo.announce_list = vec![vec![plain.into(), "udp://other.example:80".into()]];
+    let request = catalog_request(&seed);
+    state
+        .torrent_sessions
+        .write()
+        .await
+        .add_session(seed)
+        .unwrap();
+    let (_, rows) = get(app.clone(), "/api/v1/torrent/sessions").await;
+    assert_eq!(rows[0]["catalog_preview"]["tracker"], plain);
+    let (status, response) = post_json(app, CATALOG_ANNOUNCE, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["tracker"], plain);
+    let tx = relayed.try_recv().unwrap();
+    let trackers: Vec<_> = tx
+        .outputs
+        .iter()
+        .filter_map(|o| decode_tracker(op_return_payload(&o.script_pubkey)?))
+        .collect();
+    assert_eq!(trackers, [plain]);
+    assert_eq!(state.catalog_announce_cooldowns.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_preview_and_signed_outputs_omit_tracker_credentials() {
+    use crate::handlers::torrent_catalog::{decode_announcement, op_return_payload};
+    let (state, mut relayed) = catalog_publisher().await;
+    let app = build_router(state.clone());
+    let mut seed = catalog_seed();
+    seed.metainfo.name = "é".repeat(26);
+    seed.metainfo.announce = Some("https://tracker.example/announce?token=synthetic".into());
+    let request = catalog_request(&seed);
+    state
+        .torrent_sessions
+        .write()
+        .await
+        .add_session(seed)
+        .unwrap();
+    let (_, sessions) = get(app.clone(), "/api/v1/torrent/sessions").await;
+    let (status, response) = post_json(app, CATALOG_ANNOUNCE, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let tx = relayed.try_recv().unwrap();
+    let records: Vec<_> = tx
+        .outputs
+        .iter()
+        .filter_map(|o| op_return_payload(&o.script_pubkey))
+        .collect();
+    assert_eq!(records.len(), 1);
+    assert_eq!(decode_announcement(records[0]).unwrap().1, "é".repeat(21));
+    assert_eq!(
+        sessions[0]["catalog_preview"],
+        serde_json::json!({"name":"é".repeat(21),"tracker":null})
+    );
+    assert_eq!(response["name"], "é".repeat(21));
+    assert!(response
+        .get("tracker")
+        .is_some_and(serde_json::Value::is_null));
 }
 
 #[tokio::test]

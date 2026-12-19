@@ -521,8 +521,13 @@ recorded in the order (`maker_pq_address`).
 
 ### GET /api/v1/torrent/sessions
 
-Returns all active torrent sessions. Each session includes the existing
-incentive totals plus payment-failure state:
+Returns all active torrent sessions. `catalog_preview` is `null` unless the
+session can publish. For an eligible public seed it contains the exact public
+`name` and `tracker` (a URL or `null`). Review these fields before authorizing
+an announcement. The local `trackers` list can contain credentials. Keep it
+private.
+
+Each session also includes incentive totals and payment-failure state:
 
 ```json
 {
@@ -725,8 +730,10 @@ Returns the indexed on-chain catalog entries:
 
 ### POST /api/v1/torrent/catalog/announce
 
-Build, sign, and submit a 1-sat OP_RETURN announcement. The transaction pays
-the normal network fee from the hot wallet and is permanent/public.
+Publish a complete, verified public torrent in `Seeding` state. The transaction
+permanently links the publishing wallet to the torrent's name, info hash, size,
+category, and any included tracker. It costs 1 sat per OP_RETURN output plus
+the normal network fee.
 
 **Request:**
 ```json
@@ -734,17 +741,29 @@ the normal network fee from the hot wallet and is permanent/public.
   "info_hash": "40 hex characters",
   "name": "payload.bin",
   "total_size": 4194304,
+  "category": "software",
   "passphrase": "wallet passphrase",
   "otp_code": "123456"
 }
 ```
 
-`otp_code` is required only when the wallet has 2FA enabled. The handler looks
-up the live session with this info hash; when it has a tracker, a second
-type-tagged OP_RETURN carries the tracker URL (up to 74 bytes). The entry
-appears after the transaction is mined and the block is indexed. A fresh
-`data-dir` scans the most recent 50,000 blocks; announcements have a five-minute
-per-wallet cooldown.
+Use the session's `info_hash`, original `name` and full size in bytes. The node
+rejects standalone hashes, mismatched fields, private torrents, unresolved
+magnets, partial selections and inactive seeds with HTTP 400 before signing.
+`category` defaults to `other`. Supply `otp_code` if the wallet has 2FA enabled.
+
+The node uses the first eligible URL in tracker order for a second output.
+It accepts plain `http://`, `https://` or `udp://` endpoints up to 74 bytes
+with an empty path, `/` or `/announce`. It skips user information, queries,
+fragments and custom paths. If no URL qualifies, the listing costs 1 sat plus
+the fee and downloaders may have trouble finding peers. Public testnet disables
+DHT. Check the preview for identifying information in the name and host.
+
+The response includes `txid`, `info_hash`, `total_size`, the published `name`
+(trimmed and cut at a UTF-8 boundary within 43 bytes), `tracker` (URL or
+`null`) and `fee_satoshis`. The entry appears after the node indexes the mined
+block. A fresh `data-dir` scans the most recent 50,000 blocks. Each wallet has
+a five-minute cooldown between announcements.
 
 ---
 

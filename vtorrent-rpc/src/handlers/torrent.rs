@@ -89,6 +89,7 @@ pub async fn list_torrent_sessions_data(
                 eta_secs: s.eta_secs(),
                 peers,
                 trackers: s.metainfo.all_trackers(),
+                catalog_preview: super::torrent_catalog::catalog_preview(s),
                 download_limit_bytes_per_sec: s.download_limit_bytes_per_sec,
                 upload_limit_bytes_per_sec: s.upload_limit_bytes_per_sec,
                 sequential: s.sequential,

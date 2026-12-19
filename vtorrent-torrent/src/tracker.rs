@@ -115,6 +115,21 @@ pub fn tracker_target_allowed_with(ip: std::net::IpAddr, allow_private: bool) ->
     allow_private || !is_non_public(ip)
 }
 
+/// Check the original spelling before URL parsing can normalize a private path away.
+pub fn is_plain_tracker_url(raw: &str) -> bool {
+    let Some(("http" | "https" | "udp", endpoint)) = raw.split_once("://") else {
+        return false;
+    };
+    let (authority, path) = endpoint.split_at(endpoint.find('/').unwrap_or(endpoint.len()));
+    matches!(path, "" | "/" | "/announce")
+        && !authority.is_empty()
+        && !authority.ends_with(':')
+        && authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+        && reqwest::Url::parse(raw).is_ok_and(|url| url.has_host() && url.port() != Some(0))
+}
+
 /// Validate a tracker URL before fetching it.
 ///
 /// Rejects non-HTTP(S) schemes and, unless explicitly allowed, any literal host

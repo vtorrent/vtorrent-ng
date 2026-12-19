@@ -8,6 +8,7 @@ const backend = vi.hoisted(() => ({
   list: vi.fn(),
   announce: vi.fn(),
   add: vi.fn(),
+  sessions: vi.fn(),
 }))
 
 vi.mock('../hooks/useTorrentCatalog', () => ({
@@ -16,37 +17,22 @@ vi.mock('../hooks/useTorrentCatalog', () => ({
 }))
 
 vi.mock('../hooks/useNode', () => ({
-  useTorrentSessions: () => ({
-    data: [
-      {
-        id: 'session-1',
-        name: 'demo.bin',
-        infoHash: 'aa'.repeat(20),
-        state: 'Seeding',
-        progress: 100,
-        sizeBytes: 4_194_304,
-        downloadedBytes: 4_194_304,
-        uploadedBytes: 0,
-        downloadSpeed: 0,
-        uploadSpeed: 0,
-        peerCount: 1,
-        vtrEarnedSatoshis: 0,
-        vtrPaidSatoshis: 0,
-        vtrPendingEarnedSatoshis: 0,
-        vtrPendingOwedSatoshis: 0,
-        vtrSettledEarnedSatoshis: 0,
-        vtrSettledPaidSatoshis: 0,
-        vtrFailedPaymentPeers: 0,
-        vtrLastPaymentError: null,
-        vtrNextPaymentRetryAt: 0,
-      },
-    ],
-    loading: false,
-    error: null,
-    refresh: vi.fn(),
-  }),
+  useTorrentSessions: backend.sessions,
   addTorrent: backend.add,
 }))
+
+const seed = {
+  id: 'session-1',
+  name: 'demo.bin',
+  infoHash: 'aa'.repeat(20),
+  state: 'Seeding',
+  sizeBytes: 4_194_304,
+  catalogPreview: { name: 'demo.bin', tracker: 'https://tracker.example/announce' },
+}
+
+function selectSeed() {
+  fireEvent.change(screen.getByLabelText('Session'), { target: { value: seed.id } })
+}
 
 const wallet = vi.hoisted(() => ({ unlock: vi.fn() }))
 
@@ -58,6 +44,7 @@ vi.mock('../hooks/useWallet', () => ({
 describe('TorrentCatalogPanel', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    backend.sessions.mockReturnValue({ data: [seed], loading: false, error: null })
     Object.assign(navigator, {
       clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
     })
@@ -112,21 +99,114 @@ describe('TorrentCatalogPanel', () => {
 
   it('announces the selected live session with the passphrase', async () => {
     render(<TorrentCatalogPanel />)
+    expect(screen.getByLabelText('Session')).toHaveValue('')
+    selectSeed()
+    const preview = screen.getByTestId('torrent-catalog-preview')
+    expect(preview).toHaveTextContent(seed.infoHash)
+    expect(preview).toHaveTextContent('https://tracker.example/announce')
+    expect(preview).toHaveTextContent('4194304 bytes')
+    expect(preview).toHaveTextContent(/wallet/i)
+    expect(preview).toHaveTextContent(/2 sat/i)
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'books' } })
+    expect(preview).toHaveTextContent('books')
     fireEvent.change(screen.getByTestId('torrent-catalog-passphrase'), {
       target: { value: 'wallet-pass' },
     })
     fireEvent.click(screen.getByTestId('torrent-catalog-announce'))
     await waitFor(() =>
-      expect(backend.announce).toHaveBeenCalledWith(
-        'aa'.repeat(20),
-        'demo.bin',
-        4_194_304,
-        'wallet-pass',
-        undefined,
-        'other',
-      ),
+      expect(backend.announce).toHaveBeenCalledWith({
+        infoHash: seed.infoHash,
+        name: 'demo.bin',
+        totalSize: 4_194_304,
+        passphrase: 'wallet-pass',
+        otpCode: undefined,
+        category: 'books',
+        selection: { sessionId: seed.id, tracker: seed.catalogPreview.tracker },
+      }),
     )
     expect(await screen.findByTestId('torrent-catalog-result')).toHaveTextContent('deadbeef')
+  })
+
+  it('excludes unverified, private and older sessions with no public preview', async () => {
+    backend.sessions.mockReturnValue({ data: [
+      { ...seed, name: 'private.bin', catalogPreview: null },
+      { ...seed, id: 'magnet', name: 'hint.bin', state: 'Queued', catalogPreview: null },
+      { ...seed, id: 'legacy', name: 'legacy.bin', catalogPreview: undefined },
+    ] })
+    render(<TorrentCatalogPanel />)
+    await screen.findByText('catalog.bin')
+    expect(screen.queryByLabelText('Session')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('torrent-catalog-announce')).not.toBeInTheDocument()
+    expect(screen.getByText(/complete public/i)).toBeInTheDocument()
+  })
+
+  it('warns before a trackerless announcement and shows only the encoded name in the preview', async () => {
+    backend.sessions.mockReturnValue({ data: [{
+      ...seed, name: 'é'.repeat(26), trackers: ['https://tracker.example/announce?token=synthetic'],
+      catalogPreview: { name: 'é'.repeat(21), tracker: null },
+    }] })
+    render(<TorrentCatalogPanel />)
+    await screen.findByText('catalog.bin')
+    selectSeed()
+    const preview = screen.getByTestId('torrent-catalog-preview')
+    expect(preview).toHaveTextContent('é'.repeat(21))
+    expect(preview).not.toHaveTextContent('é'.repeat(22))
+    expect(preview).toHaveTextContent(/no tracker/i)
+    expect(preview).toHaveTextContent(/may not find peers/i)
+    expect(preview).toHaveTextContent(/1 sat/i)
+    expect(screen.queryByText(/synthetic/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'wallet-pass' } })
+    expect(screen.getByTestId('torrent-catalog-announce')).toBeEnabled()
+    fireEvent.click(screen.getByTestId('torrent-catalog-announce'))
+    await screen.findByTestId('torrent-catalog-result')
+    expect(backend.announce).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'é'.repeat(26), selection: { sessionId: seed.id, tracker: null },
+    }))
+  })
+
+  it('does not transfer authorization to a different session when polling removes a selection', async () => {
+    const { rerender } = render(<TorrentCatalogPanel />)
+    await screen.findByText('catalog.bin')
+    selectSeed()
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'wallet-pass' } })
+    fireEvent.change(screen.getByLabelText(/2FA code/), { target: { value: '123456' } })
+    const other = { ...seed, id: 'replacement' }
+    backend.sessions.mockReturnValue({ data: [other] })
+    rerender(<TorrentCatalogPanel />)
+    expect(screen.getByLabelText('Session')).toHaveValue('')
+    fireEvent.change(screen.getByLabelText('Session'), { target: { value: other.id } })
+    expect(screen.getByLabelText('Wallet passphrase')).toHaveValue('')
+    expect(screen.getByLabelText(/2FA code/)).toHaveValue('')
+    expect(screen.getByTestId('torrent-catalog-announce')).toBeDisabled()
+    expect(backend.announce).not.toHaveBeenCalled()
+  })
+
+  it('invalidates the selection if a session poll fails with stale data', async () => {
+    const { rerender } = render(<TorrentCatalogPanel />)
+    await screen.findByText('catalog.bin')
+    selectSeed()
+    backend.sessions.mockReturnValue({ data: [seed], error: 'Sessions unavailable' })
+    rerender(<TorrentCatalogPanel />)
+    expect(screen.getByText(/Sessions unavailable/)).toBeInTheDocument()
+    expect(screen.queryByTestId('torrent-catalog-announce')).not.toBeInTheDocument()
+    backend.sessions.mockReturnValue({ data: [seed] })
+    rerender(<TorrentCatalogPanel />)
+    expect(screen.getByLabelText('Session')).toHaveValue('')
+  })
+
+  it('keeps authorization only while the public fields stay the same', async () => {
+    const { rerender } = render(<TorrentCatalogPanel />)
+    await screen.findByText('catalog.bin')
+    selectSeed()
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'wallet-pass' } })
+    backend.sessions.mockReturnValue({ data: [{ ...seed, uploadedBytes: 4096 }] })
+    rerender(<TorrentCatalogPanel />)
+    expect(screen.getByTestId('torrent-catalog-announce')).toBeEnabled()
+    backend.sessions.mockReturnValue({ data: [{ ...seed, catalogPreview: { name: seed.name, tracker: null } }] })
+    rerender(<TorrentCatalogPanel />)
+    expect(screen.getByLabelText('Session')).toHaveValue('')
+    expect(screen.getByLabelText('Wallet passphrase')).toHaveValue('')
+    expect(screen.getByTestId('torrent-catalog-announce')).toBeDisabled()
   })
 
   it('shows a catalog load error instead of pretending it is empty', async () => {

@@ -1,8 +1,8 @@
 //! On-chain torrent catalog.
 //!
 //! Announcements are standard 1-sat OP_RETURN outputs with a compact payload:
-//! `VTRT` magic, version, 20-byte info hash, 8-byte LE total size, a one-byte
-//! name length, and up to 46 bytes of UTF-8 name. Blocks are scanned as they
+//! `VTRT` magic, version, type, 20-byte info hash, 8-byte LE total size, category,
+//! flags, name length, and up to 43 bytes of UTF-8 name. Blocks are scanned as they
 //! arrive; the index is persisted beside the node data.
 
 use axum::{
@@ -11,9 +11,11 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use vtorrent_torrent::session::TorrentSession;
 use zeroize::Zeroizing;
 
 use crate::error::{RpcError, RpcResult};
+use crate::models::CatalogPreview;
 use crate::state::{AppState, CatalogAvailability, CatalogEntry, TorrentCatalog};
 
 pub const MAGIC: [u8; 4] = *b"VTRT";
@@ -62,7 +64,6 @@ const ANNOUNCE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30
 /// Cap on remembered catch-up heights, oldest dropped first.
 const MAX_MISSING_HEIGHTS: usize = 4096;
 
-/// Encode a catalog announcement, truncating the name at a UTF-8 boundary.
 /// Enforce the per-wallet catalog announcement cooldown, returning a clear
 /// remaining-time message so the desktop can show it.
 fn check_announce_cooldown(state: &AppState, address: &str) -> Result<(), String> {
@@ -83,6 +84,33 @@ fn check_announce_cooldown(state: &AppState, address: &str) -> Result<(), String
     Ok(())
 }
 
+fn catalog_name(name: &str) -> &str {
+    let name = name.trim();
+    &name[..name.floor_char_boundary(MAX_NAME_BYTES_V2)]
+}
+
+fn publishable_tracker(url: &str) -> bool {
+    url.len() <= MAX_PAYLOAD - 6 && vtorrent_torrent::tracker::is_plain_tracker_url(url)
+}
+
+pub(super) fn catalog_preview(session: &TorrentSession) -> Option<CatalogPreview> {
+    let meta = &session.metainfo;
+    if meta.is_private || !session.can_seed() || session.selected_bytes_total != meta.total_size {
+        return None;
+    }
+    let tracker = meta
+        .announce
+        .iter()
+        .chain(meta.announce_list.iter().flatten())
+        .find(|url| publishable_tracker(url))
+        .cloned();
+    Some(CatalogPreview {
+        name: catalog_name(&meta.name).to_owned(),
+        tracker,
+    })
+}
+
+/// Encode a catalog announcement, truncating the name at a UTF-8 boundary.
 pub fn encode_announcement(
     info_hash: &[u8; 20],
     name: &str,
@@ -92,15 +120,7 @@ pub fn encode_announcement(
     if total_size == 0 {
         return Err("total_size must be greater than zero".into());
     }
-    let mut name_bytes = Vec::new();
-    for ch in name.trim().chars() {
-        let mut buf = [0u8; 4];
-        let encoded = ch.encode_utf8(&mut buf);
-        if name_bytes.len() + encoded.len() > MAX_NAME_BYTES_V2 {
-            break;
-        }
-        name_bytes.extend_from_slice(encoded.as_bytes());
-    }
+    let name_bytes = catalog_name(name).as_bytes();
     let mut out = Vec::with_capacity(HEADER_V2 + name_bytes.len());
     out.extend_from_slice(&MAGIC);
     out.push(TORRENT_VERSION);
@@ -110,7 +130,7 @@ pub fn encode_announcement(
     out.push(category);
     out.push(0); // reserved flags
     out.push(name_bytes.len() as u8);
-    out.extend_from_slice(&name_bytes);
+    out.extend_from_slice(name_bytes);
     Ok(out)
 }
 
@@ -146,11 +166,7 @@ pub fn decode_announcement(data: &[u8]) -> Option<([u8; 20], String, u64, u8)> {
 
 /// Encode a tracker URL as a second, type-tagged OP_RETURN payload.
 pub fn encode_tracker(url: &str) -> Option<Vec<u8>> {
-    let url = url.trim();
-    if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("udp://")) {
-        return None;
-    }
-    if url.len() > MAX_PAYLOAD - 6 {
+    if !publishable_tracker(url) {
         return None;
     }
     let mut out = Vec::with_capacity(6 + url.len());
@@ -632,7 +648,16 @@ pub struct AnnounceCatalogResponse {
     pub info_hash: String,
     pub total_size: u64,
     pub name: String,
+    pub tracker: Option<String>,
     pub fee_satoshis: u64,
+}
+
+/// Bind the desktop confirmation to the local session and its displayed tracker.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSelection {
+    pub session_id: String,
+    pub tracker: Option<String>,
 }
 
 pub async fn announce_catalog(
@@ -664,6 +689,7 @@ pub async fn announce_catalog_inner(
         req.name,
         req.total_size,
         req.category.as_deref(),
+        None,
         &wif,
     )
     .await
@@ -676,6 +702,7 @@ pub async fn announce_catalog_with_wif(
     name: String,
     total_size: u64,
     category: Option<&str>,
+    selection: Option<&CatalogSelection>,
     wif: &str,
 ) -> RpcResult<AnnounceCatalogResponse> {
     let hash_bytes = hex::decode(info_hash.trim())
@@ -695,23 +722,36 @@ pub async fn announce_catalog_with_wif(
         .clone()
         .ok_or(RpcError::WalletLocked)?;
     let category = category_code(category.unwrap_or("other"));
+    let (spendable, stakeable) = super::spendable_and_stakeable(state, &change_address).await;
+    let sessions = state.torrent_sessions.read().await;
+    let session = match selection {
+        Some(selected) => sessions.get_session(&selected.session_id).ok(),
+        None => sessions
+            .list_sessions()
+            .into_iter()
+            .find(|s| s.metainfo.info_hash == info_hash),
+    };
+    let preview = session
+        .filter(|s| {
+            s.metainfo.info_hash == info_hash
+                && s.metainfo.name == name
+                && s.metainfo.total_size == total_size
+        })
+        .and_then(catalog_preview)
+        .filter(|p| selection.is_none_or(|selected| selected.tracker == p.tracker))
+        .ok_or_else(|| {
+            RpcError::BadRequest(
+                "Choose a matching complete public torrent in Seeding state and review its announcement again".into(),
+            )
+        })?;
     let script = announcement_script(&info_hash, &name, total_size, category)
         .map_err(RpcError::BadRequest)?;
-    let tracker = {
-        let sessions = state.torrent_sessions.read().await;
-        sessions
-            .list_sessions()
-            .iter()
-            .find(|session| session.metainfo.info_hash == info_hash)
-            .and_then(|session| session.metainfo.all_trackers().into_iter().next())
-    };
     let mut scripts = vec![(script, 1u64)];
-    if let Some(url) = tracker.as_deref() {
-        if let Some(script) = tracker_script(url) {
-            scripts.push((script, 1u64));
-        }
+    if let Some(url) = preview.tracker.as_deref() {
+        let script = tracker_script(url)
+            .ok_or_else(|| RpcError::BadRequest("Cannot encode catalog tracker".into()))?;
+        scripts.push((script, 1u64));
     }
-    let (spendable, stakeable) = super::spendable_and_stakeable(state, &change_address).await;
     let tx = vtorrent_wallet_service::build_governance_payments_with_reserve(
         &spendable,
         &stakeable,
@@ -721,6 +761,7 @@ pub async fn announce_catalog_with_wif(
         &[wif],
     )
     .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    drop(sessions);
     check_announce_cooldown(state, &change_address).map_err(RpcError::BadRequest)?;
     let fee_satoshis: u64 = tx
         .inputs
@@ -738,7 +779,8 @@ pub async fn announce_catalog_with_wif(
         txid: submitted.txid,
         info_hash: hex::encode(info_hash),
         total_size,
-        name,
+        name: preview.name,
+        tracker: preview.tracker,
         fee_satoshis,
     })
 }
@@ -983,6 +1025,54 @@ mod tests {
         rollback_catalog(&state, 10).await;
         assert!(state.torrent_catalog.read().await.entries.is_empty());
         assert_eq!(state.torrent_catalog.read().await.last_height, 9);
+    }
+
+    #[test]
+    fn catalog_tracker_encoder_only_accepts_plain_endpoints() {
+        for url in [
+            "http://tracker.example/announce",
+            "https://tracker.example:443/announce",
+            "udp://[2001:db8::1]:6969/announce",
+            "udp://example.com:80",
+            "https://tracker.example/",
+        ] {
+            assert_eq!(
+                decode_tracker(&encode_tracker(url).unwrap()).as_deref(),
+                Some(url)
+            );
+        }
+        for url in [
+            "https://user@tracker.example/announce",
+            "http://user:pass@example.com/announce",
+            "https://example.com/announce?token=x",
+            "https://example.com/announce#token",
+            "https://example.com/token/announce",
+            "https://example.com/announce/token",
+            "https://example.com/token/../announce",
+            "https://example.com/%2e/announce",
+            "https://example.com/a\\..\\announce",
+            "http://example.com/an\nnounce",
+            "udp://example.com:80/announce?x=1",
+            "https://example.com:99999/announce",
+            "http:///announce",
+            "file:///announce",
+            "https://%65xample.com/announce",
+        ] {
+            assert!(encode_tracker(url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn catalog_omits_oversized_trackers_but_reads_existing_records() {
+        let limit = format!("https://{}.test/announce", "a".repeat(52));
+        assert_eq!(limit.len(), 74);
+        assert!(encode_tracker(&limit).is_some());
+        assert!(encode_tracker(&limit.replacen(".test", "b.test", 1)).is_none());
+        let legacy = b"VTRT\x01\x02https://tracker.example/custom/announce?old=1";
+        assert_eq!(
+            decode_tracker(legacy).as_deref(),
+            Some("https://tracker.example/custom/announce?old=1")
+        );
     }
 
     #[test]

@@ -99,6 +99,7 @@ export interface TorrentSession {
   etaSecs: number | null
   peers: { ip: string; port: number; peerId?: string | null }[]
   trackers: string[]
+  catalogPreview?: { name: string; tracker: string | null } | null
   downloadLimitBytesPerSec: number
   uploadLimitBytesPerSec: number
   /** Request pieces in ascending order instead of rarest-first. */

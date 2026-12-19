@@ -18,6 +18,7 @@ export interface TorrentCatalogAnnouncement {
   infoHash: string
   totalSize: number
   name: string
+  tracker: string | null
   feeSatoshis: number
 }
 
@@ -72,31 +73,26 @@ export async function getTorrentCatalogAvailability(
   }
 }
 
-/** Announce a live torrent on-chain. The passphrase authorises the fee spend. */
-export async function announceTorrentCatalog(
-  infoHash: string,
-  name: string,
-  totalSize: number,
-  passphrase: string,
-  otpCode?: string,
-  category?: string,
-): Promise<TorrentCatalogAnnouncement> {
+/** Announce the selected public seed after the node rechecks the preview. */
+export async function announceTorrentCatalog(request: {
+  infoHash: string
+  name: string
+  totalSize: number
+  category: string
+  selection: { sessionId: string; tracker: string | null }
+  passphrase: string
+  otpCode?: string
+}): Promise<TorrentCatalogAnnouncement> {
   if (!isTauri()) {
     throw new Error('The on-chain torrent catalog requires the desktop app')
   }
-  const raw = await tauriInvoke<Record<string, unknown>>('announce_torrent_catalog', {
-    infoHash,
-    name,
-    totalSize,
-    category,
-    passphrase,
-    otpCode,
-  })
+  const raw = await tauriInvoke<Record<string, unknown>>('announce_torrent_catalog', request)
   return {
     txid: String(raw.txid ?? ''),
-    infoHash: String(raw.info_hash ?? infoHash),
-    totalSize: Number(raw.total_size ?? totalSize),
-    name: String(raw.name ?? name),
+    infoHash: String(raw.info_hash ?? request.infoHash),
+    totalSize: Number(raw.total_size ?? request.totalSize),
+    name: String(raw.name ?? request.name),
+    tracker: typeof raw.tracker === 'string' ? raw.tracker : null,
     feeSatoshis: Number(raw.fee_satoshis ?? 0),
   }
 }
