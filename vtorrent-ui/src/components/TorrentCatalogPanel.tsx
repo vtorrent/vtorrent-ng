@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Check, Copy, Globe2, RefreshCw } from 'lucide-react'
 import { formatInvokeError } from '../api'
 import { addTorrent, useTorrentSessions } from '../hooks/useNode'
-import { formatVTR, useWallet } from '../hooks/useWallet'
+import { formatVTR } from '../hooks/useWallet'
 import {
   announceTorrentCatalog,
   listTorrentCatalog,
@@ -40,7 +40,6 @@ export default function TorrentCatalogPanel() {
   const [category, setCategory] = useState('other')
   const [announceError, setAnnounceError] = useState('')
   const [announcement, setAnnouncement] = useState('')
-  const { unlock } = useWallet()
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -135,8 +134,8 @@ export default function TorrentCatalogPanel() {
     setAnnouncing(true)
     setAnnounceError('')
     setAnnouncement('')
-    const submit = () =>
-      announceTorrentCatalog({
+    try {
+      const result = await announceTorrentCatalog({
         infoHash: chosen.infoHash,
         name: chosen.name,
         totalSize: chosen.sizeBytes,
@@ -145,27 +144,19 @@ export default function TorrentCatalogPanel() {
         otpCode: otpCode || undefined,
         category,
       })
-    try {
-      let result
-      try {
-        result = await submit()
-      } catch (reason) {
-        const message = formatInvokeError(reason, 'Could not announce the torrent')
-        // The page can outlive the wallet unlock timeout. Use the entered
-        // passphrase to unlock once, then retry the announcement.
-        if (!/wallet is locked|walletlocked/i.test(message) || !passphrase.trim()) {
-          throw reason
-        }
-        await unlock(passphrase, otpCode || undefined)
-        result = await submit()
-      }
       setAnnouncement(
         `Announcement submitted · txid ${result.txid} · fee ${formatVTR(result.feeSatoshis)}. It appears after the next block.`,
       )
       setPassphrase('')
       setOtpCode('')
     } catch (reason) {
-      setAnnounceError(formatInvokeError(reason, 'Could not announce the torrent'))
+      const message = formatInvokeError(reason, 'Could not announce the torrent')
+      if (/^(WalletLocked|Wallet (is )?locked)$/i.test(message)) {
+        chooseSession('')
+        setAnnounceError('Unlock the correct wallet, then select the torrent and review the listing again.')
+      } else {
+        setAnnounceError(message)
+      }
     } finally {
       setAnnouncing(false)
     }

@@ -205,6 +205,9 @@ claim more than the shipped code.
   The listing permanently links these details to the publishing wallet.
   Both desktop and HTTP check that the full torrent is verified, public and
   still seeding. A partial selection at 100% does not qualify.
+  If the wallet locks or the active key changes before signing, the desktop
+  clears the selection and credentials. Unlock the correct wallet, select the
+  torrent and review the listing again. The form never retries automatically.
 
 ## Limits and not-wired behavior
 

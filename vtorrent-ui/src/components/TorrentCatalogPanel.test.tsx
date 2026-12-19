@@ -127,6 +127,29 @@ describe('TorrentCatalogPanel', () => {
     expect(await screen.findByTestId('torrent-catalog-result')).toHaveTextContent('deadbeef')
   })
 
+  it.each([
+    { type: 'WalletLocked' },
+    { type: 'Torrent', message: 'Wallet locked' },
+  ])('requires fresh approval after a wallet lock ($type)', async rejection => {
+    backend.announce.mockRejectedValueOnce(rejection)
+    render(<TorrentCatalogPanel />)
+    await screen.findByText('catalog.bin')
+    selectSeed()
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'wallet-pass' } })
+    fireEvent.change(screen.getByLabelText(/2FA code/), { target: { value: '123456' } })
+    const button = screen.getByTestId('torrent-catalog-announce')
+    fireEvent.click(button)
+    await screen.findByTestId(/^torrent-catalog-(announce-error|result)$/)
+    expect(backend.announce).toHaveBeenCalledTimes(1)
+    expect(wallet.unlock).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('torrent-catalog-result')).not.toBeInTheDocument()
+    expect(screen.getByTestId('torrent-catalog-announce-error')).toHaveTextContent(/unlock.*review/i)
+    expect(screen.getByLabelText('Session')).toHaveValue('')
+    expect(screen.getByLabelText('Wallet passphrase')).toHaveValue('')
+    expect(screen.getByLabelText(/2FA code/)).toHaveValue('')
+    expect(button).toBeDisabled()
+  })
+
   it('excludes unverified, private and older sessions with no public preview', async () => {
     backend.sessions.mockReturnValue({ data: [
       { ...seed, name: 'private.bin', catalogPreview: null },
