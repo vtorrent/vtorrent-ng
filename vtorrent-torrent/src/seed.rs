@@ -15,9 +15,10 @@
 //!   seed-ratio target;
 //! - the listener is opt-in and must be enabled explicitly by the operator.
 
-use crate::engine::PeerConnection;
+use crate::engine::{send_bandwidth_receipt, PeerConnection};
 use crate::engine_disk::{piece_length, read_block_from_disk, read_piece_from_disk};
 use crate::error::{Result, TorrentError};
+use crate::incentive::now_secs;
 use crate::limits::TorrentRateLimiter;
 use crate::metadata::{
     self, build_seeder_handshake, build_ut_vtr_address, OUR_RECEIPT_ID, OUR_UT_METADATA_ID,
@@ -379,7 +380,7 @@ pub struct SeederState {
     pub wallet_wif: Arc<RwLock<Option<zeroize::Zeroizing<String>>>>,
     pub our_peer_id: [u8; 20],
     /// Last accepted receipt per peer address, shared across that peer's
-    /// connections so reconnecting cannot reset the 30 s verification budget.
+    /// connections so reconnecting cannot reset the verification budget.
     pub receipt_throttle: Arc<StdMutex<HashMap<String, std::time::Instant>>>,
     pub cancel: CancellationToken,
 }
@@ -765,16 +766,10 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
     // connection: entries expire, and a flood clears the map.
     let served_requests: StdMutex<HashMap<(u32, u32, u32), std::time::Instant>> =
         StdMutex::new(HashMap::new());
-    // One epoch per connection. A fresh epoch on every receipt would make the
-    // receiver treat each one as a peer restart and defeat its settlement-id
-    // monotonicity guard.
-    let receipt_epoch = now_nanos();
-    // Receipts are cumulative. Send the first promptly (a client may finish and
-    // disconnect quickly) and another whenever the reported total has advanced,
-    // respecting the receiver's 30 s rate limit.
+    // Only the send schedule belongs to the connection. The peer account
+    // owns both cumulative counters and their epoch across reconnects.
     let mut next_receipt = std::time::Instant::now() + RECEIPT_RETRY;
-    let mut uploaded: u64 = 0;
-    let mut reported_uploaded: u64 = 0;
+    let mut receipt_pending = false;
     let mut last_frame_at = std::time::Instant::now();
 
     loop {
@@ -783,59 +778,29 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
         }
         if std::time::Instant::now() >= next_receipt {
             next_receipt = std::time::Instant::now() + RECEIPT_RETRY;
-            let receipt_key = state
-                .wallet_wif
-                .read()
+            if receipt_pending
+                && last_receipt_at.is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
+            {
+                let receipt_key = state
+                    .wallet_wif
+                    .read()
+                    .await
+                    .as_deref()
+                    .and_then(|wif| PrivateKey::from_wif(wif).ok());
+                if send_bandwidth_receipt(
+                    &mut conn,
+                    info_hash,
+                    receipt_key.as_ref(),
+                    peer_receipt_id,
+                    peer_address.as_deref(),
+                    &our_address,
+                    &torrent.session_id,
+                    &state.sessions,
+                )
                 .await
-                .as_deref()
-                .and_then(|wif| PrivateKey::from_wif(wif).ok());
-            if let (Some(key), Some(id), Some(peer)) = (
-                receipt_key.as_ref(),
-                peer_receipt_id,
-                peer_address.as_deref(),
-            ) {
-                // The receiver drops receipts inside a 30 s window, so only
-                // report when the total advanced and that window has passed.
-                let due =
-                    last_receipt_at.is_none_or(|last| last.elapsed() >= Duration::from_secs(30));
-                if due && uploaded > reported_uploaded {
-                    let now = now_secs();
-                    let receipt = vtorrent_core::receipt::BandwidthReceipt {
-                        info_hash,
-                        window_start: 0,
-                        window_end: now,
-                        uploaded_by_me: uploaded,
-                        downloaded_by_me: 0,
-                        peer: peer.to_string(),
-                        signer: our_address.clone(),
-                        settlement_id: now,
-                        epoch: receipt_epoch,
-                    };
-                    if let Ok(signature) = receipt.sign(key) {
-                        if let Ok(public_key) = key.public_key() {
-                            let pubkey = if key.is_compressed() {
-                                public_key.serialize().to_vec()
-                            } else {
-                                public_key.serialize_uncompressed().to_vec()
-                            };
-                            let envelope = vtorrent_core::receipt::SignedBandwidthReceipt {
-                                receipt,
-                                pubkey,
-                                signature,
-                            };
-                            if conn
-                                .send(&PeerMessage::Extended {
-                                    id,
-                                    payload: metadata::encode_receipt(&envelope),
-                                })
-                                .await
-                                .is_ok()
-                            {
-                                last_receipt_at = Some(std::time::Instant::now());
-                                reported_uploaded = uploaded;
-                            }
-                        }
-                    }
+                {
+                    last_receipt_at = Some(std::time::Instant::now());
+                    receipt_pending = false;
                 }
             }
         }
@@ -1051,9 +1016,9 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
                                 (index, begin, length),
                                 std::time::Instant::now() + Duration::from_secs(10),
                             );
-                        uploaded = uploaded.saturating_add(block.len() as u64);
                         record_upload(&state, &torrent.session_id, &peer_key, block.len() as u64)
                             .await;
+                        receipt_pending = peer_address.is_some() && peer_receipt_id.is_some();
                         state
                             .limits
                             .consume_upload(block.len() as u64, &state.cancel)
@@ -1105,8 +1070,7 @@ async fn record_upload(state: &SeederState, session_id: &str, peer_key: &str, by
 
 /// Verify and record a signed receipt from the peer we are uploading to.
 ///
-/// The peer signs that it downloaded `uploaded_by_me` bytes from us, and names
-/// our address in `peer`. We record only when it matches what we credited.
+/// The peer signs its cumulative `downloaded_by_me` counter and names us in `peer`.
 async fn record_peer_receipt(
     state: &SeederState,
     session_id: &str,
@@ -1198,22 +1162,6 @@ async fn record_peer_receipt(
     }
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-/// Nanosecond timestamp, used as the stable receipt epoch for one connection.
-fn now_nanos() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or(0)
-        .max(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1239,6 +1187,103 @@ mod tests {
             comment: None,
             single_file: false,
             is_private: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn reconnecting_receives_cumulative_signed_uploads_in_the_same_epoch() {
+        use vtorrent_core::{address::Address, network::mainnet};
+
+        let key = PrivateKey::from_bytes(rand::random(), true).unwrap();
+        let signer = Address::from_pubkey(
+            &key.public_key().unwrap(),
+            true,
+            mainnet::PUBKEY_ADDRESS_PREFIX,
+        )
+        .to_string();
+        let peer = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+        let dir = tempfile::tempdir().unwrap();
+        let info = metainfo([3; 20], &[42; 128]);
+        for index in 0..2 {
+            assert!(
+                crate::engine_disk::write_piece_to_disk(&info, dir.path(), index, &[42; 64]).await
+            );
+        }
+        let state = SeederState {
+            registry: Arc::new(SeederRegistry::new()),
+            sessions: Arc::new(RwLock::new(SessionManager::new())),
+            limits: Arc::new(TorrentRateLimiter::new(0, 0)),
+            seed_ratio_target: Arc::new(RwLock::new(0.0)),
+            wallet_wif: Arc::new(RwLock::new(Some(zeroize::Zeroizing::new(
+                key.to_wif(mainnet::SECRET_KEY_PREFIX),
+            )))),
+            our_peer_id: [1; 20],
+            receipt_throttle: Default::default(),
+            cancel: CancellationToken::new(),
+        };
+        let session = crate::session::TorrentSession::new(info.clone(), signer.clone());
+        let id = state.sessions.write().await.add_session(session).unwrap();
+        state
+            .registry
+            .register(id, info.clone(), dir.path().into(), None)
+            .await;
+        let listener = Arc::new(bind_seeder("127.0.0.1:0".parse().unwrap()).await.unwrap());
+        let mut first_epoch = None;
+        for index in 0..2 {
+            let address = listener.local_addr().unwrap();
+            let listener = listener.clone();
+            let state = state.clone();
+            let server = tokio::spawn(async move {
+                let (stream, addr) = listener.accept().await.unwrap();
+                serve_connection(stream, addr, state).await
+            });
+            let mut conn = PeerConnection::connect_with_mode(
+                address,
+                info.info_hash,
+                [2; 20],
+                crate::mse::MseMode::Off,
+            )
+            .await
+            .unwrap();
+            for message in [
+                PeerMessage::Extended {
+                    id: 0,
+                    payload: metadata::build_ut_vtr_handshake(OUR_UT_VTR_ID),
+                },
+                PeerMessage::Extended {
+                    id: OUR_UT_VTR_ID,
+                    payload: build_ut_vtr_address(peer),
+                },
+                PeerMessage::Request {
+                    index,
+                    begin: 0,
+                    length: 64,
+                },
+            ] {
+                conn.send(&message).await.unwrap();
+            }
+            let signed = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let PeerMessage::Extended {
+                        id: OUR_RECEIPT_ID,
+                        payload,
+                    } = conn.recv().await.unwrap()
+                    {
+                        break metadata::decode_receipt(&payload).unwrap();
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            drop(conn);
+            server.await.unwrap().ok();
+            assert!(signed.verify().unwrap());
+            let receipt = signed.receipt;
+            assert_eq!(receipt.peer, peer);
+            assert_eq!(receipt.signer, signer);
+            assert_eq!(receipt.info_hash, info.info_hash);
+            assert_eq!(receipt.uploaded_by_me, u64::from(index + 1) * 64);
+            assert_eq!(receipt.epoch, *first_epoch.get_or_insert(receipt.epoch));
         }
     }
 

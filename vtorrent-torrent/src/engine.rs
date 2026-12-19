@@ -2183,7 +2183,10 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                     let mut guard = sessions.write().await;
                     guard.get_session_mut(&session_id).ok().and_then(|session| {
                         let account = session.incentive_accounts.get_mut(peer_addr)?;
-                        if !account.record_receipt(receipt.clone()) {
+                        let partial_bytes = assemblers.values().map(|piece| piece.received).sum();
+                        if !account
+                            .record_receipt_with_partial_pieces(receipt.clone(), partial_bytes)
+                        {
                             tracing::debug!(
                                 peer = %peer_addr,
                                 settlement_id = %receipt.settlement_id,
@@ -2238,7 +2241,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
 /// Cumulative totals are signed; the receiver settles on deltas from the last
 /// verified receipt, so sending the same data twice is harmless.
 #[allow(clippy::too_many_arguments)]
-async fn send_bandwidth_receipt(
+pub(crate) async fn send_bandwidth_receipt(
     conn: &mut PeerConnection,
     info_hash: [u8; 20],
     key: Option<&vtorrent_core::keys::PrivateKey>,
@@ -2254,30 +2257,24 @@ async fn send_bandwidth_receipt(
     if local_address.is_empty() {
         return false;
     }
-    let account = {
+    let now = crate::incentive::now_secs();
+    let receipt = {
         let guard = sessions.read().await;
-        guard
+        let Some(account) = guard
             .get_session(session_id)
             .ok()
-            .and_then(|session| session.incentive_accounts.get(peer_addr).cloned())
-    };
-    let Some(account) = account else {
-        return false;
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let receipt = vtorrent_core::receipt::BandwidthReceipt {
-        info_hash,
-        window_start: account.last_settlement,
-        window_end: now,
-        uploaded_by_me: account.total_bytes_uploaded,
-        downloaded_by_me: account.total_bytes_downloaded,
-        peer: peer_addr.to_string(),
-        signer: local_address.to_string(),
-        settlement_id: now,
-        epoch: account.receipt_epoch,
+            .and_then(|session| session.incentive_accounts.get(peer_addr))
+        else {
+            return false;
+        };
+        crate::incentive::build_receipt(
+            account,
+            info_hash,
+            account.last_settlement,
+            now,
+            local_address,
+            now,
+        )
     };
     let Ok(signature) = receipt.sign(key) else {
         return false;

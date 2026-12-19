@@ -114,9 +114,9 @@ fn account_epoch() -> u64 {
 pub struct PeerBandwidthAccount {
     /// The peer's VTR address (for payment).
     pub peer_address: String,
-    /// Bytes we have uploaded to this peer since last settlement.
+    /// Uploaded bytes still awaiting settlement.
     pub bytes_uploaded: u64,
-    /// Bytes we have downloaded from this peer since last settlement.
+    /// Verified downloaded bytes still awaiting settlement.
     pub bytes_downloaded: u64,
     /// Cumulative bytes uploaded to this peer since the account was created.
     #[serde(default)]
@@ -130,6 +130,9 @@ pub struct PeerBandwidthAccount {
     /// The peer's cumulative uploaded bytes at the last settlement.
     #[serde(default)]
     pub settled_peer_uploaded: u64,
+    /// Cumulative downloads already acknowledged in the peer's receipt epoch.
+    #[serde(default)]
+    pub settled_peer_downloaded: u64,
     /// Total VTR earned from this peer (in satoshis).
     pub total_earned_satoshis: u64,
     /// Total VTR paid to this peer (in satoshis).
@@ -223,6 +226,7 @@ impl PeerBandwidthAccount {
             total_bytes_downloaded: 0,
             settled_our_downloaded: 0,
             settled_peer_uploaded: 0,
+            settled_peer_downloaded: 0,
             total_earned_satoshis: 0,
             total_paid_satoshis: 0,
             last_settlement: 0,
@@ -326,8 +330,8 @@ impl PeerBandwidthAccount {
         time_elapsed >= PAYMENT_INTERVAL_SECS || bytes_total >= MIN_PAYMENT_BYTES
     }
 
-    /// Settle the account: reset counters and move the agreed amount into the
-    /// unpaid balance.
+    /// Move the current download cost into the unpaid balance and credit only
+    /// uploads acknowledged by the peer.
     ///
     /// `total_paid_satoshis` is only advanced by [`Self::mark_paid`] after the
     /// payment transaction has been broadcast, so a failed or skipped payment
@@ -346,14 +350,29 @@ impl PeerBandwidthAccount {
     /// that were paid for, so a peer whose receipt lags behind our counter is
     /// not paid twice and the unpaid remainder is reconsidered next time.
     ///
-    /// Returns the earned amount for this period.
+    /// Returns the earned amount for this period. Uploads without a matching
+    /// receipt remain pending.
     pub fn settle_agreed(
         &mut self,
         current_timestamp: u64,
         agreed_satoshis: u64,
         agreed_bytes: u64,
     ) -> u64 {
-        let earned = self.calculate_earned();
+        let credited = if let Some(receipt) = &self.peer_receipt {
+            let acknowledged = receipt
+                .downloaded_by_me
+                .saturating_sub(self.settled_peer_downloaded);
+            self.settled_peer_downloaded =
+                self.settled_peer_downloaded.max(receipt.downloaded_by_me);
+            self.bytes_uploaded.min(acknowledged)
+        } else {
+            0
+        };
+        let earned = if self.incentive_enabled {
+            calculate_earned_for_bytes(credited)
+        } else {
+            0
+        };
         let remaining = self
             .total_bytes_downloaded
             .saturating_sub(self.settled_our_downloaded);
@@ -365,8 +384,8 @@ impl PeerBandwidthAccount {
             .saturating_add(agreed_bytes)
             .min(self.total_bytes_downloaded);
         self.settled_peer_uploaded = self.settled_peer_uploaded.saturating_add(agreed_bytes);
-        self.bytes_uploaded = 0;
-        self.bytes_downloaded = 0;
+        self.bytes_uploaded -= credited;
+        self.bytes_downloaded = remaining - agreed_bytes;
         self.last_settlement = current_timestamp;
         self.peer_receipt = None;
         self.state_version = self.state_version.saturating_add(1);
@@ -496,6 +515,14 @@ impl PeerBandwidthAccount {
 
     /// Store a verified peer receipt. Returns false for a replayed id.
     pub fn record_receipt(&mut self, receipt: vtorrent_core::receipt::BandwidthReceipt) -> bool {
+        self.record_receipt_with_partial_pieces(receipt, 0)
+    }
+
+    pub(crate) fn record_receipt_with_partial_pieces(
+        &mut self,
+        receipt: vtorrent_core::receipt::BandwidthReceipt,
+        partial_bytes: u64,
+    ) -> bool {
         if self
             .peer_epoch
             .is_some_and(|current| receipt.epoch < current)
@@ -522,6 +549,7 @@ impl PeerBandwidthAccount {
                 }
             }
             self.peer_epoch = Some(receipt.epoch);
+            self.settled_peer_downloaded = 0;
             // Anchor both counters so the next receipt pays exactly the bytes
             // this receipt acknowledges. If the peer's new counter is below
             // our unsettled total, the older bytes cannot be attested by the
@@ -532,7 +560,12 @@ impl PeerBandwidthAccount {
                 .saturating_sub(self.settled_our_downloaded);
             let acknowledged = unsettled.min(receipt.uploaded_by_me);
             self.settled_our_downloaded = self.total_bytes_downloaded.saturating_sub(acknowledged);
-            self.settled_peer_uploaded = receipt.uploaded_by_me.saturating_sub(acknowledged);
+            // Only the excess beyond this peer's verified and buffered blocks
+            // predates the transfer. Buffered blocks never increase what we owe.
+            self.settled_peer_uploaded = receipt
+                .uploaded_by_me
+                .saturating_sub(acknowledged)
+                .saturating_sub(partial_bytes);
             self.last_receipt_id = receipt.settlement_id;
             self.peer_receipt = Some(receipt);
             self.state_version = self.state_version.saturating_add(1);
@@ -593,9 +626,9 @@ pub struct IncentiveSummary {
     pub total_earned_satoshis: u64,
     /// Total VTR paid this session (in satoshis).
     pub total_paid_satoshis: u64,
-    /// Estimated VTR earned since the last settlement (in satoshis).
+    /// Estimated VTR earned for unsettled uploads (in satoshis).
     pub pending_earned_satoshis: u64,
-    /// Estimated VTR owed since the last settlement (in satoshis).
+    /// Estimated VTR owed for unsettled downloads (in satoshis).
     pub pending_owed_satoshis: u64,
     /// Total bytes uploaded this session.
     pub total_bytes_uploaded: u64,
@@ -636,17 +669,8 @@ impl IncentiveSummary {
     }
 }
 
-/// Aggregate incentive accounts into a session summary.
-/// Build a signed-ready bandwidth receipt for one settlement window from this
-/// account's own accounting. The caller fills `signer` with its own VTR address
-/// and signs with `vtorrent_core::receipt::BandwidthReceipt::sign`.
-///
-/// **SECURITY (replay protection):** When the receipt exchange is wired into
-/// settlement, `settlement_id` must be enforced as **single-use** — i.e. the
-/// receiving peer must reject (or ignore) a receipt whose `settlement_id` has
-/// already been seen for this torrent. Without this, a peer can replay the
-/// same receipt across multiple settlement windows to inflate its earnings.
-/// Track used settlement IDs in a `HashSet<u64>` per-peer per-torrent.
+/// Build a cumulative receipt for the caller to sign. Within each peer's
+/// epoch, [`PeerBandwidthAccount::record_receipt`] rejects repeated or older IDs.
 pub fn build_receipt(
     account: &PeerBandwidthAccount,
     info_hash: [u8; 20],
@@ -723,7 +747,7 @@ pub fn agree_on_upload(mine_satoshis: u64, their_receipt_uploaded: u64) -> Recei
 }
 
 /// Compare what we owe a peer for their uploads against the bytes their signed
-/// receipt says they uploaded. The download price is half the seeding price.
+/// receipt says they uploaded.
 pub fn agree_on_download(mine_satoshis: u64, their_receipt_uploaded: u64) -> ReceiptAgreement {
     agree_on_satoshis(
         mine_satoshis,
@@ -731,6 +755,7 @@ pub fn agree_on_download(mine_satoshis: u64, their_receipt_uploaded: u64) -> Rec
     )
 }
 
+/// Aggregate incentive accounts into a session summary.
 pub fn aggregate_summary(accounts: &[PeerBandwidthAccount]) -> IncentiveSummary {
     let mut summary = IncentiveSummary {
         total_earned_satoshis: 0,
@@ -760,10 +785,10 @@ pub fn aggregate_summary(accounts: &[PeerBandwidthAccount]) -> IncentiveSummary 
             .saturating_add(account.calculate_owed());
         summary.total_bytes_uploaded = summary
             .total_bytes_uploaded
-            .saturating_add(account.bytes_uploaded);
+            .saturating_add(account.total_bytes_uploaded);
         summary.total_bytes_downloaded = summary
             .total_bytes_downloaded
-            .saturating_add(account.bytes_downloaded);
+            .saturating_add(account.total_bytes_downloaded);
         if account.incentive_enabled {
             summary.incentive_peer_count += 1;
         }
@@ -836,6 +861,11 @@ mod tests {
         let mut account = PeerBandwidthAccount::new("VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
         account.record_upload(1024 * 1024 * 1024);
         account.record_download(1024 * 1024 * 1024);
+        let mut peer = PeerBandwidthAccount::new("VUs".into());
+        peer.record_download(1024 * 1024 * 1024);
+        peer.record_upload(1024 * 1024 * 1024);
+        let receipt = build_receipt(&peer, [1; 20], 0, 300, &account.peer_address, 1);
+        assert!(account.record_receipt(receipt));
         let (earned, owed) = account.settle(1_700_000_000);
         assert!(earned > 0);
         assert!(owed > 0);
@@ -1004,6 +1034,80 @@ mod tests {
     }
 
     #[test]
+    fn earnings_summary_retains_transfer_totals_after_settlement() {
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        account.record_upload(16 * 1024 * 1024);
+        account.record_download(14 * 1024 * 1024);
+        let mut peer = PeerBandwidthAccount::new("VUs".into());
+        peer.record_download(16 * 1024 * 1024);
+        peer.record_upload(14 * 1024 * 1024);
+        assert!(account.record_receipt(build_receipt(&peer, [1; 20], 0, 300, "VPeer", 1)));
+        account.settle(300);
+        account.record_upload(32 * 1024);
+        let summary = aggregate_summary(&[account]);
+        assert_eq!(summary.total_bytes_uploaded, 16_809_984);
+        assert_eq!(summary.total_bytes_downloaded, 14_680_064);
+        assert_eq!(summary.pending_earned_satoshis, 1_525);
+        assert_eq!(summary.pending_owed_satoshis, 0);
+    }
+
+    #[test]
+    fn uploads_stay_pending_without_a_new_receipt() {
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        let mut peer = PeerBandwidthAccount::new("VUs".into());
+        account.record_upload(16 * 1024 * 1024);
+        assert_eq!(account.settle_agreed(300, 0, 0), 0);
+        assert_eq!(account.calculate_earned(), 781_250);
+
+        peer.record_download(12 * 1024 * 1024);
+        let receipt = build_receipt(&peer, [1; 20], 300, 600, "VPeer", 1);
+        assert!(account.record_receipt(receipt));
+        assert_eq!(account.settle_agreed(600, 0, 0), 585_937);
+        assert_eq!(account.settle_agreed(900, 0, 0), 0);
+        assert_eq!(account.total_earned_satoshis, 585_937);
+        assert_eq!(account.calculate_earned(), 195_312);
+    }
+
+    #[test]
+    fn settled_earnings_count_only_downloads_acknowledged_by_the_peer() {
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        account.record_upload(16 * 1024 * 1024 + 32 * 1024);
+        let mut receipt = vtorrent_core::receipt::BandwidthReceipt {
+            info_hash: [1; 20],
+            window_start: 0,
+            window_end: 300,
+            uploaded_by_me: 0,
+            downloaded_by_me: 14 * 1024 * 1024,
+            peer: "VUs".into(),
+            signer: "VPeer".into(),
+            settlement_id: 1,
+            epoch: 7,
+        };
+        assert!(account.record_receipt(receipt.clone()));
+        assert_eq!(account.settle_agreed(300, 0, 0), 683_593);
+        assert_eq!(account.bytes_uploaded, 2 * 1024 * 1024 + 32 * 1024);
+        assert_eq!(account.unpaid_satoshis, 0);
+        assert!(!account.record_receipt(receipt.clone()));
+
+        receipt.settlement_id += 1;
+        assert!(account.record_receipt(receipt.clone()));
+        assert_eq!(account.settle_agreed(600, 0, 0), 0);
+        receipt.settlement_id += 1;
+        receipt.downloaded_by_me += 1024 * 1024;
+        assert!(account.record_receipt(receipt.clone()));
+        assert_eq!(account.settle_agreed(900, 0, 0), 48_828);
+
+        receipt.epoch += 1;
+        receipt.settlement_id = 1;
+        receipt.downloaded_by_me = 1024 * 1024;
+        assert!(account.record_receipt(receipt));
+        assert_eq!(account.settle_agreed(1200, 0, 0), 48_828);
+        assert_eq!(account.bytes_uploaded, 32 * 1024);
+        assert_eq!(account.total_earned_satoshis, 781_249);
+        assert_eq!(account.total_paid_satoshis, 0);
+    }
+
+    #[test]
     fn receipt_is_required_for_agreed_payment_and_cannot_be_replayed() {
         use vtorrent_core::receipt::BandwidthReceipt;
 
@@ -1067,6 +1171,60 @@ mod tests {
             account.agreed_owed().map(|agreement| agreement.satoshis),
             Some(COIN / 2)
         );
+    }
+
+    #[test]
+    fn a_lagging_receipt_leaves_the_verified_remainder_pending() {
+        const MIB: u64 = 1024 * 1024;
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        let mut peer = PeerBandwidthAccount::new("VUs".into());
+        peer.record_upload(MIB);
+        account.record_download(MIB);
+        assert!(account.record_receipt(build_receipt(&peer, [1; 20], 0, 1, "VPeer", 1)));
+        account.record_download(15 * MIB);
+        peer.record_upload(14 * MIB + MIB / 2);
+        assert!(account.record_receipt(build_receipt(&peer, [1; 20], 0, 31, "VPeer", 31)));
+        let agreed = account.agreed_owed().unwrap();
+        assert_eq!(agreed.satoshis, 756_835);
+        account.settle_agreed(31, agreed.satoshis, agreed.bytes);
+        assert_eq!(account.calculate_owed(), 24_414);
+        assert!(!account.needs_settlement(330));
+        assert!(account.needs_settlement(331));
+
+        peer.record_upload(MIB / 2);
+        assert!(account.record_receipt(build_receipt(&peer, [1; 20], 0, 61, "VPeer", 61)));
+        let remainder = account.agreed_owed().unwrap();
+        assert_eq!(remainder.bytes, MIB / 2);
+        assert_eq!(remainder.satoshis, 24_414);
+        account.settle_agreed(331, remainder.satoshis, remainder.bytes);
+        assert_eq!(account.calculate_owed(), 0);
+        assert_eq!(account.unpaid_satoshis, 781_249);
+    }
+
+    #[test]
+    fn a_receipt_mid_piece_does_not_discount_verified_bytes_later() {
+        const VERIFIED: u64 = 17 * 256 * 1024;
+        const PARTIAL: u64 = 160 * 1024;
+        const TOTAL: u64 = 16 * 1024 * 1024;
+        for previous in [0, 2 * 1024 * 1024] {
+            let mut account = PeerBandwidthAccount::new("VPeer".into());
+            let mut peer = PeerBandwidthAccount::new("VUs".into());
+            account.record_download(VERIFIED);
+            peer.record_upload(previous + VERIFIED + PARTIAL);
+            let first = build_receipt(&peer, [1; 20], 0, 1, "VPeer", 1);
+            assert!(account.record_receipt_with_partial_pieces(first.clone(), PARTIAL));
+            assert_eq!(account.agreed_owed().unwrap().bytes, VERIFIED);
+            assert!(!account.record_receipt(first));
+            account.record_download(TOTAL - VERIFIED);
+            assert!(account.agreed_owed().is_none());
+            account.clear_disputed_receipt();
+            peer.record_upload(TOTAL - VERIFIED - PARTIAL);
+            let last = build_receipt(&peer, [1; 20], 0, 31, "VPeer", 31);
+            assert!(account.record_receipt(last));
+            let agreed = account.agreed_owed().unwrap();
+            assert_eq!(agreed.satoshis, 781_250);
+            assert_eq!(agreed.bytes, TOTAL);
+        }
     }
 
     #[test]
@@ -1504,6 +1662,7 @@ mod tests {
         let old = MapDeserializer::<_, DeError>::new(legacy.into_iter());
         let restored = PeerBandwidthAccount::deserialize(old).expect("deserialize old account");
         assert_eq!(restored.peer_address, "VPeer");
+        assert_eq!(restored.settled_peer_downloaded, 0);
         assert_eq!(restored.last_payment_error, None);
         assert_eq!(restored.last_payment_failed_at, 0);
 

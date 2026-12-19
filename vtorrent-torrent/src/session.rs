@@ -788,6 +788,17 @@ mod tests {
         {
             let account = session.incentive_accounts.get_mut(&settled).unwrap();
             assert!(account.total_bytes_uploaded > MIN_PAYMENT_BYTES);
+            let mut peer = PeerBandwidthAccount::new(session.wallet_address.clone());
+            peer.record_download(MIN_PAYMENT_BYTES + 1);
+            let receipt = crate::incentive::build_receipt(
+                &peer,
+                session.metainfo.info_hash,
+                0,
+                1,
+                &settled,
+                1,
+            );
+            assert!(account.record_receipt(receipt));
             account.settle_agreed(1, 0, 0);
             // Make it the unambiguous LRU victim (all test accounts share a
             // wall-clock second, so last_active would otherwise tie).
