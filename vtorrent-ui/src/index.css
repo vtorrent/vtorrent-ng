@@ -57,6 +57,10 @@
     @apply text-gray-100 font-sans antialiased;
   }
 
+  select {
+    color-scheme: dark;
+  }
+
   :where(a, button, [role='button'], input, select, textarea):focus-visible {
     outline: 2px solid rgb(var(--vt-400));
     outline-offset: 2px;
