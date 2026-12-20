@@ -2103,8 +2103,17 @@ mod tests {
         let state = client_wallet_state(dir.path(), seed).await;
         let port = free_udp_port();
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        start_client_at(name, dir, state, addr).await
+    }
+
+    async fn start_client_at(
+        name: &str,
+        dir: tempfile::TempDir,
+        state: AppState,
+        addr: SocketAddr,
+    ) -> TestClient {
         let config = OverlayConfig {
-            listen_port: port,
+            listen_port: addr.port(),
             advertised_addr: Some(addr),
             key_file: Some(dir.path().join(format!("{name}.overlay.key"))),
             ..OverlayConfig::default()
@@ -3101,6 +3110,66 @@ mod tests {
             b.transport.stats.blocked_direct_ops.load(Ordering::SeqCst),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn receiver_overlay_restart_recovers_the_original_message_without_sender_restart() {
+        let ConnectedPair {
+            a,
+            mut b,
+            a_key,
+            b_key,
+        } = connected_pair().await;
+        let peer = b.chat_overlay.node_id().to_owned();
+        let endpoint = b.chat_overlay.endpoint().unwrap();
+        let saved = b.state.clone();
+        let dir = std::mem::replace(&mut b._dir, tempfile::tempdir().unwrap());
+        let stopped = b.runtime.sender();
+        drop(b);
+        tokio::time::timeout(Duration::from_secs(3), stopped.closed())
+            .await
+            .unwrap();
+        wait_until!(
+            "receiver socket released",
+            std::net::UdpSocket::bind(endpoint).is_ok()
+        );
+        let b = start_client_at("b", dir, saved, endpoint).await;
+        wait_until!("receiver chat active", b.runtime.engine_active_for_test());
+        assert_eq!(b.chat_overlay.node_id(), peer);
+        assert!(a.chat_overlay.is_connected(&peer).await);
+        assert!(!b.chat_overlay.is_connected(a.chat_overlay.node_id()).await);
+        assert!(a.runtime.engine_sessions_for_test() > 0);
+        assert_eq!(b.runtime.engine_sessions_for_test(), 0);
+
+        let sent = runtime_command(&a.runtime, |reply| ChatCommand::Send {
+            signing_key: b_key.clone(),
+            body: "after receiver restart".into(),
+            thread: None,
+            magnet: None,
+            reply,
+        })
+        .await
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(21);
+        loop {
+            let outgoing = client_messages(&a, &b_key, ThreadFilter::All).await;
+            assert_eq!(outgoing.len(), 1);
+            let current = &outgoing[0];
+            assert_eq!(current.message_id, sent.message_id);
+            if current.state == DeliveryState::Delivered || tokio::time::Instant::now() >= deadline
+            {
+                assert_eq!(current.state, DeliveryState::Delivered);
+                assert!(matches!(current.attempts, 3 | 4));
+                assert_eq!(current.next_retry_at, None);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(b.chat_overlay.is_connected(a.chat_overlay.node_id()).await);
+        let incoming = client_messages(&b, &a_key, ThreadFilter::All).await;
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].message_id, sent.message_id);
+        assert_eq!(incoming[0].body, sent.body);
     }
 
     #[tokio::test]

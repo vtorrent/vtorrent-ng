@@ -23,6 +23,7 @@ use crate::types::{
 use crate::Result;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const RECONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Command sent to the running chat worker.
@@ -195,6 +196,7 @@ pub fn spawn_chat_runtime<H: ChatHost, S: ChatEventSink>(
         transport: None,
         generation: Arc::new(AtomicU64::new(0)),
         connect_guards: HashMap::new(),
+        renewals: HashMap::new(),
         probe: Arc::clone(&probe),
     };
     tokio::spawn(worker.run(chat_rx, transport_watch, command_rx));
@@ -218,6 +220,13 @@ struct FailedDial {
 }
 
 type ConnectGuard = Arc<tokio::sync::Mutex<Option<FailedDial>>>;
+
+struct RenewalWork {
+    session_id: [u8; 16],
+    endpoint: Option<SocketAddr>,
+    refreshed: Arc<AtomicBool>,
+    tasks: tokio::task::JoinSet<()>,
+}
 
 fn is_disabled_error(error: &ChatRuntimeError) -> bool {
     matches!(error, ChatRuntimeError::Chat(ChatError::Disabled))
@@ -276,6 +285,7 @@ struct Worker<H: ChatHost, S: ChatEventSink> {
     transport: Option<Arc<dyn ChatTransport>>,
     generation: Arc<AtomicU64>,
     connect_guards: HashMap<String, ConnectGuard>,
+    renewals: HashMap<String, RenewalWork>,
     probe: Arc<WorkerProbe>,
 }
 
@@ -311,6 +321,7 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
                     match changed {
                         Ok(()) => {
                             self.connect_guards.clear();
+                            self.renewals.clear();
                             self.transport = transport_watch.borrow_and_update().clone();
                             self.revalidate(unix_now()).await;
                         }
@@ -329,6 +340,7 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
     }
 
     fn drop_engine(&mut self) {
+        self.renewals.clear();
         self.connect_guards.clear();
         if self.engine.take().is_some() {
             self.generation.fetch_add(1, Ordering::SeqCst);
@@ -456,6 +468,12 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
     }
 
     fn dispatch(&mut self, outbox: Vec<Outbound>) {
+        self.renewals.retain(|id, work| {
+            self.engine
+                .as_ref()
+                .and_then(|engine| engine.active_renewal(id))
+                .is_some_and(|renewal| renewal.session_id == work.session_id)
+        });
         if outbox.is_empty() {
             return;
         }
@@ -473,7 +491,25 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
                 .entry(outbound.to_node_id.clone())
                 .or_default()
                 .clone();
-            tokio::spawn(async move {
+            let renewal = self
+                .engine
+                .as_ref()
+                .and_then(|engine| engine.active_renewal(&outbound.to_node_id))
+                .filter(|renewal| renewal.request == outbound.payload);
+            let work = renewal.as_ref().map(|renewal| {
+                self.renewals
+                    .entry(outbound.to_node_id.clone())
+                    .or_insert_with(|| RenewalWork {
+                        session_id: renewal.session_id,
+                        endpoint: outbound.endpoint,
+                        refreshed: Arc::new(AtomicBool::new(false)),
+                        tasks: tokio::task::JoinSet::new(),
+                    })
+            });
+            let refreshed = work.as_ref().map(|work| work.refreshed.clone());
+            let reconnect = renewal.as_ref().is_some_and(|renewal| renewal.reconnect);
+            let expiry = renewal.map(|renewal| renewal.expires_at);
+            let send = async move {
                 if generation.load(Ordering::SeqCst) != current_generation {
                     return;
                 }
@@ -497,13 +533,33 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
                 let mut connected = timeout(CONNECT_TIMEOUT, transport.is_connected(&to_node_id))
                     .await
                     .is_ok_and(|result| matches!(result, Ok(true)));
+                if generation.load(Ordering::SeqCst) != current_generation {
+                    return;
+                }
                 // Fragments and retries already waiting on this dial share its failure.
                 let dial_failed = last_failure.as_ref().is_some_and(|failure| {
                     queued < failure.finished
                         && endpoint == failure.endpoint
                         && endpoint_confirmed == failure.endpoint_confirmed
                 });
-                if !connected && !dial_failed {
+                if let Some(refreshed) = refreshed.as_ref().filter(|done| {
+                    connected && reconnect && !dial_failed && !done.load(Ordering::SeqCst)
+                }) {
+                    // Keep using the old path if the peer cannot be reached in time.
+                    let dial = async {
+                        let addr = match endpoint {
+                            Some(addr) => addr,
+                            None => transport.known_endpoint(&to_node_id).await?,
+                        };
+                        if !endpoint_confirmed && !is_global_endpoint(addr) {
+                            return None;
+                        }
+                        transport.connect(&to_node_id, addr).await.ok()
+                    };
+                    if matches!(timeout(RECONNECT_TIMEOUT, dial).await, Ok(Some(()))) {
+                        refreshed.store(true, Ordering::SeqCst);
+                    }
+                } else if !connected && !dial_failed {
                     if let Some(endpoint) = endpoint {
                         connected =
                             timeout(CONNECT_TIMEOUT, transport.connect(&to_node_id, endpoint))
@@ -531,6 +587,9 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
                         endpoint,
                         endpoint_confirmed,
                     });
+                    if let Some(refreshed) = &refreshed {
+                        refreshed.store(connected, Ordering::SeqCst);
+                    }
                 }
                 drop(last_failure);
                 if generation.load(Ordering::SeqCst) != current_generation {
@@ -554,7 +613,18 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
                     transport.send_relayed(&to_node_id, raw_payload),
                 )
                 .await;
-            });
+            };
+            if let (Some(work), Some(expiry)) = (work, expiry) {
+                let remaining = expiry.saturating_sub(unix_now());
+                if remaining > 0 {
+                    let bounded = timeout(Duration::from_secs(remaining), send);
+                    work.tasks.spawn(async move {
+                        let _ = bounded.await;
+                    });
+                }
+            } else {
+                tokio::spawn(send);
+            }
         }
     }
 
@@ -912,6 +982,18 @@ impl<H: ChatHost, S: ChatEventSink> Worker<H, S> {
         let route = self.require_route()?;
         if let Some(engine) = self.engine.as_ref() {
             let profile = engine.import_contact(qr, alias, replace, now)?;
+            self.renewals.retain(|id, work| {
+                let Some(renewal) = engine.active_renewal(id) else {
+                    return false;
+                };
+                profile.contacts.iter().any(|contact| {
+                    contact.signing_key == renewal.signing_key
+                        && contact.overlay_node_id.as_ref() == Some(id)
+                        && contact.endpoint == work.endpoint.map(|addr| addr.to_string())
+                        && contact.endpoint_confirmed
+                        && contact_can_exchange(contact)
+                })
+            });
             self.refresh_probe();
             return Ok(profile);
         }
@@ -1943,6 +2025,7 @@ mod tests {
             transport: Some(transport as Arc<dyn ChatTransport>),
             generation: Arc::new(AtomicU64::new(0)),
             connect_guards: Default::default(),
+            renewals: Default::default(),
             probe: Arc::new(WorkerProbe::default()),
         };
         (worker, dir)
@@ -1963,6 +2046,14 @@ mod tests {
     async fn established_worker_pair(
         local_overlay: [u8; 32],
         b_overlay: [u8; 32],
+    ) -> EstablishedWorkerPair {
+        established_pair_at(local_overlay, b_overlay, None).await
+    }
+
+    async fn established_pair_at(
+        local_overlay: [u8; 32],
+        b_overlay: [u8; 32],
+        endpoint: Option<SocketAddr>,
     ) -> EstablishedWorkerPair {
         let now = unix_now();
         let (dir, secrets) = test_secrets_dir(now);
@@ -1995,7 +2086,7 @@ mod tests {
             b_store,
             ChatRoute {
                 overlay_node_id: b_overlay,
-                endpoint: None,
+                endpoint,
             },
         );
         let (b_profile, _) = b_engine.enable(now).unwrap();
@@ -2032,6 +2123,7 @@ mod tests {
             transport: Some(transport.clone() as Arc<dyn ChatTransport>),
             generation: Arc::new(AtomicU64::new(0)),
             connect_guards: Default::default(),
+            renewals: Default::default(),
             probe: Arc::new(WorkerProbe::default()),
         };
         EstablishedWorkerPair {
@@ -2693,6 +2785,267 @@ mod tests {
             .await
             .expect("gate signal timed out")
             .expect("gate sender dropped")
+    }
+
+    async fn stale_pair(confirmed: bool) -> EstablishedWorkerPair {
+        let endpoint = "127.0.0.1:22552".parse().unwrap();
+        let pair = established_pair_at([0xA1; 32], [0xC1; 32], Some(endpoint)).await;
+        if confirmed {
+            pair.worker
+                .engine
+                .as_ref()
+                .unwrap()
+                .confirm_endpoint(&pair.b_key, pair.now + 4)
+                .unwrap();
+        }
+        pair.transport
+            .connected
+            .lock()
+            .unwrap()
+            .insert(pair.b_overlay_hex.clone());
+        pair
+    }
+
+    async fn start_renewal(pair: &mut EstablishedWorkerPair) {
+        dispatch_test_message(pair, "waiting");
+        wait_until(|| pair.transport.sent_len() == 1).await;
+        pair.worker.tick_engine(pair.now + 11).await;
+        pair.worker.tick_engine(pair.now + 13).await;
+        wait_until(|| pair.transport.sent_len() == 4).await;
+        assert_eq!(pair.transport.connect_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn unanswered_renewal_shares_bounded_reconnects_without_extending_retries() {
+        for failed in [false, true] {
+            let mut pair = stale_pair(true).await;
+            pair.transport.set_fail_connect(failed);
+            dispatch_test_message(&mut pair, "one");
+            dispatch_test_message(&mut pair, "two");
+            let start = pair.now + 10;
+            for (offset, frames, dials) in [
+                (0, 2, 0),
+                (1, 4, 0),
+                (3, 7, 0),
+                (4, 8, 1),
+                (6, 9, 1),
+                (7, 11, 1),
+                (10, 12, if failed { 2 } else { 1 }),
+                (15, 14, if failed { 2 } else { 1 }),
+            ] {
+                pair.worker.tick_engine(start + offset).await;
+                wait_until(|| pair.transport.sent_len() == frames).await;
+                assert_eq!(pair.transport.connect_count(), dials, "second {offset}");
+            }
+            pair.worker.tick_engine(start + 90).await;
+            tokio::task::yield_now().await;
+            for body in ["one", "two"] {
+                let msg = worker_message(&pair.worker, &pair.b_key, body);
+                assert_eq!((msg.attempts, msg.next_retry_at), (4, None));
+                assert_eq!(msg.state, DeliveryState::Unconfirmed);
+            }
+            let connects = pair.transport.connects.lock().unwrap();
+            assert_eq!(connects.len(), if failed { 2 } else { 1 });
+            assert!(connects.iter().all(|(id, addr)| *id == pair.b_overlay_hex
+                && *addr == Some("127.0.0.1:22552".parse().unwrap())));
+            let frames = pair.transport.sent.lock().unwrap();
+            let requests: Vec<_> = frames
+                .iter()
+                .filter(|(_, p)| {
+                    matches!(
+                        vtorrent_chat::OuterFrame::decode(p).unwrap(),
+                        vtorrent_chat::OuterFrame::Handshake { .. }
+                    )
+                })
+                .collect();
+            assert_eq!(requests.len(), 4);
+            assert!(requests.iter().all(|f| *f == requests[0]));
+            assert_eq!(frames.len(), 14);
+            assert_eq!(pair.transport.relayed_len(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn renewal_does_not_use_an_unconfirmed_local_endpoint() {
+        let mut pair = stale_pair(false).await;
+        dispatch_test_message(&mut pair, "waiting");
+        for offset in [1, 3, 4, 6, 7, 10, 15] {
+            pair.worker.tick_engine(pair.now + 10 + offset).await;
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            worker_message(&pair.worker, &pair.b_key, "waiting").state,
+            DeliveryState::Unconfirmed
+        );
+        assert_eq!(pair.transport.connect_count(), 0);
+        assert_eq!(pair.transport.sent_len() + pair.transport.relayed_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn queued_renewal_stops_on_lock_block_ack_or_expiry() {
+        for reason in ["lock", "block", "ack", "expiry", "response"] {
+            let mut pair = stale_pair(true).await;
+            start_renewal(&mut pair).await;
+            let (entered, release, exited) = pair.transport.arm_gate(FakeGateMethod::Connect);
+            pair.worker.tick_engine(pair.now + 14).await;
+            wait_gate(entered).await;
+            let now = pair.now + 15;
+            match reason {
+                "lock" => {
+                    pair.worker.host.set_locked();
+                    pair.worker.revalidate(now).await;
+                }
+                "block" => {
+                    let (reply, rx) = oneshot::channel();
+                    pair.worker
+                        .handle_command(
+                            ChatCommand::Block {
+                                signing_key: pair.b_key.clone(),
+                                reply,
+                            },
+                            now,
+                        )
+                        .await;
+                    rx.await.unwrap().unwrap();
+                }
+                "expiry" => pair.worker.tick_engine(pair.now + 25).await,
+                _ => {
+                    let payload = {
+                        let frames = pair.transport.sent.lock().unwrap();
+                        frames
+                            .iter()
+                            .find(|(_, data)| {
+                                matches!(
+                                    vtorrent_chat::OuterFrame::decode(data).unwrap(),
+                                    vtorrent_chat::OuterFrame::Handshake { .. }
+                                ) == (reason == "response")
+                            })
+                            .unwrap()
+                            .1
+                            .clone()
+                    };
+                    let response = pair
+                        .b_engine
+                        .handle_datagram(&pair.local_overlay_hex, &payload, now)
+                        .unwrap()
+                        .datagrams
+                        .pop()
+                        .unwrap();
+                    pair.worker
+                        .handle_ingress(
+                            OverlayChatDatagram {
+                                from_node_id: pair.b_overlay_hex.clone(),
+                                payload: response.payload,
+                            },
+                            now,
+                        )
+                        .await;
+                    let msg = worker_message(&pair.worker, &pair.b_key, "waiting");
+                    assert_eq!(msg.state == DeliveryState::Delivered, reason == "ack");
+                }
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), exited)
+                    .await
+                    .unwrap()
+                    .is_err(),
+                "{reason} left a reconnect active"
+            );
+            assert!(release.send(()).is_err());
+            tokio::task::yield_now().await;
+            assert_eq!(
+                pair.transport.sent_len(),
+                if reason == "expiry" { 5 } else { 4 }
+            );
+            assert_eq!(pair.transport.relayed_len(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn contact_import_only_cancels_renewal_for_a_changed_route() {
+        for changed in [true, false] {
+            let mut pair = stale_pair(true).await;
+            start_renewal(&mut pair).await;
+            let (entered, release, exited) = pair.transport.arm_gate(FakeGateMethod::Connect);
+            pair.worker.tick_engine(pair.now + 14).await;
+            wait_gate(entered).await;
+            let now = pair.now + 15;
+            let qr = if changed {
+                pair.b_engine.profile(now).unwrap().qr.unwrap()
+            } else {
+                ChatIdentity::from_secrets(&ChatSecrets::generate(now))
+                    .unwrap()
+                    .contact_qr(ChatNetwork::Testnet, Some([0xD1; 32]), None, now)
+                    .unwrap()
+            };
+            let (reply, rx) = oneshot::channel();
+            pair.worker
+                .handle_command(
+                    ChatCommand::ImportContact {
+                        qr,
+                        alias: None,
+                        replace: false,
+                        reply,
+                    },
+                    now,
+                )
+                .await;
+            let profile = rx.await.unwrap().unwrap();
+            let recipient = profile
+                .contacts
+                .iter()
+                .find(|contact| contact.signing_key == pair.b_key)
+                .unwrap();
+            assert_eq!(recipient.endpoint_confirmed, !changed);
+            if changed {
+                assert!(tokio::time::timeout(Duration::from_secs(1), exited)
+                    .await
+                    .unwrap()
+                    .is_err());
+                assert!(release.send(()).is_err());
+            } else {
+                release.send(()).unwrap();
+                wait_gate(exited).await;
+            }
+            for offset in [16, 17, 20] {
+                pair.worker.tick_engine(pair.now + offset).await;
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(pair.transport.connect_count(), usize::from(!changed));
+            assert_eq!(pair.transport.sent_len(), if changed { 4 } else { 8 });
+            assert_eq!(pair.transport.relayed_len(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_renewal_dial_releases_ordinary_retries_and_allows_the_last_reconnect() {
+        let mut pair = stale_pair(true).await;
+        start_renewal(&mut pair).await;
+        let (entered, _release, exited) = pair.transport.arm_gate(FakeGateMethod::Connect);
+        pair.worker.tick_engine(pair.now + 14).await;
+        wait_gate(entered).await;
+        pair.worker.tick_engine(pair.now + 16).await;
+        assert!(tokio::time::timeout(Duration::from_secs(3), exited)
+            .await
+            .unwrap()
+            .is_err());
+        pair.worker.tick_engine(pair.now + 17).await;
+        wait_until(|| pair.transport.sent_len() == 7).await;
+        let pending = worker_message(&pair.worker, &pair.b_key, "waiting");
+        assert_eq!(
+            (pending.attempts, pending.next_retry_at),
+            (3, Some(pair.now + 25))
+        );
+        pair.transport.set_fail_send(true);
+        pair.worker.tick_engine(pair.now + 20).await;
+        wait_until(|| pair.transport.relayed_len() == 1).await;
+        assert_eq!(pair.transport.connect_count(), 1);
+        let frames = pair.transport.sent.lock().unwrap();
+        assert_eq!(frames.last(), pair.transport.relayed().first());
+        assert!(matches!(
+            vtorrent_chat::OuterFrame::decode(&frames.last().unwrap().1).unwrap(),
+            vtorrent_chat::OuterFrame::Handshake { .. }
+        ));
     }
 
     #[tokio::test]

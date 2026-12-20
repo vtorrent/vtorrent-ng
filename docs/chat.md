@@ -47,8 +47,8 @@ If the overlay is unavailable, profile and network commands return an offline er
 
 ### If the recipient locks the wallet
 
-Locking drops the recipient's chat session. Unlocking does not announce the
-recipient's return. If a message on an existing session still needs an Ack at
+Locking the desktop wallet drops the recipient's chat and overlay sessions.
+Unlocking does not announce the recipient's return. If a message still needs an Ack at
 the second retry, the sender also asks to renew the session. Pending messages
 to that contact share one handshake during the retry window.
 
@@ -57,6 +57,12 @@ after the first send. It sends the renewal request at 3 seconds and can repeat
 the same request at 4, 6, and 10 seconds. Once the session is ready, the next
 scheduled retry uses it. Renewal adds no message retries. Only an Ack marks
 the message **Delivered**.
+
+The sender can still see a connection after the recipient has lost it. If the
+renewal remains unanswered, the sender can reconnect at 4 seconds and try
+once more at 10 seconds if the first reconnect failed. Each attempt has a
+two-second limit. The sender keeps the usual endpoint confirmation rules.
+The shared node connection repeats its version exchange on reconnect.
 
 If the recipient misses the renewal requests, the message can remain
 **Unconfirmed**. Once both clients are online, lock and unlock the **sender's**
