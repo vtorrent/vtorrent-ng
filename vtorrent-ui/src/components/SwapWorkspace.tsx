@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AlertCircle,
   CheckCircle,
@@ -147,7 +147,8 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   const { defaultAddress, defaultPqAddress } = useWallet()
   const { address: btcAddress, generate: generateBtcAddress } = useBtcAddress()
   const [status, setStatus] = useState<SwapChainStatus | null>(null)
-  const [deadline, setDeadline] = useState<SwapDeadline | null>(null)
+  const [deadline, setDeadline] = useState<(SwapDeadline & { claimCutoff: number }) | null>(null)
+  const statusReads = useRef({ started: 0, completed: 0 })
   const [now, setNow] = useState(0)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -178,22 +179,34 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
 
   const loadStatus = useCallback(async (orderId: string) => {
     await Promise.resolve()
+    const reads = statusReads.current
+    const request = ++reads.started
+    const requestedAt = Math.floor(Date.now() / 1000)
     setLoading(true)
-    setError('')
     try {
       const [nextStatus, deadlines] = await Promise.all([
         getSwapStatus(orderId),
         getSwapDeadlines(),
       ])
+      if (request < reads.completed) return
       if (nextStatus.orderId !== orderId) throw new Error('Unexpected swap order ID')
+      const next = deadlines.find(item => item.orderId === orderId && item.btcExpiry > 0
+        && Number.isFinite(item.btcExpiry) && Number.isFinite(item.secondsRemaining))
+      setError('')
       setStatus(nextStatus)
       setNow(Math.floor(Date.now() / 1000))
-      setDeadline(deadlines.find(item => item.orderId === orderId && item.btcExpiry > 0) ?? null)
+      setDeadline(next ? {
+        ...next,
+        claimCutoff: Math.min(next.btcExpiry, requestedAt + next.secondsRemaining) - MIN_BTC_CLAIM_SECONDS,
+      } : null)
     } catch (err) {
+      if (request < reads.completed) return
       setStatus(null)
+      setDeadline(null)
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      reads.completed = Math.max(reads.completed, request)
+      if (request === reads.started) setLoading(false)
     }
   }, [])
 
@@ -208,7 +221,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
     }
   }, [selected?.id, selected?.status, loadStatus])
 
-  const claimCutoff = deadline ? deadline.btcExpiry - MIN_BTC_CLAIM_SECONDS : 0
+  const claimCutoff = deadline?.claimCutoff ?? 0
   useEffect(() => {
     if (role !== 'maker' || claimCutoff <= now) return
     const delay = Math.min(claimCutoff * 1000 - Date.now(), MAX_TIMER_DELAY_MS)
@@ -373,7 +386,6 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   const btcFundingDepth = btc?.funding?.confirmations ?? 0
   const btcClaimPending = btcClaimSubmitted || selected?.btcClaimRecorded
   const makerClaim = role === 'maker' && !btcClaimPending && btc?.state === 'funded' && btcFundingDepth >= 6
-  const btcClaimWindowOpen = deadline && deadline.secondsRemaining > MIN_BTC_CLAIM_SECONDS && now < claimCutoff
   const btcFundingDetailsText = selected && btcFunding
     ? JSON.stringify({
         order_id: selected.id,
@@ -394,6 +406,15 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   let actionTitle = 'Waiting'
   let actionBody = 'Select an order to see the next step.'
   let actionControls: ReactNode = null
+  const actionOtp = (
+    <input
+      className="input-field"
+      aria-label="Action 2FA code (if enabled)"
+      placeholder="Action 2FA code (if enabled)"
+      value={otpCode}
+      onChange={e => setOtpCode(e.target.value)}
+    />
+  )
 
   if (selected?.status === 'open') {
     if (role === 'taker') {
@@ -465,6 +486,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
         actionBody = 'Send BTC to the HTLC. Your BTC refund address is used if the swap expires.'
         actionControls = (
           <div className="space-y-3">
+            {actionOtp}
             <input
               className="input-field font-mono"
               aria-label="BTC refund address"
@@ -559,7 +581,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
     } else if (makerClaim && !deadline) {
       actionTitle = 'BTC refund deadline is unavailable'
       actionBody = 'Refresh chain state to check when the BTC claim window closes.'
-    } else if (makerClaim && !btcClaimWindowOpen) {
+    } else if (makerClaim && now >= claimCutoff) {
       actionTitle = 'BTC claim window closed'
       actionBody = 'BTC claims require more than one hour before the BTC refund deadline. After your VTR deadline, refresh chain state to check refund eligibility.'
     } else if (makerClaim || (role === 'taker' && btcClaimed)) {
@@ -568,6 +590,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       actionBody = maker ? 'Claiming BTC reveals the secret to the taker.' : 'Use the secret verified from the BTC claim.'
       actionControls = (
         <div className="space-y-3">
+          {actionOtp}
           <input type="password" className="input-field" aria-label="Wallet passphrase" placeholder="Wallet passphrase" value={passphrase} onChange={e => setPassphrase(e.target.value)} />
           <button type="button" className="btn-primary w-full" disabled={!passphrase || busy}
             onClick={() => runAction(
@@ -854,9 +877,6 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
                     <p className="text-xs text-gray-400 mt-0.5">{actionBody}</p>
                   </div>
                 </div>
-                {actionControls && !expired && !refunded && (role === 'taker' || makerClaim) && (
-                  <input className="input-field" aria-label="Action 2FA code (if enabled)" placeholder="Action 2FA code (if enabled)" value={otpCode} onChange={e => setOtpCode(e.target.value)} />
-                )}
                 {actionControls}
               </div>
             </>

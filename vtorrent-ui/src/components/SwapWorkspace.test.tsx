@@ -230,12 +230,17 @@ describe('swap workspace', () => {
     expect(await screen.findByRole('button', { name: 'Claim BTC' })).toBeVisible()
   })
 
-  it.each([1, 11])('closes the maker claim window after %i seconds even if the next status poll stalls', async delay => {
+  it.each([
+    { local: 3_601, node: 3_601, delay: 1 },
+    { local: 3_611, node: 3_611, delay: 11 },
+    { local: 3_661, node: 3_601, delay: 1 },
+    { local: 3_601, node: 3_661, delay: 1 },
+  ])('closes the maker claim window during a stalled poll with $local local and $node node seconds left', async ({ local, node, delay }) => {
     vi.useFakeTimers({ now: 1_800_000_000_000 })
     try {
-      const btcExpiry = 1_800_003_600 + delay
+      const btcExpiry = 1_800_000_000 + local
       backend.status.mockResolvedValueOnce(fundedAtDepth(6)).mockReturnValue(new Promise(() => {}))
-      backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry, secondsRemaining: 3_600 + delay }])
+      backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry, secondsRemaining: node }])
       render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe', expiresAt: btcExpiry + 21_600 }]} onRefresh={vi.fn()} />)
       await act(() => vi.advanceTimersByTimeAsync(0))
       await act(() => vi.advanceTimersByTimeAsync(delay * 1_000 - 1))
@@ -323,6 +328,59 @@ describe('swap workspace', () => {
     expect(screen.queryByRole('button', { name: 'Fund BTC' })).toBeNull()
   })
 
+  it('does not add status request latency to the remaining claim window', async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 })
+    try {
+      backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry: 1_800_003_661, secondsRemaining: 3_601 }])
+      backend.status.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(fundedAtDepth(6)), 1_000)))
+      render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+      await act(() => vi.advanceTimersByTimeAsync(1_000))
+      expect(screen.getByRole('img', { name: 'BTC locked: complete' })).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
+      expect(screen.getByText('BTC claim window closed')).toBeVisible()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows the first successful read even when the next poll has already started', async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 })
+    try {
+      backend.status.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(fundedAtDepth(6)), 11_000)))
+        .mockReturnValue(new Promise(() => {}))
+      render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+      await act(() => vi.advanceTimersByTimeAsync(11_000))
+      expect(screen.getByRole('img', { name: 'BTC locked: complete' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['funded', 'empty', 'error'])('keeps the newer scan when an older poll returns %s', async result => {
+    let finishPoll!: () => void
+    const poll = new Promise<SwapChainStatus>((resolve, reject) => {
+      finishPoll = () => {
+        if (result === 'error') reject(new Error('Old poll failed'))
+        else resolve(result === 'empty' ? fundedVtr : fundedAtDepth(6))
+      }
+    })
+    backend.status.mockReturnValueOnce(poll).mockResolvedValue({
+      ...fundedBoth, btcFunding: savedFunding,
+      btc: { ...fundedBoth.btc, state: 'funding_not_observed', scanStart: 1_311, funding: null },
+    })
+    const selected = result === 'empty' ? order : { ...order, makerAddress: 'VMe' }
+    render(<SwapWorkspace orders={[selected]} onRefresh={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh chain state' }))
+    await screen.findByText('BTC funding not observed')
+    await act(async () => finishPoll())
+    expect(screen.queryByRole('button', { name: /^(Claim|Fund) BTC$/ })).toBeNull()
+    if (result === 'empty') expect(screen.getByRole('button', { name: 'Copy BTC funding details' })).toBeVisible()
+    expect(screen.queryByText('Old poll failed')).toBeNull()
+    expect(screen.getByRole('img', { name: 'BTC locked: in progress' })).toBeVisible()
+  })
+
   it('rejects a stale observation from a different order', async () => {
     backend.status.mockResolvedValue({ ...fundedVtr, orderId: 'other' })
     render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
@@ -349,6 +407,18 @@ describe('swap workspace', () => {
     await screen.findByText('BTC claim submitted.')
     expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Refresh chain state' })).toBeEnabled()
+  })
+
+  it('lets the taker authorize a VTR claim after the BTC deadline', async () => {
+    backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry: 100, secondsRemaining: -1 }])
+    backend.status.mockResolvedValue({ ...fundedBoth, btc: { ...fundedBoth.btc, state: 'claimed' } })
+    render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    const claim = await screen.findByRole('button', { name: 'Claim VTR' })
+    expect(screen.queryByRole('button', { name: 'Refund BTC' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'pw' } })
+    fireEvent.change(screen.getByLabelText('Action 2FA code (if enabled)'), { target: { value: '123456' } })
+    fireEvent.click(claim)
+    await waitFor(() => expect(backend.claimVtr).toHaveBeenCalledWith(expect.objectContaining({ orderId: order.id, otpCode: '123456' })))
   })
 
   it('uses the observed BTC secret to claim VTR', async () => {
