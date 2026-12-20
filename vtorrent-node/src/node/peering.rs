@@ -190,11 +190,39 @@ impl Node {
                 let overlay = self.overlay.clone().ok_or_else(|| {
                     NodeError::Chain("Received overlay peer event before overlay startup".into())
                 })?;
+                let known = self.overlay_peers.get(&peer_addr);
+                if known.is_some_and(|id| *id != node_id) {
+                    return Err(NodeError::Chain("Overlay peer address collision".into()));
+                }
+                if self.peer_manager.is_banned(peer_addr).await
+                    || (known.is_some()
+                        && !self.peer_manager.connected_peers().contains(&peer_addr))
+                {
+                    self.remove_overlay_peer(peer_addr);
+                    return Ok(());
+                }
+                if known.is_some() {
+                    self.peer_manager.remove_virtual_peer(peer_addr);
+                    self.reset_overlay_handshake(peer_addr);
+                }
                 let (cmd_tx, mut cmd_rx) = mpsc::channel(64);
+                self.peer_manager
+                    .register_virtual_peer(
+                        peer_addr,
+                        format!("/vTorrent-overlay:{}/", &node_id[..8]),
+                        cmd_tx,
+                    )
+                    .map_err(|e| {
+                        NodeError::Chain(format!("Overlay peer registration failed: {}", e))
+                    })?;
                 let relay_node_id = node_id.clone();
+                self.overlay_peers.insert(peer_addr, node_id);
 
                 tokio::spawn(async move {
                     while let Some(command) = cmd_rx.recv().await {
+                        if cmd_rx.is_closed() {
+                            break;
+                        }
                         match command {
                             PeerCommand::Send(msg) => {
                                 let packet = encode_overlay_message(&msg);
@@ -207,18 +235,6 @@ impl Node {
                         }
                     }
                 });
-
-                self.peer_manager
-                    .register_virtual_peer(
-                        peer_addr,
-                        format!("/vTorrent-overlay:{}/", &node_id[..8]),
-                        cmd_tx,
-                    )
-                    .map_err(|e| {
-                        NodeError::Chain(format!("Overlay peer registration failed: {}", e))
-                    })?;
-                self.overlay_peers.insert(peer_addr, node_id);
-                self.overlay_handshaken.remove(&peer_addr);
 
                 let best_height = {
                     let chain = self.chain.lock().await;
@@ -238,14 +254,7 @@ impl Node {
                     .iter()
                     .find_map(|(addr, known_id)| (known_id == &node_id).then_some(*addr))
                 {
-                    self.peer_manager.remove_virtual_peer(peer_addr);
-                    self.overlay_peers.remove(&peer_addr);
-                    self.overlay_handshaken.remove(&peer_addr);
-                    self.compact_peers.remove(&peer_addr);
-                    self.peer_fee_filters.remove(&peer_addr);
-                    self.peer_ping_nonces.remove(&peer_addr);
-                    self.peer_versions.remove(&peer_addr);
-                    self.emit(NodeEvent::PeerDisconnected { addr: peer_addr });
+                    self.remove_overlay_peer(peer_addr);
                 }
             }
             OverlayIngress::Message { node_id, msg } => {
@@ -269,12 +278,15 @@ impl Node {
                         self.peer_manager
                             .send_to(peer_addr, NetMessage::new("verack", Vec::new()))
                             .await;
-                        if self.overlay_handshaken.insert(peer_addr) {
+                        if !self.overlay_handshaken.contains(&peer_addr) {
                             self.handle_peer_event(PeerEvent::HandshakeComplete {
                                 peer_addr,
                                 version,
                             })
                             .await?;
+                            if self.peer_versions.contains_key(&peer_addr) {
+                                self.overlay_handshaken.insert(peer_addr);
+                            }
                         }
                     }
                     "verack" => {
@@ -288,6 +300,22 @@ impl Node {
             }
         }
         Ok(())
+    }
+
+    fn remove_overlay_peer(&mut self, peer_addr: SocketAddr) {
+        if self.overlay_peers.remove(&peer_addr).is_some() {
+            self.peer_manager.remove_virtual_peer(peer_addr);
+            self.reset_overlay_handshake(peer_addr);
+            self.emit(NodeEvent::PeerDisconnected { addr: peer_addr });
+        }
+    }
+
+    fn reset_overlay_handshake(&mut self, peer_addr: SocketAddr) {
+        self.overlay_handshaken.remove(&peer_addr);
+        self.compact_peers.remove(&peer_addr);
+        self.peer_fee_filters.remove(&peer_addr);
+        self.peer_ping_nonces.remove(&peer_addr);
+        self.peer_versions.remove(&peer_addr);
     }
 }
 

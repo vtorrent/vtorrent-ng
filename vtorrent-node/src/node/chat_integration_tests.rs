@@ -10,7 +10,8 @@ use vtorrent_chat::{
 use vtorrent_overlay::{OverlayConfig, OverlayEvent};
 
 use super::chat::{encode_chat_netmessage, ChatOverlay};
-use super::overlay::decode_overlay_message;
+use super::overlay::{decode_overlay_message, overlay_peer_addr};
+use super::{Node, NodeConfig, OverlayIngress};
 
 fn free_udp_port() -> u16 {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind ephemeral UDP port");
@@ -32,6 +33,150 @@ async fn start_overlay(
     let (overlay, events) = super::Overlay::start(config).await.expect("overlay starts");
     let chat = crate::node::chat::ChatOverlay::new(overlay);
     (chat, events, addr)
+}
+
+async fn overlay_node(dir: &Path) -> Node {
+    let port = free_udp_port();
+    let mut node = Node::new(NodeConfig {
+        regtest: true,
+        listen_addr: "127.0.0.1:0".into(),
+        data_dir: dir.into(),
+        use_overlay: true,
+        use_dht: false,
+        bootstrap_enabled: false,
+        overlay_port: port,
+        overlay_advertised_addr: Some(([127, 0, 0, 1], port).into()),
+        ..NodeConfig::default()
+    })
+    .unwrap();
+    node.start_overlay().await;
+    assert_eq!(node.overlay.as_ref().unwrap().local_addr.port(), port);
+    node
+}
+
+async fn exchange_versions(node: &mut Node, peer: &str) {
+    let addr = overlay_peer_addr(peer).unwrap();
+    let mut registered = false;
+    loop {
+        let event = node.overlay_rx.recv().await.unwrap();
+        let connected =
+            matches!(&event, OverlayIngress::PeerConnected { node_id } if node_id == peer);
+        if let OverlayIngress::Message { msg, .. } = &event {
+            if msg.command_str() == "version" {
+                assert!(registered, "version arrived before peer registration");
+            }
+        }
+        node.handle_overlay_ingress(event).await.unwrap();
+        if connected {
+            registered = true;
+            assert!(!node.overlay_handshaken.contains(&addr));
+            assert!(!node.peer_versions.contains_key(&addr));
+        }
+        if registered && node.overlay_handshaken.contains(&addr) {
+            assert_eq!(node.overlay_peers[&addr], peer);
+            assert_eq!(node.peer_manager.peer_count(), 1);
+            assert_eq!(
+                node.peer_versions[&addr],
+                vtorrent_p2p::message::PROTOCOL_VERSION
+            );
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn immediate_responder_version_follows_registration() {
+    let da = tempfile::tempdir().unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let mut a = overlay_node(da.path()).await;
+    let mut b = overlay_node(db.path()).await;
+    let from = ChatOverlay::new(a.overlay.clone().unwrap());
+    let to = ChatOverlay::new(b.overlay.clone().unwrap());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (result, (), ()) = tokio::join!(
+            from.connect(to.node_id(), to.endpoint().unwrap()),
+            exchange_versions(&mut a, to.node_id()),
+            exchange_versions(&mut b, from.node_id()),
+        );
+        result.unwrap();
+    })
+    .await
+    .expect("both peers complete the version exchange");
+}
+
+#[tokio::test]
+async fn overlay_reconnect_requires_a_fresh_version_and_preserves_peer_limits() {
+    let da = tempfile::tempdir().unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let mut a = overlay_node(da.path()).await;
+    let from = ChatOverlay::new(a.overlay.clone().unwrap());
+    for attempt in 0..2 {
+        let mut b = overlay_node(db.path()).await;
+        let to = ChatOverlay::new(b.overlay.clone().unwrap());
+        let peer = to.node_id();
+        let addr = overlay_peer_addr(peer).unwrap();
+        let previous = a.overlay_peers.get(&addr).cloned();
+        from.connect(peer, to.endpoint().unwrap()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                exchange_versions(&mut a, peer),
+                exchange_versions(&mut b, from.node_id())
+            );
+        })
+        .await
+        .expect("both peers complete the version exchange");
+        if attempt == 1 {
+            assert_eq!(previous.as_deref(), Some(peer));
+            assert!(!a.peer_ping_nonces.contains_key(&addr));
+            assert!(!a.peer_fee_filters.contains_key(&addr));
+            assert_eq!(a.peer_data_msg_counts[&addr], (5, 100));
+        }
+        a.peer_ping_nonces.insert(addr, 42);
+        a.peer_fee_filters.insert(addr, 1000);
+        a.peer_data_msg_counts.insert(addr, (5, 100));
+        let mut collision = hex::decode(peer).unwrap();
+        collision[31] ^= 1;
+        let node_id = hex::encode(collision);
+        assert_eq!(overlay_peer_addr(&node_id).unwrap(), addr);
+        assert!(a
+            .handle_overlay_ingress(OverlayIngress::PeerConnected { node_id })
+            .await
+            .is_err());
+        assert_eq!(a.overlay_peers[&addr], peer);
+        assert!(a.overlay_handshaken.contains(&addr));
+        assert_eq!(a.peer_manager.peer_count(), 1);
+        if attempt == 1 {
+            let local = from.node_id().to_owned();
+            let local_addr = overlay_peer_addr(&local).unwrap();
+            b.handle_overlay_ingress(OverlayIngress::PeerConnected {
+                node_id: local.clone(),
+            })
+            .await
+            .unwrap();
+            let mut incompatible = vtorrent_p2p::message::VersionMsg::new(0, "127.0.0.1:0");
+            incompatible.version -= 1;
+            b.handle_overlay_ingress(OverlayIngress::Message {
+                node_id: local,
+                msg: super::NetMessage::new("version", serde_json::to_vec(&incompatible).unwrap()),
+            })
+            .await
+            .unwrap();
+            assert!(!b.overlay_handshaken.contains(&local_addr));
+            assert_eq!(b.peer_manager.peer_count(), 0);
+            a.peer_manager.ban_peer(addr, "test ban".into()).await;
+            a.handle_overlay_ingress(OverlayIngress::PeerConnected {
+                node_id: peer.into(),
+            })
+            .await
+            .unwrap();
+            assert!(
+                !a.overlay_handshaken.contains(&addr),
+                "a banned reconnect retained the old handshake"
+            );
+            assert!(!a.overlay_peers.contains_key(&addr));
+            assert_eq!(a.peer_manager.peer_count(), 0);
+        }
+    }
 }
 
 fn chat_engine(chat: &ChatOverlay, dir: &Path, seed: u8, now: u64) -> ChatEngine {
