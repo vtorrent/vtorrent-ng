@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SwapWorkspace from './SwapWorkspace'
 import type { DexOrder, SwapChainStatus } from '../hooks/useNode'
@@ -88,6 +88,13 @@ const fundedBoth = {
   },
 } satisfies SwapChainStatus
 
+const savedFunding = {
+  txid: fundedBoth.btc.funding.txid,
+  refundAddress: 'bcrt1qtest',
+  amountSatoshis: order.requestAmountSatoshis,
+  expiry: 1_800_151_200,
+}
+
 function fundedAtDepth(confirmations: number): SwapChainStatus {
   return {
     ...fundedBoth,
@@ -108,7 +115,7 @@ describe('swap workspace', () => {
       orderId: 'order-1',
       status: 'BtcFunding',
       btcExpiry: 9_999_999_999,
-      secondsRemaining: 3600,
+      secondsRemaining: 7_200,
       atRisk: true,
     }])
     backend.match.mockResolvedValue({})
@@ -197,6 +204,49 @@ describe('swap workspace', () => {
     backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry, secondsRemaining: 7_200 }])
     render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe', expiresAt: btcExpiry + 21_600 }]} onRefresh={vi.fn()} />)
     expect(await screen.findByRole('button', { name: 'Claim BTC' })).toBeVisible()
+    expect(screen.getByRole('img', { name: 'BTC locked: complete' })).toBeVisible()
+  })
+
+  it.each([3_600, 3_599, 0, -1])('withholds the maker claim with %i seconds until BTC expiry while VTR is still locked', async secondsRemaining => {
+    const btcExpiry = Math.floor(Date.now() / 1000) + secondsRemaining
+    backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry, secondsRemaining }])
+    backend.status.mockResolvedValue(fundedAtDepth(6))
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe', expiresAt: btcExpiry + 21_600 }]} onRefresh={vi.fn()} />)
+    await screen.findByText(/VTR refund deadline:/)
+    expect(screen.queryByRole('button', { name: /^(Claim|Refund) (BTC|VTR)$/ })).toBeNull()
+    expect(screen.getByText(/more than one hour/)).toBeVisible()
+    expect(screen.getByRole('img', { name: 'BTC locked: complete' })).toBeVisible()
+  })
+
+  it('waits for the BTC deadline before offering a maker claim', async () => {
+    const btcExpiry = Math.floor(Date.now() / 1000) + 7_200
+    backend.status.mockResolvedValue(fundedAtDepth(6))
+    backend.deadlines.mockResolvedValueOnce([]).mockResolvedValue([{ orderId: order.id, btcExpiry, secondsRemaining: 7_200 }])
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe', expiresAt: btcExpiry + 21_600 }]} onRefresh={vi.fn()} />)
+    await screen.findByText(/VTR refund deadline:/)
+    expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
+    expect(screen.getByText(/BTC refund deadline is unavailable/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh chain state' }))
+    expect(await screen.findByRole('button', { name: 'Claim BTC' })).toBeVisible()
+  })
+
+  it.each([1, 11])('closes the maker claim window after %i seconds even if the next status poll stalls', async delay => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 })
+    try {
+      const btcExpiry = 1_800_003_600 + delay
+      backend.status.mockResolvedValueOnce(fundedAtDepth(6)).mockReturnValue(new Promise(() => {}))
+      backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry, secondsRemaining: 3_600 + delay }])
+      render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe', expiresAt: btcExpiry + 21_600 }]} onRefresh={vi.fn()} />)
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      await act(() => vi.advanceTimersByTimeAsync(delay * 1_000 - 1))
+      expect(screen.getByRole('button', { name: 'Claim BTC' })).toBeVisible()
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
+      expect(screen.getByText('BTC claim window closed')).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Refund VTR' })).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.each([
@@ -226,14 +276,51 @@ describe('swap workspace', () => {
     expect(screen.queryByRole('button', { name: 'Refund BTC' })).toBeNull()
   })
 
-  it('explains the scan boundary when expired funding is no longer visible', async () => {
-    backend.status.mockResolvedValue({ ...fundedBoth, btc: {
+  it('removes the completed lock when a refresh finds only the later spend', async () => {
+    backend.status.mockResolvedValueOnce({ ...fundedAtDepth(4_032), btcFunding: savedFunding })
+    backend.status.mockResolvedValue({ ...fundedBoth, btcFunding: savedFunding, btc: {
       ...fundedBoth.btc, state: 'funding_not_observed', scanStart: 1_311, tipHeight: 5_342, funding: null,
+      spend: { txid: 'later-spend', blockHash: 'block', height: 5_337, confirmations: 6 },
     } })
     backend.deadlines.mockResolvedValue([{ orderId: order.id, btcExpiry: 100, secondsRemaining: -1 }])
     render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    await screen.findByRole('img', { name: 'BTC locked: complete' })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh chain state' }))
     await screen.findByText(/BTC scan started at block 1311/)
+    expect(screen.getByRole('img', { name: 'BTC locked: in progress' })).toBeVisible()
+    expect(screen.getByRole('img', { name: 'BTC claimed: pending' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Copy BTC funding details' })).toBeVisible()
     expect(screen.queryByRole('button', { name: /^(Fund|Refund|Claim) BTC$/ })).toBeNull()
+  })
+
+  it.each(['maker', 'taker'])('keeps saved funding pending before a scan without asking the %s to fund or import again', async role => {
+    backend.status.mockResolvedValue({ ...fundedVtr, btcFunding: savedFunding })
+    const makerAddress = role === 'maker' ? 'VMe' : order.makerAddress
+    render(<SwapWorkspace orders={[{ ...order, makerAddress }]} onRefresh={vi.fn()} />)
+    await screen.findByText('Funded')
+    expect(screen.getByRole('img', { name: 'BTC locked: pending' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^(Fund BTC|Import BTC funding|Claim BTC)$/ })).toBeNull()
+  })
+
+  it.each([
+    ['funding_confirming', 5, 'in progress'],
+    ['funding_immature', 99, 'in progress'],
+    ['invalid_funding', 6, 'error'],
+    ['spent_elsewhere', 6, 'error'],
+    ['funded', 6, 'complete'],
+    ['claim_confirming', 5, 'in progress'],
+    ['claim_confirming', 7, 'complete'],
+    ['refunded', 12, 'complete'],
+  ] as const)('shows the BTC lock for %s at depth %i as %s', async (state, confirmations, expected) => {
+    const funding = { ...fundedBoth.btc.funding, confirmations }
+    const spend = ['claim_confirming', 'refunded', 'spent_elsewhere'].includes(state)
+      ? { txid: 'btc-spend', blockHash: 'block', height: 5, confirmations: confirmations - 4 }
+      : null
+    backend.status.mockResolvedValue({ ...fundedBoth, btc: { ...fundedBoth.btc, state, funding, spend, tipHeight: confirmations } })
+    render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    await screen.findByText(/BTC refund deadline:/)
+    expect(screen.getByRole('img', { name: `BTC locked: ${expected}` })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Fund BTC' })).toBeNull()
   })
 
   it('rejects a stale observation from a different order', async () => {

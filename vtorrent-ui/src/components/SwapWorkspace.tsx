@@ -48,6 +48,8 @@ const VTR_STATE_LABELS: Record<string, string> = {
 
 // Settlement can see older funding than the fresh BTC claim scan in vtorrent-btc.
 const BTC_CLAIM_SCAN_BLOCKS = 1_008
+const MIN_BTC_CLAIM_SECONDS = 3_600
+const MAX_TIMER_DELAY_MS = 2_147_483_647
 
 const BTC_STATE_LABELS: Record<string, string> = {
   funding_not_observed: 'Not observed',
@@ -79,6 +81,25 @@ function relativeTime(seconds: number): string {
   return `${Math.floor(seconds / 86400)}d`
 }
 
+const STEP_STATUS = { done: 'complete', active: 'in progress', pending: 'pending', error: 'error' }
+
+function btcLockStep(btc: SwapChainStatus['btc'] | undefined): keyof typeof STEP_STATUS {
+  if (!btc) return 'pending'
+  switch (btc.state) {
+    case 'invalid_funding':
+    case 'spent_elsewhere':
+      return 'error'
+    case 'funded':
+    case 'claim_confirming':
+    case 'claimed':
+    case 'refund_confirming':
+    case 'refunded':
+      return (btc.funding?.confirmations ?? 0) >= 6 ? 'done' : 'active'
+    default:
+      return 'active'
+  }
+}
+
 function Step({
   label,
   detail,
@@ -86,7 +107,7 @@ function Step({
 }: {
   label: string
   detail?: string
-  state: 'done' | 'active' | 'pending' | 'error'
+  state: keyof typeof STEP_STATUS
 }) {
   const icon = state === 'done'
     ? <CheckCircle size={15} className="text-emerald-400" />
@@ -97,9 +118,9 @@ function Step({
         : <span className="w-[15px] h-[15px] rounded-full border border-gray-700 block" />
   return (
     <div className="flex items-start gap-3">
-      <div className="mt-0.5">{icon}</div>
+      <div className="mt-0.5" role="img" aria-label={`${label}: ${STEP_STATUS[state]}`}>{icon}</div>
       <div>
-        <p className={`text-sm ${state === 'pending' ? 'text-gray-400' : 'text-gray-200'}`}>{label}</p>
+        <p aria-hidden="true" className={`text-sm ${state === 'pending' ? 'text-gray-400' : 'text-gray-200'}`}>{label}</p>
         {detail && <p className="text-xs text-gray-400 mt-0.5">{detail}</p>}
       </div>
     </div>
@@ -127,7 +148,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   const { address: btcAddress, generate: generateBtcAddress } = useBtcAddress()
   const [status, setStatus] = useState<SwapChainStatus | null>(null)
   const [deadline, setDeadline] = useState<SwapDeadline | null>(null)
-  const [observedAt, setObservedAt] = useState(0)
+  const [now, setNow] = useState(0)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -166,7 +187,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       ])
       if (nextStatus.orderId !== orderId) throw new Error('Unexpected swap order ID')
       setStatus(nextStatus)
-      setObservedAt(Math.floor(Date.now() / 1000))
+      setNow(Math.floor(Date.now() / 1000))
       setDeadline(deadlines.find(item => item.orderId === orderId && item.btcExpiry > 0) ?? null)
     } catch (err) {
       setStatus(null)
@@ -186,6 +207,14 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       window.clearInterval(timer)
     }
   }, [selected?.id, selected?.status, loadStatus])
+
+  const claimCutoff = deadline ? deadline.btcExpiry - MIN_BTC_CLAIM_SECONDS : 0
+  useEffect(() => {
+    if (role !== 'maker' || claimCutoff <= now) return
+    const delay = Math.min(claimCutoff * 1000 - Date.now(), MAX_TIMER_DELAY_MS)
+    const timer = window.setTimeout(() => setNow(Math.floor(Date.now() / 1000)), delay)
+    return () => window.clearTimeout(timer)
+  }, [role, claimCutoff, now])
 
   const runAction = async (action: () => Promise<unknown>, success: string) => {
     const orderId = selected?.id
@@ -301,7 +330,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
         passphrase,
         otpCode: otpCode || undefined,
       })
-      setBtcFundingImportMessage('BTC funding details imported. Claim BTC next.')
+      setBtcFundingImportMessage('BTC funding details imported.')
       setPassphrase('')
       setOtpCode('')
       setBtcFundingImportJson('')
@@ -340,9 +369,11 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
     'makerBtcAddress', 'vtrAmount', 'targetAmount', 'targetAsset', 'hashLock', 'expiry', 'fundingTxid',
   ]) : ''
   const vtrFunded = (vtr?.funding?.confirmations ?? 0) >= 6
-  const btcFunded = Boolean(btc?.funding || btcFunding)
+  const btcLock = btcLockStep(btc)
   const btcFundingDepth = btc?.funding?.confirmations ?? 0
   const btcClaimPending = btcClaimSubmitted || selected?.btcClaimRecorded
+  const makerClaim = role === 'maker' && !btcClaimPending && btc?.state === 'funded' && btcFundingDepth >= 6
+  const btcClaimWindowOpen = deadline && deadline.secondsRemaining > MIN_BTC_CLAIM_SECONDS && now < claimCutoff
   const btcFundingDetailsText = selected && btcFunding
     ? JSON.stringify({
         order_id: selected.id,
@@ -356,7 +387,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   const refunded = Boolean(
     vtr?.state.startsWith('refund') || btc?.state.startsWith('refund')
   )
-  const remaining = role === 'maker' && selected && observedAt ? selected.expiresAt - observedAt : deadline?.secondsRemaining
+  const remaining = role === 'maker' && selected && now ? selected.expiresAt - now : deadline?.secondsRemaining
   const expired = remaining !== undefined && remaining <= 0
   const refundable = role === 'maker' ? vtr?.state === 'funded' : btc?.state === 'funded'
 
@@ -428,7 +459,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       actionBody = role === 'maker'
         ? 'Your VTR HTLC is being funded and confirmed.'
         : 'The maker is funding the VTR HTLC. This step is automatic.'
-    } else if (!btcFunded && !btc) {
+    } else if (!btcFunding && !btc) {
       if (role === 'taker') {
         actionTitle = 'Fund the BTC side'
         actionBody = 'Send BTC to the HTLC. Your BTC refund address is used if the swap expires.'
@@ -525,9 +556,13 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       const leg = role === 'maker' ? 'VTR' : 'BTC'
       actionTitle = 'BTC funding is outside the claim window'
       actionBody = `BTC claims require funding in the last ${BTC_CLAIM_SCAN_BLOCKS.toLocaleString()} blocks. After your ${leg} deadline, refresh chain state to check refund eligibility.`
-    } else if (role === 'maker'
-      ? !btcClaimPending && btc?.state === 'funded' && btcFundingDepth >= 6
-      : btcClaimed) {
+    } else if (makerClaim && !deadline) {
+      actionTitle = 'BTC refund deadline is unavailable'
+      actionBody = 'Refresh chain state to check when the BTC claim window closes.'
+    } else if (makerClaim && !btcClaimWindowOpen) {
+      actionTitle = 'BTC claim window closed'
+      actionBody = 'BTC claims require more than one hour before the BTC refund deadline. After your VTR deadline, refresh chain state to check refund eligibility.'
+    } else if (makerClaim || (role === 'taker' && btcClaimed)) {
       const maker = role === 'maker'
       actionTitle = maker ? 'Claim BTC' : 'Claim VTR'
       actionBody = maker ? 'Claiming BTC reveals the secret to the taker.' : 'Use the secret verified from the BTC claim.'
@@ -752,12 +787,12 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
                 <Step
                   label="BTC locked"
                   detail={btc ? BTC_STATE_LABELS[btc.state] ?? btc.state : 'BTC state not scanned'}
-                  state={btcFunded ? 'done' : btc ? 'active' : 'pending'}
+                  state={btcLock}
                 />
                 <Step
                   label="BTC claimed"
                   detail={btcClaimed ? 'Confirmed' : 'Waiting for the maker'}
-                  state={btcClaimed ? 'done' : btcFunded ? 'active' : 'pending'}
+                  state={btcClaimed ? 'done' : btcLock === 'done' ? 'active' : 'pending'}
                 />
                 <Step
                   label="VTR claimed"
@@ -819,7 +854,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
                     <p className="text-xs text-gray-400 mt-0.5">{actionBody}</p>
                   </div>
                 </div>
-                {actionControls && !expired && !refunded && (role === 'taker' || btcFunded) && (
+                {actionControls && !expired && !refunded && (role === 'taker' || makerClaim) && (
                   <input className="input-field" aria-label="Action 2FA code (if enabled)" placeholder="Action 2FA code (if enabled)" value={otpCode} onChange={e => setOtpCode(e.target.value)} />
                 )}
                 {actionControls}
