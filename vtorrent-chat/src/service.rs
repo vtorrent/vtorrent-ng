@@ -622,6 +622,24 @@ impl ChatService {
         self.can_exchange(signing_key)
     }
 
+    pub(crate) fn has_pending_delivery(
+        &self,
+        signing_key: &str,
+        overlay: [u8; 32],
+    ) -> Result<bool> {
+        let state = self.store.load(0)?;
+        let route = hex::encode(overlay);
+        Ok(state.contacts.iter().any(|contact| {
+            contact.signing_key == signing_key
+                && contact.overlay_node_id.as_deref() == Some(&route)
+                && contact_can_exchange(contact)
+        }) && state.messages.iter().any(|message| {
+            message.contact_signing_key == signing_key
+                && message.direction == Direction::Outgoing
+                && message.state == DeliveryState::Pending
+        }))
+    }
+
     fn can_exchange(&self, signing_key: &str) -> Result<bool> {
         let signing_key = validate_signing_key(signing_key)?;
         let state = self.store.load(0)?;

@@ -41,6 +41,7 @@ const HANDSHAKE_TIMEOUT_SECS: u64 = 30;
 const CACHED_RESPONSE_TTL_SECS: u64 = 30;
 const SESSION_IDLE_SECS: u64 = 300;
 const MESSAGE_RETRY_DELAYS: [u64; 4] = [1, 2, 4, 8];
+const RENEW_ON_RETRY: usize = 2;
 const CONTROL_RETRY_DELAYS: [u64; 3] = [1, 2, 4];
 const CONTROL_MAX_AGE_SECS: u64 = 30;
 const MAX_CACHED_RESPONSES_PER_PEER: usize = 32;
@@ -98,6 +99,7 @@ pub struct EngineStats {
 enum HandshakePurpose {
     Request,
     Session,
+    Renewal,
 }
 
 struct PendingHandshake {
@@ -294,6 +296,7 @@ pub struct ChatEngine {
     sessions: HashMap<[u8; 16], PeerSession>,
     session_index: HashMap<([u8; 32], bool), [u8; 16]>,
     pending_handshakes: HashMap<([u8; 32], [u8; 16]), PendingHandshake>,
+    renewal_until: HashMap<[u8; 32], u64>,
     cached_responses: HashMap<([u8; 32], [u8; 16]), CachedResponse>,
     pending_controls: HashMap<([u8; 32], ControlKind), PendingControl>,
     pending_proofs: VecDeque<PendingProof>,
@@ -317,6 +320,7 @@ impl ChatEngine {
             sessions: HashMap::new(),
             session_index: HashMap::new(),
             pending_handshakes: HashMap::new(),
+            renewal_until: HashMap::new(),
             cached_responses: HashMap::new(),
             pending_controls: HashMap::new(),
             pending_proofs: VecDeque::new(),
@@ -723,8 +727,12 @@ impl ChatEngine {
         self.purge_expired_controls(now);
         self.pending_proofs.retain(|proof| now < proof.expires_at);
 
+        if !self.service.is_enabled()? {
+            self.presence_heartbeats.clear();
+            return Ok(ChatEngineOutput::default());
+        }
         let mut datagrams = Vec::new();
-        if !self.resumed && self.service.is_enabled()? {
+        if !self.resumed {
             self.resumed = true;
             let peers = self.service.all_peers()?;
             for peer in peers {
@@ -751,20 +759,13 @@ impl ChatEngine {
                         DeliveryState::Delivered => {}
                     }
                 }
-                if has_undelivered
-                    && self
-                        .select_outbound_session_id(peer.overlay_node_id, now)
-                        .is_none()
-                    && !self.has_pending_session_handshake(peer.overlay_node_id)
-                {
-                    if let Some(datagram) = self.start_session_handshake(&peer, now)? {
-                        datagrams.push(datagram);
-                    }
+                if has_undelivered {
+                    datagrams.extend(self.ensure_session_handshake(&peer, now)?);
                 }
             }
         }
 
-        datagrams.extend(self.tick_pending_handshakes(now));
+        datagrams.extend(self.tick_pending_handshakes(now)?);
         datagrams.extend(self.tick_cached_responses(now));
         datagrams.extend(self.tick_pending_controls(now)?);
 
@@ -778,10 +779,9 @@ impl ChatEngine {
             }
             if let Some(session_id) = self.select_outbound_session_id(peer.overlay_node_id, now) {
                 datagrams.extend(self.send_message_attempt(session_id, &message, now)?);
-            } else if !self.has_pending_session_handshake(peer.overlay_node_id) {
-                if let Some(datagram) = self.start_session_handshake(&peer, now)? {
-                    datagrams.push(datagram);
-                }
+                datagrams.extend(self.renew_session_if_due(&peer, &message, now)?);
+            } else {
+                datagrams.extend(self.ensure_session_handshake(&peer, now)?);
             }
         }
 
@@ -794,10 +794,6 @@ impl ChatEngine {
     }
 
     fn tick_presence(&mut self, now: u64) -> Result<Vec<ChatDatagram>> {
-        if !self.service.is_enabled()? {
-            self.presence_heartbeats.clear();
-            return Ok(Vec::new());
-        }
         let peers = self.service.all_peers()?;
         let mut datagrams = Vec::new();
         for peer in peers {
@@ -842,6 +838,7 @@ impl ChatEngine {
         self.sessions.clear();
         self.session_index.clear();
         self.pending_handshakes.clear();
+        self.renewal_until.clear();
         self.cached_responses.clear();
         self.pending_controls.clear();
         self.pending_proofs.clear();
@@ -879,6 +876,7 @@ impl ChatEngine {
                 && peer_overlay.is_none_or(|overlay| overlay != proof.peer_overlay_id)
         });
         if let Some(overlay) = peer_overlay {
+            self.renewal_until.remove(&overlay);
             self.presence_heartbeats.remove(&overlay);
         }
     }
@@ -899,14 +897,7 @@ impl ChatEngine {
         Ok(())
     }
 
-    fn has_pending_session_handshake(&self, peer_overlay_id: [u8; 32]) -> bool {
-        self.pending_handshakes.values().any(|pending| {
-            pending.peer_overlay_id == peer_overlay_id
-                && pending.purpose == HandshakePurpose::Session
-        })
-    }
-
-    fn start_session_handshake(
+    fn ensure_session_handshake(
         &mut self,
         peer: &ChatPeer,
         now: u64,
@@ -917,7 +908,65 @@ impl ChatEngine {
         {
             return Ok(None);
         }
-        if self.has_pending_session_handshake(peer.overlay_node_id) {
+        self.start_session_handshake(
+            peer,
+            now,
+            HandshakePurpose::Session,
+            now.saturating_add(HANDSHAKE_TIMEOUT_SECS),
+        )
+    }
+
+    fn renew_session_if_due(
+        &mut self,
+        peer: &ChatPeer,
+        message: &StoredMessage,
+        now: u64,
+    ) -> Result<Option<ChatDatagram>> {
+        if message.attempts as usize != RENEW_ON_RETRY - 1
+            || self.renewal_until.contains_key(&peer.overlay_node_id)
+        {
+            return Ok(None);
+        }
+        let Some(due) = message.next_retry_at else {
+            return Ok(None);
+        };
+        let deadline = due.saturating_add(MESSAGE_RETRY_DELAYS[RENEW_ON_RETRY..].iter().sum());
+        if now >= deadline {
+            return Ok(None);
+        }
+        match self.start_session_handshake(peer, now, HandshakePurpose::Renewal, deadline) {
+            Ok(Some(request)) => {
+                // Staggered retries share this window even after a fast handshake response.
+                self.renewal_until.insert(peer.overlay_node_id, deadline);
+                Ok(Some(request))
+            }
+            Err(ChatError::LimitReached) => Ok(None),
+            other => other,
+        }
+    }
+
+    fn stop_renewal_retries(&mut self, peer_overlay_id: [u8; 32]) {
+        // Keep the handshake until expiry: the peer may already have switched sessions.
+        for pending in self.pending_handshakes.values_mut() {
+            if pending.peer_overlay_id == peer_overlay_id
+                && pending.purpose == HandshakePurpose::Renewal
+            {
+                pending.next_retry_at = None;
+            }
+        }
+    }
+
+    fn start_session_handshake(
+        &mut self,
+        peer: &ChatPeer,
+        now: u64,
+        purpose: HandshakePurpose,
+        expires_at: u64,
+    ) -> Result<Option<ChatDatagram>> {
+        if self.pending_handshakes.values().any(|pending| {
+            pending.peer_overlay_id == peer.overlay_node_id
+                && pending.purpose != HandshakePurpose::Request
+        }) {
             return Ok(None);
         }
         let session_id = random_id::<16>();
@@ -957,9 +1006,9 @@ impl ChatEngine {
             peer_overlay_id: peer.overlay_node_id,
             peer_signing_key: peer.signing_key.clone(),
             session_id,
-            purpose: HandshakePurpose::Session,
+            purpose,
             payload: payload.clone(),
-            expires_at: now.saturating_add(HANDSHAKE_TIMEOUT_SECS),
+            expires_at,
             retries: 0,
             next_retry_at: Some(now.saturating_add(HANDSHAKE_RETRY_DELAYS[0])),
         })?;
@@ -967,23 +1016,6 @@ impl ChatEngine {
             to_node_id: hex::encode(peer.overlay_node_id),
             payload,
         }))
-    }
-
-    fn ensure_session_handshake(
-        &mut self,
-        peer: &ChatPeer,
-        now: u64,
-    ) -> Result<Option<ChatDatagram>> {
-        if self
-            .select_outbound_session_id(peer.overlay_node_id, now)
-            .is_some()
-        {
-            return Ok(None);
-        }
-        if self.has_pending_session_handshake(peer.overlay_node_id) {
-            return Ok(None);
-        }
-        self.start_session_handshake(peer, now)
     }
 
     fn select_outbound_session_id(
@@ -1075,6 +1107,7 @@ impl ChatEngine {
     }
 
     fn purge_expired_handshakes(&mut self, now: u64) {
+        self.renewal_until.retain(|_, until| now < *until);
         self.pending_handshakes
             .retain(|_, pending| now < pending.expires_at);
     }
@@ -1093,7 +1126,7 @@ impl ChatEngine {
         });
     }
 
-    fn tick_pending_handshakes(&mut self, now: u64) -> Vec<ChatDatagram> {
+    fn tick_pending_handshakes(&mut self, now: u64) -> Result<Vec<ChatDatagram>> {
         let mut sends = Vec::new();
         for pending in self.pending_handshakes.values_mut() {
             if pending.retries >= HANDSHAKE_RETRY_DELAYS.len() as u32 {
@@ -1101,6 +1134,14 @@ impl ChatEngine {
                 continue;
             }
             if pending.next_retry_at.is_some_and(|at| at <= now) {
+                if pending.purpose == HandshakePurpose::Renewal
+                    && !self
+                        .service
+                        .has_pending_delivery(&pending.peer_signing_key, pending.peer_overlay_id)?
+                {
+                    pending.next_retry_at = None;
+                    continue;
+                }
                 sends.push(ChatDatagram {
                     to_node_id: hex::encode(pending.peer_overlay_id),
                     payload: pending.payload.clone(),
@@ -1114,7 +1155,7 @@ impl ChatEngine {
                 };
             }
         }
-        sends
+        Ok(sends)
     }
 
     fn tick_cached_responses(&mut self, now: u64) -> Vec<ChatDatagram> {
@@ -1523,6 +1564,9 @@ impl ChatEngine {
         let Some(pending) = self.pending_handshakes.remove(&(from_overlay, session_id)) else {
             return Ok(ChatEngineOutput::default());
         };
+        if pending.purpose == HandshakePurpose::Renewal && now >= pending.expires_at {
+            return Ok(ChatEngineOutput::default());
+        }
         let PendingHandshake {
             mut handshake,
             peer_overlay_id,
@@ -1548,6 +1592,17 @@ impl ChatEngine {
         if peer_overlay_id != from_overlay || hex::encode(assertion.signing_key) != peer_signing_key
         {
             return Ok(ChatEngineOutput::default());
+        }
+        if purpose == HandshakePurpose::Renewal {
+            let Some(peer) = self.service.contact_peer(&peer_signing_key)? else {
+                return Ok(ChatEngineOutput::default());
+            };
+            if peer.overlay_node_id != from_overlay
+                || peer.noise_key != assertion.noise_key
+                || !self.service.can_send(&peer_signing_key)?
+            {
+                return Ok(ChatEngineOutput::default());
+            }
         }
         let Ok(session) = handshake.into_session() else {
             return Ok(ChatEngineOutput::default());
@@ -1678,6 +1733,7 @@ impl ChatEngine {
             (outer, session)
         };
         if parsed.invitation_token.is_none() {
+            self.stop_renewal_retries(from_overlay);
             self.remove_peer_sessions(from_overlay);
         }
         self.install_session(session, from_overlay, signing_key.clone(), false, now);
@@ -1833,12 +1889,22 @@ impl ChatEngine {
                     return Ok(ChatEngineOutput::default());
                 }
                 match self.service.mark_delivered(&message_id_hex, now) {
-                    Ok(()) => Ok(ChatEngineOutput::default()),
+                    Ok(()) => {}
                     Err(ChatError::Ineligible(_) | ChatError::ContactNotFound) => {
-                        Ok(ChatEngineOutput::default())
+                        return Ok(ChatEngineOutput::default());
                     }
-                    Err(error) => Err(error),
+                    Err(error) => return Err(error),
                 }
+                if self.renewal_until.contains_key(&peer_overlay_id)
+                    && !messages.iter().any(|other| {
+                        other.direction == Direction::Outgoing
+                            && other.state == DeliveryState::Pending
+                            && other.message_id != message_id_hex
+                    })
+                {
+                    self.stop_renewal_retries(peer_overlay_id);
+                }
+                Ok(ChatEngineOutput::default())
             }
             TransportKind::Accept => {
                 let Some(peer) = self.service.contact_peer(&peer_signing_key)? else {
@@ -3180,6 +3246,74 @@ mod tests {
         let (ack, events) = b.recv(&a.overlay_hex, next, start + 41);
         assert_eq!(events.len(), 1);
         assert_eq!(ack.len(), 1);
+    }
+
+    #[test]
+    fn new_message_after_ack_does_not_resume_the_previous_renewal() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 40;
+        let (_, first) = a.engine.queue_message(&b.key, "first", start).unwrap();
+        let (ack, _) = b.recv(&a.overlay_hex, first, start);
+        a.engine.tick(start + 1).unwrap();
+        let (request, _) = split_packets(a.engine.tick(start + 3).unwrap().datagrams);
+        assert_eq!(request.len(), 1);
+        a.recv(&b.overlay_hex, ack, start + 3);
+        a.engine.queue_message(&b.key, "next", start + 3).unwrap();
+        let (requests, retries) = split_packets(a.engine.tick(start + 4).unwrap().datagrams);
+        assert!(requests.is_empty());
+        assert_eq!(retries.len(), 1);
+    }
+
+    #[test]
+    fn session_opened_by_returning_peer_stops_renewal_requests() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 40;
+        a.engine.queue_message(&b.key, "pending", start).unwrap();
+        a.engine.tick(start + 1).unwrap();
+        let (request, _) = split_packets(a.engine.tick(start + 3).unwrap().datagrams);
+        assert_eq!(request.len(), 1);
+        b.restart();
+        let (_, init) = b.engine.queue_message(&a.key, "back", start + 3).unwrap();
+        let (response, _) = a.recv(&b.overlay_hex, init, start + 3);
+        let (send, _) = b.recv(&a.overlay_hex, response.clone(), start + 3);
+        let (ack, _) = a.recv(&b.overlay_hex, send, start + 3);
+        b.recv(&a.overlay_hex, ack, start + 3);
+        for offset in [4, 6, 7] {
+            let now = start + offset;
+            let (requests, retries) = split_packets(a.engine.tick(now).unwrap().datagrams);
+            assert!(requests.iter().all(|packet| response.contains(packet)));
+            let (ack, _) = b.recv(&a.overlay_hex, retries, now);
+            a.recv(&b.overlay_hex, ack, now);
+        }
+        assert_eq!(messages(&a, &b.key)[1].state, DeliveryState::Delivered);
+    }
+
+    #[test]
+    fn renewal_response_must_match_the_current_route_and_retry_window() {
+        for change_route in [false, true] {
+            let (mut a, mut b) = establish_pair(NOW);
+            let start = NOW + 40;
+            let original = session_id_for(&mut a, b.overlay, start);
+            a.engine.queue_message(&b.key, "pending", start).unwrap();
+            a.engine.tick(start + 1).unwrap();
+            let (request, _) = split_packets(a.engine.tick(start + 3).unwrap().datagrams);
+            let (response, _) = b.recv(&a.overlay_hex, request, start + 3);
+            assert_eq!(response.len(), 1);
+            let now = if change_route {
+                let moved = Node::new(0x55, [0xc3; 32], start + 3);
+                assert!(moved.key == b.key);
+                a.engine
+                    .import_contact(&moved.qr, None, false, start + 3)
+                    .unwrap();
+                assert!(a.engine.tick(start + 4).unwrap().datagrams.is_empty());
+                start + 4
+            } else {
+                start + 15
+            };
+            let (early, _) = a.recv(&b.overlay_hex, response, now);
+            assert!(early.is_empty());
+            assert!(session_id_for(&mut a, b.overlay, now) == original);
+        }
     }
 
     #[test]

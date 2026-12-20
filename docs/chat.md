@@ -11,7 +11,7 @@ Status: Phase 2A, Phase 2B-1, Phase 2B-2, and Phase 2B-3 implemented. Desktop cl
 - Messages use `Noise_IK_25519_ChaChaPoly_SHA256` over the existing overlay UDP sessions, with stateless nonces, a replay window, authenticated frame metadata, and bounded reassembly. There is no TCP or plaintext fallback.
 - Sending is direct-first. When direct connect or send fails, the worker submits the same raw encrypted chat frame to the overlay for best-effort relay through up to 3 directly connected mutual overlay peers. Relay packets are at most 1,164 bytes (a 1-byte tag, 32-byte target or source node ID, and raw chat frame of at most 1,131 bytes) within the 1,200-byte overlay UDP budget; the chat wire format itself is unchanged. A recipient learns a reply route from accepted forwarded frames, caches it for 10 minutes with at most 1,024 routes, and clears a matching route on decline. An overlay that is running forwards chat relay requests by default between active sessions only: there is no store-and-forward, offline queue, or forwarding to disconnected peers. Per-peer and global relay quotas are 2,000 frames / 4 MiB per peer per minute and 8,000 frames / 16 MiB globally per minute, enforced separately for requests and forwards, with up to 1,024 tracked quota peers. Relays see the encrypted chat frames plus source, target, timing, and size metadata; they do not see plaintext, contacts, invitation tokens, thread or magnet content, or chat keys, but they can drop, delay, or correlate traffic and provide no anonymity.
 - Relay sending adds no new delivery state. Only the recipient's chat Ack marks a message Delivered; relay attempts that are declined, dropped, or unavailable follow the same retry schedule and end Unconfirmed. Endpoint confirmation, access, lock, disable, eligibility, and overlay-loss gates are unchanged; a local endpoint that has not been confirmed is neither dialed nor relayed.
-- Texts are limited to 8 KiB UTF-8, split into at most 9 fragments of 960 bytes. The sender retries at 1, 2, 4, and 8 seconds with the same message ID and fresh transport nonces, then shows **Unconfirmed**. Recipients store the message and dedupe entry atomically before sending an Ack; duplicates are re-acknowledged without storing twice. Stored message history is also checked by contact and message ID after the one-hour seen-id retention expires, so a delayed retry after restart cannot duplicate history. Unconfirmed outgoing messages are re-armed once per engine restart. There are no read receipts.
+- Texts are limited to 8 KiB UTF-8, split into at most 9 fragments of 960 bytes. The sender waits 1, 2, 4, then 8 seconds between attempts. Each retry uses the same message ID and fresh transport nonces. Without an Ack, the sender shows **Unconfirmed** after the fourth retry. Recipients store the message and dedupe entry atomically before sending an Ack; duplicates are re-acknowledged without storing twice. Stored message history is also checked by contact and message ID after the one-hour seen-id retention expires, so a delayed retry after restart cannot duplicate history. Unconfirmed outgoing messages are re-armed once per engine restart. There are no read receipts.
 - Torrent and public trade conversations are threads inside a contact's chat, not separate contacts or subscriptions. **Discuss** on a torrent or trade order, and **Share** on a torrent, open `/chat` with that thread preselected; the conversation still requires choosing a contact explicitly. The chat thread bar shows **Main** plus thread chips merged from stored summaries and any pending navigation thread, and selecting a chip filters messages to that thread. Thread identity uses the info hash or trade reference; names and labels are untrusted display text only, and summaries contain no message bodies.
 - Structured messages carry an optional thread and/or magnet card in a versioned JSON payload on `FLAG_STRUCTURED`. Limits: thread `name`, trade `label`, and magnet `name` up to 128 UTF-8 bytes without control, bidi, or other unsafe alias characters; trade reference 1..=64 ASCII characters from `[A-Za-z0-9:_.-]`; magnet URI up to 2,048 bytes with a matching `xt=urn:btih:` hash; serialized payload up to 8,192 bytes. At least one of thread or magnet is required, empty text is allowed only with a magnet, and a torrent thread and magnet must share the same info hash. Structured messages count as one message toward the 30/minute limit; invalid structured frames are dropped silently without an Ack or storage, and plain messages remain unchanged.
 - Magnet cards render locally from the claimed fields in the message: a **Claimed torrent** label, claimed name, optional claimed size, and a shortened info hash. No metadata is fetched, no magnet link is rendered, and receiving a card never adds a torrent. **Download** requires an unlocked wallet address, calls the existing `addTorrent` path so the VTR holding gate applies, shows backend errors inline, and on success offers a link to the torrents page.
@@ -47,15 +47,22 @@ If the overlay is unavailable, profile and network commands return an offline er
 
 ### If the recipient locks the wallet
 
-Locking drops the recipient's chat session. The sender can still retry on the
-old session after the recipient unlocks. In a two-desktop Linux test, those
-retries ended **Unconfirmed** and the recipient had no copy.
+Locking drops the recipient's chat session. Unlocking does not announce the
+recipient's return. If a message on an existing session still needs an Ack at
+the second retry, the sender also asks to renew the session. Pending messages
+to that contact share one handshake during the retry window.
 
-Once both clients are online, locking and unlocking the **sender's** desktop
-wallet restarts its chat engine. It retries unconfirmed messages with their
-original IDs. In the test, the recipient stored one copy and the sender
-showed **Delivered** after the Ack. Sending the same text as a new message
-creates a different ID and can produce a duplicate.
+With regular timer ticks, the sender retries the message 1, 3, 7, and 15 seconds
+after the first send. It sends the renewal request at 3 seconds and can repeat
+the same request at 4, 6, and 10 seconds. Once the session is ready, the next
+scheduled retry uses it. Renewal adds no message retries. Only an Ack marks
+the message **Delivered**.
+
+If the recipient misses the renewal requests, the message can remain
+**Unconfirmed**. Once both clients are online, lock and unlock the **sender's**
+desktop wallet to retry unconfirmed messages with their original IDs.
+Sending the same text as a new message creates a different ID and can produce
+a duplicate.
 
 ## Storage and backup
 
