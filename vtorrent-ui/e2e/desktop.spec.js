@@ -1,13 +1,9 @@
 /* global describe, it, browser, $ */
+import { selectTestnetForCreation } from './desktop-network.js'
+
 describe('vTorrent desktop testnet journey', () => {
   it('creates a wallet and drives the faucet button', async () => {
-    const createCard = await $('#card-create')
-    await createCard.waitForDisplayed({ timeout: 30000 })
-    await createCard.click()
-
-    const testnet = await $('[data-testid="network-testnet"]')
-    await testnet.waitForDisplayed({ timeout: 10000 })
-    await testnet.click()
+    await selectTestnetForCreation()
 
     await $('#wallet-passphrase').setValue('journey-webdriver-pass')
     await $('#wallet-passphrase-confirm').setValue('journey-webdriver-pass')

@@ -1,8 +1,11 @@
 /* global describe, it, browser, $ */
+import { requireTestnet } from './desktop-network.js'
+
 describe('vTorrent desktop restart journey', () => {
   it('unlocks the persisted wallet and reaches the dashboard', async () => {
     const openCard = await $('#card-open')
     await openCard.waitForDisplayed({ timeout: 30000 })
+    await requireTestnet()
 
     const pass = await $('input[placeholder="Enter your wallet passphrase"]')
     // A real pointer click can be dropped while the webview is still being
