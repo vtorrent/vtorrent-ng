@@ -2788,15 +2788,16 @@ mod tests {
         assert!(a.engine.tick(lost_start).unwrap().datagrams.is_empty());
         let mut retries = Vec::new();
         for (offset, expected_attempts) in [(1u64, 1u32), (3, 2), (7, 3)] {
-            let out = a.engine.tick(lost_start + offset).unwrap();
-            assert_eq!(out.datagrams.len(), 1);
+            let (_, mut transport) =
+                split_packets(a.engine.tick(lost_start + offset).unwrap().datagrams);
+            assert_eq!(transport.len(), 1);
+            retries.push(transport.pop().unwrap().payload);
             let stored = messages(&a, &b.key)
                 .into_iter()
                 .find(|message| message.body == "lost")
                 .unwrap();
             assert_eq!(stored.state, DeliveryState::Pending);
             assert_eq!(stored.attempts, expected_attempts);
-            retries.push(out.datagrams[0].payload.clone());
         }
         let last = a.engine.tick(lost_start + 15).unwrap();
         assert_eq!(last.datagrams.len(), 1);
@@ -3042,6 +3043,277 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(acks.len(), 1);
         assert_eq!(messages(&b, &a.key).len(), 1);
+    }
+
+    #[test]
+    fn receiver_restart_delivers_pending_message_once_without_sender_restart() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 40;
+        let (sent, initial) = a.engine.queue_message(&b.key, "queued", start).unwrap();
+        assert!(!initial.is_empty());
+        // The initial send is lost while the receiver is locked.
+        b.restart();
+
+        let mut unread = 0;
+        for now in start + 1..=start + 30 {
+            let mut outbound = a.engine.tick(now).unwrap().datagrams;
+            let mut replies = b.engine.tick(now).unwrap().datagrams;
+            for _ in 0..8 {
+                if outbound.is_empty() && replies.is_empty() {
+                    break;
+                }
+                let (response, events) = b.recv(&a.overlay_hex, outbound, now);
+                unread += events
+                    .iter()
+                    .filter(|event| matches!(event, ChatEvent::Unread { .. }))
+                    .count();
+                replies.extend(response);
+                (outbound, _) = a.recv(&b.overlay_hex, std::mem::take(&mut replies), now);
+            }
+            assert!(outbound.is_empty() && replies.is_empty());
+        }
+
+        let outgoing = messages(&a, &b.key);
+        let incoming = messages(&b, &a.key);
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(outgoing[0].message_id, sent.message_id);
+        assert_eq!(outgoing[0].state, DeliveryState::Delivered);
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].message_id, sent.message_id);
+        assert_eq!(incoming[0].body, "queued");
+        assert_eq!(unread, 1);
+    }
+
+    fn split_packets(packets: Vec<ChatDatagram>) -> (Vec<ChatDatagram>, Vec<ChatDatagram>) {
+        packets.into_iter().partition(|packet| {
+            matches!(
+                OuterFrame::decode(&packet.payload).unwrap(),
+                OuterFrame::Handshake { .. }
+            )
+        })
+    }
+
+    #[test]
+    fn offline_messages_share_one_renewal_and_keep_their_retry_deadlines() {
+        let (mut a, b) = establish_pair(NOW);
+        let start = NOW + 40;
+        let mut handshakes = Vec::new();
+        let mut sends = Vec::new();
+        let mut first = None;
+        for offset in (0..=20).chain([40, 75, 400]) {
+            let now = start + offset;
+            if offset == 0 || offset == 2 {
+                let (_, initial) = a.engine.queue_message(&b.key, "offline", now).unwrap();
+                assert_eq!(initial.len(), 1);
+            }
+            let (requests, messages_out) = split_packets(a.engine.tick(now).unwrap().datagrams);
+            for request in requests {
+                assert!(first.get_or_insert_with(|| request.clone()) == &request);
+                handshakes.push(offset);
+            }
+            sends.extend(messages_out.iter().map(|_| offset));
+            for message in messages(&a, &b.key) {
+                if now >= message.created_at + 15 {
+                    assert_eq!(message.state, DeliveryState::Unconfirmed);
+                    assert_eq!(message.attempts, 4);
+                    assert_eq!(message.next_retry_at, None);
+                } else {
+                    assert_eq!(message.state, DeliveryState::Pending);
+                }
+            }
+        }
+        assert_eq!(handshakes, [3, 4, 6, 10]);
+        assert_eq!(sends, [1, 3, 3, 5, 7, 9, 15, 17]);
+    }
+
+    #[test]
+    fn renewed_session_reacknowledges_a_saved_fragmented_message_without_duplicates() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 40;
+        let body = "x".repeat(MAX_MESSAGE_BODY);
+        let (sent, first) = a.engine.queue_message(&b.key, &body, start).unwrap();
+        let (lost_ack, events) = b.recv(&a.overlay_hex, first, start);
+        assert_eq!(lost_ack.len(), 1);
+        assert_eq!(events.len(), 1);
+        b.restart();
+        for offset in [1, 3, 4] {
+            a.engine.tick(start + offset).unwrap();
+        }
+        let request = a.engine.tick(start + 6).unwrap().datagrams;
+        assert_eq!(request.len(), 1);
+        let (response, _) = b.recv(&a.overlay_hex, request, start + 6);
+        let (early, _) = a.recv(&b.overlay_hex, response, start + 6);
+        assert!(early.is_empty());
+        assert_eq!(messages(&a, &b.key)[0].state, DeliveryState::Pending);
+        let retry = a.engine.tick(start + 7).unwrap().datagrams;
+        let (acks, events) = b.recv(&a.overlay_hex, retry, start + 7);
+        assert_eq!(acks.len(), 1);
+        assert!(events.is_empty());
+        a.recv(&b.overlay_hex, acks, start + 7);
+        assert_eq!(messages(&a, &b.key)[0].state, DeliveryState::Delivered);
+        let incoming = messages(&b, &a.key);
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].message_id, sent.message_id);
+        assert_eq!(incoming[0].body, body);
+        assert!(a.engine.tick(start + 10).unwrap().datagrams.is_empty());
+    }
+
+    #[test]
+    fn late_ack_on_original_session_stops_renewal_and_message_retries() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 40;
+        let (_, first) = a.engine.queue_message(&b.key, "slow", start).unwrap();
+        let (ack, _) = b.recv(&a.overlay_hex, first, start);
+        a.engine.tick(start + 1).unwrap();
+        let (requests, _) = split_packets(a.engine.tick(start + 3).unwrap().datagrams);
+        assert_eq!(requests.len(), 1);
+        let (response, _) = b.recv(&a.overlay_hex, requests, start + 3);
+        a.recv(&b.overlay_hex, ack, start + 3);
+        assert_eq!(messages(&a, &b.key)[0].state, DeliveryState::Delivered);
+        assert!(a.engine.tick(start + 4).unwrap().datagrams.is_empty());
+        let (early, _) = a.recv(&b.overlay_hex, response, start + 5);
+        assert!(early.is_empty());
+        for offset in [6, 7, 10, 15, 40] {
+            assert!(a.engine.tick(start + offset).unwrap().datagrams.is_empty());
+        }
+        let (_, next) = a.engine.queue_message(&b.key, "next", start + 41).unwrap();
+        let (ack, events) = b.recv(&a.overlay_hex, next, start + 41);
+        assert_eq!(events.len(), 1);
+        assert_eq!(ack.len(), 1);
+    }
+
+    #[test]
+    fn staggered_messages_use_the_same_renewed_session() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 40;
+        b.restart();
+        a.engine.queue_message(&b.key, "one", start).unwrap();
+        a.engine.tick(start + 1).unwrap();
+        a.engine.queue_message(&b.key, "two", start + 2).unwrap();
+        let (request, retries) = split_packets(a.engine.tick(start + 3).unwrap().datagrams);
+        assert_eq!(request.len(), 1);
+        assert_eq!(retries.len(), 2);
+        let (response, _) = b.recv(&a.overlay_hex, request, start + 3);
+        let (early, _) = a.recv(&b.overlay_hex, response, start + 3);
+        assert!(early.is_empty());
+        for offset in [5, 7] {
+            let now = start + offset;
+            let retry = a.engine.tick(now).unwrap().datagrams;
+            assert_eq!(retry.len(), 1);
+            let (ack, events) = b.recv(&a.overlay_hex, retry, now);
+            assert_eq!(events.len(), 1);
+            a.recv(&b.overlay_hex, ack, now);
+        }
+        assert_eq!(messages(&b, &a.key).len(), 2);
+        assert!(messages(&a, &b.key)
+            .iter()
+            .all(|m| m.state == DeliveryState::Delivered));
+    }
+
+    #[test]
+    fn last_renewal_request_can_recover_delivery_on_the_final_retry() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 40;
+        let (sent, _) = a
+            .engine
+            .queue_message(&b.key, "late return", start)
+            .unwrap();
+        for offset in [1, 3, 4, 6, 7] {
+            a.engine.tick(start + offset).unwrap();
+        }
+        b.restart();
+        let request = a.engine.tick(start + 10).unwrap().datagrams;
+        assert_eq!(request.len(), 1);
+        let (response, _) = b.recv(&a.overlay_hex, request, start + 10);
+        let (early, _) = a.recv(&b.overlay_hex, response, start + 10);
+        assert!(early.is_empty());
+        let last = a.engine.tick(start + 15).unwrap().datagrams;
+        assert_eq!(messages(&a, &b.key)[0].state, DeliveryState::Unconfirmed);
+        let (ack, events) = b.recv(&a.overlay_hex, last, start + 15);
+        assert_eq!(events.len(), 1);
+        a.recv(&b.overlay_hex, ack, start + 16);
+        assert_eq!(messages(&a, &b.key)[0].state, DeliveryState::Delivered);
+        assert_eq!(messages(&b, &a.key)[0].message_id, sent.message_id);
+    }
+
+    #[test]
+    fn full_handshake_table_never_interrupts_message_retries() {
+        let (mut a, b) = establish_pair(NOW);
+        let start = NOW + 40;
+        a.engine.queue_message(&b.key, "queued", start).unwrap();
+        let mut peer = a.engine.require_peer(&b.key).unwrap();
+        for i in 0..MAX_PENDING_HANDSHAKES {
+            peer.overlay_node_id[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            a.engine
+                .ensure_session_handshake(&peer, start)
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(a.engine.stats().pending_handshakes, MAX_PENDING_HANDSHAKES);
+        for offset in [1, 3, 7, 15] {
+            let (requests, retries) =
+                split_packets(a.engine.tick(start + offset).unwrap().datagrams);
+            assert!(requests
+                .iter()
+                .all(|request| request.to_node_id != b.overlay_hex));
+            assert_eq!(retries.len(), 1);
+        }
+        assert_eq!(messages(&a, &b.key)[0].state, DeliveryState::Unconfirmed);
+    }
+
+    #[test]
+    fn a_new_renewal_does_not_revive_unconfirmed_history() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 40;
+        a.engine.queue_message(&b.key, "old", start).unwrap();
+        for offset in [1, 3, 7, 15] {
+            a.engine.tick(start + offset).unwrap();
+        }
+        b.restart();
+        let now = start + 20;
+        let (sent, _) = a.engine.queue_message(&b.key, "new", now).unwrap();
+        a.engine.tick(now + 1).unwrap();
+        let (request, _) = split_packets(a.engine.tick(now + 3).unwrap().datagrams);
+        assert_eq!(request.len(), 1);
+        let (response, _) = b.recv(&a.overlay_hex, request, now + 3);
+        let (early, _) = a.recv(&b.overlay_hex, response, now + 3);
+        assert!(early.is_empty());
+        let retry = a.engine.tick(now + 7).unwrap().datagrams;
+        let (ack, _) = b.recv(&a.overlay_hex, retry, now + 7);
+        a.recv(&b.overlay_hex, ack, now + 7);
+        let incoming = messages(&b, &a.key);
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].message_id, sent.message_id);
+        let outgoing = messages(&a, &b.key);
+        assert_eq!(outgoing[0].state, DeliveryState::Delivered);
+        assert_eq!(outgoing[1].state, DeliveryState::Unconfirmed);
+    }
+
+    #[test]
+    fn contact_teardown_stops_an_active_renewal() {
+        for action in ["block", "remove", "disable"] {
+            let (mut a, b) = establish_pair(NOW);
+            let start = NOW + 40;
+            a.engine.queue_message(&b.key, "queued", start).unwrap();
+            a.engine.tick(start + 1).unwrap();
+            let (requests, _) = split_packets(a.engine.tick(start + 3).unwrap().datagrams);
+            assert_eq!(requests.len(), 1);
+            match action {
+                "block" => {
+                    a.engine.block(&b.key, start + 3).unwrap();
+                }
+                "remove" => {
+                    a.engine.remove_contact(&b.key, start + 3).unwrap();
+                }
+                _ => a.engine.disable(start + 3).unwrap(),
+            }
+            for offset in [4, 7, 15, 40] {
+                assert!(
+                    a.engine.tick(start + offset).unwrap().datagrams.is_empty(),
+                    "{action}"
+                );
+            }
+        }
     }
 
     #[test]

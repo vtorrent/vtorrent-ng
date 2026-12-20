@@ -2576,14 +2576,17 @@ mod tests {
             assert_eq!(stored.next_retry_at, Some(start + 1));
 
             let mut expected_relayed = 1;
-            for (offset, attempts, next_retry, state) in [
-                (1, 1, Some(start + 3), DeliveryState::Pending),
-                (3, 2, Some(start + 7), DeliveryState::Pending),
-                (7, 3, Some(start + 15), DeliveryState::Pending),
-                (15, 4, None, DeliveryState::Unconfirmed),
+            for (offset, attempts, next_retry, state, frames) in [
+                (1, 1, Some(start + 3), DeliveryState::Pending, 1),
+                (3, 2, Some(start + 7), DeliveryState::Pending, 2),
+                (4, 2, Some(start + 7), DeliveryState::Pending, 1),
+                (6, 2, Some(start + 7), DeliveryState::Pending, 1),
+                (7, 3, Some(start + 15), DeliveryState::Pending, 1),
+                (10, 3, Some(start + 15), DeliveryState::Pending, 1),
+                (15, 4, None, DeliveryState::Unconfirmed, 1),
             ] {
                 pair.worker.tick_engine(start + offset).await;
-                expected_relayed += 1;
+                expected_relayed += frames;
                 wait_until(|| pair.transport.relayed_len() == expected_relayed).await;
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 let stored = worker_message(&pair.worker, &pair.b_key, "lost");
@@ -2594,7 +2597,18 @@ mod tests {
             }
             pair.worker.tick_engine(start + 100).await;
             tokio::time::sleep(Duration::from_millis(50)).await;
-            assert_eq!(pair.transport.relayed_len(), 5);
+            let relayed = pair.transport.relayed();
+            let requests = relayed
+                .iter()
+                .filter(|(_, frame)| {
+                    matches!(
+                        vtorrent_chat::wire::OuterFrame::decode(frame).unwrap(),
+                        vtorrent_chat::wire::OuterFrame::Handshake { .. }
+                    )
+                })
+                .count();
+            assert_eq!(requests, 4);
+            assert_eq!(relayed.len() - requests, 5);
             let stored = worker_message(&pair.worker, &pair.b_key, "lost");
             assert_eq!(stored.state, DeliveryState::Unconfirmed);
             assert_eq!(stored.attempts, 4);
