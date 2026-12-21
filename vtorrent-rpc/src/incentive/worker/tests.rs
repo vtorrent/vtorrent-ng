@@ -4,6 +4,8 @@ use vtorrent_torrent::incentive::MIN_PAYMENT_SATS;
 use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
 use vtorrent_torrent::session::TorrentSession;
 
+mod interruptions;
+
 fn test_metainfo(info_hash: [u8; 20]) -> Metainfo {
     Metainfo {
         info_hash,
@@ -437,7 +439,8 @@ async fn uncertain_legacy_charge_survives_manual_retry_and_allows_unrelated_paym
         shutdown(worker).await;
         let mut recovered = IncentiveLedger::load(&path).unwrap();
         state.incentive_retry_requests.lock().unwrap().push([1; 20]);
-        let journal = state.torrent_sessions.read().await.journal().unwrap();
+        let journal =
+            Arc::new(JsonlJournal::open(&dir.path().join("incentive-journal.jsonl")).unwrap());
         drain_retry_requests(
             &state.incentive_retry_requests,
             &state.torrent_sessions,
@@ -546,8 +549,7 @@ fn journal_account_from_disk(
 async fn desktop_worker_records_payment_failure_reason_and_clears_on_broadcast() {
     let directory = tempfile::tempdir().unwrap();
     let journal_path = directory.path().join("incentive-journal.jsonl");
-    let concrete = Arc::new(JsonlJournal::open(&journal_path).unwrap());
-    let journal: Arc<dyn IncentiveJournal> = concrete.clone();
+    let journal = Arc::new(JsonlJournal::open(&journal_path).unwrap());
     let info_hash = [0x41u8; 20];
     let mut sessions = vtorrent_torrent::session::SessionManager::new();
     let mut session = TorrentSession::new(test_metainfo(info_hash), "VWallet".into());
@@ -586,8 +588,8 @@ async fn desktop_worker_records_payment_failure_reason_and_clears_on_broadcast()
     assert_eq!(updated.next_attempt, now + 5);
     assert!(!updated.payment_in_flight);
     assert_eq!(updated.state_version, 4);
-    for (hash, peer, account) in &updates {
-        assert!(journal_upsert(&journal, *hash, peer, account.receipt_epoch, account).await);
+    for update in updates {
+        assert!(journal_upsert(&journal, update).await);
     }
     let persisted = journal_account_from_disk(&journal_path, info_hash, "VPeer").unwrap();
     assert_eq!(persisted["failures"], 1);
@@ -622,8 +624,8 @@ async fn desktop_worker_records_payment_failure_reason_and_clears_on_broadcast()
         })
     );
     assert_eq!(cleared.state_version, 5);
-    for (hash, peer, account) in &updates {
-        assert!(journal_upsert(&journal, *hash, peer, account.receipt_epoch, account).await);
+    for update in updates {
+        assert!(journal_upsert(&journal, update).await);
     }
     let persisted = journal_account_from_disk(&journal_path, info_hash, "VPeer").unwrap();
     assert_eq!(

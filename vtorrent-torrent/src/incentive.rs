@@ -7,7 +7,22 @@ use serde::{Deserialize, Serialize};
 /// already durable; callers must not treat that as a successful reservation.
 /// The engine calls this from a blocking task; implementations may use
 /// synchronous file I/O.
-pub trait IncentiveJournal: Send + Sync {
+pub trait IncentiveJournal: Send + Sync + 'static {
+    fn writers(&self) -> &tokio_util::task::TaskTracker;
+
+    /// Track blocking writes even when the peer or payment task is cancelled.
+    fn write_account(
+        self: std::sync::Arc<Self>,
+        info_hash: [u8; 20],
+        peer_address: String,
+        account: PeerBandwidthAccount,
+    ) -> tokio::task::JoinHandle<Result<bool, String>> {
+        let writers = self.writers().clone();
+        writers.spawn_blocking(move || {
+            self.upsert(info_hash, &peer_address, account.receipt_epoch, &account)
+        })
+    }
+
     fn upsert(
         &self,
         info_hash: [u8; 20],
@@ -110,7 +125,7 @@ fn account_epoch() -> u64 {
 }
 
 /// Tracks bandwidth exchanged with a single peer for incentive accounting.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerBandwidthAccount {
     /// The peer's VTR address (for payment).
     pub peer_address: String,

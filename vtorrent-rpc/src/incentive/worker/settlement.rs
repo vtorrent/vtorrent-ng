@@ -7,7 +7,7 @@ pub(super) struct Settlement {
     pub rpc: RpcAppState,
     pub ledger: IncentiveLedger,
     pub path: PathBuf,
-    pub journal: Arc<dyn IncentiveJournal>,
+    pub journal: Arc<JsonlJournal>,
     pub intents: Arc<IntentStore>,
     pub budget: u64,
     pub cap: u64,
@@ -19,17 +19,35 @@ fn invalid(reason: &'static str) -> Error {
 }
 
 impl Settlement {
-    pub async fn recover(&mut self, journal: &JsonlJournal) -> Result<()> {
+    pub async fn recover(&mut self) -> Result<()> {
+        let journal = self.journal.clone();
         let mut records = journal.accounts();
         let mut live = HashSet::new();
-        for session in self.rpc.torrent_sessions.read().await.list_sessions() {
-            for (peer, account) in &session.incentive_accounts {
-                live.insert(key(
-                    &session.metainfo.info_hash,
-                    peer,
-                    account.receipt_epoch,
-                ));
+        {
+            let sessions = self.rpc.torrent_sessions.read().await;
+            let mut accounts = std::collections::HashMap::new();
+            for session in sessions.list_sessions() {
+                for (peer, account) in &session.incentive_accounts {
+                    let identity = key(&session.metainfo.info_hash, peer, account.receipt_epoch);
+                    if accounts.insert(identity, account).is_some() {
+                        return Err(invalid("Conflicting live incentive identity"));
+                    }
+                }
             }
+            for record in &records {
+                let identity = key(
+                    &record.info_hash,
+                    &record.peer_address,
+                    record.receipt_epoch,
+                );
+                if accounts
+                    .get(&identity)
+                    .is_some_and(|a| **a != record.account)
+                {
+                    return Err(invalid("Live incentive account conflicts with journal"));
+                }
+            }
+            live.extend(accounts.into_keys());
         }
         records.retain(|r| !live.contains(&key(&r.info_hash, &r.peer_address, r.receipt_epoch)));
         self.ledger
@@ -169,8 +187,8 @@ impl Settlement {
     }
 
     async fn persist(&self, updates: Vec<JournalAccountUpdate>) -> Result<()> {
-        for (hash, peer, account) in updates {
-            if !journal_upsert(&self.journal, hash, &peer, account.receipt_epoch, &account).await {
+        for update in updates {
+            if !journal_upsert(&self.journal, update).await {
                 return Err(Error::other("Incentive account was not saved"));
             }
         }
@@ -287,10 +305,15 @@ impl Settlement {
         self.intents.retire(&retired)
     }
 
-    pub async fn tick(&mut self, results: &[PaymentResult], sender: &PaymentSender) -> Result<()> {
+    pub async fn tick(
+        &mut self,
+        results: &[PaymentResult],
+        sender: &PaymentSender,
+        stopping: &CancellationToken,
+    ) -> Result<()> {
         self.apply_results(results).await?;
         self.confirm_payments().await?;
-        if self.rpc.incentive_cancel.is_cancelled() {
+        if stopping.is_cancelled() {
             return Ok(());
         }
         let (changed, durable) = drain_retry_requests(
@@ -309,7 +332,7 @@ impl Settlement {
         let mut updates = Vec::new();
         {
             let mut sessions = self.rpc.torrent_sessions.write().await;
-            if self.rpc.incentive_cancel.is_cancelled() {
+            if stopping.is_cancelled() {
                 drop(sessions);
                 if changed {
                     self.ledger.save(&self.path)?;

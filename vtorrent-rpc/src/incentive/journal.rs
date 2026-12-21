@@ -2,7 +2,7 @@
 //!
 //! Each record carries the full `PeerBandwidthAccount`, so a crash can restore
 //! receipt-backed counters, the peer epoch, unpaid debt, and a pending txid.
-//! The last record per `(info_hash, peer)` wins. A torn final line is discarded;
+//! The last record per `(info_hash, peer, epoch)` wins. A torn final line is discarded;
 //! any other corruption fails startup instead of silently dropping debt.
 
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,7 @@ struct State {
 
 pub struct JsonlJournal {
     state: Mutex<State>,
+    writers: tokio_util::task::TaskTracker,
 }
 
 pub(super) fn key(info_hash: &[u8; 20], peer: &str, receipt_epoch: u64) -> String {
@@ -155,6 +156,10 @@ impl JsonlJournal {
                 let file = std::fs::OpenOptions::new().write(true).open(path)?;
                 file.set_len(valid_end as u64)?;
                 file.sync_all()?;
+            } else if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+                file.write_all(b"\n")?;
+                file.sync_all()?;
             }
             compacted_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         }
@@ -174,6 +179,7 @@ impl JsonlJournal {
             }
         }
         Ok(Self {
+            writers: Default::default(),
             state: Mutex::new(State {
                 path: path.to_path_buf(),
                 file,
@@ -201,6 +207,36 @@ impl JsonlJournal {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .emitted_total
+    }
+
+    pub(super) fn save_payment_state(
+        &self,
+        hash: [u8; 20],
+        peer: &str,
+        account: &PeerBandwidthAccount,
+    ) -> Result<bool, String> {
+        if self.upsert(hash, peer, account.receipt_epoch, account)? {
+            return Ok(true);
+        }
+        // A newer receipt can add debt, but cannot change the payment or retry state.
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(record) = state.records.get(&key(&hash, peer, account.receipt_epoch)) else {
+            return Ok(false);
+        };
+        let saved = &record.account;
+        Ok(!state.poisoned
+            && saved.state_version > account.state_version
+            && saved.peer_address == account.peer_address
+            && saved.receipt_epoch == account.receipt_epoch
+            && saved.unpaid_satoshis >= account.unpaid_satoshis
+            && saved.total_paid_satoshis == account.total_paid_satoshis
+            && saved.payment_in_flight == account.payment_in_flight
+            && saved.pending_payment == account.pending_payment
+            && saved.last_confirmed_payment == account.last_confirmed_payment
+            && saved.failures == account.failures
+            && saved.next_attempt == account.next_attempt
+            && saved.last_payment_failed_at == account.last_payment_failed_at
+            && saved.last_payment_error == account.last_payment_error)
     }
 
     fn append(state: &mut State, record: &JournalRecord) -> Result<(), String> {
@@ -294,6 +330,10 @@ impl JsonlJournal {
 }
 
 impl IncentiveJournal for JsonlJournal {
+    fn writers(&self) -> &tokio_util::task::TaskTracker {
+        &self.writers
+    }
+
     fn upsert(
         &self,
         info_hash: [u8; 20],
@@ -306,6 +346,9 @@ impl IncentiveJournal for JsonlJournal {
         if let Some(stored) = state.records.get(&entry) {
             if stored.account.state_version > account.state_version {
                 return Ok(false);
+            }
+            if stored.account.state_version == account.state_version && &stored.account != account {
+                return Err("Conflicting incentive account version".into());
             }
         }
         let record = JournalRecord {
@@ -394,12 +437,14 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("journal.jsonl");
         let journal = JsonlJournal::open(&path).unwrap();
-        journal
-            .upsert([1u8; 20], "VPeer", 7, &account(100))
-            .unwrap();
-        journal
-            .upsert([1u8; 20], "VPeer", 7, &account(200))
-            .unwrap();
+        let mut first = account(100);
+        first.receipt_epoch = 7;
+        journal.upsert([1u8; 20], "VPeer", 7, &first).unwrap();
+        let mut second = first.clone();
+        second.unpaid_satoshis = 200;
+        assert!(journal.upsert([1u8; 20], "VPeer", 7, &second).is_err());
+        second.state_version += 1;
+        journal.upsert([1u8; 20], "VPeer", 7, &second).unwrap();
         journal.set_emitted_total(7).unwrap();
         let reopened = JsonlJournal::open(&path).unwrap();
         assert_eq!(reopened.accounts().len(), 1);
@@ -482,8 +527,10 @@ mod tests {
         for index in 0..16 {
             let mut peer = [0u8; 20];
             peer[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            let mut updated = account(index as u64 + 1);
+            updated.state_version = 1;
             journal
-                .upsert([3u8; 20], &hex::encode(peer), 1, &account(index as u64 + 1))
+                .upsert([3u8; 20], &hex::encode(peer), 1, &updated)
                 .unwrap();
         }
         let state = journal.state.lock().unwrap();
@@ -496,6 +543,28 @@ mod tests {
             state.compacted_bytes, rewritten_before,
             "no compaction should occur without dead lines or real growth"
         );
+    }
+
+    #[test]
+    fn complete_final_record_without_newline_survives_another_append() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("journal.jsonl");
+        JsonlJournal::open(&path)
+            .unwrap()
+            .set_emitted_total(41_000)
+            .unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+        drop(file);
+        let reopened = JsonlJournal::open(&path).unwrap();
+        assert_eq!(reopened.emitted_total(), 41_000);
+        reopened
+            .upsert([1; 20], "VPeer", 7, &account(12_000))
+            .unwrap();
+        drop(reopened);
+        let recovered = JsonlJournal::open(&path).unwrap();
+        assert_eq!(recovered.emitted_total(), 41_000);
+        assert_eq!(recovered.accounts()[0].account.unpaid_satoshis, 12_000);
     }
 
     #[test]

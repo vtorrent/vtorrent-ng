@@ -2200,10 +2200,9 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 if let (Some(journal), Some(account)) = (journal, updated) {
                     let info_hash = metainfo.info_hash;
                     let peer_address = peer_addr.clone();
-                    match tokio::task::spawn_blocking(move || {
-                        journal.upsert(info_hash, &peer_address, account.receipt_epoch, &account)
-                    })
-                    .await
+                    match journal
+                        .write_account(info_hash, peer_address, account)
+                        .await
                     {
                         Ok(Ok(true)) => {}
                         Ok(Ok(false)) => {

@@ -1150,12 +1150,9 @@ async fn record_peer_receipt(
             guard.journal()
         };
         if let Some(journal) = journal {
-            let peer = peer_address.to_string();
-            let info_hash = *info_hash;
-            let _ = tokio::task::spawn_blocking(move || {
-                journal.upsert(info_hash, &peer, account.receipt_epoch, &account)
-            })
-            .await;
+            let _ = journal
+                .write_account(*info_hash, peer_address.to_owned(), account)
+                .await;
         }
     }
 }

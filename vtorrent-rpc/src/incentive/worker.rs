@@ -4,7 +4,8 @@ use crate::state::AppState as RpcAppState;
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use vtorrent_torrent::incentive::{IncentiveJournal, PeerBandwidthAccount, MIN_PAYMENT_SATS};
 use vtorrent_torrent::payment::{
     capped_payment_amount, payment_is_final, PaymentDue, PaymentResult, PaymentSender,
@@ -34,15 +35,14 @@ pub enum RetryPolicy {
 /// Owns the settlement loop and its payment worker for one unlocked wallet.
 #[derive(Debug)]
 pub struct IncentiveShutdown {
-    stop: Option<oneshot::Sender<()>>,
+    stop: CancellationToken,
     tasks: tokio::task::JoinSet<Result<()>>,
+    writers: tokio_util::task::TaskTracker,
 }
 
 impl IncentiveShutdown {
     pub fn request_stop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        self.stop.cancel();
     }
 }
 
@@ -70,8 +70,8 @@ pub async fn start(
     }
     let ledger = IncentiveLedger::load(&incentive_ledger_path)?;
     let journal_path = data_dir.join("incentive-journal.jsonl");
-    let concrete_journal = Arc::new(JsonlJournal::open(&journal_path)?);
-    let journal: Arc<dyn IncentiveJournal> = concrete_journal.clone();
+    let journal = Arc::new(JsonlJournal::open(&journal_path)?);
+    let writers = journal.writers().clone();
     rpc_state
         .torrent_sessions
         .write()
@@ -79,7 +79,7 @@ pub async fn start(
         .set_journal(journal.clone());
 
     let removal_ledger_path = incentive_ledger_path.clone();
-    let removal_journal = concrete_journal.clone();
+    let removal_journal = journal.clone();
     let removal_guard: crate::state::TorrentRemovalGuard = Arc::new(move |session| {
         let info_hash = session.metainfo.info_hash;
         if removal_journal
@@ -123,7 +123,7 @@ pub async fn start(
         cap: incentive_payment_cap_sats,
         policy,
     };
-    settlement.recover(&concrete_journal).await?;
+    settlement.recover().await?;
 
     let (payment_sender, mut payment_receiver) = PaymentSender::channel();
     let payment_wif = Arc::clone(&rpc_state.wallet_wif);
@@ -264,21 +264,21 @@ pub async fn start(
         }
         Ok(())
     });
-    let (stop, mut stopping) = oneshot::channel();
+    let stop = rpc_state.incentive_cancel.child_token();
+    let stopping = stop.clone();
     tasks.spawn(async move {
         let mut ticks = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             tokio::select! {
                 biased;
-                _ = &mut stopping => break,
-                _ = settlement.rpc.incentive_cancel.cancelled() => break,
+                _ = stopping.cancelled() => break,
                 _ = ticks.tick() => {}
             }
             let mut results = Vec::new();
             while let Ok(result) = payment_result_rx.try_recv() {
                 results.push(result);
             }
-            if let Err(e) = settlement.tick(&results, &payment_sender).await {
+            if let Err(e) = settlement.tick(&results, &payment_sender, &stopping).await {
                 tracing::error!("Incentive settlement stopped; restart required: {e}");
                 return Err(e);
             }
@@ -295,8 +295,9 @@ pub async fn start(
         settlement.journal.flush().map_err(Error::other)
     });
     Ok(IncentiveShutdown {
-        stop: Some(stop),
+        stop,
         tasks,
+        writers,
     })
 }
 
@@ -440,7 +441,7 @@ fn drain_retry_queue(retry_requests: &Arc<std::sync::Mutex<Vec<[u8; 20]>>>) -> V
 async fn drain_retry_requests(
     retry_requests: &Arc<std::sync::Mutex<Vec<[u8; 20]>>>,
     sessions: &Arc<tokio::sync::RwLock<SessionManager>>,
-    journal: &Arc<dyn IncentiveJournal>,
+    journal: &Arc<JsonlJournal>,
     ledger: &mut IncentiveLedger,
 ) -> (bool, bool) {
     let info_hashes = drain_retry_queue(retry_requests);
@@ -466,9 +467,8 @@ async fn drain_retry_requests(
                 }
             }
         }
-        for (hash, peer_key, account) in updates {
-            journal_durable &=
-                journal_upsert(journal, hash, &peer_key, account.receipt_epoch, &account).await;
+        for update in updates {
+            journal_durable &= journal_upsert(journal, update).await;
         }
         let prefix = format!("{}:", hex::encode(info_hash));
         for debt in &mut ledger.debts {
@@ -500,19 +500,14 @@ fn incentive_debt_identity(key: &str) -> ([u8; 20], u64) {
 }
 
 async fn journal_upsert(
-    journal: &Arc<dyn IncentiveJournal>,
-    info_hash: [u8; 20],
-    peer_address: &str,
-    receipt_epoch: u64,
-    account: &PeerBandwidthAccount,
+    journal: &Arc<JsonlJournal>,
+    (info_hash, peer, account): JournalAccountUpdate,
 ) -> bool {
+    let writers = journal.writers().clone();
     let journal = journal.clone();
-    let peer_address = peer_address.to_string();
-    let account = account.clone();
-    match tokio::task::spawn_blocking(move || {
-        journal.upsert(info_hash, &peer_address, receipt_epoch, &account)
-    })
-    .await
+    match writers
+        .spawn_blocking(move || journal.save_payment_state(info_hash, &peer, &account))
+        .await
     {
         Ok(Ok(written)) => written,
         Ok(Err(error)) => {
@@ -526,9 +521,13 @@ async fn journal_upsert(
     }
 }
 
-async fn journal_set_budget(journal: &Arc<dyn IncentiveJournal>, emitted_total: u64) -> bool {
+async fn journal_set_budget(journal: &Arc<JsonlJournal>, emitted_total: u64) -> bool {
+    let writers = journal.writers().clone();
     let journal = journal.clone();
-    match tokio::task::spawn_blocking(move || journal.set_emitted_total(emitted_total)).await {
+    match writers
+        .spawn_blocking(move || journal.set_emitted_total(emitted_total))
+        .await
+    {
         Ok(Ok(())) => true,
         Ok(Err(error)) => {
             tracing::warn!("Could not persist the incentive budget: {}", error);
@@ -541,8 +540,7 @@ async fn journal_set_budget(journal: &Arc<dyn IncentiveJournal>, emitted_total: 
     }
 }
 
-/// Flush the journal and save the ledger, bounded so a wedged worker cannot
-/// hang node shutdown.
+/// Bound the payment drain, then join admitted disk writes before restart.
 pub async fn shutdown(mut worker: IncentiveShutdown) -> bool {
     worker.request_stop();
     let mut tasks = worker.tasks;
@@ -563,6 +561,8 @@ pub async fn shutdown(mut worker: IncentiveShutdown) -> bool {
         tasks.shutdown().await;
         complete = false;
     }
+    worker.writers.close();
+    worker.writers.wait().await;
     complete
 }
 
@@ -580,6 +580,7 @@ fn select_due_session_payments(
         let session_id = session.id.clone();
         let info_hash = session.metainfo.info_hash;
         for (peer_key, account) in session.incentive_accounts.iter_mut() {
+            let mut changed = false;
             if account.needs_settlement(now) {
                 // Never destroy accounting without a verified receipt: an
                 // unpayable account keeps accumulating until the peer starts
@@ -589,7 +590,7 @@ fn select_due_session_payments(
                 }
                 if let Some(agreement) = account.agreed_owed() {
                     account.settle_agreed(now, agreement.satoshis, agreement.bytes);
-                    journal_updates.push((info_hash, peer_key.clone(), account.clone()));
+                    changed = true;
                     settled += 1;
                 } else if account.peer_receipt.is_some() {
                     tracing::warn!(
@@ -597,7 +598,7 @@ fn select_due_session_payments(
                         "Disputed incentive receipt; clearing it so a later cumulative receipt can settle"
                     );
                     account.clear_disputed_receipt();
-                    journal_updates.push((info_hash, peer_key.clone(), account.clone()));
+                    changed = true;
                 } else {
                     tracing::debug!(
                         peer = %account.peer_address,
@@ -616,20 +617,22 @@ fn select_due_session_payments(
                     per_payment_cap,
                     budget.saturating_sub(*emitted_total),
                 );
-                if amount < MIN_PAYMENT_SATS {
-                    continue;
+                if amount >= MIN_PAYMENT_SATS {
+                    account.payment_in_flight = true;
+                    account.state_version = account.state_version.saturating_add(1);
+                    changed = true;
+                    *emitted_total = (*emitted_total).saturating_add(amount);
+                    due_payments.push(PaymentDue {
+                        peer_address: account.peer_address.clone(),
+                        amount_satoshis: amount,
+                        account_key: format!("{}\u{0}{}", session_id, peer_key),
+                        info_hash,
+                        receipt_epoch: account.receipt_epoch,
+                    });
                 }
-                account.payment_in_flight = true;
-                account.state_version = account.state_version.saturating_add(1);
-                *emitted_total = (*emitted_total).saturating_add(amount);
+            }
+            if changed {
                 journal_updates.push((info_hash, peer_key.clone(), account.clone()));
-                due_payments.push(PaymentDue {
-                    peer_address: account.peer_address.clone(),
-                    amount_satoshis: amount,
-                    account_key: format!("{}\u{0}{}", session_id, peer_key),
-                    info_hash,
-                    receipt_epoch: account.receipt_epoch,
-                });
             }
         }
     }

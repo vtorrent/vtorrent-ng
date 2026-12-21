@@ -46,8 +46,7 @@ fn journal_account(
 async fn daemon_records_session_payment_failure_reason() {
     let directory = tempfile::tempdir().unwrap();
     let journal_path = directory.path().join("incentive-journal.jsonl");
-    let concrete = Arc::new(JsonlJournal::open(&journal_path).unwrap());
-    let journal: Arc<dyn IncentiveJournal> = concrete.clone();
+    let journal = Arc::new(JsonlJournal::open(&journal_path).unwrap());
     let info_hash = [0x41u8; 20];
     let mut sessions = SessionManager::new();
     let mut session = TorrentSession::new(test_metainfo(info_hash), "VWallet".into());
@@ -86,8 +85,8 @@ async fn daemon_records_session_payment_failure_reason() {
     assert_eq!(updated.next_attempt, now + 5);
     assert!(!updated.payment_in_flight);
     assert_eq!(updated.state_version, 4);
-    for (hash, peer, account) in &updates {
-        assert!(journal_upsert(&journal, *hash, peer, account.receipt_epoch, account).await);
+    for update in updates {
+        assert!(journal_upsert(&journal, update).await);
     }
     let persisted = journal_account(&journal_path, info_hash, "VPeer").unwrap();
     assert_eq!(persisted.failures, 1);
@@ -124,8 +123,8 @@ async fn daemon_records_session_payment_failure_reason() {
         Some(txid)
     );
     assert_eq!(updates.len(), 1);
-    for (hash, peer, account) in &updates {
-        assert!(journal_upsert(&journal, *hash, peer, account.receipt_epoch, account).await);
+    for update in updates {
+        assert!(journal_upsert(&journal, update).await);
     }
     let persisted = journal_account(&journal_path, info_hash, "VPeer").unwrap();
     assert_eq!(persisted.failures, 0);
@@ -258,8 +257,7 @@ async fn daemon_retry_request_resets_only_matching_session_and_ledger_debt() {
     state.incentive_retry_requests.lock().unwrap().push(info_a);
     state.incentive_retry_requests.lock().unwrap().push(info_a);
 
-    let concrete = Arc::new(JsonlJournal::open(&journal_path).unwrap());
-    let journal: Arc<dyn IncentiveJournal> = concrete.clone();
+    let journal = Arc::new(JsonlJournal::open(&journal_path).unwrap());
     let (ledger_changed, journal_durable) = drain_retry_requests(
         &state.incentive_retry_requests,
         &state.torrent_sessions,
@@ -369,8 +367,8 @@ async fn daemon_retry_request_resets_only_matching_session_and_ledger_debt() {
     );
     assert_eq!(due_payments[0].amount_satoshis, 2 * MIN_PAYMENT_SATS);
     assert_eq!(emitted_total, 3 * MIN_PAYMENT_SATS);
-    for (hash, peer, account) in &journal_updates {
-        assert!(journal_upsert(&journal, *hash, peer, account.receipt_epoch, account).await);
+    for update in journal_updates {
+        assert!(journal_upsert(&journal, update).await);
     }
 
     ledger.emitted_total = emitted_total;
