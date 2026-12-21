@@ -1434,7 +1434,14 @@ mod tests {
         account.peer_epoch = Some(7);
         account.record_upload(8 * MIB);
         account.settled_peer_downloaded = 8 * MIB;
-        let mut receipt = build_receipt(&PeerBandwidthAccount::new("VUs".into()), [1; 20], 0, 1, "VPeer", 1);
+        let mut receipt = build_receipt(
+            &PeerBandwidthAccount::new("VUs".into()),
+            [1; 20],
+            0,
+            1,
+            "VPeer",
+            1,
+        );
         receipt.epoch = 7;
         receipt.downloaded_by_me = 8 * MIB + MIB / 2;
         assert!(account.record_receipt_with_credit(receipt, 8 * MIB));
