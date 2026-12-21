@@ -10,6 +10,26 @@ pub mod error;
 pub use vtorrent_rpc::incentive;
 pub mod state;
 
+pub fn guard_wallet_commands<R: tauri::Runtime>(
+    handler: impl Fn(tauri::ipc::Invoke<R>) -> bool,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool {
+    use tauri::Manager;
+    move |invoke| {
+        if invoke.message.command() != "lock_wallet"
+            && invoke
+                .message
+                .webview_ref()
+                .state::<state::AppState>()
+                .wallet_access()
+                .is_err()
+        {
+            invoke.resolver.reject(error::TauriError::WalletLocked);
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

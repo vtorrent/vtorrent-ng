@@ -330,10 +330,11 @@ pub async fn open_wallet(
     let path = std::path::PathBuf::from(&wallet_path);
     ensure_wallet_path_allowed(state.inner(), &path)?;
 
-    // Locking clears the in-memory wallet but leaves the node running. Allow
-    // reopening the same wallet while the node runs; switching to a different
-    // wallet file still requires a stopped node.
+    let access = state.wallet_access()?;
     let node_guard = state.node.lock().await;
+    if access.is_cancelled() {
+        return Err(TauriError::WalletLocked);
+    }
     if node_guard.is_some() {
         let current = state.wallet_path.lock().unwrap().clone();
         if current.as_deref() != Some(path.as_path()) {
@@ -386,24 +387,24 @@ pub async fn open_wallet(
     })
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockResult {
+    pub recovery_warning: bool,
+}
+
 #[tauri::command]
-pub async fn lock_wallet(state: State<'_, AppState>) -> Result<()> {
-    let node = state.node.lock().await;
-    let selection = state.lock_wallet_selection()?;
-    *state.wallet.lock().unwrap() = None;
-    state.cold_stake_scripts.lock().unwrap().clear();
-    state.prepared_sends.lock().unwrap().clear();
-    state.prepared_pq_spends.lock().unwrap().clear();
-    drop(selection);
-    if let Some(handle) = node.as_ref() {
-        handle.rpc_state.lock_wallet().await;
-        if let Some(control) = &handle.rpc_state.staking_control {
-            let _ = control
-                .send(vtorrent_node::staking::StakingCommand::Stop)
-                .await;
-        }
-    }
-    Ok(())
+pub async fn lock_wallet(state: State<'_, AppState>) -> Result<LockResult> {
+    let mut warning = state.wallet_lock.lock().await;
+    let revoked = state.revoke_wallet();
+    let stopped =
+        super::node::shutdown_node(state.inner(), super::node::Shutdown::Lock(&mut warning)).await;
+    revoked?;
+    stopped?;
+    state.finish_wallet_lock()?;
+    Ok(LockResult {
+        recovery_warning: std::mem::take(&mut *warning),
+    })
 }
 
 #[tauri::command]

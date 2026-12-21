@@ -1818,7 +1818,7 @@ fn stopped_node_guard_excludes_concurrent_startup() {
 }
 
 #[tokio::test]
-async fn lock_wallet_waits_for_node_startup_before_clearing_wallet() {
+async fn lock_wallet_revokes_access_before_node_startup_finishes() {
     use tauri::Manager;
 
     let app = tauri::test::mock_builder()
@@ -1835,10 +1835,139 @@ async fn lock_wallet_waits_for_node_startup_before_clearing_wallet() {
             .await
             .is_err()
     );
-    assert!(state.wallet.lock().unwrap().is_some());
+    assert!(state.wallet.lock().unwrap().is_none());
+    assert!(matches!(
+        state.command_rpc().await,
+        Err(TauriError::WalletLocked)
+    ));
     drop(startup_guard);
     operation.await.unwrap();
     assert!(state.wallet.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn lock_wallet_denies_ipc_until_shutdown_finishes() {
+    let app = tauri::test::mock_builder()
+        .invoke_handler(crate::guard_wallet_commands(tauri::generate_handler![
+            get_wallet_info,
+            lock_wallet
+        ]))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let info = || {
+        tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "get_wallet_info".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(serde_json::json!({})),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+        )
+    };
+    assert!(info().is_ok());
+    let startup = state.node.lock().await;
+    let mut lock = Box::pin(lock_wallet(state.clone()));
+    tokio::select! {biased; _ = &mut lock => panic!("startup still running"), _ = tokio::task::yield_now() => {}}
+    assert!(matches!(info(), Err(e) if e["type"] == "WalletLocked"));
+    drop(startup);
+    lock.await.unwrap();
+    assert!(info().is_ok());
+}
+
+#[tokio::test]
+async fn lock_wallet_requires_retry_after_service_failure() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let mut tasks = crate::state::NodeTasks::default();
+    let dir = tempfile::tempdir().unwrap();
+    tasks
+        .node_and_bridge
+        .spawn(async { panic!("test service failure") });
+    *state.node.lock().await = Some(crate::state::NodeHandle {
+        rpc_state: vtorrent_rpc::state::AppState::new(),
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: Some(dir.path().join("absent/mempool.json")),
+        stop: tokio::sync::watch::channel(false).0,
+        tasks,
+    });
+    assert!(lock_wallet(state.clone()).await.is_err());
+    assert!(matches!(
+        state.command_rpc().await,
+        Err(TauriError::WalletLocked)
+    ));
+    let result = lock_wallet(state.clone()).await.unwrap();
+    assert!(result.recovery_warning);
+    assert!(matches!(
+        state.command_rpc().await,
+        Err(TauriError::NodeError(_))
+    ));
+}
+
+#[tokio::test]
+async fn lock_wallet_reports_failed_final_save_as_a_warning() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::tempdir().unwrap();
+    *state.node.lock().await = Some(crate::state::NodeHandle {
+        rpc_state: vtorrent_rpc::state::AppState::new(),
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: Some(dir.path().join("absent/mempool.json")),
+        stop: tokio::sync::watch::channel(false).0,
+        tasks: Default::default(),
+    });
+    let result = lock_wallet(state.clone()).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(result).unwrap()["recoveryWarning"],
+        true
+    );
+    assert!(state.node.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn lock_wallet_drains_a_btc_reader_and_stops_the_node() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let rpc = vtorrent_rpc::state::AppState::new();
+    let btc = rpc.btc_wallet.clone().write_owned().await;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(crate::state::NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: Default::default(),
+    });
+    let mut read = Box::pin(get_btc_status(state.clone()));
+    tokio::select! {biased; _ = &mut read => panic!("BTC read did not block"), _ = tokio::task::yield_now() => {}}
+    let mut lock = Box::pin(lock_wallet(state.clone()));
+    tokio::select! {biased; _ = &mut lock => panic!("lock returned before the reader finished"), _ = tokio::task::yield_now() => {}}
+    drop(btc);
+    read.await.unwrap();
+    lock.await.unwrap();
+    assert!(*stopped.borrow());
+    assert!(state.node.lock().await.is_none());
+    lock_wallet(state.clone()).await.unwrap();
 }
 
 #[test]

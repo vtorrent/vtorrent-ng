@@ -69,7 +69,7 @@ impl TorrentSeeder {
     }
 
     /// Wait for lease cleanup before a new listener reuses the same port.
-    pub async fn stop(self, state: &AppState) {
+    pub async fn stop(self, state: &AppState) -> bool {
         drop(self.cancel);
         let mut registry = state.torrent_seeder.write().await;
         *registry = None;
@@ -77,12 +77,15 @@ impl TorrentSeeder {
             .torrent_announce_port
             .store(0, std::sync::atomic::Ordering::Relaxed);
         drop(registry);
+        let mut complete = true;
         for task in self.tasks {
             if let Err(error) = task.await {
+                complete = false;
                 tracing::error!(%error, "Torrent seeder task failed");
             }
         }
         *state.torrent_port_mapping.write().await = Default::default();
+        complete
     }
 }
 

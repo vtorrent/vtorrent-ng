@@ -201,6 +201,8 @@ pub struct AppState {
     pub torrent_state_path: Option<PathBuf>,
     /// Path used to persist the desktop incentive settlement ledger.
     pub incentive_ledger_path: Option<PathBuf>,
+    /// Cancel unsigned payments independently of the desktop node mutex.
+    pub incentive_cancel: tokio_util::sync::CancellationToken,
     /// Info hashes queued by the UI for an immediate incentive payment retry.
     pub incentive_retry_requests: Arc<std::sync::Mutex<Vec<[u8; 20]>>>,
     /// Indexed on-chain torrent announcements.
@@ -427,6 +429,7 @@ impl AppState {
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
             incentive_ledger_path: None,
+            incentive_cancel: Default::default(),
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -540,6 +543,7 @@ impl AppState {
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
             incentive_ledger_path: None,
+            incentive_cancel: Default::default(),
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),

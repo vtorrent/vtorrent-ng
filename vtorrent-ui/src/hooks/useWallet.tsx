@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react'
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import { loadTestnetConfig } from './useTestnetConfig'
 import {
   btcRecoveryKind,
@@ -34,7 +35,7 @@ function nodeStartError(message: string, cause: unknown): Error {
   return new NodeStartError(message, cause)
 }
 
-async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+async function invokeBackend<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (tauriInvoke) {
     return tauriInvoke(cmd, args) as Promise<T>
   }
@@ -94,7 +95,7 @@ export interface WalletState {
 interface WalletContextType extends WalletState {
   unlock: (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => Promise<void>
   startNode: (net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => Promise<void>
-  lock: () => void
+  lock: () => Promise<void>
   stopNode: () => Promise<void>
   createWallet: (passphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => Promise<void>
   importLegacyWallet: (walletDatBase64: string, legacyPassphrase: string | undefined, newPassphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => Promise<ImportResult>
@@ -203,7 +204,7 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
       } as T
     }
     case 'lock_wallet':
-      return undefined as T
+      return { recoveryWarning: false } as T
     case 'get_wallet_info':
       return {
         is_unlocked: false, has_2fa: false, address_count: 0,
@@ -317,7 +318,70 @@ function mapAddress(a: TauriAddressInfo): WalletKey {
 
 const WalletContext = createContext<WalletContextType | null>(null)
 
-export function WalletProvider({ children }: { children: React.ReactNode }) {
+interface WalletProviderProps {
+  children: React.ReactNode
+  onLocked?: () => void
+}
+
+export function WalletProvider({ children, onLocked }: WalletProviderProps) {
+  const [phase, setPhase] = useState<'ready' | 'locking' | 'failed' | 'warning'>('ready')
+  const busy = useRef(false)
+  const lock = useCallback(async () => {
+    if (busy.current) return
+    busy.current = true
+    // A fast post-restore reply can otherwise batch both transitions into one render.
+    flushSync(() => setPhase('locking'))
+    try {
+      const result = await invokeBackend<unknown>('lock_wallet')
+      if (!result || typeof result !== 'object' || !('recoveryWarning' in result)
+        || typeof result.recoveryWarning !== 'boolean') {
+        throw new Error('Missing lock confirmation')
+      }
+      onLocked?.()
+      setPhase(result.recoveryWarning ? 'warning' : 'ready')
+    } catch {
+      setPhase('failed')
+    } finally {
+      busy.current = false
+    }
+  }, [onLocked])
+
+  if (phase === 'locking' || phase === 'failed') {
+    return (
+      <main className="min-h-screen gradient-bg flex flex-col items-center justify-center gap-4 p-6">
+        {phase === 'locking' ? <p role="status">Locking wallet…</p> : <>
+          <p role="alert">Could not confirm that the wallet locked and the node stopped.</p>
+          <button type="button" className="btn-primary" onClick={lock}>Retry lock</button>
+        </>}
+      </main>
+    )
+  }
+
+  return (
+    <WalletSession lock={lock}>
+      {phase === 'warning' && (
+        <div role="alert" className="bg-amber-950 text-amber-100 p-3 text-center">
+          Wallet locked. Some payments may need recovery when the node restarts.
+          <button type="button" className="ml-3 underline" onClick={() => setPhase('ready')}>Dismiss</button>
+        </div>
+      )}
+      {children}
+    </WalletSession>
+  )
+}
+
+function WalletSession({ children, lock }: { children: React.ReactNode, lock: () => Promise<void> }) {
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
+  const invoke = useCallback(async <T,>(cmd: string, args?: Record<string, unknown>) => {
+    if (!active.current) throw new Error('Wallet session ended')
+    const result = await invokeBackend<T>(cmd, args)
+    if (!active.current) throw new Error('Wallet session ended')
+    return result
+  }, [])
   const [state, setState] = useState<WalletState>({
     isUnlocked: false,
     has2FA: false,
@@ -349,7 +413,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [state.isUnlocked])
+  }, [invoke, state.isUnlocked])
 
   const startNode = useCallback(async (net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => {
     const network = net?.network ?? 'mainnet'
@@ -372,7 +436,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       chainEpoch: chainEpoch ?? null,
       btcPeer: btcPeer ?? null,
     })
-  }, [])
+  }, [invoke])
 
   const unlock = useCallback(async (passphrase: string, otpCode?: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => {
     const info = await invoke<TauriWalletInfo>('open_wallet', {
@@ -401,12 +465,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         e
       )
     }
-  }, [startNode])
-
-  const lock = useCallback(async () => {
-    await invoke('lock_wallet')
-    setState(prev => ({ ...prev, isUnlocked: false }))
-  }, [])
+  }, [invoke, startNode])
 
   /// Stop the node so restore, wallet switching, or a network change can
   /// proceed without restarting the app. Stopping an already-stopped node is
@@ -418,7 +477,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const message = formatInvokeError(e, '')
       if (!/not running/i.test(message)) throw e
     }
-  }, [])
+  }, [invoke])
 
   const createWallet = useCallback(async (passphrase: string, net?: { network?: string, seeds?: string[], chainEpoch?: string, btcPeer?: string }) => {
     const info = await invoke<TauriWalletInfo>('create_wallet', {
@@ -442,7 +501,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         e
       )
     }
-  }, [startNode])
+  }, [invoke, startNode])
 
   const importLegacyWallet = useCallback(async (
     walletDatBase64: string,
@@ -491,23 +550,23 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       claimableBalance: result.claimable_balance,
       nodeError,
     }
-  }, [startNode])
+  }, [invoke, startNode])
 
   const enable2FA = useCallback(async (passphrase: string) => {
     const result = await invoke<TauriEnable2FAResult>('enable_2fa', { passphrase })
     return { uri: result.uri, secret: result.secret }
-  }, [])
+  }, [invoke])
 
   const verify2FA = useCallback(async (code: string, passphrase: string) => {
     const valid = await invoke<boolean>('verify_2fa', { code, passphrase })
     if (valid) setState(prev => ({ ...prev, has2FA: true }))
     return valid
-  }, [])
+  }, [invoke])
 
   const disable2FA = useCallback(async (otpCode: string, passphrase: string) => {
     await invoke('disable_2fa', { code: otpCode, passphrase })
     setState(prev => ({ ...prev, has2FA: false }))
-  }, [])
+  }, [invoke])
 
   const generateAddress = useCallback(async (label?: string) => {
     const info = await invoke<TauriAddressInfo>('generate_address', {
@@ -525,11 +584,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       }]
     }))
     return info.address
-  }, [])
+  }, [invoke])
 
   const quoteVtr = useCallback(async (toAddress: string, amountSatoshis: number): Promise<VtrQuote> => {
     return invoke<VtrQuote>('quote_vtr', { toAddress, amountSatoshis })
-  }, [])
+  }, [invoke])
 
   const sendVtr = useCallback(async (
     toAddress: string,
@@ -546,14 +605,14 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       otpCode: otpCode ?? null,
     })
     return txid
-  }, [])
+  }, [invoke])
 
   const createBackup = useCallback(async (passphrase: string, otpCode?: string): Promise<BackupInfo> => {
     return invoke<BackupInfo>('create_backup', {
       passphrase,
       otpCode: otpCode ?? null,
     })
-  }, [])
+  }, [invoke])
 
   const verifyBackup = useCallback(async (
     backupBase64: string,
@@ -565,7 +624,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       passphrase,
       otpCode: otpCode ?? null,
     })
-  }, [])
+  }, [invoke])
 
   const restoreBackup = useCallback(async (
     backupBase64: string,
@@ -583,7 +642,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       currentPassphrase: currentPassphrase ?? null,
       currentOtpCode: currentOtpCode ?? null,
     })
-  }, [])
+  }, [invoke])
 
   const repairBtcState = useCallback(async (
     passphrase: string,
@@ -595,7 +654,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       otpCode: otpCode ?? null,
       attestNoPriorBtcHistory,
     })
-  }, [])
+  }, [invoke])
 
   const totalBalance = state.keys.reduce((sum, k) => sum + k.balance, 0)
   const legacyImportCount = state.keys.filter(k => k.isLegacyImport).length

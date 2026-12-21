@@ -752,14 +752,32 @@ async fn desktop_reopens_wallet_and_chain_after_stop() {
         let node = state.node.lock().await;
         Arc::downgrade(&node.as_ref().unwrap().rpc_state.mempool)
     };
-    stop_node(state.clone()).await.unwrap();
+    let access = state
+        .node
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .rpc_state
+        .incentive_cancel
+        .clone();
     lock_wallet(state.clone()).await.unwrap();
+    assert!(access.is_cancelled());
     let reopened = open_wallet(state.clone(), path, pass.into(), None)
         .await
         .unwrap();
     assert_eq!(reopened.default_address, wallet.default_address);
     let second = start_testnet_node(app.handle(), dir.path()).await.unwrap();
     assert!(second.running);
+    assert!(!state
+        .node
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .rpc_state
+        .incentive_cancel
+        .is_cancelled());
     assert_eq!(second.best_block_hash, first.best_block_hash);
     assert!(
         mempool.upgrade().is_none(),

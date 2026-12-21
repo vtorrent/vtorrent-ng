@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tokio::sync::Mutex as TokioMutex;
+use tokio_util::sync::CancellationToken;
 use vtorrent_chat_runtime::ChatRuntimeHandle;
 use vtorrent_rpc::state::AppState as RpcAppState;
 use vtorrent_wallet::wallet::{Wallet, WalletFile};
@@ -138,6 +139,10 @@ pub struct AppState {
     /// Serializes wallet selection changes with operations that must remain
     /// bound to the wallet snapshot they authenticated (BTC state repair).
     wallet_selection: Mutex<()>,
+    /// Keeps a recovery warning until the lock is confirmed, including retries.
+    pub(crate) wallet_lock: TokioMutex<bool>,
+    pub(crate) node_lifecycle: TokioMutex<()>,
+    wallet_access: Mutex<CancellationToken>,
     /// Runs after BTC repair authorization but before the repair writes.
     #[cfg(test)]
     pub(crate) repair_authorized_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -187,6 +192,48 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn wallet_access(&self) -> crate::error::Result<CancellationToken> {
+        let access = self
+            .wallet_access
+            .lock()
+            .map_err(|_| crate::error::TauriError::WalletLocked)?;
+        if access.is_cancelled() {
+            return Err(crate::error::TauriError::WalletLocked);
+        }
+        Ok(access.clone())
+    }
+
+    pub(crate) fn revoke_wallet(&self) -> crate::error::Result<()> {
+        use crate::error::TauriError::WalletLocked;
+        self.wallet_access
+            .lock()
+            .map_err(|_| WalletLocked)?
+            .cancel();
+        let _selection = self.wallet_selection.lock().map_err(|_| WalletLocked)?;
+        *self.wallet.lock().map_err(|_| WalletLocked)? = None;
+        self.cold_stake_scripts
+            .lock()
+            .map_err(|_| WalletLocked)?
+            .clear();
+        self.prepared_sends
+            .lock()
+            .map_err(|_| WalletLocked)?
+            .clear();
+        self.prepared_pq_spends
+            .lock()
+            .map_err(|_| WalletLocked)?
+            .clear();
+        Ok(())
+    }
+
+    pub(crate) fn finish_wallet_lock(&self) -> crate::error::Result<()> {
+        *self
+            .wallet_access
+            .lock()
+            .map_err(|_| crate::error::TauriError::WalletLocked)? = CancellationToken::new();
+        Ok(())
+    }
+
     pub(crate) fn lock_wallet_selection(
         &self,
     ) -> crate::error::Result<std::sync::MutexGuard<'_, ()>> {
@@ -202,6 +249,7 @@ impl AppState {
         if let Some(probe) = self.selection_acquired_probe.lock().unwrap().as_ref() {
             let _ = probe.send(());
         }
+        self.wallet_access()?;
         Ok(guard)
     }
 
@@ -213,15 +261,18 @@ impl AppState {
     }
 
     pub(crate) async fn command_rpc(&self) -> crate::error::Result<CommandRpc> {
-        self.node
-            .lock()
-            .await
-            .as_ref()
+        let access = self.wallet_access()?;
+        let node = self.node.lock().await;
+        if access.is_cancelled() {
+            return Err(crate::error::TauriError::WalletLocked);
+        }
+        node.as_ref()
             .map(NodeHandle::command_rpc)
             .ok_or_else(|| crate::error::TauriError::NodeError("Node not running".into()))
     }
 
     pub async fn sync_swap_wallet(&self, rpc: &RpcAppState) -> crate::error::Result<()> {
+        self.wallet_access()?;
         let (wif, address, pq_key, pq_address) = {
             let guard = self
                 .wallet
@@ -292,6 +343,9 @@ impl AppState {
             wallet: Mutex::new(None),
             wallet_path: Mutex::new(None),
             wallet_selection: Mutex::new(()),
+            wallet_lock: TokioMutex::new(false),
+            node_lifecycle: TokioMutex::new(()),
+            wallet_access: Mutex::new(CancellationToken::new()),
             #[cfg(test)]
             repair_authorized_hook: Mutex::new(None),
             #[cfg(test)]

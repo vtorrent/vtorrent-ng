@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, ShieldCheck } from 'lucide-react'
 import { useNetwork } from '../hooks/useNetwork'
+import { useWallet } from '../hooks/useWallet'
 import NetworkPicker from '../components/NetworkPicker'
 import RestoreBackupForm from '../components/RestoreBackupForm'
 
@@ -8,11 +9,7 @@ export default function RestoreBackupPage() {
   const navigate = useNavigate()
   const { network, setNetwork, seeds, setSeeds } = useNetwork()
 
-  // The restore consumed the TOTP step. Do not reuse that code to unlock;
-  // return to the welcome screen and let the user enter a fresh one.
-  const handleRestored = () => {
-    navigate('/')
-  }
+  const { lock } = useWallet()
 
   return (
     <div className="min-h-screen gradient-bg flex flex-col items-center justify-center p-6">
@@ -43,7 +40,7 @@ export default function RestoreBackupPage() {
           />
         </div>
 
-        <RestoreBackupForm onRestored={handleRestored} />
+        <RestoreBackupForm onRestored={lock} />
       </div>
     </div>
   )

@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useNavigate } from 'react-router-dom'
 import { WalletProvider, useWallet } from './hooks/useWallet'
 import { NotificationsProvider } from './hooks/useNotifications'
 import Toasts from './components/Toasts'
@@ -35,7 +35,7 @@ function AppRoutes() {
       <Route path="/restore" element={<RestoreBackupPage />} />
 
       {/* Protected routes (wallet must be unlocked) */}
-      <Route element={<Layout />}>
+      <Route element={isUnlocked ? <Layout /> : <Navigate to="/" replace />}>
         <Route
           path="/dashboard"
           element={isUnlocked ? <DashboardPage /> : <Navigate to="/" replace />}
@@ -105,8 +105,9 @@ function AppRoutes() {
 }
 
 export default function App() {
+  const navigate = useNavigate()
   return (
-    <WalletProvider>
+    <WalletProvider onLocked={() => navigate('/', { replace: true })}>
       <NotificationsProvider>
         <AppRoutes />
         <Toasts />

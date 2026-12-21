@@ -53,21 +53,13 @@ const navGroups = [
 ]
 
 export default function Layout() {
-  const { lock, stopNode, totalBalance, has2FA, keys } = useWallet()
+  const { lock, totalBalance, has2FA, keys } = useWallet()
   const { theme, toggle: toggleTheme } = useTheme()
   const { unread } = useNotifications()
   const navigate = useNavigate()
 
   // Poll node info every 8 seconds for live sidebar status
   const { data: nodeInfo, loading: nodeLoading } = useNodeInfo(8_000)
-
-  const handleLock = async () => {
-    // Stop the node first so staking, torrent sessions, and the wallet lock
-    // release together instead of leaving a phantom staking state.
-    await stopNode()
-    lock()
-    navigate('/')
-  }
 
   // Derive status display values
   const isOnline = !!nodeInfo
@@ -272,7 +264,7 @@ export default function Layout() {
 
           {/* Lock button */}
           <button
-            onClick={handleLock}
+            onClick={lock}
             aria-label="Lock Wallet"
             title="Lock Wallet"
             className="w-full flex items-center justify-center lg:justify-start gap-2 px-3 py-1.5 rounded-lg text-sm text-gray-400 hover:text-red-400 hover:bg-red-900/10 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vtorrent-400 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-900"

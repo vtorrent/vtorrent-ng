@@ -131,6 +131,7 @@ pub async fn start(
     let payment_chain = Arc::clone(&rpc_state.chain);
     let payment_mempool = Arc::clone(&rpc_state.mempool);
     let payment_staking_address = Arc::clone(&rpc_state.staking_address);
+    let cancel = rpc_state.incentive_cancel.clone();
     let payment_tx_submit = rpc_state.tx_submit.clone();
     let intent_store_for_worker = intent_store.clone();
     let (payment_result_tx, mut payment_result_rx) = mpsc::unbounded_channel::<PaymentResult>();
@@ -138,19 +139,26 @@ pub async fn start(
     tasks.spawn(async move {
         while let Some(payment) = payment_receiver.recv().await {
             let peer_address = payment.peer_address.clone();
-            let staking_address = payment_staking_address.read().await.clone();
-            let prepared = vtorrent_wallet_service::prepare_incentive_payment(
-                &payment_wif,
-                &payment_change,
-                &payment_chain,
-                &payment_mempool,
-                &vtorrent_wallet_service::IncentivePayment {
-                    peer_address: peer_address.clone(),
-                    amount_satoshis: payment.amount_satoshis,
-                },
-                staking_address.as_deref(),
-            )
-            .await;
+            let prepare = async {
+                let staking_address = payment_staking_address.read().await.clone();
+                vtorrent_wallet_service::prepare_incentive_payment(
+                    &payment_wif,
+                    &payment_change,
+                    &payment_chain,
+                    &payment_mempool,
+                    &vtorrent_wallet_service::IncentivePayment {
+                        peer_address: peer_address.clone(),
+                        amount_satoshis: payment.amount_satoshis,
+                    },
+                    staking_address.as_deref(),
+                )
+                .await
+            };
+            let prepared = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(vtorrent_wallet_service::IncentivePaymentError::WalletLocked),
+                prepared = prepare => prepared,
+            };
             let prepared = match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => {
@@ -189,6 +197,16 @@ pub async fn start(
                     .unwrap_or_default()
                     .as_secs(),
             };
+            if cancel.is_cancelled() {
+                let _ = payment_result_tx.send(PaymentResult {
+                    account_key: payment.account_key,
+                    amount_satoshis: payment.amount_satoshis,
+                    success: false,
+                    txid: None,
+                    error: Some("Wallet locked".into()),
+                });
+                continue;
+            }
             if let Err(error) = intent_store_for_worker.put(intent) {
                 tracing::warn!("Could not persist incentive payment intent: {error:#}");
                 // An I/O error after rename can leave a recoverable signed intent.
@@ -253,6 +271,7 @@ pub async fn start(
             tokio::select! {
                 biased;
                 _ = &mut stopping => break,
+                _ = settlement.rpc.incentive_cancel.cancelled() => break,
                 _ = ticks.tick() => {}
             }
             let mut results = Vec::new();

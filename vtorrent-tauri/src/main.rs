@@ -1,7 +1,7 @@
 // Prevents additional console window on Windows in release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use vtorrent_tauri_lib::{commands, state::AppState};
+use vtorrent_tauri_lib::{commands, guard_wallet_commands, state::AppState};
 
 fn main() {
     let app = tauri::Builder::default()
@@ -19,7 +19,7 @@ fn main() {
             app.state::<AppState>().set_app_data_dir(dir);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(guard_wallet_commands(tauri::generate_handler![
             // Wallet lifecycle
             commands::create_wallet,
             commands::open_wallet,
@@ -159,7 +159,7 @@ fn main() {
             commands::get_earnings_summary,
             commands::create_payment_request,
             commands::get_swap_deadlines,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building vTorrent application");
 

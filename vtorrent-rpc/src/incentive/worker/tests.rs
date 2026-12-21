@@ -38,6 +38,57 @@ async fn start_for_test(state: &RpcAppState, dir: &Path) -> Result<IncentiveShut
 }
 
 #[tokio::test]
+async fn wallet_lock_cancels_preparation_after_the_key_was_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incentive-ledger.json");
+    let state = RpcAppState::new();
+    let key = vtorrent_core::keys::PrivateKey::from_bytes(rand::random(), true).unwrap();
+    let address = vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(
+        &key.public_key().unwrap().serialize(),
+    )
+    .unwrap();
+    let mut chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    chain.mint_to_address(&address, 100_000_000).unwrap();
+    *state.chain.lock().await = chain;
+    *state.wallet_change_address.write().await = Some(address);
+    *state.wallet_wif.write().await = Some(key.to_wif(198).into());
+    let peer = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+    let mut account = PeerBandwidthAccount::new(peer.into());
+    account.unpaid_satoshis = MIN_PAYMENT_SATS;
+    let mut ledger = IncentiveLedger::default();
+    ledger.add_account(&[23; 20], peer, &account);
+    ledger.save(&path).unwrap();
+    let worker = start_for_test(&state, dir.path()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        // Tokio hands the lock directly to the queued preparer. Cancel before
+        // yielding the single-threaded runtime back to it.
+        while let Ok(pool) = state.mempool.try_lock() {
+            tokio::task::yield_now().await;
+            drop(pool);
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        IncentiveLedger::load(&path).unwrap().emitted_total,
+        MIN_PAYMENT_SATS
+    );
+    state.incentive_cancel.cancel();
+    state.lock_wallet().await;
+    assert!(shutdown(worker).await);
+    assert!(state.mempool.lock().await.get_transactions().is_empty());
+    assert!(
+        IntentStore::open(&dir.path().join("incentive-payment-intents.json"))
+            .unwrap()
+            .list()
+            .is_empty()
+    );
+    let saved = IncentiveLedger::load(&path).unwrap();
+    assert_eq!(saved.emitted_total, 0);
+    assert_eq!(saved.debts[0].unpaid_satoshis, MIN_PAYMENT_SATS);
+}
+
+#[tokio::test]
 async fn pending_payment_survives_restart() {
     use vtorrent_node::chain::Chain;
     let cap = MIN_PAYMENT_SATS;

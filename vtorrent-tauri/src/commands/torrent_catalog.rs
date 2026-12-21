@@ -56,9 +56,17 @@ pub async fn announce_torrent_catalog(
     let passphrase = zeroize::Zeroizing::new(passphrase);
     let otp_code = otp_code.map(zeroize::Zeroizing::new);
     let guard = state.node.lock().await;
-    let handle = guard
-        .as_ref()
-        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    let Some(handle) = guard.as_ref() else {
+        if state
+            .wallet
+            .lock()
+            .map_err(|_| TauriError::WalletLocked)?
+            .is_none()
+        {
+            return Err(TauriError::WalletLocked);
+        }
+        return Err(TauriError::NodeError("Node not running".into()));
+    };
     let rpc = &handle.rpc_state;
     if !rpc.is_wallet_unlocked().await {
         return Err(TauriError::WalletLocked);

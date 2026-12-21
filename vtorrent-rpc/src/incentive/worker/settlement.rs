@@ -290,6 +290,9 @@ impl Settlement {
     pub async fn tick(&mut self, results: &[PaymentResult], sender: &PaymentSender) -> Result<()> {
         self.apply_results(results).await?;
         self.confirm_payments().await?;
+        if self.rpc.incentive_cancel.is_cancelled() {
+            return Ok(());
+        }
         let (changed, durable) = drain_retry_requests(
             &self.rpc.incentive_retry_requests,
             &self.rpc.torrent_sessions,
@@ -302,11 +305,24 @@ impl Settlement {
         }
         let mut total = self.ledger.emitted_total;
         let now = vtorrent_core::time::now_secs();
-        let (mut due, _) =
-            select_due_ledger_payments(&mut self.ledger, now, self.cap, self.budget, &mut total);
+        let mut due;
         let mut updates = Vec::new();
         {
             let mut sessions = self.rpc.torrent_sessions.write().await;
+            if self.rpc.incentive_cancel.is_cancelled() {
+                drop(sessions);
+                if changed {
+                    self.ledger.save(&self.path)?;
+                }
+                return Ok(());
+            }
+            (due, _) = select_due_ledger_payments(
+                &mut self.ledger,
+                now,
+                self.cap,
+                self.budget,
+                &mut total,
+            );
             select_due_session_payments(
                 &mut sessions,
                 now,

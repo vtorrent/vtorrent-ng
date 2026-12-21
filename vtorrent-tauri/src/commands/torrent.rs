@@ -282,11 +282,12 @@ pub(crate) async fn enable_desktop_seeder(
 pub(crate) async fn stop_desktop_seeder(
     state: &crate::state::AppState,
     rpc_state: &vtorrent_rpc::state::AppState,
-) {
+) -> bool {
     let worker = state.desktop_seeder.lock().await.take();
     if let Some(worker) = worker {
-        worker.stop(rpc_state).await;
+        return worker.stop(rpc_state).await;
     }
+    true
 }
 
 async fn disable_desktop_seeder(

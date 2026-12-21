@@ -1,13 +1,11 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { AlertCircle, CheckCircle, Download, Lock } from 'lucide-react'
 import { formatInvokeError } from '../api'
 import { useWallet, type BackupInfo } from '../hooks/useWallet'
 import RestoreBackupForm from './RestoreBackupForm'
 
 export default function BackupRestorePanel() {
-  const navigate = useNavigate()
-  const { createBackup, has2FA, lock, stopNode } = useWallet()
+  const { createBackup, has2FA, lock } = useWallet()
   const [passphrase, setPassphrase] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [info, setInfo] = useState<BackupInfo | null>(null)
@@ -31,13 +29,6 @@ export default function BackupRestorePanel() {
     } finally {
       setBusy(false)
     }
-  }
-
-  const handleRestored = async () => {
-    // Release the node so the restored wallet can open without a restart.
-    await stopNode()
-    await lock()
-    navigate('/')
   }
 
   return (
@@ -124,7 +115,7 @@ export default function BackupRestorePanel() {
       </div>
 
       <div className="border-t border-navy-800 pt-6">
-        <RestoreBackupForm onRestored={handleRestored} />
+        <RestoreBackupForm onRestored={lock} />
       </div>
 
       <div className="flex items-start gap-2 text-xs text-gray-400">
