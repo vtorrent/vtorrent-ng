@@ -960,7 +960,7 @@ impl Node {
             .expect("node stop channel is initialised at construction")
     }
 
-    pub async fn start(&mut self) -> Result<()> {
+    async fn start_network(&mut self) -> Result<()> {
         tracing::info!("Starting vTorrent node on {}", self.config.listen_addr);
 
         // Ensure data directory exists
@@ -1034,7 +1034,19 @@ impl Node {
             tracing::warn!("No peers found via any decentralized source, trying legacy DNS seeds");
             self.connect_to_dns_seeds().await;
         }
+        Ok(())
+    }
 
+    pub async fn start(&mut self) -> Result<()> {
+        let mut stop = self.stop_rx.clone();
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => {
+                self.publish_chat_overlay(None);
+                return Ok(());
+            }
+            result = self.start_network() => result?,
+        }
         // Periodic timers. Start fast: the handshake getheaders may arrive
         // before the first peer's advertised height is recorded, and a slow
         // client must not wait 30 s between 64-block sync windows.
@@ -1827,6 +1839,23 @@ mod tests {
         assert!(handle.send(&unknown_peer, b"chat-frame").await.is_err());
         assert!(handle.known_endpoint(&unknown_peer).await.is_none());
         assert!(!handle.connect_known(&unknown_peer).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn stop_before_bootstrap_skips_listener_and_seed_dials() {
+        let dir = tempfile::tempdir().unwrap();
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut node = Node::new(NodeConfig {
+            listen_addr: occupied.local_addr().unwrap().to_string(),
+            data_dir: dir.path().to_path_buf(),
+            regtest: true,
+            isolated: true,
+            extra_seeds: vec![occupied.local_addr().unwrap().to_string()],
+            ..NodeConfig::default()
+        })
+        .unwrap();
+        node.stop_handle().send(true).unwrap();
+        node.start().await.unwrap();
     }
 
     #[tokio::test]

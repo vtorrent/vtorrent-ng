@@ -934,6 +934,11 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
     let mut handle = guard
         .take()
         .ok_or_else(|| TauriError::NodeError("Node is not running".into()))?;
+    handle.tasks.commands.close();
+    if let Some(worker) = &mut handle.tasks.incentive {
+        worker.request_stop();
+    }
+    vtorrent_rpc::services::cancel_torrents(&handle.rpc_state).await;
     let chat_worker = state.chat_worker.lock().await.take();
     if let Some(worker) = chat_worker {
         let _ = tokio::time::timeout(
@@ -953,16 +958,12 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
             }
         }
     }
-    handle.tasks.commands.close();
+    crate::commands::torrent::stop_desktop_seeder(state.inner(), &handle.rpc_state).await;
     handle.tasks.commands.wait().await;
     // A blocking recovery write owns this lock even if its caller was cancelled.
     drop(handle.rpc_state.swap_recovery_lock.lock().await);
 
-    handle.rpc_state.torrent_tasks.close();
-    crate::commands::torrent::stop_desktop_seeder(state.inner(), &handle.rpc_state).await;
-    for (_, cancel) in handle.rpc_state.torrent_cancels.write().await.drain() {
-        cancel.cancel();
-    }
+    vtorrent_rpc::services::cancel_torrents(&handle.rpc_state).await;
     handle.rpc_state.torrent_tasks.wait().await;
     if let Some(incentive) = handle.tasks.incentive {
         crate::incentive::worker::shutdown(incentive).await;
@@ -988,6 +989,47 @@ pub async fn stop_node(state: tauri::State<'_, AppState>) -> Result<()> {
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stop_cancels_throttled_download_before_waiting_for_a_retry() {
+        use tauri::Manager;
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let rpc = vtorrent_rpc::state::AppState::new();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        rpc.torrent_cancels
+            .write()
+            .await
+            .insert("active".into(), cancel.clone());
+        let sessions = rpc.torrent_sessions.clone().write_owned().await;
+        rpc.torrent_tasks.spawn(async move {
+            vtorrent_torrent::limits::TorrentRateLimiter::new(1, 0)
+                .consume_download(1024, &cancel)
+                .await;
+            drop(sessions);
+        });
+        let node = crate::state::NodeHandle {
+            rpc_state: rpc,
+            network: "vtorrent-regtest".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            tasks: Default::default(),
+        };
+        let command = node.command_rpc();
+        *state.node.lock().await = Some(node);
+        let retry = tokio::spawn(async move {
+            vtorrent_rpc::incentive_failures::request_incentive_retry(&command, "active").await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), stop_node(state))
+            .await
+            .expect("stop waited for the rate limit")
+            .unwrap();
+        assert!(retry.await.unwrap().is_err());
+    }
 
     #[tokio::test]
     async fn stop_waits_for_an_active_desktop_command_to_release_the_store() {

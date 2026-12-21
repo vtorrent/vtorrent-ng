@@ -393,6 +393,14 @@ pub async fn start_server(
     bind_addr: &str,
     state: AppState,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    Ok(serve_until(bind_addr, state, std::future::pending()).await?)
+}
+
+pub async fn serve_until(
+    bind_addr: &str,
+    state: AppState,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     tracing::info!("vTorrent RPC server listening on {}", bind_addr);
@@ -400,8 +408,8 @@ pub async fn start_server(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .await?;
-    Ok(())
+    .with_graceful_shutdown(shutdown)
+    .await
 }
 
 #[cfg(test)]

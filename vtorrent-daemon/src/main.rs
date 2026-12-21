@@ -47,7 +47,7 @@ use vtorrent_node::events as node_events;
 use vtorrent_node::node::{Node, NodeConfig};
 use vtorrent_onion::TransportConfig;
 use vtorrent_rpc::ws::NodeEvent as RpcNodeEvent;
-use vtorrent_rpc::{server::start_server, state::AppState};
+use vtorrent_rpc::{server::serve_until, state::AppState};
 use vtorrent_spv::SpvHeader;
 use vtorrent_store::store::BlockStore;
 
@@ -610,7 +610,6 @@ async fn main() -> anyhow::Result<()> {
     rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
     rpc_state.catalog_catchup_blocks = cli.torrent_catalog_history;
     rpc_state.catalog_max_entries = cli.torrent_catalog_entries as usize;
-    tokio::spawn(vtorrent_rpc::handlers::torrent::run_torrent_queue_supervisor(rpc_state.clone()));
 
     // The torrent tracker/peer policy rejects private and loopback targets by
     // default, which is correct on mainnet but makes a LAN or container fleet
@@ -738,7 +737,7 @@ async fn main() -> anyhow::Result<()> {
     //
     // Additionally, every `NewBlock` event triggers an atomic `BlockStore::append_block`
     // call to persist the block to disk.
-    {
+    let bridge = {
         let (node_tx, mut node_rx) = node_events::channel(EVENT_CHANNEL_CAPACITY);
         node.set_event_sender(node_tx);
 
@@ -1170,8 +1169,8 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-        });
-    }
+        })
+    };
 
     tracing::info!("vTorrent daemon starting:");
     tracing::info!("  P2P listen:      {}", config.listen_addr);
@@ -1217,14 +1216,14 @@ async fn main() -> anyhow::Result<()> {
     let rpc_state_for_unlock = rpc_state.clone();
     // VTR + BTC swap monitoring. Both are required: the BTC reconciler observes
     // the maker's claim (revealing the preimage) and drives the taker's claim.
-    let _swap_services = vtorrent_rpc::services::spawn_swap_services(rpc_state.clone());
+    let mut services = vtorrent_rpc::services::spawn_swap_services(rpc_state.clone());
     // Belt and braces alongside the event-driven SPV updates: recovers from a
     // silently dropped event or a failed header insertion.
-    let _spv_sync = vtorrent_rpc::services::spawn_spv_sync(rpc_state.clone());
+    services.push(vtorrent_rpc::services::spawn_spv_sync(rpc_state.clone()));
 
     // Periodic DEX order expiry maintenance — runs every 60 seconds.
     let order_book_for_maintenance = Arc::clone(&rpc_state.order_book);
-    tokio::spawn(async move {
+    services.push(tokio::spawn(async move {
         let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
@@ -1233,9 +1232,9 @@ async fn main() -> anyhow::Result<()> {
                 tracing::info!("DEX maintenance: expired {} stale orders", expired);
             }
         }
-    });
+    }));
 
-    let incentive = if cli.torrent_incentive_payments {
+    let mut incentive = if cli.torrent_incentive_payments {
         Some(
             vtorrent_rpc::incentive::worker::start(
                 &rpc_state,
@@ -1251,21 +1250,21 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // Bitcoin SPV sync — resolves DNS seeds and syncs headers in a loop.
-    tokio::spawn(vtorrent_rpc::btc_sync::run_sync_loop(std::sync::Arc::new(
-        rpc_state.clone(),
+    services.push(tokio::spawn(
+        vtorrent_rpc::handlers::torrent::run_torrent_queue_supervisor(rpc_state.clone()),
+    ));
+    services.push(tokio::spawn(vtorrent_rpc::btc_sync::run_sync_loop(
+        std::sync::Arc::new(rpc_state.clone()),
     )));
 
     let _chat_handle = start_daemon_chat_runtime(&mut node, &rpc_state).await;
     let rpc_state_for_shutdown = rpc_state.clone();
 
-    let rpc_handle = tokio::spawn(async move {
+    let rpc_stop = tokio_util::sync::CancellationToken::new();
+    let stopped = rpc_stop.clone().cancelled_owned();
+    let mut rpc_handle = tokio::spawn(async move {
         tracing::info!("RPC server starting on {}", rpc_addr);
-        if let Err(e) = start_server(&rpc_addr, rpc_state).await {
-            tracing::error!("RPC server failed: {}", e);
-            // A bind failure must not look like a clean shutdown: the process
-            // manager should restart the node, not leave it down.
-            std::process::exit(1);
-        }
+        serve_until(&rpc_addr, rpc_state, stopped).await
     });
 
     // Boot-time wallet auto-unlock so staking resumes without operator action.
@@ -1276,7 +1275,7 @@ async fn main() -> anyhow::Result<()> {
     // from argv or the environment) and is not logged.
     if let Some(passphrase_path) = cli.wallet_passphrase_file.clone() {
         let unlock_state = rpc_state_for_unlock.clone();
-        tokio::spawn(async move {
+        services.push(tokio::spawn(async move {
             // Give the node loop a moment to start so the staking control
             // channel is being polled before we send Start.
             tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
@@ -1327,18 +1326,17 @@ async fn main() -> anyhow::Result<()> {
                     e
                 ),
             }
-        });
+        }));
     }
 
-    let node_handle = tokio::spawn(async move {
+    let stop_node = node.stop_handle();
+    let mut node_handle = tokio::spawn(async move {
         tracing::info!("P2P node starting...");
-        if let Err(e) = node.start().await {
-            tracing::error!("P2P node error: {}", e);
-        }
+        node.start().await
     });
 
     // Periodic mempool persistence so restarts keep unconfirmed transactions.
-    {
+    services.push({
         let mp = std::sync::Arc::clone(&mempool_arc_for_saver);
         let path = mempool_path.clone();
         tokio::spawn(async move {
@@ -1354,33 +1352,60 @@ async fn main() -> anyhow::Result<()> {
                     tracing::warn!("Mempool save failed: {}", e);
                 }
             }
-        });
-    }
+        })
+    });
 
-    // Wait for shutdown signal or unexpected service exit
-    tokio::select! {
-        _ = rpc_handle => {
-            tracing::error!("RPC server exited unexpectedly");
-        }
-        _ = node_handle => {
-            tracing::error!("P2P node exited unexpectedly");
-        }
+    let (rpc_exit, node_exit) = tokio::select! {
+        result = &mut rpc_handle => (Some(result), None),
+        result = &mut node_handle => (None, Some(result)),
         _ = shutdown_signal() => {
             tracing::info!("Shutdown signal received — stopping daemon");
-            if let Some(worker) = incentive {
-                vtorrent_rpc::incentive::worker::shutdown(worker).await;
-            }
-            stop_daemon_chat_runtime(&rpc_state_for_shutdown).await;
-            // Flush mempool to disk so unconfirmed transactions survive restart.
-            if let Err(e) = mempool_arc_for_saver.lock().await.save_to(&mempool_path) {
-                tracing::warn!("Final mempool save failed: {}", e);
+            (None, None)
+        }
+    };
+    let unexpected = rpc_exit.is_some() || node_exit.is_some();
+    rpc_stop.cancel();
+    if let Some(worker) = &mut incentive {
+        worker.request_stop();
+    }
+    for task in &services {
+        task.abort();
+    }
+    vtorrent_rpc::services::cancel_torrents(&rpc_state_for_shutdown).await;
+    for task in services {
+        if let Err(error) = task.await {
+            if !error.is_cancelled() {
+                tracing::error!(%error, "Daemon service failed");
             }
         }
     }
-
     if let Some(seeder) = torrent_seeder {
         seeder.stop(&rpc_state_for_shutdown).await;
     }
+    let rpc_result = match rpc_exit {
+        Some(result) => result,
+        None => rpc_handle.await,
+    };
+    vtorrent_rpc::services::cancel_torrents(&rpc_state_for_shutdown).await;
+    rpc_state_for_shutdown.torrent_tasks.wait().await;
+    drop(rpc_state_for_shutdown.swap_recovery_lock.lock().await);
+    if let Some(worker) = incentive {
+        vtorrent_rpc::incentive::worker::shutdown(worker).await;
+    }
+    stop_daemon_chat_runtime(&rpc_state_for_shutdown).await;
+    let _ = stop_node.send(true);
+    let node_result = match node_exit {
+        Some(result) => result,
+        None => node_handle.await,
+    };
+    let bridge_result = bridge.await;
+    if let Err(e) = mempool_arc_for_saver.lock().await.save_to(&mempool_path) {
+        tracing::warn!("Final mempool save failed: {}", e);
+    }
+    rpc_result??;
+    node_result??;
+    bridge_result?;
+    anyhow::ensure!(!unexpected, "Daemon service exited unexpectedly");
     tracing::info!("vTorrent daemon stopped.");
     Ok(())
 }

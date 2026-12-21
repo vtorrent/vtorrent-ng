@@ -442,7 +442,7 @@ impl Daemon {
                 "--data-dir",
                 data_dir.to_str().expect("utf-8 data dir"),
                 "--log-level",
-                "vtorrent_daemon=debug,vtorrent_node=warn,vtorrent_store=warn,vtorrent_torrent=debug",
+                "vtorrent_daemon=debug,vtorrent_rpc::incentive=info,vtorrent_node=warn,vtorrent_store=warn,vtorrent_torrent=debug",
             ])
             .env_remove("HTTP_PROXY")
             .env_remove("HTTPS_PROXY")
@@ -670,7 +670,7 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
     );
     std::fs::create_dir_all(&workdir).expect("create workdir");
     let data_dir = workdir.join("node");
-    std::fs::create_dir_all(&data_dir).expect("create data dir");
+    std::fs::create_dir(&data_dir).expect("a fresh test data dir is required");
 
     let seeder_key = seeder_key();
     let seeder_address = vtr_address(&seeder_key);
@@ -873,7 +873,13 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
         "expected exactly one payment broadcast; log:\n{first_log}"
     );
 
+    let snapshot = data_dir.join("mempool.json");
+    if snapshot.exists() {
+        std::fs::remove_file(&snapshot).unwrap();
+    }
+    std::fs::create_dir(&snapshot).unwrap();
     daemon.stop().await;
+    std::fs::remove_dir(&snapshot).unwrap();
 
     let intents = read_intents(&intent_path);
     assert_eq!(intents.len(), 1, "missing or extra pending payment intents");
@@ -998,6 +1004,9 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
     assert_eq!(seeder_outcome.leecher_address, LEECHER_ADDR);
 
     restarted.stop().await;
+    let final_pool = vtorrent_node::mempool::Mempool::load_saved(&snapshot);
+    assert_eq!(final_pool.len(), 1);
+    assert_eq!(hex::encode(final_pool[0].0.txid()), payment_txid);
 
     eprintln!("E2E PASS");
     eprintln!("data_dir={}", data_dir.display());

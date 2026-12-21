@@ -6,6 +6,14 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use vtorrent_torrent::seed::{run_seeder, SeederConfig, SeederRegistry, SeederState};
 
+/// Wake throttled transfers before waiting on callers that need the sessions lock.
+pub async fn cancel_torrents(state: &AppState) {
+    state.torrent_tasks.close();
+    for (_, cancel) in state.torrent_cancels.write().await.drain() {
+        cancel.cancel();
+    }
+}
+
 /// One run of the inbound listener and its optional gateway lease.
 pub struct TorrentSeeder {
     cancel: tokio_util::sync::DropGuard,
@@ -62,12 +70,13 @@ impl TorrentSeeder {
 
     /// Wait for lease cleanup before a new listener reuses the same port.
     pub async fn stop(self, state: &AppState) {
+        drop(self.cancel);
         let mut registry = state.torrent_seeder.write().await;
         *registry = None;
         state
             .torrent_announce_port
             .store(0, std::sync::atomic::Ordering::Relaxed);
-        drop(self.cancel);
+        drop(registry);
         for task in self.tasks {
             if let Err(error) = task.await {
                 tracing::error!(%error, "Torrent seeder task failed");

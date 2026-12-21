@@ -34,8 +34,16 @@ pub enum RetryPolicy {
 /// Owns the settlement loop and its payment worker for one unlocked wallet.
 #[derive(Debug)]
 pub struct IncentiveShutdown {
-    stop: oneshot::Sender<()>,
-    tasks: tokio::task::JoinSet<()>,
+    stop: Option<oneshot::Sender<()>>,
+    tasks: tokio::task::JoinSet<Result<()>>,
+}
+
+impl IncentiveShutdown {
+    pub fn request_stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
 }
 
 /// Open the durable incentive state, reconcile a previous process's payments,
@@ -185,7 +193,7 @@ pub async fn start(
                 tracing::warn!("Could not persist incentive payment intent: {error:#}");
                 // An I/O error after rename can leave a recoverable signed intent.
                 // Leave this and queued reservations intact until reconciliation.
-                return;
+                return Err(error);
             }
             match vtorrent_wallet_service::broadcast_incentive_payment(
                 &payment_chain,
@@ -224,7 +232,7 @@ pub async fn start(
                         tracing::error!(
                             "Could not retire rejected incentive payment; keeping it reserved"
                         );
-                        return;
+                        return Err(Error::other("Could not retire rejected payment"));
                     }
                     let _ = payment_result_tx.send(PaymentResult {
                         account_key: payment.account_key,
@@ -236,6 +244,7 @@ pub async fn start(
                 }
             }
         }
+        Ok(())
     });
     let (stop, mut stopping) = oneshot::channel();
     tasks.spawn(async move {
@@ -252,10 +261,10 @@ pub async fn start(
             }
             if let Err(e) = settlement.tick(&results, &payment_sender).await {
                 tracing::error!("Incentive settlement stopped; restart required: {e}");
-                return;
+                return Err(e);
             }
             if payment_result_rx.is_closed() {
-                return;
+                return Err(Error::other("Payment worker stopped"));
             }
         }
         drop(payment_sender);
@@ -263,14 +272,13 @@ pub async fn start(
         while let Some(result) = payment_result_rx.recv().await {
             results.push(result);
         }
-        if let Err(e) = settlement.apply_results(&results).await {
-            tracing::error!("Could not drain incentive payments: {e}");
-        }
-        if let Err(e) = settlement.journal.flush() {
-            tracing::error!("Could not flush the incentive journal: {e}");
-        }
+        settlement.apply_results(&results).await?;
+        settlement.journal.flush().map_err(Error::other)
     });
-    Ok(IncentiveShutdown { stop, tasks })
+    Ok(IncentiveShutdown {
+        stop: Some(stop),
+        tasks,
+    })
 }
 
 fn select_due_ledger_payments(
@@ -516,12 +524,14 @@ async fn journal_set_budget(journal: &Arc<dyn IncentiveJournal>, emitted_total: 
 
 /// Flush the journal and save the ledger, bounded so a wedged worker cannot
 /// hang node shutdown.
-pub async fn shutdown(worker: IncentiveShutdown) {
-    let IncentiveShutdown { stop, mut tasks } = worker;
-    let _ = stop.send(());
+pub async fn shutdown(mut worker: IncentiveShutdown) -> bool {
+    worker.request_stop();
+    let mut tasks = worker.tasks;
+    let mut complete = true;
     let drain = async {
         while let Some(result) = tasks.join_next().await {
-            if let Err(error) = result {
+            if let Err(error) = result.map_err(Error::other).and_then(|result| result) {
+                complete = false;
                 tracing::error!("Incentive task failed: {error}");
             }
         }
@@ -532,7 +542,9 @@ pub async fn shutdown(worker: IncentiveShutdown) {
     {
         tracing::error!("Incentive shutdown timed out; retaining payment intents for recovery");
         tasks.shutdown().await;
+        complete = false;
     }
+    complete
 }
 
 fn select_due_session_payments(
