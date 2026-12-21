@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod config;
-mod sync_status;
+use vtorrent_rpc::sync_status;
 mod testnet;
 
 #[cfg(feature = "test-util")]

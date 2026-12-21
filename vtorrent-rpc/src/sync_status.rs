@@ -1,9 +1,9 @@
+use crate::state::{AppState, PeerInfo};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use vtorrent_node::events::NodeEvent;
-use vtorrent_rpc::state::{AppState, PeerInfo};
 
-pub(crate) struct SyncStatus {
+pub struct SyncStatus {
     peers: Arc<RwLock<Vec<PeerInfo>>>,
     count: Arc<RwLock<usize>>,
     best_height: Arc<RwLock<u64>>,
@@ -11,7 +11,7 @@ pub(crate) struct SyncStatus {
 }
 
 impl SyncStatus {
-    pub(crate) fn new(state: &AppState) -> Self {
+    pub fn new(state: &AppState) -> Self {
         Self {
             peers: Arc::clone(&state.peer_list),
             count: Arc::clone(&state.peer_count),
@@ -20,7 +20,7 @@ impl SyncStatus {
         }
     }
 
-    pub(crate) async fn apply(&self, event: &NodeEvent, local_height: u32) {
+    pub async fn apply(&self, event: &NodeEvent, local_height: u32) {
         match event {
             NodeEvent::PeerConnected {
                 addr,
@@ -52,7 +52,7 @@ impl SyncStatus {
         self.refresh(local_height).await;
     }
 
-    pub(crate) async fn refresh(&self, local_height: u32) {
+    pub async fn refresh(&self, local_height: u32) {
         let (count, best_height) = {
             let peers = self.peers.read().await;
             (

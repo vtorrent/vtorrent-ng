@@ -99,6 +99,7 @@ pub struct PeerManager {
     advertised_height: Arc<AtomicU32>,
     /// Our listen address.
     pub listen_addr: String,
+    bound_listener: Option<TcpListener>,
     listeners: tokio::task::JoinSet<()>,
     /// Connected peers: addr → Peer.
     peers: HashMap<SocketAddr, Peer>,
@@ -234,6 +235,7 @@ impl PeerManager {
             best_height,
             advertised_height: Arc::new(AtomicU32::new(best_height)),
             listen_addr: listen_addr.to_string(),
+            bound_listener: None,
             listeners: tokio::task::JoinSet::new(),
             peers: HashMap::new(),
             event_rx,
@@ -257,10 +259,19 @@ impl PeerManager {
         }
     }
 
+    /// Reserve the listener before dependent services advertise readiness.
+    pub async fn bind_listener(&mut self) -> Result<()> {
+        if self.bound_listener.is_none() {
+            self.bound_listener = Some(TcpListener::bind(&self.listen_addr).await?);
+        }
+        Ok(())
+    }
+
     /// Start listening for inbound connections and connect to seed nodes.
     pub async fn start(&mut self) -> Result<()> {
         let listen_addr = self.listen_addr.clone();
-        let listener = TcpListener::bind(&listen_addr).await?;
+        self.bind_listener().await?;
+        let listener = self.bound_listener.take().expect("listener just bound");
         tracing::info!("P2P listener started on {}", listen_addr);
 
         // Spawn the accept loop
@@ -339,6 +350,7 @@ impl PeerManager {
 
     /// Release the listening sockets before another node binds the same ports.
     pub async fn stop_listening(&mut self) {
+        self.bound_listener = None;
         self.listeners.shutdown().await;
     }
 
@@ -847,6 +859,43 @@ impl PeerManager {
         user_agent: String,
         cmd_tx: mpsc::Sender<PeerCommand>,
     ) -> Result<()> {
+        self.insert_virtual_peer(addr, user_agent, cmd_tx, PeerState::Connected)
+    }
+
+    pub fn register_pending_virtual_peer(
+        &mut self,
+        addr: SocketAddr,
+        cmd_tx: mpsc::Sender<PeerCommand>,
+    ) -> Result<()> {
+        self.insert_virtual_peer(addr, String::new(), cmd_tx, PeerState::Connecting)
+    }
+
+    pub fn accept_virtual_peer(
+        &mut self,
+        addr: SocketAddr,
+        version: &crate::message::VersionMsg,
+    ) -> bool {
+        let Some(peer) = self
+            .peers
+            .get_mut(&addr)
+            .filter(|p| p.state == PeerState::Connecting)
+        else {
+            return false;
+        };
+        peer.state = PeerState::Connected;
+        peer.best_height = version.start_height;
+        peer.user_agent = version.user_agent.chars().take(128).collect();
+        peer.services = version.services;
+        true
+    }
+
+    fn insert_virtual_peer(
+        &mut self,
+        addr: SocketAddr,
+        user_agent: String,
+        cmd_tx: mpsc::Sender<PeerCommand>,
+        state: PeerState,
+    ) -> Result<()> {
         if self.peers.contains_key(&addr) {
             return Err(P2pError::Protocol(format!(
                 "Peer {} already registered",
@@ -860,7 +909,7 @@ impl PeerManager {
             addr,
             Peer {
                 addr,
-                state: PeerState::Connected,
+                state,
                 outbound: true,
                 dial_target: None,
                 best_height: 0,

@@ -343,6 +343,10 @@ impl super::Node {
         }
 
         for addr in stale {
+            if self.overlay_peers.contains_key(&addr) {
+                self.disconnect_overlay_peer(addr).await;
+                continue;
+            }
             self.peer_manager.disconnect(addr).await;
             self.peer_fee_filters.remove(&addr);
             self.peer_ping_nonces.remove(&addr);

@@ -13,7 +13,7 @@
 ///     // accepting hole-punch requests. Events are delivered via the channel.
 ///     while let Some(event) = events.recv().await {
 ///         match event {
-///             vtorrent_overlay::OverlayEvent::PeerConnected(ep) => {
+///             vtorrent_overlay::OverlayEvent::PeerConnected(ep, _) => {
 ///                 println!("Connected to {}", ep);
 ///             }
 ///             _ => {}
@@ -34,7 +34,7 @@ use tokio::time::interval;
 use crate::crypto::NodeKeypair;
 use crate::endpoint::Endpoint;
 use crate::error::{OverlayError, Result};
-use crate::holepunch::{Dial, HolePuncher, MAX_EARLY_PACKETS};
+use crate::holepunch::{ConnectionId, Dial, HolePuncher, MAX_EARLY_PACKETS};
 use crate::relay::{ChatRelayOutcome, ChatRelayState, RelayEngine};
 use crate::rendezvous::{EndpointRegistry, EndpointSource};
 use crate::stun;
@@ -77,14 +77,15 @@ impl Default for OverlayConfig {
 #[derive(Debug, Clone)]
 pub enum OverlayEvent {
     /// A new peer successfully hole-punched and is now reachable.
-    PeerConnected(Endpoint),
+    PeerConnected(Endpoint, ConnectionId),
     /// A peer's session was lost (timeout or explicit disconnect).
-    PeerDisconnected(String),
+    PeerDisconnected(String, ConnectionId),
     /// Our external address was discovered via STUN.
     ExternalAddrDiscovered(SocketAddr),
     /// An authenticated and decrypted application packet was received from a peer.
     DataReceived {
         from_node_id: String,
+        connection: ConnectionId,
         payload: Vec<u8>,
     },
     /// An opaque chat frame forwarded by a connected relay peer.
@@ -201,14 +202,13 @@ impl Overlay {
                                 break;
                             }
                         }
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
-                            for node_id in puncher.evict_expired().await {
-                                let _ = event_tx.send(OverlayEvent::PeerDisconnected(node_id)).await;
-                            }
-                            for node_id in puncher.drain_evicted() {
-                                let _ = event_tx.send(OverlayEvent::PeerDisconnected(node_id)).await;
-                            }
-                        }
+                        _ = tokio::time::sleep(Duration::from_secs(30)) => (),
+                        _ = puncher.retired.notified() => (),
+                    }
+                    for (node_id, id) in puncher.drain_retired() {
+                        let _ = event_tx
+                            .send(OverlayEvent::PeerDisconnected(node_id, id))
+                            .await;
                     }
                 }
             });
@@ -274,8 +274,7 @@ impl Overlay {
         source: EndpointSource,
     ) -> Result<()> {
         let dial = self.puncher.dial(endpoint).await?;
-        self.publish_connection(endpoint, source, dial).await;
-        Ok(())
+        self.publish_connection(endpoint, source, dial).await
     }
 
     /// Attempt to connect to an address whose node ID is unknown (DHT
@@ -291,7 +290,7 @@ impl Overlay {
         source: EndpointSource,
     ) -> Result<Endpoint> {
         let (endpoint, dial) = self.puncher.dial_candidate(addr).await?;
-        self.publish_connection(&endpoint, source, dial).await;
+        self.publish_connection(&endpoint, source, dial).await?;
         Ok(endpoint)
     }
 
@@ -300,24 +299,40 @@ impl Overlay {
         endpoint: &Endpoint,
         source: EndpointSource,
         dial: Dial<'_>,
-    ) {
-        let permits = self.event_tx.reserve_many(1 + MAX_EARLY_PACKETS).await;
-        self.registry.upsert(endpoint.clone(), source).await;
-        dial.activate(|early| {
-            if let Ok(mut permits) = permits {
-                permits
-                    .next()
-                    .unwrap()
-                    .send(OverlayEvent::PeerConnected(endpoint.clone()));
-                for (permit, payload) in permits.zip(early) {
-                    permit.send(OverlayEvent::DataReceived {
-                        from_node_id: endpoint.node_id.clone(),
-                        payload,
-                    });
-                }
+    ) -> Result<()> {
+        let mut permits = self
+            .event_tx
+            .reserve_many(1 + MAX_EARLY_PACKETS)
+            .await
+            .map_err(|_| OverlayError::HolePunch("overlay event channel closed".into()))?;
+        dial.activate(|connection, early| {
+            permits
+                .next()
+                .unwrap()
+                .send(OverlayEvent::PeerConnected(endpoint.clone(), connection));
+            for (permit, payload) in permits.zip(early) {
+                permit.send(OverlayEvent::DataReceived {
+                    from_node_id: endpoint.node_id.clone(),
+                    connection,
+                    payload,
+                });
             }
         })
-        .await;
+        .await?;
+        self.registry.upsert(endpoint.clone(), source).await;
+        Ok(())
+    }
+
+    pub fn current_connection(&self, node_id: &str) -> Option<ConnectionId> {
+        self.puncher.current(node_id)
+    }
+
+    pub async fn send_on(&self, node_id: &str, id: ConnectionId, payload: &[u8]) -> Result<()> {
+        self.puncher.send_on(node_id, Some(id), payload).await
+    }
+
+    pub async fn disconnect_if_current(&self, node_id: &str, id: ConnectionId) -> bool {
+        self.puncher.disconnect_if_current(node_id, id)
     }
 
     /// Whether an authenticated session already exists for this node ID.
@@ -569,10 +584,16 @@ async fn receive_loop(
                     // CONFIRM completes mutual authentication — only now is a
                     // session (and PeerConnected event) established.
                     match puncher.handle_punch_confirm(from, data).await {
-                        Ok(node_id) => {
+                        Ok((node_id, connection)) => {
                             let ep = Endpoint::new(node_id.clone(), from);
                             registry.upsert(ep.clone(), EndpointSource::HolePunch).await;
-                            let _ = event_tx.send(OverlayEvent::PeerConnected(ep)).await;
+                            if event_tx
+                                .send(OverlayEvent::PeerConnected(ep, connection))
+                                .await
+                                .is_err()
+                            {
+                                puncher.disconnect_if_current(&node_id, connection);
+                            }
                         }
                         Err(e) => {
                             tracing::debug!("PUNCH_CONFIRM error from {}: {}", from, e);
@@ -634,10 +655,11 @@ async fn receive_loop(
                     let node_id = hex::encode(&data[1..33]);
                     match puncher.receive_data(&node_id, &data[33..]).await {
                         Ok(None) => (),
-                        Ok(Some(payload)) => {
+                        Ok(Some((connection, payload))) => {
                             let _ = event_tx
                                 .send(OverlayEvent::DataReceived {
                                     from_node_id: node_id,
+                                    connection,
                                     payload,
                                 })
                                 .await;
@@ -663,10 +685,11 @@ async fn receive_loop(
                     let node_id = hex::encode(&data[1..33]);
                     match puncher.receive_data(&node_id, &data[33..]).await {
                         Ok(None) => (),
-                        Ok(Some(payload)) => {
+                        Ok(Some((connection, payload))) => {
                             let _ = event_tx
                                 .send(OverlayEvent::DataReceived {
                                     from_node_id: node_id,
+                                    connection,
                                     payload,
                                 })
                                 .await;
@@ -772,6 +795,111 @@ mod tests {
         assert_eq!(cfg.max_relay_sessions, 20);
     }
 
+    async fn local_peer(
+        key_file: Option<PathBuf>,
+    ) -> (Overlay, Endpoint, mpsc::Receiver<OverlayEvent>) {
+        let config = OverlayConfig {
+            listen_port: 0,
+            advertised_addr: Some("127.0.0.1:22526".parse().unwrap()),
+            key_file,
+            ..Default::default()
+        };
+        let (overlay, mut rx) = Overlay::start(config).await.unwrap();
+        assert!(matches!(
+            rx.recv().await,
+            Some(OverlayEvent::ExternalAddrDiscovered(_))
+        ));
+        let endpoint = Endpoint::new(
+            overlay.keypair.node_id(),
+            ([127, 0, 0, 1], overlay.local_addr.port()).into(),
+        );
+        (overlay, endpoint, rx)
+    }
+
+    #[tokio::test]
+    async fn only_four_authenticated_packets_follow_publication() {
+        let (a, ea, mut ra) = local_peer(None).await;
+        let (b, eb, _rb) = local_peer(None).await;
+        let (c, ec, _rc) = local_peer(None).await;
+        tokio::time::timeout(Duration::from_secs(5),async {
+            let dial=a.puncher.dial(&eb).await.unwrap();
+            for i in 0..6 { b.send(&ea.node_id,&[i]).await.unwrap(); }
+            c.connect(&ea).await.unwrap();
+            assert!(matches!(ra.recv().await,Some(OverlayEvent::PeerConnected(ep,_)) if ep==ec));
+            assert!(!a.is_connected(&eb.node_id).await && ra.try_recv().is_err());
+            a.publish_connection(&eb,EndpointSource::Manual,dial).await.unwrap();
+            b.send(&ea.node_id,&[6]).await.unwrap();
+            let Some(OverlayEvent::PeerConnected(ep,id))=ra.recv().await else {panic!("registration missing")};
+            assert_eq!(ep,eb);
+            for expected in [0,1,2,3,6] {
+                assert!(matches!(ra.recv().await,Some(OverlayEvent::DataReceived{connection,payload,..}) if connection==id && payload==[expected]));
+            }
+            assert!(ra.try_recv().is_err());
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_confirmation_or_on_another_socket_preserves_old_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("peer.key");
+        let (a, ea, mut ra) = local_peer(None).await;
+        let (b, eb, mut rb) = local_peer(Some(file.clone())).await;
+        let (_other, replacement, _rx) = local_peer(Some(file)).await;
+        assert_eq!(eb.node_id, replacement.node_id);
+        assert_ne!(eb.addr, replacement.addr);
+        tokio::time::timeout(Duration::from_secs(5),async {
+            a.connect(&eb).await.unwrap();
+            for rx in [&mut ra,&mut rb] {assert!(matches!(rx.recv().await,Some(OverlayEvent::PeerConnected(..))));}
+            tokio::select! {
+                biased;
+                _=a.connect(&eb)=>panic!("dial completed on first poll"),
+                _=std::future::ready(())=>(),
+            }
+            drop(a.puncher.dial(&replacement).await.unwrap());
+            assert!(a.is_connected_addr(eb.addr).await && !a.is_connected_addr(replacement.addr).await);
+            a.send(&eb.node_id,b"ok").await.unwrap();
+            b.send(&ea.node_id,b"ok").await.unwrap();
+            for rx in [&mut ra,&mut rb] {assert!(matches!(rx.recv().await,Some(OverlayEvent::DataReceived{payload,..}) if payload==b"ok"));}
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_live_replacement_disconnects_and_recovers() {
+        let (a, ea, mut ra) = local_peer(None).await;
+        let (b, eb, mut rb) = local_peer(None).await;
+        tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            for blocked in [false,true] {
+                a.connect(&eb).await.unwrap();
+                for rx in [&mut ra, &mut rb] {
+                    assert!(matches!(rx.recv().await, Some(OverlayEvent::PeerConnected(..))));
+                }
+                a.send(&eb.node_id,b"left").await.unwrap();
+                b.send(&ea.node_id,b"right").await.unwrap();
+                assert!(matches!(ra.recv().await, Some(OverlayEvent::DataReceived {payload,..}) if payload == b"right"));
+                assert!(matches!(rb.recv().await, Some(OverlayEvent::DataReceived {payload,..}) if payload == b"left"));
+                if blocked {
+                    let reserved = a.event_tx.reserve_many(a.event_tx.max_capacity()).await.unwrap();
+                    let dial = a.puncher.dial(&eb).await.unwrap();
+                    assert!(matches!(rb.recv().await, Some(OverlayEvent::PeerConnected(..))));
+                    assert!(tokio::time::timeout(std::time::Duration::from_millis(20),a.publish_connection(&eb,EndpointSource::Manual,dial)).await.is_err());
+                    drop(reserved);
+                } else {
+                    tokio::select! {
+                        _ = a.connect_candidate(eb.addr) => panic!("expected cancellation before dial completion"),
+                        event = rb.recv() => assert!(matches!(event,Some(OverlayEvent::PeerConnected(..)))),
+                    }
+                }
+                assert!(!a.is_connected(&eb.node_id).await);
+                assert!(!a.is_connected_addr(eb.addr).await);
+                assert!(a.send(&eb.node_id,b"withdrawn").await.is_err());
+                assert!(a.puncher.session_snapshot().await.is_empty());
+                assert!(matches!(ra.recv().await, Some(OverlayEvent::PeerDisconnected(id,_)) if id == eb.node_id));
+            }
+        }).await.unwrap();
+        a.shutdown();
+        b.shutdown();
+    }
+
     #[tokio::test]
     async fn simultaneous_reconnects_keep_one_working_session_in_both_directions() {
         let config = OverlayConfig {
@@ -832,14 +960,14 @@ mod tests {
         ));
         tokio::select! {
             result = a.connect(&peer) => panic!("unexpected dial completion: {result:?}"),
-            event = b_events.recv() => assert!(matches!(event, Some(OverlayEvent::PeerConnected(_)))),
+            event = b_events.recv() => assert!(matches!(event, Some(OverlayEvent::PeerConnected(..)))),
         }
         assert!(!a.is_connected(&peer.node_id).await);
         b.send(&a.keypair.node_id(), b"cancelled").await.unwrap();
         let responder = async {
             assert!(matches!(
                 b_events.recv().await,
-                Some(OverlayEvent::PeerConnected(_))
+                Some(OverlayEvent::PeerConnected(..))
             ));
             b.send(&a.keypair.node_id(), b"fresh").await.unwrap();
         };
@@ -848,7 +976,7 @@ mod tests {
             assert_eq!(dial.unwrap().node_id, peer.node_id);
             assert!(matches!(
                 a_events.recv().await,
-                Some(OverlayEvent::PeerConnected(ep)) if ep.node_id == peer.node_id
+                Some(OverlayEvent::PeerConnected(ep,_)) if ep.node_id == peer.node_id
             ));
             assert!(matches!(
                 a_events.recv().await,

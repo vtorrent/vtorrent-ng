@@ -36,7 +36,7 @@ use std::path::PathBuf;
 
 use vtorrent_core::time::now_secs;
 use vtorrent_onion::TransportConfig;
-use vtorrent_overlay::{Overlay, OverlayConfig, OverlayEvent};
+use vtorrent_overlay::{ConnectionId, Overlay, OverlayConfig, OverlayEvent};
 
 use vtorrent_p2p::{
     compact::CompactBlockPeerState,
@@ -72,9 +72,25 @@ pub(crate) struct OrphanBlock {
 
 /// Authenticated overlay notifications queued for the node event loop.
 pub(crate) enum OverlayIngress {
-    PeerConnected { node_id: String },
-    PeerDisconnected { node_id: String },
-    Message { node_id: String, msg: NetMessage },
+    PeerConnected {
+        node_id: String,
+        connection: ConnectionId,
+    },
+    PeerDisconnected {
+        node_id: String,
+        connection: ConnectionId,
+    },
+    Message {
+        node_id: String,
+        connection: ConnectionId,
+        msg: NetMessage,
+    },
+}
+
+struct OverlayPeer {
+    node_id: String,
+    connection: ConnectionId,
+    version_deadline: Option<Instant>,
 }
 
 /// Dispatch one authenticated overlay event to chat ingress or chain ingress.
@@ -86,15 +102,19 @@ async fn dispatch_overlay_event(
     overlay_ingress_tx: &mpsc::Sender<OverlayIngress>,
 ) -> bool {
     let ingress = match event {
-        OverlayEvent::PeerConnected(endpoint) => {
+        OverlayEvent::PeerConnected(endpoint, connection) => {
             tracing::info!(peer = %endpoint.node_id, "Overlay: peer connected");
             OverlayIngress::PeerConnected {
                 node_id: endpoint.node_id,
+                connection,
             }
         }
-        OverlayEvent::PeerDisconnected(node_id) => {
+        OverlayEvent::PeerDisconnected(node_id, connection) => {
             tracing::info!(peer = %node_id, "Overlay: peer disconnected");
-            OverlayIngress::PeerDisconnected { node_id }
+            OverlayIngress::PeerDisconnected {
+                node_id,
+                connection,
+            }
         }
         OverlayEvent::ExternalAddrDiscovered(addr) => {
             tracing::info!("Overlay: external address confirmed {}", addr);
@@ -109,10 +129,18 @@ async fn dispatch_overlay_event(
         }
         OverlayEvent::DataReceived {
             from_node_id,
+            connection,
             payload,
         } => match decode_overlay_message(&payload) {
             Ok(msg) => {
-                chat::route_overlay_message(msg, from_node_id, chat_tx, overlay_ingress_tx).await;
+                chat::route_overlay_message(
+                    msg,
+                    from_node_id,
+                    connection,
+                    chat_tx,
+                    overlay_ingress_tx,
+                )
+                .await;
                 return true;
             }
             Err(e) => {
@@ -494,9 +522,7 @@ pub struct Node {
     /// Background overlay discovery tasks, aborted when the node stops.
     overlay_tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Overlay peer identity by its internal virtual socket key.
-    overlay_peers: HashMap<std::net::SocketAddr, String>,
-    /// Virtual peers that have completed the P2P version/verack exchange.
-    overlay_handshaken: HashSet<std::net::SocketAddr>,
+    overlay_peers: HashMap<std::net::SocketAddr, OverlayPeer>,
     /// Optional event sender — when set, the node emits live events to subscribers.
     event_tx: Option<EventSender>,
     /// Per-peer compact block relay state (BIP-152).
@@ -655,7 +681,6 @@ impl Node {
             overlay_candidate_tx: None,
             overlay_tasks: Vec::new(),
             overlay_peers: HashMap::new(),
-            overlay_handshaken: HashSet::new(),
             event_tx: None,
             compact_peers: std::collections::HashMap::new(),
             last_dht_bootstrap: None,
@@ -748,7 +773,6 @@ impl Node {
             overlay_candidate_tx: None,
             overlay_tasks: Vec::new(),
             overlay_peers: HashMap::new(),
-            overlay_handshaken: HashSet::new(),
             event_tx: None,
             compact_peers: std::collections::HashMap::new(),
             last_dht_bootstrap: None,
@@ -959,6 +983,15 @@ impl Node {
             .expect("node stop channel is initialised at construction")
     }
 
+    pub async fn bind_listener(&mut self) -> Result<()> {
+        self.peer_manager.bind_listener().await.map_err(|e| {
+            NodeError::Chain(format!(
+                "P2P start failed on {}: {e}",
+                self.config.listen_addr
+            ))
+        })
+    }
+
     async fn start_network(&mut self) -> Result<()> {
         tracing::info!("Starting vTorrent node on {}", self.config.listen_addr);
 
@@ -1068,6 +1101,7 @@ impl Node {
         let mut pex_ticker = interval(Duration::from_secs(PEX_INTERVAL_SECS));
         let mut dht_ticker = interval(Duration::from_secs(DHT_REANNOUNCE_SECS));
         let mut overlay_addr_ticker = interval(Duration::from_secs(600));
+        let mut overlay_handshake_ticker = interval(Duration::from_secs(1));
         let mut proof_retry_at = std::time::Instant::now();
 
         loop {
@@ -1104,6 +1138,7 @@ impl Node {
                     }
                 }
 
+                _ = overlay_handshake_ticker.tick() => self.expire_overlay_handshakes(Instant::now()).await,
                 // Authenticated overlay payloads share the same protocol handler as TCP peers.
                 Some(ingress) = self.overlay_rx.recv() => {
                     if let Err(e) = self.handle_overlay_ingress(ingress).await {
@@ -1648,6 +1683,7 @@ mod tests {
         let route = chat::route_overlay_message(
             NetMessage::new("chat", vec![1, 2, 3]),
             peer.clone(),
+            ConnectionId::fresh(),
             Some(&chat_tx),
             &chain_tx,
         )
@@ -1664,13 +1700,14 @@ mod tests {
         let route = chat::route_overlay_message(
             NetMessage::new("ping", vec![9]),
             peer.clone(),
+            ConnectionId::fresh(),
             Some(&chat_tx),
             &chain_tx,
         )
         .await;
         assert_eq!(route, chat::OverlayMessageRoute::Chain);
         match chain_rx.try_recv().expect("ping queued for chain") {
-            OverlayIngress::Message { node_id, msg } => {
+            OverlayIngress::Message { node_id, msg, .. } => {
                 assert_eq!(node_id, peer);
                 assert_eq!(msg.command_str(), "ping");
                 assert_eq!(msg.payload, vec![9]);
@@ -1712,6 +1749,7 @@ mod tests {
             dispatch_overlay_event(
                 OverlayEvent::DataReceived {
                     from_node_id: source.clone(),
+                    connection: ConnectionId::fresh(),
                     payload: encoded,
                 },
                 Some(&chat_tx),
@@ -1724,7 +1762,7 @@ mod tests {
             .try_recv()
             .expect("non-chat data enters chain ingress")
         {
-            OverlayIngress::Message { node_id, msg } => {
+            OverlayIngress::Message { node_id, msg, .. } => {
                 assert_eq!(node_id, source);
                 assert_eq!(msg.command_str(), "ping");
             }
@@ -1742,6 +1780,7 @@ mod tests {
         let route = chat::route_overlay_message(
             NetMessage::new("chat", oversize),
             peer.clone(),
+            ConnectionId::fresh(),
             Some(&chat_tx),
             &chain_tx,
         )
@@ -1757,6 +1796,7 @@ mod tests {
         let route = chat::route_overlay_message(
             NetMessage::new("chat", max_frame),
             peer.clone(),
+            ConnectionId::fresh(),
             Some(&chat_tx),
             &chain_tx,
         )
@@ -1769,6 +1809,7 @@ mod tests {
             let route = chat::route_overlay_message(
                 NetMessage::new("chat", vec![i as u8]),
                 peer.clone(),
+                ConnectionId::fresh(),
                 Some(&chat_tx),
                 &chain_tx,
             )
@@ -1782,6 +1823,7 @@ mod tests {
             chat::route_overlay_message(
                 NetMessage::new("chat", overflow.clone()),
                 peer.clone(),
+                ConnectionId::fresh(),
                 Some(&chat_tx),
                 &chain_tx,
             ),

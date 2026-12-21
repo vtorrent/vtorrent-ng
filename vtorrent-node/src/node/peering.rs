@@ -6,6 +6,7 @@
 
 use std::net::SocketAddr;
 use tokio::sync::mpsc;
+use tokio::time::{Duration, Instant};
 use vtorrent_p2p::{
     compact::CompactBlockPeerState,
     message::{
@@ -23,7 +24,7 @@ use crate::{
 
 use super::{
     overlay::{encode_overlay_message, overlay_peer_addr},
-    Node, OverlayIngress,
+    Node, OverlayIngress, OverlayPeer,
 };
 
 /// Whether a completed handshake should trigger a tip reconciliation.
@@ -185,38 +186,57 @@ impl Node {
     /// bridge, while protocol semantics stay centralized in `handle_message`.
     pub(crate) async fn handle_overlay_ingress(&mut self, ingress: OverlayIngress) -> Result<()> {
         match ingress {
-            OverlayIngress::PeerConnected { node_id } => {
+            OverlayIngress::PeerConnected {
+                node_id,
+                connection,
+            } => {
                 let peer_addr = overlay_peer_addr(&node_id)?;
                 let overlay = self.overlay.clone().ok_or_else(|| {
                     NodeError::Chain("Received overlay peer event before overlay startup".into())
                 })?;
                 let known = self.overlay_peers.get(&peer_addr);
-                if known.is_some_and(|id| *id != node_id) {
+                if known.is_some_and(|peer| peer.node_id != node_id) {
+                    overlay.disconnect_if_current(&node_id, connection).await;
                     return Err(NodeError::Chain("Overlay peer address collision".into()));
                 }
-                if self.peer_manager.is_banned(peer_addr).await
-                    || (known.is_some()
-                        && !self.peer_manager.connected_peers().contains(&peer_addr))
-                {
+                if self.peer_manager.is_banned(peer_addr).await {
+                    overlay.disconnect_if_current(&node_id, connection).await;
                     self.remove_overlay_peer(peer_addr);
                     return Ok(());
                 }
-                if known.is_some() {
-                    self.peer_manager.remove_virtual_peer(peer_addr);
-                    self.reset_overlay_handshake(peer_addr);
+                let current = overlay.current_connection(&node_id);
+                if known.is_some_and(|p| Some(p.connection) != current) {
+                    self.remove_overlay_peer(peer_addr);
+                }
+                if current != Some(connection) || self.overlay_peers.contains_key(&peer_addr) {
+                    return Ok(());
                 }
                 let (cmd_tx, mut cmd_rx) = mpsc::channel(64);
-                self.peer_manager
-                    .register_virtual_peer(
-                        peer_addr,
-                        format!("/vTorrent-overlay:{}/", &node_id[..8]),
-                        cmd_tx,
-                    )
-                    .map_err(|e| {
-                        NodeError::Chain(format!("Overlay peer registration failed: {}", e))
-                    })?;
-                let relay_node_id = node_id.clone();
-                self.overlay_peers.insert(peer_addr, node_id);
+                let best_height = self.chain.lock().await.best_height();
+                let version = VersionMsg::new(best_height, &self.config.listen_addr);
+                let payload = serde_json::to_vec(&version).map_err(|e| {
+                    NodeError::Chain(format!("Overlay version serialization failed: {}", e))
+                })?;
+                cmd_tx
+                    .try_send(PeerCommand::Send(NetMessage::new("version", payload)))
+                    .expect("new channel has capacity");
+                if let Err(e) = self
+                    .peer_manager
+                    .register_pending_virtual_peer(peer_addr, cmd_tx)
+                {
+                    overlay.disconnect_if_current(&node_id, connection).await;
+                    return Err(NodeError::Chain(format!(
+                        "Overlay peer registration failed: {e}"
+                    )));
+                }
+                self.overlay_peers.insert(
+                    peer_addr,
+                    OverlayPeer {
+                        node_id: node_id.clone(),
+                        connection,
+                        version_deadline: Some(Instant::now() + Duration::from_secs(30)),
+                    },
+                );
 
                 tokio::spawn(async move {
                     while let Some(command) = cmd_rx.recv().await {
@@ -226,41 +246,57 @@ impl Node {
                         match command {
                             PeerCommand::Send(msg) => {
                                 let packet = encode_overlay_message(&msg);
-                                if let Err(e) = overlay.send(&relay_node_id, &packet).await {
-                                    tracing::debug!(peer = %relay_node_id, "Overlay send failed: {}", e);
+                                if let Err(e) = overlay.send_on(&node_id, connection, &packet).await
+                                {
+                                    tracing::debug!(peer = %node_id, "Overlay send failed: {}", e);
                                     break;
                                 }
                             }
                             PeerCommand::Disconnect => break,
                         }
                     }
+                    overlay.disconnect_if_current(&node_id, connection).await;
                 });
-
-                let best_height = {
-                    let chain = self.chain.lock().await;
-                    chain.best_height()
-                };
-                let version = VersionMsg::new(best_height, &self.config.listen_addr);
-                let payload = serde_json::to_vec(&version).map_err(|e| {
-                    NodeError::Chain(format!("Overlay version serialization failed: {}", e))
-                })?;
-                self.peer_manager
-                    .send_to(peer_addr, NetMessage::new("version", payload))
-                    .await;
             }
-            OverlayIngress::PeerDisconnected { node_id } => {
-                if let Some(peer_addr) = self
+            OverlayIngress::PeerDisconnected {
+                node_id,
+                connection,
+            } => {
+                let peer_addr = overlay_peer_addr(&node_id)?;
+                if self
                     .overlay_peers
-                    .iter()
-                    .find_map(|(addr, known_id)| (known_id == &node_id).then_some(*addr))
+                    .get(&peer_addr)
+                    .is_some_and(|p| p.node_id == node_id && p.connection == connection)
                 {
                     self.remove_overlay_peer(peer_addr);
                 }
             }
-            OverlayIngress::Message { node_id, msg } => {
+            OverlayIngress::Message {
+                node_id,
+                connection,
+                msg,
+            } => {
                 let peer_addr = overlay_peer_addr(&node_id)?;
-                if self.overlay_peers.get(&peer_addr) != Some(&node_id) {
-                    tracing::debug!(peer = %node_id, "Ignoring message from unknown overlay peer");
+                let Some(peer) = self
+                    .overlay_peers
+                    .get_mut(&peer_addr)
+                    .filter(|p| p.node_id == node_id && p.connection == connection)
+                else {
+                    return Ok(());
+                };
+                let Some(overlay) = self.overlay.as_ref() else {
+                    return Ok(());
+                };
+                let banned = self.peer_manager.is_banned(peer_addr).await;
+                if overlay.current_connection(&node_id) != Some(connection) {
+                    return Ok(());
+                }
+                if peer
+                    .version_deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+                    || banned
+                {
+                    self.disconnect_overlay_peer(peer_addr).await;
                     return Ok(());
                 }
 
@@ -275,24 +311,31 @@ impl Node {
                                         e
                                     ))
                                 })?;
+                        if version.version != PROTOCOL_VERSION {
+                            self.disconnect_overlay_peer(peer_addr).await;
+                            return Ok(());
+                        }
+                        let fresh = peer.version_deadline.is_some();
+                        if fresh && !self.peer_manager.accept_virtual_peer(peer_addr, &version) {
+                            self.disconnect_overlay_peer(peer_addr).await;
+                            return Ok(());
+                        }
                         self.peer_manager
                             .send_to(peer_addr, NetMessage::new("verack", Vec::new()))
                             .await;
-                        if !self.overlay_handshaken.contains(&peer_addr) {
+                        if fresh {
+                            peer.version_deadline = None;
                             self.handle_peer_event(PeerEvent::HandshakeComplete {
                                 peer_addr,
                                 version,
                             })
                             .await?;
-                            if self.peer_versions.contains_key(&peer_addr) {
-                                self.overlay_handshaken.insert(peer_addr);
-                            }
                         }
                     }
                     "verack" => {
                         tracing::trace!(peer = %node_id, "Overlay peer acknowledged version");
                     }
-                    _ if !self.overlay_handshaken.contains(&peer_addr) => {
+                    _ if peer.version_deadline.is_some() => {
                         tracing::debug!(peer = %node_id, command = msg.command_str(), "Ignoring pre-handshake overlay message");
                     }
                     _ => self.handle_message(peer_addr, msg).await?,
@@ -302,16 +345,38 @@ impl Node {
         Ok(())
     }
 
-    fn remove_overlay_peer(&mut self, peer_addr: SocketAddr) {
-        if self.overlay_peers.remove(&peer_addr).is_some() {
-            self.peer_manager.remove_virtual_peer(peer_addr);
-            self.reset_overlay_handshake(peer_addr);
-            self.emit(NodeEvent::PeerDisconnected { addr: peer_addr });
+    pub(super) async fn expire_overlay_handshakes(&mut self, now: Instant) {
+        let expired: Vec<_> = self
+            .overlay_peers
+            .iter()
+            .filter_map(|(addr, peer)| {
+                peer.version_deadline
+                    .is_some_and(|d| now >= d)
+                    .then_some(*addr)
+            })
+            .collect();
+        for addr in expired {
+            self.disconnect_overlay_peer(addr).await;
         }
     }
 
-    fn reset_overlay_handshake(&mut self, peer_addr: SocketAddr) {
-        self.overlay_handshaken.remove(&peer_addr);
+    pub(super) async fn disconnect_overlay_peer(&mut self, addr: SocketAddr) {
+        if let (Some(overlay), Some(peer)) = (&self.overlay, self.overlay_peers.get(&addr)) {
+            overlay
+                .disconnect_if_current(&peer.node_id, peer.connection)
+                .await;
+        }
+        self.remove_overlay_peer(addr);
+    }
+
+    fn remove_overlay_peer(&mut self, peer_addr: SocketAddr) {
+        let Some(peer) = self.overlay_peers.remove(&peer_addr) else {
+            return;
+        };
+        self.peer_manager.remove_virtual_peer(peer_addr);
+        if peer.version_deadline.is_none() {
+            self.emit(NodeEvent::PeerDisconnected { addr: peer_addr });
+        }
         self.compact_peers.remove(&peer_addr);
         self.peer_fee_filters.remove(&peer_addr);
         self.peer_ping_nonces.remove(&peer_addr);

@@ -1826,7 +1826,10 @@ mod tests {
         let state = ChatRelayState::new(target_sock.clone());
         let (event_tx, mut event_rx) = mpsc::channel(1);
         event_tx
-            .try_send(OverlayEvent::PeerDisconnected("occupant".into()))
+            .try_send(OverlayEvent::PeerDisconnected(
+                "occupant".into(),
+                crate::ConnectionId::fresh(),
+            ))
             .unwrap();
         let dropped_source = id_hex(0x57);
         let dropped_fwd = build_chat_relay_forward(&id_bytes(0x57), &opaque).unwrap();
@@ -1848,7 +1851,7 @@ mod tests {
         );
         assert!(matches!(
             event_rx.try_recv(),
-            Ok(OverlayEvent::PeerDisconnected(_))
+            Ok(OverlayEvent::PeerDisconnected(..))
         ));
         assert!(matches!(
             event_rx.try_recv(),

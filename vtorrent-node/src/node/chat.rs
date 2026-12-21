@@ -159,6 +159,7 @@ pub(crate) fn queue_relayed_chat(
 pub(crate) async fn route_overlay_message(
     msg: NetMessage,
     from_node_id: String,
+    connection: vtorrent_overlay::ConnectionId,
     chat_tx: Option<&mpsc::Sender<OverlayChatDatagram>>,
     chain_tx: &mpsc::Sender<OverlayIngress>,
 ) -> OverlayMessageRoute {
@@ -177,6 +178,7 @@ pub(crate) async fn route_overlay_message(
         if chain_tx
             .send(OverlayIngress::Message {
                 node_id: from_node_id,
+                connection,
                 msg,
             })
             .await
@@ -260,6 +262,7 @@ mod tests {
         let route = route_overlay_message(
             NetMessage::new("chat", vec![5, 6, 7]),
             peer.clone(),
+            vtorrent_overlay::ConnectionId::fresh(),
             Some(&chat_tx),
             &chain_tx,
         )

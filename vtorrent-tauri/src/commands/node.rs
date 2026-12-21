@@ -548,6 +548,9 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     let public_testnet = config.public_testnet;
     let mut node =
         Node::new_with_chain(config, chain).map_err(|e| TauriError::NodeError(e.to_string()))?;
+    node.bind_listener()
+        .await
+        .map_err(|e| TauriError::NodeError(e.to_string()))?;
 
     let mempool_path = data_dir.join("mempool.json");
     {
@@ -731,8 +734,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
         let blocks_staked = Arc::clone(&rpc_state.blocks_staked);
         let last_stake_time = Arc::clone(&rpc_state.last_stake_time);
         let rewards_earned = Arc::clone(&rpc_state.rewards_earned_sats);
-        let peer_count = Arc::clone(&rpc_state.peer_count);
-        let best_peer_height = Arc::clone(&rpc_state.best_peer_height);
+        let sync_status = vtorrent_rpc::sync_status::SyncStatus::new(&rpc_state);
         let store = Arc::clone(&block_store);
         let bridge_barrier = persistence_barrier.clone();
         let chain = Arc::clone(&rpc_state.chain);
@@ -840,14 +842,10 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
                             let current = *rewards_earned.read().await;
                             *rewards_earned.write().await = current.saturating_add(*reward_sats);
                         }
-                        vtorrent_node::events::NodeEvent::PeerConnected { height, .. } => {
-                            *peer_count.write().await += 1;
-                            let mut best = best_peer_height.write().await;
-                            *best = (*best).max(u64::from(*height));
-                        }
+                        vtorrent_node::events::NodeEvent::PeerConnected { .. } |
                         vtorrent_node::events::NodeEvent::PeerDisconnected { .. } => {
-                            let mut count = peer_count.write().await;
-                            *count = count.saturating_sub(1);
+                            let local_height = chain.lock().await.best_height();
+                            sync_status.apply(&event,local_height).await;
                         }
                         _ => {}
                     },

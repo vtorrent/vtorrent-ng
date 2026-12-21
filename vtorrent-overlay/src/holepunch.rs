@@ -36,7 +36,7 @@
 ///   0x08  CONFIRM_ACK      — handshake message 4
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
@@ -44,7 +44,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use sha2::Sha256;
 use tokio::net::UdpSocket;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, Notify, RwLock};
 use tokio::time::{sleep, timeout};
 use zeroize::Zeroizing;
 
@@ -175,8 +175,21 @@ impl AckThrottle {
     }
 }
 
+/// Identifies one local connection. Never sent on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectionId(u64);
+
+impl ConnectionId {
+    pub fn fresh() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// A successfully established peer session.
 pub struct PeerSession {
+    id: ConnectionId,
     pub remote_endpoint: Endpoint,
     pub remote_addr: SocketAddr,
     pub shared_key: SharedKey,
@@ -195,6 +208,53 @@ struct ConfirmingSession {
     session: PeerSession,
     early: Vec<Vec<u8>>,
     superseded: bool,
+    replaces: Option<ConnectionId>,
+}
+
+#[derive(Default)]
+struct Sessions {
+    active: HashMap<String, PeerSession>,
+    confirming: HashMap<String, ConfirmingSession>,
+    retired: Vec<(String, ConnectionId)>,
+}
+
+impl Sessions {
+    fn expire(&mut self) {
+        self.active.retain(|id, s| {
+            if s.created_at.elapsed() < SESSION_TTL {
+                return true;
+            }
+            self.retired.push((id.clone(), s.id));
+            false
+        });
+    }
+
+    fn admit(&mut self, node_id: &str, addr: SocketAddr) -> Result<()> {
+        self.expire();
+        if self
+            .active
+            .iter()
+            .filter(|(id, s)| id.as_str() != node_id && s.remote_addr.ip() == addr.ip())
+            .count()
+            >= MAX_SESSIONS_PER_IP
+        {
+            return Err(OverlayError::HolePunch(
+                "too many hole-punch sessions from this address".into(),
+            ));
+        }
+        if !self.active.contains_key(node_id) && self.active.len() >= MAX_SESSIONS {
+            if let Some((oldest, id)) = self
+                .active
+                .iter()
+                .min_by_key(|(_, s)| s.created_at)
+                .map(|(k, s)| (k.clone(), s.id))
+            {
+                self.active.remove(&oldest);
+                self.retired.push((oldest, id));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Owns the provisional session across confirmation, including cancellation by the caller.
@@ -204,26 +264,48 @@ pub(crate) struct Dial<'a> {
 }
 
 impl Dial<'_> {
-    pub(crate) async fn activate(mut self, publish: impl FnOnce(Vec<Vec<u8>>)) {
-        let mut sessions = self.puncher.sessions.write().await;
-        let id = self
-            .node_id
-            .take()
-            .expect("dial owns a provisional session");
-        let pending = self.puncher.confirming.lock().unwrap().remove(&id).unwrap();
-        if pending.superseded {
-            return;
+    pub(crate) async fn activate(
+        mut self,
+        publish: impl FnOnce(ConnectionId, Vec<Vec<u8>>),
+    ) -> Result<()> {
+        let mut inbound = self.puncher.pending.write().await;
+        let mut sessions = self.puncher.sessions.lock().unwrap();
+        let id = self.node_id.as_ref().unwrap();
+        let candidate = &sessions.confirming[id];
+        if candidate.superseded {
+            return Err(OverlayError::HolePunch("dial superseded".into()));
         }
-        sessions.insert(id, pending.session);
-        // Publish synchronously under the session lock so a later packet cannot overtake these.
-        publish(pending.early);
+        let addr = candidate.session.remote_addr;
+        sessions.admit(id, addr)?;
+        let id = self.node_id.take().unwrap();
+        let pending = sessions.confirming.remove(&id).unwrap();
+        let peer = pending.session.remote_pubkey;
+        if pending.session.local_pubkey < peer {
+            inbound.retain(|(remote, _), _| *remote != peer);
+        }
+        let connection = pending.session.id;
+        sessions.active.insert(id, pending.session);
+        // A later packet cannot overtake registration and staged packets.
+        publish(connection, pending.early);
+        Ok(())
     }
 }
 
 impl Drop for Dial<'_> {
     fn drop(&mut self) {
         if let Some(id) = &self.node_id {
-            self.puncher.confirming.lock().unwrap().remove(id);
+            let mut sessions = self.puncher.sessions.lock().unwrap();
+            if let Some(dial) = sessions.confirming.remove(id) {
+                if !dial.superseded
+                    && dial
+                        .replaces
+                        .is_some_and(|old| sessions.active.get(id).is_some_and(|s| s.id == old))
+                {
+                    let previous = sessions.active.remove(id).unwrap();
+                    sessions.retired.push((id.clone(), previous.id));
+                    self.puncher.retired.notify_one();
+                }
+            }
         }
     }
 }
@@ -250,17 +332,15 @@ type AckKeys = ([u8; 32], [u8; 32], Vec<u8>, [u8; 32], [u8; 32], [u8; 32]);
 pub struct HolePuncher {
     socket: Arc<UdpSocket>,
     local_keypair: NodeKeypair,
-    /// Active sessions keyed by remote node ID.
-    sessions: Arc<RwLock<HashMap<String, PeerSession>>>,
-    confirming: std::sync::Mutex<HashMap<String, ConfirmingSession>>,
+    // Cancellation must invalidate the exact previous session synchronously in Drop.
+    sessions: Mutex<Sessions>,
+    pub(crate) retired: Notify,
     /// Half-open handshakes keyed by (initiator static, initiator ephemeral).
     pending: Arc<RwLock<HashMap<PendingKey, PendingHandshake>>>,
     /// Every datagram the receive loop sees is fanned out here so punch
     /// attempts can await replies without racing the central loop on the
     /// socket (tokio delivers each datagram to exactly one recv()).
     inbound_tx: broadcast::Sender<(Vec<u8>, SocketAddr)>,
-    /// Sessions evicted because the peer table was full.
-    evicted: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// Reflected-ACK budget for PUNCH floods.
     ack_throttle: std::sync::Mutex<AckThrottle>,
     /// Per-process secret for stateless return-routability cookies.
@@ -275,11 +355,10 @@ impl HolePuncher {
         Self {
             socket,
             local_keypair,
-            sessions: Arc::new(RwLock::new(HashMap::new())),
-            confirming: std::sync::Mutex::new(HashMap::new()),
+            sessions: Mutex::default(),
+            retired: Notify::new(),
             pending: Arc::new(RwLock::new(HashMap::new())),
             inbound_tx,
-            evicted: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             ack_throttle: std::sync::Mutex::new(AckThrottle::new(tokio::time::Instant::now())),
             cookie_secret: Zeroizing::new(cookie_secret),
         }
@@ -349,8 +428,7 @@ impl HolePuncher {
     /// received, then sends PUNCH_CONFIRM. Returns once the session is fully
     /// established and mutually authenticated.
     pub async fn punch(&self, remote: &Endpoint) -> Result<()> {
-        self.dial(remote).await?.activate(|_| {}).await;
-        Ok(())
+        self.dial(remote).await?.activate(|_, _| {}).await
     }
 
     pub(crate) async fn dial(&self, remote: &Endpoint) -> Result<Dial<'_>> {
@@ -444,7 +522,7 @@ impl HolePuncher {
     /// static key is verified by mac1 and becomes the node ID.
     pub async fn punch_candidate(&self, addr: SocketAddr) -> Result<Endpoint> {
         let (endpoint, dial) = self.dial_candidate(addr).await?;
-        dial.activate(|_| {}).await;
+        dial.activate(|_, _| {}).await?;
         Ok(endpoint)
     }
 
@@ -458,6 +536,7 @@ impl HolePuncher {
         expected_endpoint: Option<&Endpoint>,
         addr: SocketAddr,
     ) -> Result<(Endpoint, Dial<'_>)> {
+        let started = tokio::time::Instant::now();
         let eph = EphemeralKeypair::generate();
         let eph_pub = eph.public_bytes();
         let local_pub = *self.local_keypair.public.as_bytes();
@@ -472,6 +551,7 @@ impl HolePuncher {
         // responder under ACK pressure replies with a small cookie challenge;
         // the next packet echoes it to prove return routability before the
         // 1281-byte ACK is emitted.
+        let mut rx = self.subscribe();
         let _ = self.socket.send_to(&punch_pkt, addr).await;
         let mut send_tick = tokio::time::interval_at(
             tokio::time::Instant::now() + PUNCH_RETRY_INTERVAL,
@@ -483,7 +563,6 @@ impl HolePuncher {
 
         // Wait for an authenticated ACK via the fan-out channel (never read
         // the shared socket directly — that races the central receive loop).
-        let mut rx = self.subscribe();
         let mut saw_wrong_static = false;
         let overall_deadline = tokio::time::Instant::now() + PUNCH_TIMEOUT;
         let mut mismatch_deadline: Option<tokio::time::Instant> = None;
@@ -609,6 +688,7 @@ impl HolePuncher {
             .unwrap_or_else(|| Endpoint::new(node_id.clone(), addr));
 
         let session = PeerSession {
+            id: ConnectionId::fresh(),
             remote_endpoint: endpoint.clone(),
             remote_addr: addr,
             shared_key: session_key,
@@ -619,22 +699,32 @@ impl HolePuncher {
             created_at: tokio::time::Instant::now(),
         };
         {
-            let mut confirming = self.confirming.lock().unwrap();
-            if confirming.len() >= MAX_SESSIONS || confirming.contains_key(&node_id) {
+            let mut sessions = self.sessions.lock().unwrap();
+            if sessions
+                .active
+                .get(&node_id)
+                .is_some_and(|s| s.created_at > started && local_pub > responder_static)
+            {
+                return Err(OverlayError::HolePunch("simultaneous inbound dial".into()));
+            }
+            if sessions.confirming.len() >= MAX_SESSIONS
+                || sessions.confirming.contains_key(&node_id)
+            {
                 return Err(OverlayError::HolePunch("confirmation busy".into()));
             }
-            confirming.insert(
+            sessions.confirming.insert(
                 node_id.clone(),
                 ConfirmingSession {
                     session,
                     early: Vec::new(),
                     superseded: false,
+                    replaces: None,
                 },
             );
         }
         let dial = Dial {
             puncher: self,
-            node_id: Some(node_id),
+            node_id: Some(node_id.clone()),
         };
 
         // PUNCH_CONFIRM_V2: [tag | static_i(32) | eph_i(32) | ct(1088) | mac2(32)]
@@ -646,10 +736,22 @@ impl HolePuncher {
         confirm.extend_from_slice(&mlkem_ct);
         confirm.extend_from_slice(&mac2);
         for attempt in 0..3 {
+            if self.sessions.lock().unwrap().confirming[&node_id].superseded {
+                return Err(OverlayError::HolePunch("dial superseded".into()));
+            }
             self.socket
                 .send_to(&confirm, addr)
                 .await
                 .map_err(OverlayError::Io)?;
+            if attempt == 0 {
+                let mut sessions = self.sessions.lock().unwrap();
+                let previous = sessions
+                    .active
+                    .get(&node_id)
+                    .filter(|s| s.remote_addr == addr)
+                    .map(|s| s.id);
+                sessions.confirming.get_mut(&node_id).unwrap().replaces = previous;
+            }
             if attempt < 2 {
                 sleep(CONFIRM_RETRY_INTERVAL).await;
             }
@@ -806,11 +908,6 @@ impl HolePuncher {
         ack.extend_from_slice(&our_eph_pub);
         ack.extend_from_slice(&mlkem_ek);
         ack.extend_from_slice(&mac1);
-        self.socket
-            .send_to(&ack, from)
-            .await
-            .map_err(OverlayError::Io)?;
-
         self.pending.write().await.insert(
             key,
             PendingHandshake {
@@ -820,12 +917,13 @@ impl HolePuncher {
                 dh_es: Zeroizing::new(dh_es),
                 dh_se: Zeroizing::new(dh_se),
                 mlkem_seed: mlkem.seed_bytes(),
-                ack,
+                ack: ack.clone(),
                 peer_addr: from,
                 created_at: tokio::time::Instant::now(),
             },
         );
 
+        self.socket.send_to(&ack, from).await?;
         tracing::debug!(%from, "Sent authenticated PUNCH_ACK_V2, awaiting confirm");
         Ok(())
     }
@@ -836,7 +934,11 @@ impl HolePuncher {
     /// ML-KEM secret, then promotes the pending handshake to a full session.
     /// Returns the peer's node ID on success so the caller can emit
     /// PeerConnected.
-    pub async fn handle_punch_confirm(&self, from: SocketAddr, data: &[u8]) -> Result<String> {
+    pub async fn handle_punch_confirm(
+        &self,
+        from: SocketAddr,
+        data: &[u8],
+    ) -> Result<(String, ConnectionId)> {
         if data.len() != 1185 || data[0] != TAG_PUNCH_CONFIRM_V2 {
             return Err(OverlayError::HolePunch(
                 "invalid PUNCH_CONFIRM_V2 packet".into(),
@@ -849,14 +951,9 @@ impl HolePuncher {
         let node_id = hex::encode(peer_static);
         let key = (peer_static, peer_eph);
 
-        // Evict stale pendings first.
-        {
-            let mut pending = self.pending.write().await;
-            pending.retain(|_, p| p.created_at.elapsed() < PENDING_TTL);
-        }
-
+        let mut pending_map = self.pending.write().await;
+        pending_map.retain(|_, p| p.created_at.elapsed() < PENDING_TTL);
         let pending = {
-            let mut pending_map = self.pending.write().await;
             let Some(pending) = pending_map.get(&key) else {
                 return Err(OverlayError::HolePunch(format!(
                     "no pending handshake for {}",
@@ -895,39 +992,20 @@ impl HolePuncher {
         ));
 
         let local_pub = *self.local_keypair.public.as_bytes();
+        let connection = ConnectionId::fresh();
         {
-            let mut sessions = self.sessions.write().await;
-            sessions.retain(|_, s| s.created_at.elapsed() < SESSION_TTL);
-            if sessions
-                .iter()
-                .filter(|(id, session)| **id != node_id && session.remote_addr.ip() == from.ip())
-                .count()
-                >= MAX_SESSIONS_PER_IP
-            {
-                return Err(OverlayError::HolePunch(
-                    "too many hole-punch sessions from this address".into(),
-                ));
-            }
+            let mut sessions = self.sessions.lock().unwrap();
             // On crossed confirmations both peers prefer the same initiator.
-            if let Some(outbound) = self.confirming.lock().unwrap().get_mut(&node_id) {
-                if local_pub < peer_static {
-                    return Err(OverlayError::HolePunch("simultaneous outgoing dial".into()));
-                }
+            if local_pub < peer_static && sessions.confirming.contains_key(&node_id) {
+                return Err(OverlayError::HolePunch("simultaneous outgoing dial".into()));
+            }
+            sessions.admit(&node_id, from)?;
+            if let Some(outbound) = sessions.confirming.get_mut(&node_id) {
                 outbound.superseded = true;
             }
-            if !sessions.contains_key(&node_id) && sessions.len() >= MAX_SESSIONS {
-                if let Some(oldest) = sessions
-                    .iter()
-                    .min_by_key(|(_, s)| s.created_at)
-                    .map(|(k, _)| k.clone())
-                {
-                    sessions.remove(&oldest);
-                    if let Ok(mut evicted) = self.evicted.lock() {
-                        evicted.push(oldest);
-                    }
-                }
-            }
+            pending_map.retain(|(remote, _), _| *remote != peer_static);
             let session = PeerSession {
+                id: connection,
                 remote_endpoint: Endpoint::new(node_id.clone(), from),
                 remote_addr: from,
                 shared_key: session_key,
@@ -937,46 +1015,84 @@ impl HolePuncher {
                 recv_counter: 0,
                 created_at: tokio::time::Instant::now(),
             };
-            sessions.insert(node_id.clone(), session);
+            sessions.active.insert(node_id.clone(), session);
         }
+        drop(pending_map);
 
         // One-byte promotion acknowledgement: the initiator does not report
         // PeerConnected until it sees this.
         let _ = self.socket.send_to(&[TAG_CONFIRM_ACK], from).await;
 
         tracing::info!(%from, "Authenticated hole punch established");
-        Ok(node_id)
+        Ok((node_id, connection))
     }
 
     /// Send encrypted data to a connected peer.
     pub async fn send_data(&self, node_id: &str, payload: &[u8]) -> Result<()> {
-        let mut sessions = self.sessions.write().await;
-        let session = sessions
-            .get_mut(node_id)
-            .ok_or_else(|| OverlayError::PeerNotFound(node_id.to_string()))?;
+        self.send_on(node_id, None, payload).await
+    }
 
-        // `+= 1` would panic under overflow-checks after 2^64 messages; use a
-        // checked increment so a long-lived session cannot crash the task.
-        session.send_counter = session.send_counter.checked_add(1).ok_or_else(|| {
-            OverlayError::HolePunch("session send counter exhausted; rekey required".into())
-        })?;
-        let ct =
-            session
-                .shared_key
-                .encrypt(session.send_counter, &session.local_pubkey, payload)?;
+    pub(crate) async fn send_on(
+        &self,
+        node_id: &str,
+        connection: Option<ConnectionId>,
+        payload: &[u8],
+    ) -> Result<()> {
+        loop {
+            self.socket.writable().await?;
+            let mut sessions = self.sessions.lock().unwrap();
+            let session = sessions
+                .active
+                .get_mut(node_id)
+                .filter(|s| connection.is_none_or(|id| s.id == id))
+                .ok_or_else(|| OverlayError::PeerNotFound(node_id.to_string()))?;
 
-        // Include our static node ID so the receiver can select the correct
-        // established session before authenticating and decrypting the packet.
-        let mut pkt = Vec::with_capacity(1 + 32 + ct.len());
-        pkt.push(TAG_DATA);
-        pkt.extend_from_slice(self.local_keypair.public.as_bytes());
-        pkt.extend_from_slice(&ct);
+            // `+= 1` would panic under overflow-checks after 2^64 messages; use a
+            // checked increment so a long-lived session cannot crash the task.
+            session.send_counter = session.send_counter.checked_add(1).ok_or_else(|| {
+                OverlayError::HolePunch("session send counter exhausted; rekey required".into())
+            })?;
+            let ct =
+                session
+                    .shared_key
+                    .encrypt(session.send_counter, &session.local_pubkey, payload)?;
 
-        self.socket
-            .send_to(&pkt, session.remote_addr)
-            .await
-            .map_err(OverlayError::Io)?;
-        Ok(())
+            // Include our static node ID so the receiver can select the correct
+            // established session before authenticating and decrypting the packet.
+            let mut pkt = Vec::with_capacity(1 + 32 + ct.len());
+            pkt.push(TAG_DATA);
+            pkt.extend_from_slice(self.local_keypair.public.as_bytes());
+            pkt.extend_from_slice(&ct);
+
+            match self.socket.try_send_to(&pkt, session.remote_addr) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                result => return result.map(|_| ()).map_err(OverlayError::Io),
+            }
+        }
+    }
+
+    pub(crate) fn current(&self, node_id: &str) -> Option<ConnectionId> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .active
+            .get(node_id)
+            .map(|s| s.id)
+    }
+
+    pub(crate) fn disconnect_if_current(&self, node_id: &str, connection: ConnectionId) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions
+            .active
+            .get(node_id)
+            .is_some_and(|s| s.id == connection)
+        {
+            sessions.active.remove(node_id);
+            sessions.retired.push((node_id.to_owned(), connection));
+            self.retired.notify_one();
+            return true;
+        }
+        false
     }
 
     /// Decrypt application data received from a connected peer.
@@ -984,8 +1100,9 @@ impl HolePuncher {
     /// The packet must be the encrypted payload after the outer `TAG_DATA` byte.
     /// Rejects replayed packets by tracking the highest received counter.
     pub async fn decrypt_data(&self, node_id: &str, packet: &[u8]) -> Result<Vec<u8>> {
-        let mut sessions = self.sessions.write().await;
+        let mut sessions = self.sessions.lock().unwrap();
         let session = sessions
+            .active
             .get_mut(node_id)
             .ok_or_else(|| OverlayError::PeerNotFound(node_id.to_string()))?;
         Self::decrypt(session, packet)
@@ -995,17 +1112,21 @@ impl HolePuncher {
         &self,
         node_id: &str,
         packet: &[u8],
-    ) -> Result<Option<Vec<u8>>> {
-        let mut sessions = self.sessions.write().await;
+    ) -> Result<Option<(ConnectionId, Vec<u8>)>> {
+        let mut sessions = self.sessions.lock().unwrap();
         let result = sessions
+            .active
             .get_mut(node_id)
             .ok_or_else(|| OverlayError::PeerNotFound(node_id.to_string()))
-            .and_then(|session| Self::decrypt(session, packet));
+            .and_then(|session| Self::decrypt(session, packet).map(|data| (session.id, data)));
         if result.is_ok() {
             return result.map(Some);
         }
-        let mut confirming = self.confirming.lock().unwrap();
-        let Some(pending) = confirming.get_mut(node_id) else {
+        let Some(pending) = sessions
+            .confirming
+            .get_mut(node_id)
+            .filter(|p| !p.superseded)
+        else {
             return result.map(Some);
         };
         let payload = Self::decrypt(&mut pending.session, packet)?;
@@ -1034,8 +1155,9 @@ impl HolePuncher {
     #[cfg(test)]
     pub(crate) async fn session_key_bytes(&self, node_id: &str) -> Option<[u8; 32]> {
         self.sessions
-            .read()
-            .await
+            .lock()
+            .unwrap()
+            .active
             .get(node_id)
             .map(|session| session.shared_key.as_bytes())
     }
@@ -1043,37 +1165,22 @@ impl HolePuncher {
     /// Returns true if a session exists to the given socket address.
     pub async fn is_connected_addr(&self, addr: SocketAddr) -> bool {
         self.sessions
-            .read()
-            .await
+            .lock()
+            .unwrap()
+            .active
             .values()
             .any(|session| session.remote_addr == addr)
     }
 
     /// Returns true if a session exists for the given node ID.
     pub async fn is_connected(&self, node_id: &str) -> bool {
-        self.sessions.read().await.contains_key(node_id)
+        self.current(node_id).is_some()
     }
 
-    /// Remove idle sessions and return their node IDs.
-    pub async fn evict_expired(&self) -> Vec<String> {
-        let mut sessions = self.sessions.write().await;
-        let expired: Vec<String> = sessions
-            .iter()
-            .filter(|(_, session)| session.created_at.elapsed() >= SESSION_TTL)
-            .map(|(node_id, _)| node_id.clone())
-            .collect();
-        for node_id in &expired {
-            sessions.remove(node_id);
-        }
-        expired
-    }
-
-    /// Drain sessions evicted because the peer table was full.
-    pub fn drain_evicted(&self) -> Vec<String> {
-        self.evicted
-            .lock()
-            .map(|mut evicted| std::mem::take(&mut *evicted))
-            .unwrap_or_default()
+    pub(crate) fn drain_retired(&self) -> Vec<(String, ConnectionId)> {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.expire();
+        std::mem::take(&mut sessions.retired)
     }
 
     pub(crate) fn socket(&self) -> Arc<UdpSocket> {
@@ -1083,8 +1190,9 @@ impl HolePuncher {
     /// Snapshot active sessions as node ID -> remote socket address.
     pub(crate) async fn session_snapshot(&self) -> HashMap<String, SocketAddr> {
         self.sessions
-            .read()
-            .await
+            .lock()
+            .unwrap()
+            .active
             .iter()
             .map(|(node_id, session)| (node_id.clone(), session.remote_addr))
             .collect()
@@ -1092,7 +1200,7 @@ impl HolePuncher {
 
     /// Returns the number of active sessions.
     pub async fn session_count(&self) -> usize {
-        self.sessions.read().await.len()
+        self.sessions.lock().unwrap().active.len()
     }
 }
 
@@ -1123,6 +1231,74 @@ mod tests {
     use crate::crypto::NodeKeypair;
 
     #[tokio::test]
+    async fn delayed_crossed_confirmation_cannot_replace_the_winner() {
+        async fn peer() -> (Endpoint, Arc<HolePuncher>) {
+            let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let keys = NodeKeypair::generate();
+            let endpoint = Endpoint::new(keys.node_id(), socket.local_addr().unwrap());
+            (endpoint, Arc::new(HolePuncher::new(socket, keys)))
+        }
+        async fn until(hp: &HolePuncher, tag: u8) -> Vec<u8> {
+            let mut buf = [0; 4096];
+            loop {
+                let (n, addr) = hp.socket.recv_from(&mut buf).await.unwrap();
+                hp.ingest(&buf[..n], addr);
+                if buf[0] == tag {
+                    return buf[..n].to_vec();
+                }
+                if buf[0] == TAG_PUNCH_V2 {
+                    hp.handle_punch(addr, &buf[..n]).await.unwrap();
+                }
+            }
+        }
+        for delayed in [false, true] {
+            timeout(Duration::from_secs(5), async {
+                let mut a = peer().await;
+                let mut b = peer().await;
+                if a.0.node_id > b.0.node_id {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                let ((low, l), (high, h)) = (a, b);
+                let punch = |hp: Arc<HolePuncher>, ep: Endpoint| {
+                    tokio::spawn(async move { hp.punch(&ep).await })
+                };
+                let mut winner = punch(l.clone(), high.clone());
+                let loser = punch(h.clone(), low.clone());
+                let (other, preferred) = tokio::join!(
+                    until(&l, TAG_PUNCH_CONFIRM_V2),
+                    until(&h, TAG_PUNCH_CONFIRM_V2)
+                );
+                h.handle_punch_confirm(low.addr, &preferred).await.unwrap();
+                until(&l, TAG_CONFIRM_ACK).await;
+                if delayed {
+                    (&mut winner).await.unwrap().unwrap();
+                }
+                assert!(l.handle_punch_confirm(high.addr, &other).await.is_err());
+                if !delayed {
+                    winner.await.unwrap().unwrap();
+                }
+                loser.abort();
+                let _ = loser.await;
+                for ((src, sender), (dst, receiver)) in
+                    [((&low, &l), (&high, &h)), ((&high, &h), (&low, &l))]
+                {
+                    sender.send_data(&dst.node_id, b"ok").await.unwrap();
+                    let data = until(receiver, TAG_DATA).await;
+                    assert_eq!(
+                        receiver
+                            .decrypt_data(&src.node_id, &data[33..])
+                            .await
+                            .unwrap(),
+                        b"ok"
+                    );
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn test_holepuncher_session_count_starts_zero() {
         let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let kp = NodeKeypair::generate();
@@ -1148,9 +1324,10 @@ mod tests {
 
         let peer_id = hex::encode([0x44u8; 32]);
         let peer_addr: SocketAddr = "127.0.0.1:41000".parse().unwrap();
-        hp.sessions.write().await.insert(
+        hp.sessions.lock().unwrap().active.insert(
             peer_id.clone(),
             PeerSession {
+                id: ConnectionId::fresh(),
                 remote_endpoint: Endpoint::new(peer_id.clone(), peer_addr),
                 remote_addr: peer_addr,
                 shared_key: SharedKey::from_raw([9u8; 32]),

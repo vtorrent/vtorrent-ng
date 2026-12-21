@@ -47,4 +47,5 @@ pub mod spv_sync;
 pub mod state;
 pub mod swap_reconciliation;
 pub mod swap_recovery;
+pub mod sync_status;
 pub mod ws;

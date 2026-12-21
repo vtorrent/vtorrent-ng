@@ -708,11 +708,19 @@ async fn start_testnet_node<R: tauri::Runtime + 'static>(
     app: &tauri::AppHandle<R>,
     dir: &std::path::Path,
 ) -> Result<NodeInfoResult> {
+    start_testnet_node_at(app, dir, "127.0.0.1:0").await
+}
+
+async fn start_testnet_node_at<R: tauri::Runtime + 'static>(
+    app: &tauri::AppHandle<R>,
+    dir: &std::path::Path,
+    listen: &str,
+) -> Result<NodeInfoResult> {
     use tauri::Manager;
 
     let _guard = START_NODE_TEST_LOCK.lock().await;
     std::env::set_var("VTORRENT_TEST_NODE_DATA_DIR", dir.join("node"));
-    std::env::set_var("VTORRENT_TEST_NODE_LISTEN", "127.0.0.1:0");
+    std::env::set_var("VTORRENT_TEST_NODE_LISTEN", listen);
     let result = start_node_with_app(
         app.clone(),
         app.state::<AppState>(),
@@ -725,6 +733,69 @@ async fn start_testnet_node<R: tauri::Runtime + 'static>(
     std::env::remove_var("VTORRENT_TEST_NODE_DATA_DIR");
     std::env::remove_var("VTORRENT_TEST_NODE_LISTEN");
     result
+}
+
+#[tokio::test]
+async fn occupied_listener_never_publishes_a_running_node() {
+    use tauri::Manager;
+    use tokio::net::TcpListener;
+    use vtorrent_node::events::{channel, NodeEvent};
+    use vtorrent_node::node::{Node, NodeConfig};
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::tempdir().unwrap();
+    state.set_app_data_dir(dir.path().to_owned());
+    let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = held.local_addr().unwrap();
+    let listen = addr.to_string();
+    let start = || start_testnet_node_at(app.handle(), dir.path(), &listen);
+    let first = start().await;
+    let status = get_node_info(state.clone()).await.unwrap();
+    assert!(first.is_err() && !status.running && state.node.lock().await.is_none());
+    assert!(state.chat_worker.lock().await.is_none());
+    drop(held);
+    assert!(start().await.unwrap().running);
+    let mut config = NodeConfig {
+        listen_addr: "127.0.0.1:0".into(),
+        data_dir: dir.path().join("peer"),
+        ..NodeConfig::default()
+    };
+    apply_testnet_profile(&mut config, vec![listen]);
+    config.use_overlay = false;
+    let mut peer = Node::new(config).unwrap();
+    let (tx, mut rx) = channel(32);
+    peer.set_event_sender(tx);
+    let stop = peer.stop_handle();
+    let other = tokio::spawn(async move { peer.start().await });
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            if let NodeEvent::PeerConnected {
+                addr: remote,
+                version,
+                ..
+            } = &*rx.recv().await.unwrap()
+            {
+                assert_eq!((*remote, *version), (addr, 5));
+                break;
+            }
+        }
+        while get_node_info(state.clone()).await.unwrap().connections == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(get_node_info(state.clone()).await.unwrap().connections, 1);
+        crate::commands::wallet::lock_wallet(state.clone())
+            .await
+            .unwrap();
+        let _rebound = TcpListener::bind(addr).await.unwrap();
+        stop.send(true).unwrap();
+        other.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

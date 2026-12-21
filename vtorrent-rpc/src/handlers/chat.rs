@@ -2134,6 +2134,7 @@ mod tests {
                 if let OverlayEvent::DataReceived {
                     from_node_id,
                     payload,
+                    ..
                 } = event
                 {
                     let Some(inner) = decode_chat_netmessage(&payload) else {
@@ -2507,6 +2508,7 @@ mod tests {
                     OverlayEvent::DataReceived {
                         from_node_id,
                         payload,
+                        ..
                     } => {
                         let Some(inner) = decode_chat_netmessage(&payload) else {
                             continue;

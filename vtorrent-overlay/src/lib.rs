@@ -31,6 +31,7 @@ pub mod stun;
 
 pub use endpoint::Endpoint;
 pub use error::OverlayError;
+pub use holepunch::ConnectionId;
 pub use overlay::{Overlay, OverlayConfig, OverlayEvent};
 pub use relay::{
     ChatRelayOutcome, CHAT_RELAY_BYTES_GLOBAL_PER_MINUTE, CHAT_RELAY_BYTES_PER_PEER_PER_MINUTE,
