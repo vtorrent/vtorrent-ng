@@ -1221,6 +1221,51 @@ mod tests {
     }
 
     #[test]
+    fn buffered_bytes_cannot_dispute_the_verified_mebibyte() {
+        const MIB: u64 = 1 << 20;
+        for previous in [0, 2 * MIB] {
+            for buffered in [0, 32 * 1024, 128 * 1024] {
+                let mut account = PeerBandwidthAccount::new("VPeer".into());
+                let mut peer = PeerBandwidthAccount::new("VUs".into());
+                account.record_download(MIB);
+                peer.record_upload(previous + MIB + buffered);
+                let first = build_receipt(&peer, [1; 20], 0, 1, "VPeer", 1);
+                assert!(account.record_receipt_with_partial_pieces(first, buffered));
+                let agreement = account
+                    .agreed_owed()
+                    .expect("buffered data disputed a verified piece");
+                assert_eq!(agreement.bytes, MIB);
+                assert_eq!(agreement.satoshis, 48_828);
+                account.settle_agreed(1, agreement.satoshis, agreement.bytes);
+                account.record_download(MIB / 4);
+                peer.record_upload(MIB / 4 - buffered);
+                assert!(account.record_receipt(build_receipt(&peer, [1; 20], 0, 2, "VPeer", 2)));
+                assert_eq!(account.agreed_owed().unwrap().bytes, MIB / 4);
+            }
+        }
+    }
+
+    #[test]
+    fn discarded_bytes_precede_verified_credit() {
+        const MIB: u64 = 1 << 20;
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        let mut peer = PeerBandwidthAccount::new("VUs".into());
+        peer.record_upload(MIB / 8);
+        assert!(account.record_receipt_with_partial_pieces(
+            build_receipt(&peer, [1; 20], 0, 1, "VPeer", 1),
+            MIB / 8
+        ));
+        account.record_download(MIB);
+        peer.record_upload(7 * MIB / 8);
+        assert!(account.record_receipt(build_receipt(&peer, [1; 20], 0, 2, "VPeer", 2)));
+        assert_eq!(account.agreed_owed(), None);
+        account.clear_disputed_receipt();
+        peer.record_upload(MIB / 8);
+        assert!(account.record_receipt(build_receipt(&peer, [1; 20], 0, 3, "VPeer", 3)));
+        assert_eq!(account.agreed_owed().unwrap().bytes, MIB);
+    }
+
+    #[test]
     fn a_receipt_mid_piece_does_not_discount_verified_bytes_later() {
         const VERIFIED: u64 = 17 * 256 * 1024;
         const PARTIAL: u64 = 160 * 1024;
