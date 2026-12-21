@@ -660,6 +660,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
         &data_dir,
         state.incentive_budget_sats(),
         state.incentive_payment_cap_sats(),
+        crate::incentive::worker::RetryPolicy::Desktop,
     )
     .await
     .map_err(|error| {

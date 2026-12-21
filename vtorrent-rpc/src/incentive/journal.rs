@@ -62,12 +62,13 @@ pub struct JsonlJournal {
     state: Mutex<State>,
 }
 
-fn key(info_hash: &[u8; 20], peer: &str, receipt_epoch: u64) -> String {
+pub(super) fn key(info_hash: &[u8; 20], peer: &str, receipt_epoch: u64) -> String {
     format!("{}:{}:{}", hex::encode(info_hash), peer, receipt_epoch)
 }
 
 impl JsonlJournal {
-    pub fn open(path: &Path) -> anyhow::Result<Self> {
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind::InvalidData};
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -91,11 +92,14 @@ impl JsonlJournal {
                 match serde_json::from_slice::<JournalRecord>(raw) {
                     Ok(record) => {
                         if record.version != VERSION {
-                            anyhow::bail!(
-                                "incentive journal {} has unsupported version {}",
-                                path.display(),
-                                record.version
-                            );
+                            return Err(Error::new(
+                                InvalidData,
+                                format!(
+                                    "incentive journal {} has unsupported version {}",
+                                    path.display(),
+                                    record.version
+                                ),
+                            ));
                         }
                         if let Some(total) = record.emitted_total {
                             emitted_total = total;
@@ -104,10 +108,16 @@ impl JsonlJournal {
                             (record.info_hash.as_deref(), record.peer_address.as_deref())
                         {
                             let Ok(info_bytes) = hex::decode(info) else {
-                                anyhow::bail!("incentive journal has an invalid info hash");
+                                return Err(Error::new(
+                                    InvalidData,
+                                    "incentive journal has an invalid info hash",
+                                ));
                             };
                             let Ok(info_hash) = <[u8; 20]>::try_from(info_bytes) else {
-                                anyhow::bail!("incentive journal has an invalid info hash length");
+                                return Err(Error::new(
+                                    InvalidData,
+                                    "incentive journal has an invalid info hash length",
+                                ));
                             };
                             let receipt_epoch = record.receipt_epoch;
                             let entry = key(&info_hash, peer, receipt_epoch);
@@ -132,12 +142,10 @@ impl JsonlJournal {
                         // A crash during append can leave a partial last line.
                         // Any other invalid line is corruption: fail closed.
                         if has_newline {
-                            return Err(error).map_err(|error| {
-                                anyhow::anyhow!(
-                                    "corrupt incentive journal {}: {error}",
-                                    path.display()
-                                )
-                            });
+                            return Err(Error::new(
+                                InvalidData,
+                                format!("corrupt incentive journal {}: {error}", path.display()),
+                            ));
                         }
                         break;
                     }

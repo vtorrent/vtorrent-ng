@@ -7,7 +7,7 @@ pub mod activity_journal;
 pub mod chat_runtime;
 pub mod commands;
 pub mod error;
-pub mod incentive;
+pub use vtorrent_rpc::incentive;
 pub mod state;
 
 #[cfg(test)]

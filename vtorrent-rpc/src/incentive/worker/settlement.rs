@@ -1,0 +1,308 @@
+use super::*;
+use crate::incentive::journal::key;
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+pub(super) struct Settlement {
+    pub rpc: RpcAppState,
+    pub ledger: IncentiveLedger,
+    pub path: PathBuf,
+    pub journal: Arc<dyn IncentiveJournal>,
+    pub intents: Arc<IntentStore>,
+    pub budget: u64,
+    pub cap: u64,
+    pub policy: RetryPolicy,
+}
+
+fn invalid(reason: &'static str) -> Error {
+    Error::new(ErrorKind::InvalidData, reason)
+}
+
+impl Settlement {
+    pub async fn recover(&mut self, journal: &JsonlJournal) -> Result<()> {
+        let mut records = journal.accounts();
+        let mut live = HashSet::new();
+        for session in self.rpc.torrent_sessions.read().await.list_sessions() {
+            for (peer, account) in &session.incentive_accounts {
+                live.insert(key(
+                    &session.metainfo.info_hash,
+                    peer,
+                    account.receipt_epoch,
+                ));
+            }
+        }
+        records.retain(|r| !live.contains(&key(&r.info_hash, &r.peer_address, r.receipt_epoch)));
+        self.ledger
+            .merge_journal(records.clone(), vtorrent_core::time::now_secs());
+        let mut ids = HashSet::new();
+        let mut pending = HashSet::new();
+        for debt in &self.ledger.debts {
+            let (hash, epoch) = incentive_debt_identity(&debt.key);
+            if key(&hash, &debt.peer_address, epoch) != debt.key
+                || !ids.insert(debt.id)
+                || !live.insert(debt.key.clone())
+                || debt.id >= self.ledger.next_id
+            {
+                return Err(invalid("Conflicting incentive debt identity"));
+            }
+            if let Some(id) = debt.pending_txid {
+                if !pending.insert(id)
+                    || debt.pending_satoshis == 0
+                    || debt.pending_satoshis > debt.unpaid_satoshis
+                {
+                    return Err(invalid("Conflicting pending incentive debt"));
+                }
+            }
+        }
+        let total = self.ledger.emitted_total.max(journal.emitted_total());
+        let mut retired = HashSet::new();
+        let mut identities = HashSet::new();
+        let mut replay = Vec::new();
+        for intent in self.intents.list() {
+            let identity = intent.identity();
+            let tx = intent.transaction()?;
+            let debt = self
+                .ledger
+                .debts
+                .iter_mut()
+                .find(|d| d.key == identity)
+                .ok_or_else(|| invalid("Payment intent has no matching debt"))?;
+            if !identities.insert(identity)
+                || debt.peer_address != intent.peer_address
+                || (intent.account_key.starts_with("ledger\0")
+                    && intent.account_key != format!("ledger\0{}", debt.id))
+            {
+                return Err(invalid("Conflicting incentive account identity"));
+            }
+            if debt.last_confirmed_txid == Some(intent.txid) {
+                retired.insert(intent.txid);
+                continue;
+            }
+            if let Some(id) = debt.pending_txid {
+                if id != intent.txid || debt.pending_satoshis != intent.amount_satoshis {
+                    return Err(invalid("Conflicting pending incentive payment"));
+                }
+            } else if !pending.insert(intent.txid) {
+                return Err(invalid("Duplicate incentive transaction"));
+            } else if !debt.payment_in_flight {
+                debt.review_required = true;
+                debt.last_error =
+                    Some("Prior payment needs review. Its budget charge was retained.".into());
+                continue;
+            }
+            if intent.amount_satoshis == 0 || intent.amount_satoshis > debt.unpaid_satoshis {
+                return Err(invalid("Invalid incentive payment amount"));
+            }
+            debt.payment_in_flight = false;
+            debt.pending_txid = Some(intent.txid);
+            debt.pending_satoshis = intent.amount_satoshis;
+            replay.push((intent.txid, tx));
+        }
+        for debt in &mut self.ledger.debts {
+            if debt.pending_txid.is_none() {
+                debt.payment_in_flight = false;
+            }
+        }
+        self.confirm_ledger(&mut retired).await;
+        self.checkpoint(total).await?;
+        self.intents.retire(&retired)?;
+        // Once copied, only the ledger advances this epoch's payment state.
+        for mut record in records {
+            let identity = key(
+                &record.info_hash,
+                &record.peer_address,
+                record.receipt_epoch,
+            );
+            if self.ledger.debts.iter().any(|d| d.key == identity) {
+                journal
+                    .remove(record.info_hash, &record.peer_address, record.receipt_epoch)
+                    .map_err(Error::other)?;
+            } else if record.account.payment_in_flight {
+                record.account.payment_in_flight = false;
+                record.account.state_version = record.account.state_version.saturating_add(1);
+                journal
+                    .upsert(
+                        record.info_hash,
+                        &record.peer_address,
+                        record.receipt_epoch,
+                        &record.account,
+                    )
+                    .map_err(Error::other)?;
+            }
+        }
+        self.ledger.debts.retain(|d| d.blocks_removal());
+        for (id, tx) in replay {
+            if retired.contains(&id)
+                || self
+                    .rpc
+                    .chain
+                    .lock()
+                    .await
+                    .get_transaction_owned(&id)
+                    .is_some()
+                || self.rpc.mempool.lock().await.get_transaction(&id).is_some()
+            {
+                continue;
+            }
+            if let Err(e) = vtorrent_wallet_service::broadcast_incentive_payment(
+                &self.rpc.chain,
+                &self.rpc.mempool,
+                self.rpc.tx_submit.as_ref(),
+                &tx,
+                &hex::encode(id),
+            )
+            .await
+            {
+                tracing::warn!("Original incentive payment remains pending: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    async fn checkpoint(&mut self, total: u64) -> Result<()> {
+        let reducing = total < self.ledger.emitted_total;
+        if reducing && !journal_set_budget(&self.journal, total).await {
+            return Err(Error::other("Could not release incentive budget"));
+        }
+        self.ledger.emitted_total = total;
+        self.ledger.save(&self.path)?;
+        if !reducing && !journal_set_budget(&self.journal, total).await {
+            return Err(Error::other("Could not persist incentive budget"));
+        }
+        Ok(())
+    }
+
+    async fn persist(&self, updates: Vec<JournalAccountUpdate>) -> Result<()> {
+        for (hash, peer, account) in updates {
+            if !journal_upsert(&self.journal, hash, &peer, account.receipt_epoch, &account).await {
+                return Err(Error::other("Incentive account was not saved"));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn apply_results(&mut self, results: &[PaymentResult]) -> Result<()> {
+        if results.is_empty() {
+            return Ok(());
+        }
+        let mut total = self.ledger.emitted_total;
+        let now = vtorrent_core::time::now_secs();
+        let (_, debts) =
+            apply_ledger_payment_results(&mut self.ledger, results, now, &mut total, self.policy);
+        let (updates, accounts) = {
+            let mut sessions = self.rpc.torrent_sessions.write().await;
+            apply_session_payment_results(&mut sessions, results, now, &mut total)
+        };
+        if debts.len() + accounts.len() != results.len() {
+            return Err(invalid("Missing incentive account for payment result"));
+        }
+        self.persist(updates).await?;
+        self.checkpoint(total).await
+    }
+
+    async fn confirmed(&self, id: &[u8; 32]) -> bool {
+        let chain = self.rpc.chain.lock().await;
+        chain
+            .get_transaction_owned(id)
+            .is_some_and(|(_, _, height)| payment_is_final(chain.best_height(), height))
+    }
+
+    async fn confirm_ledger(&mut self, retired: &mut HashSet<[u8; 32]>) {
+        for debt in &self.ledger.debts {
+            if let Some(id) = debt.pending_txid {
+                if self.confirmed(&id).await {
+                    retired.insert(id);
+                }
+            }
+        }
+        for debt in &mut self.ledger.debts {
+            if debt.pending_txid.is_some_and(|id| retired.contains(&id)) {
+                debt.confirm_payment(debt.pending_satoshis);
+            }
+        }
+    }
+
+    async fn confirm_payments(&mut self) -> Result<()> {
+        let mut retired = HashSet::new();
+        self.confirm_ledger(&mut retired).await;
+        let pending: Vec<_> = self
+            .rpc
+            .torrent_sessions
+            .read()
+            .await
+            .list_sessions()
+            .into_iter()
+            .flat_map(|s| {
+                s.incentive_accounts
+                    .values()
+                    .filter_map(|a| a.pending_payment.map(|p| p.txid))
+            })
+            .collect();
+        for id in pending {
+            if self.confirmed(&id).await {
+                retired.insert(id);
+            }
+        }
+        if retired.is_empty() {
+            return Ok(());
+        }
+        let mut updates = Vec::new();
+        {
+            let mut sessions = self.rpc.torrent_sessions.write().await;
+            for session in sessions.sessions_mut() {
+                for (peer, account) in &mut session.incentive_accounts {
+                    if account
+                        .pending_payment
+                        .is_some_and(|p| retired.contains(&p.txid))
+                    {
+                        account.payment_confirmed();
+                        updates.push((session.metainfo.info_hash, peer.clone(), account.clone()));
+                    }
+                }
+            }
+        }
+        self.persist(updates).await?;
+        self.ledger.save(&self.path)?;
+        self.intents.retire(&retired)
+    }
+
+    pub async fn tick(&mut self, results: &[PaymentResult], sender: &PaymentSender) -> Result<()> {
+        self.apply_results(results).await?;
+        self.confirm_payments().await?;
+        let (changed, durable) = drain_retry_requests(
+            &self.rpc.incentive_retry_requests,
+            &self.rpc.torrent_sessions,
+            &self.journal,
+            &mut self.ledger,
+        )
+        .await;
+        if !durable {
+            return Err(Error::other("Could not save incentive retry"));
+        }
+        let mut total = self.ledger.emitted_total;
+        let now = vtorrent_core::time::now_secs();
+        let (mut due, _) =
+            select_due_ledger_payments(&mut self.ledger, now, self.cap, self.budget, &mut total);
+        let mut updates = Vec::new();
+        {
+            let mut sessions = self.rpc.torrent_sessions.write().await;
+            select_due_session_payments(
+                &mut sessions,
+                now,
+                self.cap,
+                self.budget,
+                &mut total,
+                &mut updates,
+                &mut due,
+            );
+        }
+        self.persist(updates).await?;
+        if changed || !due.is_empty() {
+            self.checkpoint(total).await?;
+            for payment in due {
+                sender.emit(payment);
+            }
+        }
+        Ok(())
+    }
+}

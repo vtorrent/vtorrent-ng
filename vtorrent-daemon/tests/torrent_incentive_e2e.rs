@@ -876,7 +876,7 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
     daemon.stop().await;
 
     let intents = read_intents(&intent_path);
-    assert!(intents.len() <= 1, "unexpected extra payment intents");
+    assert_eq!(intents.len(), 1, "missing or extra pending payment intents");
     if let Some(intent) = intents.first() {
         assert_eq!(
             intent["peer_address"].as_str(),
@@ -987,7 +987,7 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
     );
 
     let intents = read_intents(&intent_path);
-    assert!(intents.len() <= 1, "unexpected extra intents after restart");
+    assert_eq!(intents.len(), 1, "missing or extra intents after restart");
     if let Some(intent) = intents.first() {
         assert!(value_is_txid(&intent["txid"], &txid_bytes(&payment_txid)));
     }

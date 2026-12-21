@@ -185,6 +185,9 @@ pub struct PeerBandwidthAccount {
     /// mempool, the account becomes payable again.
     #[serde(default)]
     pub pending_payment: Option<PendingPayment>,
+    /// Allows replay to recognize a completed installment after interrupted cleanup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_confirmed_payment: Option<[u8; 32]>,
     /// Monotonic version for journal writes. Incremented on every receipt,
     /// settlement, or payment-state change so an older clone cannot overwrite
     /// a newer durable record.
@@ -243,6 +246,7 @@ impl PeerBandwidthAccount {
             last_payment_error: None,
             last_payment_failed_at: 0,
             pending_payment: None,
+            last_confirmed_payment: None,
             state_version: 0,
         }
     }
@@ -428,6 +432,7 @@ impl PeerBandwidthAccount {
     /// The pending payment was observed in a confirmed block.
     pub fn payment_confirmed(&mut self) {
         if let Some(pending) = self.pending_payment.take() {
+            self.last_confirmed_payment = Some(pending.txid);
             self.mark_paid(pending.satoshis);
         }
         self.payment_in_flight = false;
