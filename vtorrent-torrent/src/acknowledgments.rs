@@ -89,10 +89,6 @@ fn write_snapshot_to(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
         std::fs::rename(&temporary, path)?;
         #[cfg(unix)]
         File::open(directory)?.sync_all()?;
@@ -188,13 +184,31 @@ struct HistoryStorage {
     writers: tokio_util::task::TaskTracker,
 }
 
-#[derive(Debug)]
-pub struct ReceiptHistory {
+#[cfg(test)]
+type PersistHook = Arc<dyn Fn() + Send + Sync>;
+
+struct HistoryInner {
     network: Vec<u8>,
     state: Mutex<HistoryState>,
     gate: tokio::sync::Mutex<()>,
+    apply_gate: tokio::sync::Mutex<()>,
     storage: Option<HistoryStorage>,
     failed: bool,
+    #[cfg(test)]
+    persist_hook: Mutex<Option<PersistHook>>,
+}
+
+pub struct ReceiptHistory {
+    inner: Arc<HistoryInner>,
+}
+
+impl std::fmt::Debug for ReceiptHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReceiptHistory")
+            .field("network", &self.inner.network)
+            .field("failed", &self.inner.failed)
+            .finish()
+    }
 }
 
 impl Default for ReceiptHistory {
@@ -203,98 +217,22 @@ impl Default for ReceiptHistory {
     }
 }
 
-impl ReceiptHistory {
-    pub fn memory(network: Vec<u8>) -> Self {
+impl HistoryInner {
+    fn new(
+        network: Vec<u8>,
+        state: HistoryState,
+        storage: Option<HistoryStorage>,
+        failed: bool,
+    ) -> Self {
         Self {
             network,
-            state: Mutex::new(HistoryState::default()),
+            state: Mutex::new(state),
             gate: tokio::sync::Mutex::new(()),
-            storage: None,
-            failed: false,
-        }
-    }
-
-    pub fn incomplete(network: Vec<u8>) -> Self {
-        Self {
-            network,
-            state: Mutex::new(HistoryState {
-                entries: HashMap::new(),
-                incomplete: true,
-            }),
-            gate: tokio::sync::Mutex::new(()),
-            storage: None,
-            failed: false,
-        }
-    }
-
-    pub fn open(directory: &Path, network: &[u8], writers: tokio_util::task::TaskTracker) -> Self {
-        let path = directory.join(HISTORY_FILE_NAME);
-        let lock_path = directory.join(LOCK_FILE_NAME);
-        let failure = |storage: Option<HistoryStorage>, error: std::io::Error| {
-            tracing::warn!("Could not open torrent acknowledgment history: {error}");
-            Self {
-                network: network.to_vec(),
-                state: Mutex::new(HistoryState::default()),
-                gate: tokio::sync::Mutex::new(()),
-                storage,
-                failed: true,
-            }
-        };
-        if let Err(error) = std::fs::create_dir_all(directory) {
-            return failure(None, error);
-        }
-        let lock = match open_private(&lock_path, true) {
-            Ok(file) => file,
-            Err(error) => return failure(None, error),
-        };
-        if let Err(error) = fs2::FileExt::try_lock_exclusive(&lock) {
-            return failure(None, error);
-        }
-        let storage = Some(HistoryStorage {
-            path: path.clone(),
-            _lock: lock,
-            writers,
-        });
-        if path.exists() {
-            if let Err(error) = set_private_path(&path) {
-                return failure(storage, error);
-            }
-            match read_history_file(&path) {
-                Ok((incomplete, entries)) => Self {
-                    network: network.to_vec(),
-                    state: Mutex::new(HistoryState {
-                        entries,
-                        incomplete,
-                    }),
-                    gate: tokio::sync::Mutex::new(()),
-                    storage,
-                    failed: false,
-                },
-                Err(error) => failure(storage, error),
-            }
-        } else {
-            let incomplete = [
-                "torrents.json",
-                "incentive-journal.jsonl",
-                "incentive-ledger.json",
-            ]
-            .iter()
-            .any(|name| directory.join(name).exists());
-            let state = HistoryState {
-                entries: HashMap::new(),
-                incomplete,
-            };
-            let bytes = encode_history(&state.entries, state.incomplete, None);
-            match write_snapshot_to(&path, &bytes) {
-                Ok(()) => Self {
-                    network: network.to_vec(),
-                    state: Mutex::new(state),
-                    gate: tokio::sync::Mutex::new(()),
-                    storage,
-                    failed: false,
-                },
-                Err(error) => failure(storage, error),
-            }
+            apply_gate: tokio::sync::Mutex::new(()),
+            storage,
+            failed,
+            #[cfg(test)]
+            persist_hook: Mutex::new(None),
         }
     }
 
@@ -312,7 +250,7 @@ impl ReceiptHistory {
         sha256(&bytes)
     }
 
-    pub async fn observe(
+    async fn observe_owned(
         &self,
         local_address: &str,
         receipt: &BandwidthReceipt,
@@ -398,8 +336,20 @@ impl ReceiptHistory {
             )
         };
         let (key, next, observation, bytes, path, writers) = pending;
+        #[cfg(test)]
+        let hook = self
+            .persist_hook
+            .lock()
+            .ok()
+            .and_then(|mut hook| hook.take());
         let written = writers
-            .spawn_blocking(move || write_snapshot_to(&path, &bytes))
+            .spawn_blocking(move || {
+                #[cfg(test)]
+                if let Some(hook) = hook {
+                    hook();
+                }
+                write_snapshot_to(&path, &bytes)
+            })
             .await
             .map_err(|_| Error::other("history writer failed"))?;
         if let Err(error) = written {
@@ -413,9 +363,132 @@ impl ReceiptHistory {
         state.entries.insert(key, next);
         Ok(observation)
     }
+}
+
+impl ReceiptHistory {
+    pub fn memory(network: Vec<u8>) -> Self {
+        Self {
+            inner: Arc::new(HistoryInner::new(
+                network,
+                HistoryState::default(),
+                None,
+                false,
+            )),
+        }
+    }
+
+    pub fn incomplete(network: Vec<u8>) -> Self {
+        Self {
+            inner: Arc::new(HistoryInner::new(
+                network,
+                HistoryState {
+                    entries: HashMap::new(),
+                    incomplete: true,
+                },
+                None,
+                false,
+            )),
+        }
+    }
+
+    pub fn open(directory: &Path, network: &[u8], writers: tokio_util::task::TaskTracker) -> Self {
+        let path = directory.join(HISTORY_FILE_NAME);
+        let lock_path = directory.join(LOCK_FILE_NAME);
+        let failure = |storage: Option<HistoryStorage>, error: std::io::Error| {
+            tracing::warn!("Could not open torrent acknowledgment history: {error}");
+            Self {
+                inner: Arc::new(HistoryInner::new(
+                    network.to_vec(),
+                    HistoryState::default(),
+                    storage,
+                    true,
+                )),
+            }
+        };
+        if let Err(error) = std::fs::create_dir_all(directory) {
+            return failure(None, error);
+        }
+        let lock = match open_private(&lock_path, true) {
+            Ok(file) => file,
+            Err(error) => return failure(None, error),
+        };
+        if let Err(error) = fs2::FileExt::try_lock_exclusive(&lock) {
+            return failure(None, error);
+        }
+        let storage = Some(HistoryStorage {
+            path: path.clone(),
+            _lock: lock,
+            writers,
+        });
+        if path.exists() {
+            if let Err(error) = set_private_path(&path) {
+                return failure(storage, error);
+            }
+            match read_history_file(&path) {
+                Ok((incomplete, entries)) => Self {
+                    inner: Arc::new(HistoryInner::new(
+                        network.to_vec(),
+                        HistoryState {
+                            entries,
+                            incomplete,
+                        },
+                        storage,
+                        false,
+                    )),
+                },
+                Err(error) => failure(storage, error),
+            }
+        } else {
+            let incomplete = [
+                "torrents.json",
+                "incentive-journal.jsonl",
+                "incentive-ledger.json",
+            ]
+            .iter()
+            .any(|name| directory.join(name).exists());
+            let state = HistoryState {
+                entries: HashMap::new(),
+                incomplete,
+            };
+            let bytes = encode_history(&state.entries, state.incomplete, None);
+            match write_snapshot_to(&path, &bytes) {
+                Ok(()) => Self {
+                    inner: Arc::new(HistoryInner::new(network.to_vec(), state, storage, false)),
+                },
+                Err(error) => failure(storage, error),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn key(&self, local_address: &str, info_hash: &[u8; 20], signer: &str) -> [u8; 32] {
+        self.inner.key(local_address, info_hash, signer)
+    }
+
+    pub async fn observe(
+        &self,
+        local_address: &str,
+        receipt: &BandwidthReceipt,
+        total_uploaded: u64,
+    ) -> std::io::Result<HistoryObservation> {
+        if self.inner.failed {
+            return Err(Error::other("history unavailable"));
+        }
+        let inner = Arc::clone(&self.inner);
+        let local = local_address.to_owned();
+        let receipt = receipt.clone();
+        tokio::spawn(async move { inner.observe_owned(&local, &receipt, total_uploaded).await })
+            .await
+            .map_err(|_| Error::other("history observation cancelled"))?
+    }
+
+    pub(crate) async fn lock_apply(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.inner.apply_gate.lock().await
+    }
 
     pub fn len(&self) -> usize {
-        self.state
+        self.inner
+            .state
             .lock()
             .map(|state| state.entries.len())
             .unwrap_or(0)
@@ -423,6 +496,11 @@ impl ReceiptHistory {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    #[cfg(test)]
+    fn set_persist_hook(&self, hook: PersistHook) {
+        *self.inner.persist_hook.lock().unwrap() = Some(hook);
     }
 }
 
@@ -459,11 +537,16 @@ pub async fn record_verified_receipt(
     source: ReceiptSource,
 ) -> bool {
     tracing::debug!(?source, "Observing verified torrent bandwidth receipt");
-    let (wallet, history, local_epoch, total_uploaded) = {
+    let history = {
         let guard = sessions.read().await;
         let Some(history) = guard.receipt_history() else {
             return false;
         };
+        history
+    };
+    let apply = history.lock_apply().await;
+    let (wallet, local_epoch, total_uploaded, pending_uploads) = {
+        let guard = sessions.read().await;
         let Ok(session) = guard.get_session(session_id) else {
             return false;
         };
@@ -474,9 +557,9 @@ pub async fn record_verified_receipt(
         let account = session.incentive_accounts.get(&receipt.signer);
         (
             session.wallet_address.clone(),
-            history,
             account.map(|account| account.receipt_epoch),
             account.map_or(0, |account| account.total_bytes_uploaded),
+            account.map_or(0, |account| account.bytes_uploaded),
         )
     };
     let credit = match history.observe(&wallet, &receipt, total_uploaded).await {
@@ -505,12 +588,18 @@ pub async fn record_verified_receipt(
             return false;
         };
         if account.receipt_epoch != local_epoch
-            || !account.record_receipt_with_credit_settlement(receipt.clone(), credit, settle_epoch)
+            || !account.record_receipt_with_credit_settlement(
+                receipt.clone(),
+                credit,
+                pending_uploads,
+                settle_epoch,
+            )
         {
             return false;
         }
         (account.clone(), journal)
     };
+    drop(apply);
     if let Some(journal) = journal {
         match journal
             .write_account(receipt.info_hash, receipt.signer, updated)
@@ -541,6 +630,7 @@ mod tests {
     use crate::incentive::PeerBandwidthAccount;
     use crate::metainfo::{Metainfo, TorrentFile};
     use crate::session::TorrentSession;
+    use std::time::Duration;
 
     const MIB: u64 = 1024 * 1024;
 
@@ -588,6 +678,30 @@ mod tests {
         account.peer_epoch = Some(7);
         account.record_upload(uploaded);
         account
+    }
+
+    type HookRelease = Arc<(Mutex<bool>, std::sync::Condvar)>;
+
+    fn blocking_hook() -> (PersistHook, Arc<tokio::sync::Notify>, HookRelease) {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release: HookRelease = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let hook_entered = Arc::clone(&entered);
+        let hook_release = Arc::clone(&release);
+        let hook = Arc::new(move || {
+            hook_entered.notify_one();
+            let (lock, wait) = &*hook_release;
+            let mut ready = lock.lock().unwrap();
+            while !*ready {
+                ready = wait.wait(ready).unwrap();
+            }
+        });
+        (hook, entered, release)
+    }
+
+    fn release_hook(release: &HookRelease) {
+        let (lock, wait) = &**release;
+        *lock.lock().unwrap() = true;
+        wait.notify_all();
     }
 
     fn fresh_account(uploaded: u64) -> PeerBandwidthAccount {
@@ -861,7 +975,309 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upload_after_arrival_is_not_credited_by_earlier_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let tracker = tokio_util::task::TaskTracker::new();
+        let history = Arc::new(ReceiptHistory::open(
+            directory.path(),
+            b"regtest",
+            tracker.clone(),
+        ));
+        assert_eq!(
+            history
+                .observe("VLocal", &receipt(9, 8 * MIB), 8 * MIB)
+                .await
+                .unwrap(),
+            HistoryObservation::Accepted { increase: 8 * MIB }
+        );
+        let mut manager = SessionManager::new();
+        manager.set_receipt_history(Arc::clone(&history));
+        let sessions = Arc::new(RwLock::new(manager));
+        let id = sessions.write().await.add_session(session()).unwrap();
+        sessions
+            .write()
+            .await
+            .get_session_mut(&id)
+            .unwrap()
+            .incentive_accounts
+            .insert("VPeer".into(), {
+                let mut account = PeerBandwidthAccount::new("VPeer".into());
+                account.peer_epoch = Some(7);
+                account.settled_peer_downloaded = 8 * MIB;
+                account.last_receipt_id = 9;
+                account.total_bytes_uploaded = 8 * MIB;
+                account.bytes_uploaded = 512 * 1024;
+                account
+            });
+        let (hook, entered, release) = blocking_hook();
+        history.set_persist_hook(hook);
+        let task_id = id.clone();
+        let task = tokio::spawn({
+            let sessions = Arc::clone(&sessions);
+            async move {
+                record_verified_receipt(
+                    sessions.as_ref(),
+                    &task_id,
+                    receipt(10, 9 * MIB),
+                    ReceiptSource::Seeding,
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        {
+            let mut guard = sessions.write().await;
+            guard
+                .get_session_mut(&id)
+                .unwrap()
+                .incentive_accounts
+                .get_mut("VPeer")
+                .unwrap()
+                .record_upload(512 * 1024);
+        }
+        release_hook(&release);
+        assert!(tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap());
+        let mut guard = sessions.write().await;
+        let account = guard
+            .get_session_mut(&id)
+            .unwrap()
+            .incentive_accounts
+            .get_mut("VPeer")
+            .unwrap();
+        assert_eq!(account.supported_upload_bytes, 512 * 1024);
+        assert_eq!(account.settle_uploads(), 24_414);
+        assert_eq!(account.bytes_uploaded, 512 * 1024);
+        drop(guard);
+        drop(sessions);
+        drop(history);
+        tracker.close();
+        tracker.wait().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_observer_keeps_write_serialized_until_finished() {
+        let directory = tempfile::tempdir().unwrap();
+        let tracker = tokio_util::task::TaskTracker::new();
+        let history = Arc::new(ReceiptHistory::open(
+            directory.path(),
+            b"regtest",
+            tracker.clone(),
+        ));
+        let (hook, entered, release) = blocking_hook();
+        history.set_persist_hook(hook);
+        let first = Arc::clone(&history);
+        let first_task = tokio::spawn(async move {
+            let receipt = receipt(1, 8 * MIB);
+            first.observe("VLocal", &receipt, 8 * MIB).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        first_task.abort();
+        assert!(first_task.await.unwrap_err().is_cancelled());
+        let second = Arc::clone(&history);
+        let second_task = tokio::spawn(async move {
+            let receipt = receipt(2, 9 * MIB);
+            second.observe("VLocal", &receipt, 9 * MIB).await
+        });
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        release_hook(&release);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), second_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome, HistoryObservation::Accepted { increase: MIB });
+        drop(history);
+        let reopened = ReceiptHistory::open(directory.path(), b"regtest", tracker.clone());
+        assert_eq!(
+            reopened
+                .observe("VLocal", &receipt(3, 9 * MIB), 9 * MIB)
+                .await
+                .unwrap(),
+            HistoryObservation::Accepted { increase: 0 }
+        );
+        drop(reopened);
+        tracker.close();
+        tracker.wait().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_receipt_does_not_credit_a_replacement_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let tracker = tokio_util::task::TaskTracker::new();
+        let history = Arc::new(ReceiptHistory::open(
+            directory.path(),
+            b"regtest",
+            tracker.clone(),
+        ));
+        assert_eq!(
+            history
+                .observe("VLocal", &receipt(9, 8 * MIB), 8 * MIB)
+                .await
+                .unwrap(),
+            HistoryObservation::Accepted { increase: 8 * MIB }
+        );
+        let mut manager = SessionManager::new();
+        manager.set_receipt_history(Arc::clone(&history));
+        let sessions = Arc::new(RwLock::new(manager));
+        let id = sessions.write().await.add_session(session()).unwrap();
+        sessions
+            .write()
+            .await
+            .get_session_mut(&id)
+            .unwrap()
+            .incentive_accounts
+            .insert("VPeer".into(), {
+                let mut account = PeerBandwidthAccount::new("VPeer".into());
+                account.peer_epoch = Some(7);
+                account.settled_peer_downloaded = 8 * MIB;
+                account.last_receipt_id = 9;
+                account.total_bytes_uploaded = 8 * MIB;
+                account.bytes_uploaded = MIB;
+                account
+            });
+        let (hook, entered, release) = blocking_hook();
+        history.set_persist_hook(hook);
+        let task_id = id.clone();
+        let task = tokio::spawn({
+            let sessions = Arc::clone(&sessions);
+            async move {
+                record_verified_receipt(
+                    sessions.as_ref(),
+                    &task_id,
+                    receipt(10, 9 * MIB),
+                    ReceiptSource::Seeding,
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        sessions
+            .write()
+            .await
+            .get_session_mut(&id)
+            .unwrap()
+            .incentive_accounts
+            .insert("VPeer".into(), fresh_account(MIB));
+        release_hook(&release);
+        assert_eq!(
+            history
+                .observe("VLocal", &receipt(10, 9 * MIB), 9 * MIB)
+                .await
+                .unwrap(),
+            HistoryObservation::Rejected
+        );
+        let replacement = Arc::clone(&sessions);
+        let replacement_id = id.clone();
+        assert!(
+            record_verified_receipt(
+                replacement.as_ref(),
+                &replacement_id,
+                receipt(11, 9 * MIB + MIB / 2),
+                ReceiptSource::Seeding,
+            )
+            .await
+        );
+        let mut guard = sessions.write().await;
+        let account = guard
+            .get_session_mut(&id)
+            .unwrap()
+            .incentive_accounts
+            .get_mut("VPeer")
+            .unwrap();
+        assert_eq!(account.supported_upload_bytes, MIB / 2);
+        assert_eq!(account.settle_uploads(), 24_414);
+        drop(guard);
+        drop(sessions);
+        drop(history);
+        tracker.close();
+        tracker.wait().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_receipts_credit_each_increase_once() {
+        let history = Arc::new(ReceiptHistory::memory(b"regtest".to_vec()));
+        assert_eq!(
+            history
+                .observe("VLocal", &receipt(9, 8 * MIB), 8 * MIB)
+                .await
+                .unwrap(),
+            HistoryObservation::Accepted { increase: 8 * MIB }
+        );
+        let mut manager = SessionManager::new();
+        manager.set_receipt_history(Arc::clone(&history));
+        let sessions = Arc::new(RwLock::new(manager));
+        let id = sessions.write().await.add_session(session()).unwrap();
+        sessions
+            .write()
+            .await
+            .get_session_mut(&id)
+            .unwrap()
+            .incentive_accounts
+            .insert("VPeer".into(), {
+                let mut account = PeerBandwidthAccount::new("VPeer".into());
+                account.peer_epoch = Some(7);
+                account.settled_peer_downloaded = 8 * MIB;
+                account.last_receipt_id = 9;
+                account.total_bytes_uploaded = 8 * MIB;
+                account.bytes_uploaded = MIB;
+                account
+            });
+        let first = Arc::clone(&sessions);
+        let second = Arc::clone(&sessions);
+        let first_id = id.clone();
+        let second_id = id.clone();
+        let (a, b) = tokio::join!(
+            async move {
+                record_verified_receipt(
+                    first.as_ref(),
+                    &first_id,
+                    receipt(10, 8 * MIB + MIB / 2),
+                    ReceiptSource::Seeding,
+                )
+                .await
+            },
+            async move {
+                record_verified_receipt(
+                    second.as_ref(),
+                    &second_id,
+                    receipt(11, 9 * MIB),
+                    ReceiptSource::Seeding,
+                )
+                .await
+            }
+        );
+        assert!(a || b);
+        let mut guard = sessions.write().await;
+        let account = guard
+            .get_session_mut(&id)
+            .unwrap()
+            .incentive_accounts
+            .get_mut("VPeer")
+            .unwrap();
+        assert_eq!(account.supported_upload_bytes, MIB);
+        assert_eq!(account.settle_uploads(), 48_828);
+    }
+
+    #[tokio::test]
     async fn fresh_legacy_and_corrupt_history_files() {
+        let replace = tempfile::tempdir().unwrap();
+        let target = replace.path().join("snapshot");
+        write_snapshot_to(&target, b"old").unwrap();
+        write_snapshot_to(&target, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
         let tracker = tokio_util::task::TaskTracker::new();
         let fresh = tempfile::tempdir().unwrap();
         let history = ReceiptHistory::open(fresh.path(), b"regtest", tracker.clone());
@@ -1085,7 +1501,7 @@ mod tests {
         let history = ReceiptHistory::memory(b"regtest".to_vec());
         let existing_key = history.key("VLocal", &[3; 20], "VPeer");
         {
-            let mut state = history.state.lock().unwrap();
+            let mut state = history.inner.state.lock().unwrap();
             state.entries.insert(
                 existing_key,
                 AcknowledgedTotal {

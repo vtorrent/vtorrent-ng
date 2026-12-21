@@ -584,7 +584,7 @@ impl PeerBandwidthAccount {
 
     /// Store a verified peer receipt. Returns false for a replayed id.
     pub fn record_receipt(&mut self, receipt: vtorrent_core::receipt::BandwidthReceipt) -> bool {
-        self.record_receipt_internal(receipt, 0, None, true)
+        self.record_receipt_internal(receipt, 0, None, None, true)
     }
 
     pub fn record_receipt_with_credit(
@@ -592,16 +592,23 @@ impl PeerBandwidthAccount {
         receipt: vtorrent_core::receipt::BandwidthReceipt,
         credit_bytes: u64,
     ) -> bool {
-        self.record_receipt_internal(receipt, 0, Some(credit_bytes), true)
+        self.record_receipt_internal(receipt, 0, Some(credit_bytes), None, true)
     }
 
     pub(crate) fn record_receipt_with_credit_settlement(
         &mut self,
         receipt: vtorrent_core::receipt::BandwidthReceipt,
         credit_bytes: u64,
+        pending_at_receipt: u64,
         settle_epoch: bool,
     ) -> bool {
-        self.record_receipt_internal(receipt, 0, Some(credit_bytes), settle_epoch)
+        self.record_receipt_internal(
+            receipt,
+            0,
+            Some(credit_bytes),
+            Some(pending_at_receipt),
+            settle_epoch,
+        )
     }
 
     #[cfg(test)]
@@ -610,7 +617,7 @@ impl PeerBandwidthAccount {
         receipt: vtorrent_core::receipt::BandwidthReceipt,
         partial_bytes: u64,
     ) -> bool {
-        self.record_receipt_internal(receipt, partial_bytes, None, true)
+        self.record_receipt_internal(receipt, partial_bytes, None, None, true)
     }
 
     fn record_receipt_internal(
@@ -618,6 +625,7 @@ impl PeerBandwidthAccount {
         receipt: vtorrent_core::receipt::BandwidthReceipt,
         partial_bytes: u64,
         history_credit: Option<u64>,
+        pending_at_receipt: Option<u64>,
         settle_epoch: bool,
     ) -> bool {
         if partial_bytes != 0 {
@@ -645,6 +653,9 @@ impl PeerBandwidthAccount {
             .downloaded_by_me
             .saturating_sub(previous_acknowledged);
         let credit = history_credit.map_or(legacy_increase, |credit| credit.min(legacy_increase));
+        let pending_limit = pending_at_receipt.map_or(self.bytes_uploaded, |pending| {
+            pending.min(self.bytes_uploaded)
+        });
         if self.peer_epoch != Some(receipt.epoch) {
             let first = self.peer_epoch.is_none();
             // The peer's epoch changed (normally a restart), so its cumulative
@@ -699,7 +710,7 @@ impl PeerBandwidthAccount {
             self.supported_upload_bytes = self
                 .supported_upload_bytes
                 .saturating_add(credit)
-                .min(self.bytes_uploaded);
+                .min(pending_limit);
             self.state_version = self.state_version.saturating_add(1);
             return true;
         }
@@ -710,7 +721,7 @@ impl PeerBandwidthAccount {
         self.supported_upload_bytes = self
             .supported_upload_bytes
             .saturating_add(credit)
-            .min(self.bytes_uploaded);
+            .min(pending_limit);
         self.state_version = self.state_version.saturating_add(1);
         true
     }
@@ -1451,6 +1462,43 @@ mod tests {
     }
 
     #[test]
+    fn old_epoch_excluded_credit_does_not_mask_new_overclaim() {
+        const MIB: u64 = 1 << 20;
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        account.peer_epoch = Some(2);
+        let owner = std::sync::Arc::new(());
+        let mut pieces = PieceAccounting::default();
+        pieces.accept(&owner, MIB);
+        pieces.retire_epoch();
+        pieces.accept(&owner, MIB);
+        account.pieces = pieces;
+        assert_eq!(account.complete_piece_download(&owner, 2 * MIB), MIB);
+        let mut peer = PeerBandwidthAccount::new("VUs".into());
+        peer.receipt_epoch = 2;
+        peer.record_upload(2 * MIB);
+        let second = build_receipt(&peer, [1; 20], 0, 1, "VPeer", 1);
+        assert!(account.record_receipt(second));
+        let agreed = account.agreed_owed().unwrap();
+        assert_eq!(agreed.bytes, MIB);
+        account.settle_agreed(1, agreed.satoshis, agreed.bytes);
+        let settled_debt = account.unpaid_satoshis;
+        assert_eq!(settled_debt, 48_828);
+        let mut reset_peer = PeerBandwidthAccount::new("VUs".into());
+        reset_peer.receipt_epoch = 3;
+        let first = build_receipt(&reset_peer, [1; 20], 0, 2, "VPeer", 1);
+        assert!(account.record_receipt(first));
+        account.record_download(MIB);
+        let mut overclaim_peer = PeerBandwidthAccount::new("VUs".into());
+        overclaim_peer.receipt_epoch = 3;
+        overclaim_peer.record_upload(2 * MIB);
+        let overclaim = build_receipt(&overclaim_peer, [1; 20], 0, 3, "VPeer", 2);
+        assert!(account.record_receipt(overclaim));
+        assert_eq!(account.agreed_owed(), None);
+        assert_eq!(account.unpaid_satoshis, settled_debt);
+        drop(owner);
+    }
+
+    #[test]
     fn epoch_rollover_without_payments_does_not_create_debt() {
         const MIB: u64 = 1 << 20;
         for settle_epoch in [false, true] {
@@ -1469,7 +1517,7 @@ mod tests {
             reset.epoch = 8;
             reset.uploaded_by_me = 0;
             reset.settlement_id = 1;
-            assert!(account.record_receipt_with_credit_settlement(reset, 0, settle_epoch));
+            assert!(account.record_receipt_with_credit_settlement(reset, 0, MIB, settle_epoch));
             assert_eq!(
                 account.unpaid_satoshis,
                 if settle_epoch { 48_828 } else { 0 }

@@ -158,8 +158,8 @@ impl PieceAccounting {
             entry.active = 0;
             entry.receipt_active = 0;
         }
-        self.excluded = self.excluded.saturating_add(self.legacy_buffered);
-        self.legacy_buffered = 0;
+        let legacy = std::mem::take(&mut self.legacy_buffered);
+        self.excluded = legacy;
         self.receipt_legacy_buffered = 0;
         self.receipt_snapshot_active = false;
         self.discarded = 0;
