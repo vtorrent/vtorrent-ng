@@ -1107,6 +1107,15 @@ mod stop_tests {
 
     #[tokio::test]
     async fn stop_cancels_throttled_download_before_waiting_for_a_retry() {
+        throttled_download_during_shutdown(false).await;
+    }
+
+    #[tokio::test]
+    async fn lock_cancels_throttled_download_before_waiting_for_the_session_list() {
+        throttled_download_during_shutdown(true).await;
+    }
+
+    async fn throttled_download_during_shutdown(lock: bool) {
         use tauri::Manager;
         let app = tauri::test::mock_builder()
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -1136,6 +1145,25 @@ mod stop_tests {
         };
         let command = node.command_rpc();
         *state.node.lock().await = Some(node);
+        if lock {
+            drop(command);
+            let mut list = Box::pin(crate::commands::torrent::get_torrent_sessions(
+                state.clone(),
+            ));
+            tokio::select! {
+                biased;
+                _ = &mut list => panic!("the session list should still be waiting"),
+                _ = tokio::task::yield_now() => (),
+            }
+            let (_, locked) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                tokio::join!(list, crate::commands::lock_wallet(state.clone()))
+            })
+            .await
+            .expect("lock waited for the rate limit");
+            assert!(!locked.unwrap().recovery_warning);
+            assert!(state.node.lock().await.is_none());
+            return;
+        }
         let retry = tokio::spawn(async move {
             vtorrent_rpc::incentive_failures::request_incentive_retry(&command, "active").await
         });

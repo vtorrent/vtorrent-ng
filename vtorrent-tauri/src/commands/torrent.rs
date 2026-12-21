@@ -309,11 +309,8 @@ pub struct AddTorrentResult {
 pub async fn get_torrent_sessions(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<vtorrent_rpc::models::TorrentSessionResponse>> {
-    let guard = state.node.lock().await;
-    let handle = guard
-        .as_ref()
-        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
-    vtorrent_rpc::handlers::torrent::list_torrent_sessions_data(&handle.rpc_state)
+    let rpc = state.command_rpc().await?;
+    vtorrent_rpc::handlers::torrent::list_torrent_sessions_data(&rpc)
         .await
         .map_err(|error| TauriError::Torrent(error.to_string()))
 }

@@ -181,6 +181,15 @@ async fn tracker_follows_a_changed_or_lost_tcp_mapping() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_swarm_downloads_and_verifies() {
+    run_swarm(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn throttled_download_leaves_session_commands_responsive() {
+    run_swarm(1).await;
+}
+
+async fn run_swarm(download_rate: u64) {
     vtorrent_torrent::dht::set_dht_enabled(false);
     // Both ends are this client. Require MSE so the live path cannot silently
     // fall back to plaintext.
@@ -249,12 +258,36 @@ async fn live_swarm_downloads_and_verifies() {
         Arc::clone(&leecher_sessions),
         leecher_dir.path().to_path_buf(),
         6881,
-        Arc::new(TorrentRateLimiter::new(0, 0)),
+        Arc::new(TorrentRateLimiter::new(download_rate, 0)),
         Arc::new(RwLock::new(0.0)),
         cancel.clone(),
         None,
         None,
     ));
+
+    if download_rate > 0 {
+        let first_piece = tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let sessions = leecher_sessions.read().await;
+                let downloaded = sessions.get_session(&leecher_id).unwrap().bytes_downloaded;
+                if downloaded > 0 {
+                    break downloaded;
+                }
+                drop(sessions);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        cancel.cancel();
+        seeder_cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(5), engine)
+            .await
+            .unwrap()
+            .unwrap();
+        seeder_task.await.unwrap().unwrap();
+        assert!(first_piece.expect("session reads blocked by the rate limit") < TOTAL_SIZE as u64);
+        return;
+    }
 
     let completed = tokio::time::timeout(Duration::from_secs(50), async {
         loop {

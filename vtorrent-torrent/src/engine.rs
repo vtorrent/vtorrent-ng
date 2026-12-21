@@ -1871,6 +1871,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                     .unwrap_or_else(|| hex::encode(task_id));
                                 s.record_upload(&peer_key, block.len() as u64);
                             }
+                            drop(guard);
                             limits.consume_upload(block.len() as u64, &cancel).await;
                         }
                     }
@@ -2022,6 +2023,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                                 s.selected_bytes_done.min(s.selected_bytes_total);
                                         }
                                     }
+                                    drop(guard);
                                     limits
                                         .consume_download(piece_data.len() as u64, &cancel)
                                         .await;
