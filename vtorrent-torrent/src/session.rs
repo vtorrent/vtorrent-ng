@@ -922,6 +922,21 @@ mod tests {
     }
 
     #[test]
+    fn full_payment_table_preserves_transfer_totals_and_debts() {
+        let mut session = TorrentSession::new(make_metainfo(), String::new());
+        for i in 0..MAX_INCENTIVE_ACCOUNTS {
+            session.account_for(&i.to_string()).unwrap().unpaid_satoshis = MIN_PAYMENT_SATS;
+        }
+        session.record_upload("VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT", 128);
+        assert_eq!(session.bytes_uploaded, 128);
+        assert_eq!(session.incentive_accounts.len(), MAX_INCENTIVE_ACCOUNTS);
+        assert!(session
+            .incentive_accounts
+            .values()
+            .all(|a| a.unpaid_satoshis == MIN_PAYMENT_SATS));
+    }
+
+    #[test]
     fn valid_accounts_with_negligible_traffic_are_evictable_at_the_cap() {
         let mut session =
             TorrentSession::new(make_metainfo(), "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());

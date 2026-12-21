@@ -1320,6 +1320,127 @@ mod tests {
         }
     }
 
+    async fn check_late_address(after_last: bool) {
+        use vtorrent_core::{address::Address, network::mainnet};
+
+        let key = PrivateKey::from_bytes(rand::random(), true).unwrap();
+        let signer = Address::from_pubkey(
+            &key.public_key().unwrap(),
+            true,
+            mainnet::PUBKEY_ADDRESS_PREFIX,
+        )
+        .to_string();
+        let peer = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+        let dir = tempfile::tempdir().unwrap();
+        let info = metainfo([7; 20], &[42; 128]);
+        for index in 0..2 {
+            assert!(
+                crate::engine_disk::write_piece_to_disk(&info, dir.path(), index, &[42; 64]).await
+            );
+        }
+        let state = test_seed(&info, dir.path(), signer.clone()).await;
+        *state.wallet_wif.write().await = Some(zeroize::Zeroizing::new(
+            key.to_wif(mainnet::SECRET_KEY_PREFIX),
+        ));
+        let listener = Arc::new(bind_seeder("127.0.0.1:0".parse().unwrap()).await.unwrap());
+        let request = |index| PeerMessage::Request {
+            index,
+            begin: 0,
+            length: 64,
+        };
+        if after_last {
+            let (mut other, server) =
+                connect_to_seed(listener.clone(), state.clone(), info.info_hash).await;
+            other.send(&request(0)).await.unwrap();
+            while !matches!(
+                other.recv().await.unwrap(),
+                PeerMessage::Piece { index: 0, .. }
+            ) {}
+            drop(other);
+            server.await.unwrap().ok();
+        }
+        let (mut conn, server) = connect_to_seed(listener, state.clone(), info.info_hash).await;
+        conn.send(&PeerMessage::Extended {
+            id: 0,
+            payload: metadata::build_ut_vtr_handshake(OUR_UT_VTR_ID),
+        })
+        .await
+        .unwrap();
+        conn.send(&request(0)).await.unwrap();
+        while !matches!(
+            conn.recv().await.unwrap(),
+            PeerMessage::Piece { index: 0, .. }
+        ) {}
+        conn.send(&request(0)).await.unwrap();
+        if after_last {
+            conn.send(&request(1)).await.unwrap();
+            assert!(matches!(
+                conn.recv().await.unwrap(),
+                PeerMessage::Piece { index: 1, .. }
+            ));
+        }
+        let announce = |id, addr| PeerMessage::Extended {
+            id,
+            payload: build_ut_vtr_address(addr),
+        };
+        conn.send(&announce(OUR_UT_VTR_ID, "invalid"))
+            .await
+            .unwrap();
+        if after_last {
+            conn.send(&announce(9, &signer)).await.unwrap();
+        }
+        for address in [peer, peer, &signer] {
+            conn.send(&announce(OUR_UT_VTR_ID, address)).await.unwrap();
+        }
+        if !after_last {
+            conn.send(&request(1)).await.unwrap();
+            assert!(matches!(
+                conn.recv().await.unwrap(),
+                PeerMessage::Piece { index: 1, .. }
+            ));
+        }
+        let message = tokio::time::timeout(Duration::from_secs(4), conn.recv())
+            .await
+            .expect("missing receipt after identification")
+            .unwrap();
+        let PeerMessage::Extended {
+            id: OUR_RECEIPT_ID,
+            payload,
+        } = message
+        else {
+            panic!("expected receipt")
+        };
+        let signed = metadata::decode_receipt(&payload).unwrap();
+        assert!(signed.verify().unwrap());
+        let receipt = signed.receipt;
+        assert_eq!(receipt.signer, signer);
+        assert_eq!(receipt.peer, peer);
+        assert_eq!(receipt.info_hash, info.info_hash);
+        assert_eq!(receipt.uploaded_by_me, 128);
+        let mut guard = state.sessions.write().await;
+        let id = guard.list_sessions()[0].id.clone();
+        let session = guard.get_session_mut(&id).unwrap();
+        assert_eq!(session.bytes_uploaded, if after_last { 192 } else { 128 });
+        assert_eq!(session.incentive_accounts.len(), 1);
+        assert_eq!(session.incentive_accounts[peer].total_earned_satoshis, 0);
+        session.bytes_downloaded = 128;
+        drop(guard);
+        *state.seed_ratio_target.write().await = 1.0;
+        assert!(seeding_ratio_reached(&state, &id).await);
+        state.cancel.cancel();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn late_address_signs_only_this_connections_uploads() {
+        check_late_address(false).await;
+    }
+
+    #[tokio::test]
+    async fn address_after_last_block_schedules_a_receipt() {
+        check_late_address(true).await;
+    }
+
     #[tokio::test]
     async fn an_unknown_torrent_is_not_registered() {
         let registry = SeederRegistry::new();
