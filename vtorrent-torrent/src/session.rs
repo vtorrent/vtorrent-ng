@@ -228,15 +228,16 @@ impl TorrentSession {
     /// Record bytes uploaded to a peer.
     pub fn record_upload(&mut self, peer_address: &str, bytes: u64) {
         self.bytes_uploaded = self.bytes_uploaded.saturating_add(bytes);
-        self.evict_stale_accounts();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        if let Some(account) = self.account_for(peer_address) {
-            account.record_upload(bytes);
-            account.touch(now);
-        }
+        self.attribute_upload(peer_address, bytes);
+    }
+
+    /// Attribute an upload already included in the session's seed ratio.
+    pub(crate) fn attribute_upload(&mut self, peer_address: &str, bytes: u64) -> bool {
+        let Some(account) = self.account_for(peer_address) else {
+            return false;
+        };
+        account.record_upload(bytes);
+        true
     }
 
     /// Get or create an incentive account while keeping the map bounded.

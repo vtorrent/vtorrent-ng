@@ -728,7 +728,7 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
     else {
         return Ok(());
     };
-    let (info_hash, peer_id, mut conn) = handshake?;
+    let (info_hash, _, mut conn) = handshake?;
     tracing::debug!(
         peer = %addr,
         encrypted = conn.is_encrypted(),
@@ -773,6 +773,7 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
             .unwrap_or_default()
     };
     let mut peer_address: Option<String> = None;
+    let mut anonymous_bytes = 0u64;
     let mut last_peer_receipt_at: Option<std::time::Instant> = None;
     let mut peer_ut_vtr_id: Option<u8> = None;
     let mut peer_receipt_id: Option<u8> = None;
@@ -797,6 +798,7 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
         if tokio::time::Instant::now() >= next_receipt {
             next_receipt = tokio::time::Instant::now() + RECEIPT_RETRY;
             if receipt_pending
+                && peer_receipt_id.is_some()
                 && last_receipt_at.is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
             {
                 let receipt_key = state
@@ -939,17 +941,18 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
                         &payload,
                     )
                     .await;
-                } else if let Ok(address) = metadata::parse_ut_vtr_address(&payload) {
-                    // One identity per connection. A later address is ignored;
-                    // otherwise a peer could rotate the throttle key at will.
-                    if peer_address.is_none() {
-                        tracing::debug!(peer = %addr, %address, "Inbound peer identified");
-                        peer_address = Some(address);
-                        // Sign promptly: a fast download can finish before the
-                        // periodic tick, and a peer that never receives a
-                        // receipt can never verify what it owes us.
-                        next_receipt = tokio::time::Instant::now();
+                } else if id == OUR_UT_VTR_ID && peer_address.is_none() {
+                    let Ok(address) = metadata::parse_ut_vtr_address(&payload) else {
+                        continue;
+                    };
+                    if anonymous_bytes != 0 {
+                        let mut sessions = state.sessions.write().await;
+                        let session = sessions.get_session_mut(&torrent.session_id)?;
+                        receipt_pending = session.attribute_upload(&address, anonymous_bytes);
+                        anonymous_bytes = 0;
                     }
+                    peer_address = Some(address);
+                    next_receipt = tokio::time::Instant::now() + RECEIPT_RETRY;
                 }
             }
             PeerMessage::Request {
@@ -997,12 +1000,12 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
                     return Ok(());
                 }
                 if let Some(block) = block_result {
-                    let peer_key = peer_address.clone().unwrap_or_else(|| hex::encode(peer_id));
+                    let bytes = block.len() as u64;
                     if conn
                         .send(&PeerMessage::Piece {
                             index,
                             begin,
-                            data: block.clone(),
+                            data: block,
                         })
                         .await
                         .is_ok()
@@ -1014,13 +1017,17 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
                                 (index, begin, length),
                                 std::time::Instant::now() + Duration::from_secs(10),
                             );
-                        record_upload(&state, &torrent.session_id, &peer_key, block.len() as u64)
-                            .await;
-                        receipt_pending = peer_address.is_some() && peer_receipt_id.is_some();
-                        state
-                            .limits
-                            .consume_upload(block.len() as u64, &state.cancel)
-                            .await;
+                        {
+                            let mut sessions = state.sessions.write().await;
+                            let session = sessions.get_session_mut(&torrent.session_id)?;
+                            session.bytes_uploaded = session.bytes_uploaded.saturating_add(bytes);
+                            if let Some(address) = peer_address.as_deref() {
+                                receipt_pending |= session.attribute_upload(address, bytes);
+                            } else {
+                                anonymous_bytes = anonymous_bytes.saturating_add(bytes);
+                            }
+                        }
+                        state.limits.consume_upload(bytes, &state.cancel).await;
                     }
                 }
             }
@@ -1056,14 +1063,6 @@ async fn seeding_ratio_reached(state: &SeederState, session_id: &str) -> bool {
                 && (session.bytes_uploaded as f64) >= (session.bytes_downloaded as f64) * target
         })
         .unwrap_or(false)
-}
-
-/// Credit uploaded bytes to the session and its incentive account.
-async fn record_upload(state: &SeederState, session_id: &str, peer_key: &str, bytes: u64) {
-    let mut guard = state.sessions.write().await;
-    if let Ok(session) = guard.get_session_mut(session_id) {
-        session.record_upload(peer_key, bytes);
-    }
 }
 
 /// Verify and record a signed receipt from the peer we are uploading to.
