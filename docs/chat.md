@@ -6,11 +6,11 @@ Status: Phase 2A, Phase 2B-1, Phase 2B-2, and Phase 2B-3 implemented. Desktop cl
 
 - Each wallet has an independent chat identity per network: a secp256k1 contact-signing key, an X25519 Noise key, and a random history key. None derive from the wallet seed or a spending key. Desktop chat stores them in the encrypted desktop wallet (`WalletData` v5); daemon/RPC chat stores them in the encrypted hot wallet (`HotWalletData` v3). Both hosts use the same `vtorrent-chat-runtime` worker, `ChatEngine`, store format, access gates, retries, and thread behavior.
 - Chat is disabled by default. Enabling it requires an unlocked wallet and the same holding policy as torrent downloads. The desktop defaults to 100 VTR held for one hour on public testnet, 100 VTR held for 24 hours on mainnet, and zero on local regtest. The daemon defaults to 100 VTR held for one hour. Enabling chat does not spend the VTR.
-- A contact code is a private `vtrchat1:` invitation that expires after 24 hours and can be rotated or revoked by disabling chat. Phase 2A codes include the overlay node ID and an endpoint when the overlay exposes one. The raw invitation token is never returned separately or logged. A changed key for an existing contact requires explicit replacement confirmation. Loopback, private, link-local, CGNAT, unspecified, multicast, broadcast, and ULA endpoints are treated as local network endpoints: the desktop shows the endpoint and requires confirmation before dialing it. Global endpoints and codes without an endpoint are allowed automatically.
+- A contact code is a private `vtrchat1:` invitation that expires after 24 hours and can be rotated or revoked by disabling chat. Phase 2A codes include the overlay node ID and an endpoint when the overlay exposes one. The raw invitation token is never returned separately or logged. A changed key for an existing contact requires explicit replacement confirmation. Loopback, private, link-local, CGNAT, unspecified, multicast, broadcast, and ULA endpoints are local network endpoints. The desktop shows the address for confirmation. [Local address approval](#local-address-approval) applies to the exact IP and port.
 - Scanning a code saves a preview. Choosing **Send request** starts the encrypted handshake and presents the token. The recipient must explicitly accept before either side can send text. Crossed requests require acceptance on both sides. Declining consumes the invitation.
 - Messages use `Noise_IK_25519_ChaChaPoly_SHA256` over the existing overlay UDP sessions, with stateless nonces, a replay window, authenticated frame metadata, and bounded reassembly. There is no TCP or plaintext fallback.
 - Sending is direct-first. When direct connect or send fails, the worker submits the same raw encrypted chat frame to the overlay for best-effort relay through up to 3 directly connected mutual overlay peers. Relay packets are at most 1,164 bytes (a 1-byte tag, 32-byte target or source node ID, and raw chat frame of at most 1,131 bytes) within the 1,200-byte overlay UDP budget; the chat wire format itself is unchanged. A recipient learns a reply route from accepted forwarded frames, caches it for 10 minutes with at most 1,024 routes, and clears a matching route on decline. An overlay that is running forwards chat relay requests by default between active sessions only: there is no store-and-forward, offline queue, or forwarding to disconnected peers. Per-peer and global relay quotas are 2,000 frames / 4 MiB per peer per minute and 8,000 frames / 16 MiB globally per minute, enforced separately for requests and forwards, with up to 1,024 tracked quota peers. Relays see the encrypted chat frames plus source, target, timing, and size metadata; they do not see plaintext, contacts, invitation tokens, thread or magnet content, or chat keys, but they can drop, delay, or correlate traffic and provide no anonymity.
-- Relay sending adds no new delivery state. Only the recipient's chat Ack marks a message Delivered; relay attempts that are declined, dropped, or unavailable follow the same retry schedule and end Unconfirmed. Endpoint confirmation, access, lock, disable, eligibility, and overlay-loss gates are unchanged; a local endpoint that has not been confirmed is neither dialed nor relayed.
+- Only an authenticated acknowledgment (Ack) from the recipient marks a message **Delivered**. If the local UDP send succeeds, the worker skips the relay even when a connection refresh failed. A stale connection can accept a send that never reaches the recipient. Direct and relayed messages follow the same retry schedule.
 - Texts are limited to 8 KiB UTF-8, split into at most 9 fragments of 960 bytes. The sender waits 1, 2, 4, then 8 seconds between attempts. Each retry uses the same message ID and fresh transport nonces. Without an Ack, the sender shows **Unconfirmed** after the fourth retry. Recipients store the message and dedupe entry atomically before sending an Ack; duplicates are re-acknowledged without storing twice. Stored message history is also checked by contact and message ID after the one-hour seen-id retention expires, so a delayed retry after restart cannot duplicate history. Unconfirmed outgoing messages are re-armed once per engine restart. There are no read receipts.
 - Torrent and public trade conversations are threads inside a contact's chat, not separate contacts or subscriptions. **Discuss** on a torrent or trade order, and **Share** on a torrent, open `/chat` with that thread preselected; the conversation still requires choosing a contact explicitly. The chat thread bar shows **Main** plus thread chips merged from stored summaries and any pending navigation thread, and selecting a chip filters messages to that thread. Thread identity uses the info hash or trade reference; names and labels are untrusted display text only, and summaries contain no message bodies.
 - Structured messages carry an optional thread and/or magnet card in a versioned JSON payload on `FLAG_STRUCTURED`. Limits: thread `name`, trade `label`, and magnet `name` up to 128 UTF-8 bytes without control, bidi, or other unsafe alias characters; trade reference 1..=64 ASCII characters from `[A-Za-z0-9:_.-]`; magnet URI up to 2,048 bytes with a matching `xt=urn:btih:` hash; serialized payload up to 8,192 bytes. At least one of thread or magnet is required, empty text is allowed only with a magnet, and a torrent thread and magnet must share the same info hash. Structured messages count as one message toward the 30/minute limit; invalid structured frames are dropped silently without an Ack or storage, and plain messages remain unchanged.
@@ -28,7 +28,7 @@ Status: Phase 2A, Phase 2B-1, Phase 2B-2, and Phase 2B-3 implemented. Desktop cl
 - Frame and byte budgets: 240 frames / 256 KiB per minute per peer; 2,000 frames / 4 MiB per minute globally. Retries count against frame and byte budgets.
 - Relay forwarding budgets: 2,000 frames / 4 MiB per minute per active session and 8,000 frames / 16 MiB per minute globally, enforced separately for relay requests and forwarded frames, with at most 1,024 tracked quota peers and 1,024 cached reply routes.
 - History retains 1,000 messages per contact, 10,000 total, and 16 MiB of message bodies; structured messages count their encoded JSON size against the body cap. Oldest entries are evicted first. Seen IDs are kept for one hour with 1,000 per contact and 50,000 total caps. Seen address proofs are pruned at expiry with 1,000 per contact and 10,000 total caps. Message and seen IDs are unique per contact in stored state.
-- Messages and timestamps older than five minutes are rejected. Reassembly state expires after 30 seconds; handshakes after 30 seconds; idle sessions after five minutes.
+- Messages and timestamps older than five minutes are rejected. Reassembly state expires after 30 seconds, handshakes after 30 seconds, and idle sessions after five minutes. Chat keeps incomplete fragments separate for each peer, session, and message ID. A full retry can complete in a new session even if an old fragment remains. Chat can reorder authenticated fragments that reach it. The overlay still drops UDP packets below its highest accepted counter.
 
 ## What is not available
 
@@ -44,6 +44,34 @@ The desktop checks wallet unlock and `require_vtr_holding` before every chat rea
 The desktop public-testnet profile enables the overlay. The daemon enables the overlay on the public-testnet profile and on mainnet or legacy `--testnet` profiles unless `--isolated` is set; regtest is isolated with the overlay disabled for local-only chat. The daemon starts the shared runtime on every profile, mapping public testnet and legacy testnet to the testnet chat network, regtest to regtest, and mainnet to mainnet. The desktop also installs its shared runtime handle in the in-process RPC state so desktop `/api/v1/chat` routes use the desktop wallet and host.
 
 If the overlay is unavailable, profile and network commands return an offline error; local history listing, thread summaries, and disabling chat remain available while unlocked and eligible. On wallet lock, wallet switch, import overwrite, disable, eligibility loss, or overlay loss, the chat worker drops its engine, sessions, handshakes, retries, and queued network work. The desktop UI polls chat status every two seconds, stops profile and message polling, ignores live events, and clears the QR code, contacts, conversation history, drafts, proof previews, and unread state whenever chat is not enabled or status/profile loading fails. RPC clients poll status and history and must discard cached chat data on the same access transitions. The gate is local client policy. A modified client can skip it, and a chat recipient cannot verify the sender's balance.
+
+### Local address approval
+
+Confirm the exact IP address and port before chat can dial a local endpoint.
+Approval for one port does not cover another port on the same machine.
+A global endpoint or a code without an address gives no permission to dial
+a local address found through discovery. Chat can reply over an existing
+authenticated connection without dialing. If a saved local address awaits
+confirmation, chat blocks both direct sends and relay for that contact.
+
+Blocking or removing a contact, changing its identity, or withdrawing address
+approval cancels queued work for that contact. Packets already sent cannot be
+recalled. A later scheduled attempt needs current permission and a valid session.
+Approving a contact again leaves **Unconfirmed** history alone. If two signing
+identities share an overlay ID, chat keeps both histories and stops sending to
+that ID until a single authorized contact has a matching session.
+
+### When there is no chat session
+
+With regular timer ticks, the sender requests a session at 0, 1, 3, and 7
+seconds. All messages waiting for that contact share the first message's
+30-second deadline. A cached connection can refresh at 1 second and, if that
+fails, at 7 seconds. Each refresh has a two-second limit.
+
+If either peer establishes a verified session in time, the sender uses the
+original message IDs. The retry clock for a new message starts with its first
+send. If the deadline passes, waiting messages become **Unconfirmed** without
+using another retry. A new message can start a new wait.
 
 ### If the recipient locks the wallet
 
@@ -62,7 +90,16 @@ The sender can still see a connection after the recipient has lost it. If the
 renewal remains unanswered, the sender can reconnect at 4 seconds and try
 once more at 10 seconds if the first reconnect failed. Each attempt has a
 two-second limit. The sender keeps the usual endpoint confirmation rules.
-The shared node connection repeats its version exchange on reconnect.
+The old chat session remains usable during renewal. The last Ack stops
+renewal requests. The sender can still accept a valid response to an outstanding
+request before it expires.
+
+**Upgrade both peers for reliable reconnection.** Each replacement needs a
+fresh, compatible node version exchange before it counts as a connected peer.
+Older clients can skip that exchange on refresh. The node drops incomplete
+registrations after 30 seconds. If an interrupted reconnect leaves it unclear
+which session the peer uses at the same socket, the node disconnects that route
+until the next authorized dial.
 
 If the recipient misses the renewal requests, the message can remain
 **Unconfirmed**. Once both clients are online, lock and unlock the **sender's**

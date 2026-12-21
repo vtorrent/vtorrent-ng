@@ -606,14 +606,6 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
-        fn connect_known<'a>(
-            &'a self,
-            node_id: &'a str,
-        ) -> BoxFuture<'a, std::result::Result<bool, String>> {
-            self.connected.lock().unwrap().insert(node_id.to_string());
-            Box::pin(async { Ok(true) })
-        }
-
         fn known_endpoint<'a>(&'a self, _node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
             Box::pin(async { None })
         }
@@ -2422,17 +2414,6 @@ mod tests {
                 return Box::pin(async { Err("direct chat blocked in relay test".into()) });
             }
             self.inner.connect(node_id, endpoint)
-        }
-
-        fn connect_known<'a>(
-            &'a self,
-            node_id: &'a str,
-        ) -> BoxFuture<'a, std::result::Result<bool, String>> {
-            if self.is_blocked(node_id) {
-                self.stats.blocked_direct_ops.fetch_add(1, Ordering::SeqCst);
-                return Box::pin(async { Err("direct chat blocked in relay test".into()) });
-            }
-            self.inner.connect_known(node_id)
         }
 
         fn known_endpoint<'a>(&'a self, node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {

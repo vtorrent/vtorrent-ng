@@ -242,18 +242,6 @@ impl ChatTransport for ChannelTransport {
         Box::pin(async { Ok(()) })
     }
 
-    fn connect_known<'a>(
-        &'a self,
-        node_id: &'a str,
-    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
-        self.connects
-            .lock()
-            .unwrap()
-            .push((node_id.to_string(), None));
-        self.connected.lock().unwrap().insert(node_id.to_string());
-        Box::pin(async { Ok(true) })
-    }
-
     fn known_endpoint<'a>(&'a self, _node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
         let endpoint = self.known_endpoint;
         Box::pin(async move { endpoint })
@@ -925,8 +913,8 @@ mod tests {
         let overlay_hex = hex::encode(overlay);
         let endpoint: SocketAddr = "127.0.0.1:22527".parse().unwrap();
         let (transport, mut sent_rx) = ChannelTransport::new(overlay_hex.clone(), Some(endpoint));
-        let transport = Arc::new(transport) as Arc<dyn ChatTransport>;
-        let (handle, chat_tx, _transport_tx) = spawn_test_worker(&app, Some(transport)).await;
+        let channel = Arc::new(transport);
+        let (handle, chat_tx, _transport_tx) = spawn_test_worker(&app, Some(channel.clone())).await;
         let now = unix_now();
 
         let profile = enable_chat(state.clone()).await.unwrap();
@@ -935,6 +923,11 @@ mod tests {
 
         let b_overlay = [0xC2u8; 32];
         let b_overlay_hex = hex::encode(b_overlay);
+        channel
+            .connected
+            .lock()
+            .unwrap()
+            .insert(b_overlay_hex.clone());
         let (mut b_engine, _, _b_dir) = second_engine(0x55, b_overlay, now);
         b_engine
             .import_contact(&qr, Some("Worker"), false, now + 1)
@@ -974,6 +967,7 @@ mod tests {
             .unwrap();
         let (to2, reply2) = recv_frame(&mut sent_rx).await;
         assert_eq!(to2, b_overlay_hex);
+        assert!(channel.connects.lock().unwrap().is_empty());
         assert_ne!(
             reply2, reply_payload,
             "fresh engine must redo the handshake"
@@ -1213,14 +1207,18 @@ mod tests {
         request_chat_contact(state.clone(), b_key.clone())
             .await
             .unwrap();
-        let (to, _) = recv_frame(&mut sent_rx).await;
-        assert_eq!(to, b_overlay_hex);
-        assert!(channel
-            .connects
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(channel.connects.lock().unwrap().is_empty());
+        assert!(sent_rx.try_recv().is_err());
+        channel
+            .connected
             .lock()
             .unwrap()
-            .iter()
-            .any(|(node_id, target)| node_id == &b_overlay_hex && target.is_none()));
+            .insert(b_overlay_hex.clone());
+        request_chat_contact(state.clone(), b_key).await.unwrap();
+        let (to, _) = recv_frame(&mut sent_rx).await;
+        assert_eq!(to, b_overlay_hex);
+        assert!(channel.connects.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

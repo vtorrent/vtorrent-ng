@@ -216,13 +216,37 @@ impl ChatService {
 
     pub(crate) fn all_peers(&self) -> Result<Vec<ChatPeer>> {
         let state = self.store.load(0)?;
+        let mut counts = std::collections::HashMap::new();
+        for id in state
+            .contacts
+            .iter()
+            .filter_map(|c| c.overlay_node_id.as_ref())
+        {
+            *counts.entry(id).or_insert(0) += 1;
+        }
         let mut peers = Vec::new();
         for contact in &state.contacts {
-            if let Some(peer) = contact_to_peer(contact)? {
+            if contact
+                .overlay_node_id
+                .as_ref()
+                .and_then(|id| counts.get(id))
+                == Some(&1)
+            {
+                let Some(peer) = contact_to_peer(contact)? else {
+                    continue;
+                };
                 peers.push(peer);
             }
         }
         Ok(peers)
+    }
+
+    pub(crate) fn routable_peer(&self, signing_key: &str) -> Result<Option<ChatPeer>> {
+        let signing_key = validate_signing_key(signing_key)?;
+        Ok(self
+            .all_peers()?
+            .into_iter()
+            .find(|peer| peer.signing_key == signing_key))
     }
 
     /// Return the enabled profile, creating an invitation when needed.
@@ -837,6 +861,28 @@ impl ChatService {
         message.updated_at = now;
         state.touch(now);
         self.store.save(&state)
+    }
+
+    pub(crate) fn expire_waiting_messages(&self, signing_key: &str, now: u64) -> Result<()> {
+        let mut state = self.store.load(now)?;
+        let mut changed = false;
+        for message in &mut state.messages {
+            if message.contact_signing_key == signing_key
+                && message.direction == Direction::Outgoing
+                && message.state == DeliveryState::Pending
+                && message.next_retry_at.is_none_or(|at| at <= now)
+            {
+                message.state = DeliveryState::Unconfirmed;
+                message.next_retry_at = None;
+                message.updated_at = now;
+                changed = true;
+            }
+        }
+        if changed {
+            state.touch(now);
+            self.store.save(&state)?;
+        }
+        Ok(())
     }
 
     /// Return pending outgoing messages whose retry time has arrived.

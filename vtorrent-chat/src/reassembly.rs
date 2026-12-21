@@ -22,8 +22,9 @@ pub enum ReassemblyOutcome {
     Conflict,
 }
 
+type PartialKey = ([u8; 16], [u8; 16]);
+
 struct PartialMessage {
-    session_id: [u8; 16],
     fragment_count: u8,
     flags: u8,
     created_at: u64,
@@ -33,7 +34,7 @@ struct PartialMessage {
 }
 
 struct PeerPartials {
-    messages: HashMap<[u8; 16], PartialMessage>,
+    messages: HashMap<PartialKey, PartialMessage>,
     total_bytes: usize,
 }
 
@@ -79,14 +80,10 @@ impl Reassembler {
         self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
     }
 
-    fn remove_partial(
-        &mut self,
-        peer_id: &[u8; 32],
-        message_id: &[u8; 16],
-    ) -> Option<PartialMessage> {
+    fn remove_partial(&mut self, peer_id: &[u8; 32], key: &PartialKey) -> Option<PartialMessage> {
         let (partial, remove_peer) = {
             let peer = self.peers.get_mut(peer_id)?;
-            let partial = peer.messages.remove(message_id)?;
+            let partial = peer.messages.remove(key)?;
             peer.total_bytes = peer.total_bytes.saturating_sub(partial.total_bytes);
             (partial, peer.messages.is_empty())
         };
@@ -110,11 +107,15 @@ impl Reassembler {
 
         let peer_id = frame.from_overlay_id;
         let message_id = frame.message_id;
+        let key = (frame.session_id, message_id);
         let index = frame.fragment_index as usize;
         let count = frame.fragment_count as usize;
         let body_len = frame.body.len();
 
         if count == 1 {
+            if self.remove_partial(&peer_id, &key).is_some() {
+                return Ok(ReassemblyOutcome::Conflict);
+            }
             if body_len > MAX_MESSAGE_BODY {
                 return Err(ChatError::Serialization(
                     "chat message body exceeds maximum size".into(),
@@ -135,14 +136,11 @@ impl Reassembler {
         let existing = match self
             .peers
             .get(&peer_id)
-            .and_then(|peer| peer.messages.get(&message_id))
+            .and_then(|peer| peer.messages.get(&key))
         {
             None => None,
             Some(partial) => {
-                if partial.fragment_count != frame.fragment_count
-                    || partial.session_id != frame.session_id
-                    || partial.flags != frame.flags
-                {
+                if partial.fragment_count != frame.fragment_count || partial.flags != frame.flags {
                     Some(ExistingFragment::Conflict)
                 } else if let Some(existing_body) = partial
                     .fragments
@@ -164,13 +162,13 @@ impl Reassembler {
 
         match existing {
             Some(ExistingFragment::Conflict) => {
-                self.remove_partial(&peer_id, &message_id);
+                self.remove_partial(&peer_id, &key);
                 Ok(ReassemblyOutcome::Conflict)
             }
             Some(ExistingFragment::Partial) => Ok(ReassemblyOutcome::Partial),
             Some(ExistingFragment::NewFragment { new_total_bytes }) => {
                 if new_total_bytes > MAX_MESSAGE_BODY {
-                    self.remove_partial(&peer_id, &message_id);
+                    self.remove_partial(&peer_id, &key);
                     return Err(ChatError::Serialization(
                         "chat message body exceeds maximum size".into(),
                     ));
@@ -188,7 +186,7 @@ impl Reassembler {
                         .peers
                         .get_mut(&peer_id)
                         .ok_or_else(|| ChatError::Serialization("missing chat peer".into()))?;
-                    let partial = peer.messages.get_mut(&message_id).ok_or_else(|| {
+                    let partial = peer.messages.get_mut(&key).ok_or_else(|| {
                         ChatError::Serialization("missing chat partial message".into())
                     })?;
                     partial.fragments[index] = Some(frame.body.clone());
@@ -199,7 +197,7 @@ impl Reassembler {
                 };
                 self.total_bytes = self.total_bytes.saturating_add(body_len);
                 if completed {
-                    let partial = self.remove_partial(&peer_id, &message_id).ok_or_else(|| {
+                    let partial = self.remove_partial(&peer_id, &key).ok_or_else(|| {
                         ChatError::Serialization("missing chat partial message".into())
                     })?;
                     let body = assemble_body(partial)?;
@@ -235,7 +233,6 @@ impl Reassembler {
                 fragments.resize(count, None);
                 fragments[index] = Some(frame.body.clone());
                 let partial = PartialMessage {
-                    session_id: frame.session_id,
                     fragment_count: frame.fragment_count,
                     flags: frame.flags,
                     created_at: now,
@@ -247,7 +244,7 @@ impl Reassembler {
                     messages: HashMap::new(),
                     total_bytes: 0,
                 });
-                peer.messages.insert(message_id, partial);
+                peer.messages.insert(key, partial);
                 peer.total_bytes = peer.total_bytes.saturating_add(body_len);
                 self.total_messages += 1;
                 self.total_bytes = self.total_bytes.saturating_add(body_len);
@@ -360,6 +357,54 @@ mod tests {
                 assert_eq!(outcome, ReassemblyOutcome::Partial);
             }
         }
+    }
+
+    #[test]
+    fn sessions_share_limits_but_never_fragments_or_conflicts() {
+        let mut r = Reassembler::new(0);
+        let mut old = message_frame([1; 32], [2; 16], 0, 2, b"old");
+        let mut new = message_frame([1; 32], [2; 16], 1, 2, b" end");
+        new.session_id = [3; 16];
+        assert_eq!(r.push(&old, 0).unwrap(), ReassemblyOutcome::Partial);
+        assert_eq!(r.push(&new, 1).unwrap(), ReassemblyOutcome::Partial);
+        old.fragment_count = 1;
+        assert_eq!(r.push(&old, 2).unwrap(), ReassemblyOutcome::Conflict);
+        new.fragment_index = 0;
+        new.body = b"new".to_vec();
+        assert!(
+            matches!(r.push(&new, 3).unwrap(), ReassemblyOutcome::Complete { body, .. } if body == b"new end")
+        );
+        for session in 0..32 {
+            new.session_id = [session; 16];
+            assert_eq!(r.push(&new, 10).unwrap(), ReassemblyOutcome::Partial);
+        }
+        new.session_id = [32; 16];
+        assert!(r.push(&new, 39).is_err());
+        assert_eq!(r.push(&new, 40).unwrap(), ReassemblyOutcome::Partial);
+    }
+
+    #[test]
+    fn partial_byte_limits_apply_across_sessions_and_expire_together() {
+        let mut r = Reassembler::new(0);
+        let chunk = [b'x'; 960];
+        for peer in 0..32 {
+            for session in 0..9 {
+                let mut frame = message_frame([peer; 32], [1; 16], 0, 9, &chunk);
+                frame.session_id = [session; 16];
+                for index in 0..if session == 8 { 5 } else { 8 } {
+                    frame.fragment_index = index;
+                    if session == 8 && index == 4 {
+                        frame.body.truncate(256);
+                    }
+                    assert_eq!(r.push(&frame, 0).unwrap(), ReassemblyOutcome::Partial);
+                }
+            }
+            let extra = message_frame([peer; 32], [2; 16], 0, 2, b"a");
+            assert!(r.push(&extra, 0).is_err());
+        }
+        let extra = message_frame([32; 32], [2; 16], 0, 2, b"a");
+        assert!(r.push(&extra, 29).is_err());
+        assert_eq!(r.push(&extra, 30).unwrap(), ReassemblyOutcome::Partial);
     }
 
     #[test]

@@ -29,12 +29,6 @@ pub trait ChatTransport: Send + Sync {
         node_id: &'a str,
         endpoint: SocketAddr,
     ) -> BoxFuture<'a, std::result::Result<(), String>>;
-    fn connect_known<'a>(
-        &'a self,
-        _node_id: &'a str,
-    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
-        Box::pin(async { Ok(true) })
-    }
     fn known_endpoint<'a>(&'a self, _node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
         Box::pin(async { None })
     }
@@ -102,18 +96,6 @@ impl ChatTransport for OverlayTransport {
         Box::pin(async move {
             self.overlay
                 .connect(node_id, endpoint)
-                .await
-                .map_err(|error| error.to_string())
-        })
-    }
-
-    fn connect_known<'a>(
-        &'a self,
-        node_id: &'a str,
-    ) -> BoxFuture<'a, std::result::Result<bool, String>> {
-        Box::pin(async move {
-            self.overlay
-                .connect_known(node_id)
                 .await
                 .map_err(|error| error.to_string())
         })
