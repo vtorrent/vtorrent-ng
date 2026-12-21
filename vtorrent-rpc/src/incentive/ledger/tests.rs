@@ -53,6 +53,18 @@ fn outstanding_debt_blocks_removal_for_the_same_info_hash() {
 }
 
 #[test]
+fn a_saved_reservation_blocks_removal_before_import() {
+    let key = format!("{}:VPeer:9", hex::encode([1; 20]));
+    let ledger = IncentiveLedger {
+        emitted_total: MIN_PAYMENT_SATS,
+        reservations: Some([(key, MIN_PAYMENT_SATS)].into()),
+        ..Default::default()
+    };
+    assert!(ledger.has_outstanding_for_info_hash(&[1; 20]));
+    assert!(!ledger.has_outstanding_for_info_hash(&[2; 20]));
+}
+
+#[test]
 fn dust_below_the_payment_minimum_does_not_block_removal() {
     let mut ledger = IncentiveLedger::default();
     let mut account = PeerBandwidthAccount::new("VPeer".into());

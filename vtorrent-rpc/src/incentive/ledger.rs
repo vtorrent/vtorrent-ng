@@ -205,6 +205,10 @@ impl IncentiveLedger {
         self.debts
             .iter()
             .any(|debt| debt.blocks_removal() && debt.key.starts_with(&prefix))
+            || self
+                .reservations
+                .as_ref()
+                .is_some_and(|reservations| reservations.keys().any(|key| key.starts_with(&prefix)))
     }
 
     /// Merge replayed journal accounts into the payment queue.

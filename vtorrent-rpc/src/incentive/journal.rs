@@ -58,6 +58,12 @@ struct State {
     poisoned: bool,
 }
 
+struct Snapshot {
+    records: HashMap<String, JournalAccount>,
+    emitted_total: u64,
+    lines: usize,
+}
+
 pub struct JsonlJournal {
     state: Mutex<State>,
     writers: tokio_util::task::TaskTracker,
@@ -68,17 +74,13 @@ pub(super) fn key(info_hash: &[u8; 20], peer: &str, receipt_epoch: u64) -> Strin
 }
 
 impl JsonlJournal {
-    pub fn open(path: &Path) -> std::io::Result<Self> {
+    fn snapshot(path: &Path, repair_tail: bool) -> std::io::Result<Snapshot> {
         use std::io::{Error, ErrorKind::InvalidData};
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let mut records: HashMap<String, JournalAccount> = HashMap::new();
         let mut emitted_total = 0u64;
         let mut lines = 0usize;
-        let mut compacted_bytes = 0u64;
 
-        if path.exists() {
+        if path.try_exists()? {
             let bytes = std::fs::read(path)?;
             let mut valid_end = 0usize;
             let mut offset = 0usize;
@@ -152,18 +154,39 @@ impl JsonlJournal {
                     }
                 }
             }
-            if valid_end < bytes.len() {
+            if repair_tail && valid_end < bytes.len() {
                 let file = std::fs::OpenOptions::new().write(true).open(path)?;
                 file.set_len(valid_end as u64)?;
                 file.sync_all()?;
-            } else if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            } else if repair_tail && !bytes.is_empty() && !bytes.ends_with(b"\n") {
                 let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
                 file.write_all(b"\n")?;
                 file.sync_all()?;
             }
-            compacted_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         }
+        Ok(Snapshot {
+            records,
+            emitted_total,
+            lines,
+        })
+    }
 
+    pub(super) fn saved_debt(path: &Path, info_hash: [u8; 20]) -> std::io::Result<bool> {
+        Ok(Self::snapshot(path, false)?
+            .records
+            .values()
+            .any(|record| record.info_hash == info_hash && record.account.blocks_removal()))
+    }
+
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let Snapshot {
+            records,
+            emitted_total,
+            lines,
+        } = Self::snapshot(path, true)?;
         let mut options = std::fs::OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
@@ -172,6 +195,7 @@ impl JsonlJournal {
             options.mode(0o600);
         }
         let file = options.open(path)?;
+        let compacted_bytes = file.metadata()?.len();
         // Make the directory entry durable across a power loss.
         if let Some(parent) = path.parent() {
             if let Ok(directory) = std::fs::File::open(parent) {

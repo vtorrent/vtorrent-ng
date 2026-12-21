@@ -1,12 +1,44 @@
 //! Durable incentive settlement shared by the desktop and daemon.
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub mod intents;
 pub mod journal;
 pub mod ledger;
 pub mod worker;
+
+/// With settlement disabled, check the saved state without opening it for writes.
+pub(crate) fn read_only_removal_guard(path: Option<PathBuf>) -> crate::state::TorrentRemovalGuard {
+    Arc::new(move |session| {
+        let unavailable = || "Saved incentive state is unavailable".to_string();
+        let ledger = path.as_deref().ok_or_else(unavailable)?;
+        if saved_debt_blocks_removal(ledger, session.metainfo.info_hash)
+            .map_err(|_| unavailable())?
+        {
+            return Err(
+                "Session has an outstanding incentive debt; settle it before removal".into(),
+            );
+        }
+        Ok(())
+    })
+}
+
+fn saved_debt_blocks_removal(ledger_path: &Path, hash: [u8; 20]) -> io::Result<bool> {
+    let ledger = ledger::IncentiveLedger::load(ledger_path)?;
+    if ledger.has_outstanding_for_info_hash(&hash)
+        || journal::JsonlJournal::saved_debt(
+            &ledger_path.with_file_name("incentive-journal.jsonl"),
+            hash,
+        )?
+    {
+        return Ok(true);
+    }
+    let intents: Vec<intents::PaymentIntent> =
+        read_json(&ledger_path.with_file_name("incentive-payment-intents.json"))?;
+    Ok(intents.iter().any(|intent| intent.info_hash == hash))
+}
 
 fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match std::fs::read(path) {

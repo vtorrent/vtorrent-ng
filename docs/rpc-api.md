@@ -608,9 +608,11 @@ relative/symlinked paths and data with no verified pieces.
 
 ### DELETE /api/v1/torrent/:id
 
-Remove a torrent session and stop serving it to inbound peers. Refused while
-the session has unpaid or in-flight incentive payments; see the on-call
-runbook for the stuck-payment procedure.
+Remove a torrent session and stop serving it to inbound peers. The daemon
+refuses removal while the session has a payable debt, a pending payment,
+a reservation, or a payment held for review. Disabling payments keeps this
+check active. The daemon reads saved records without changing them and refuses
+removal if it cannot read them. See the on-call runbook for stuck payments.
 
 ### POST /api/v1/torrent/:id/retry-payment
 

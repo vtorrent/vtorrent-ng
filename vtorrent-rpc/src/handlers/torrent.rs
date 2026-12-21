@@ -1860,7 +1860,12 @@ async fn remove_torrent_inner(
         .torrent_removal_guard
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .clone();
+        .clone()
+        .or_else(|| {
+            (!state.incentive_payments_enabled()).then(|| {
+                crate::incentive::read_only_removal_guard(state.incentive_ledger_path.clone())
+            })
+        });
     // Snapshot the session without holding a lock across the guard's journal
     // and ledger I/O. The guard may block on disk; holding the sessions write
     // lock there would stall every other torrent operation.
@@ -2884,6 +2889,83 @@ mod tests {
                 .sequential,
             "a rejected change must not alter the mode"
         );
+    }
+
+    #[tokio::test]
+    async fn disabled_payments_still_guard_saved_debts_without_replaying_them() {
+        use crate::incentive::{journal::JsonlJournal, ledger::IncentiveLedger};
+        use vtorrent_torrent::incentive::{IncentiveJournal, PeerBandwidthAccount};
+
+        let dir = tempfile::tempdir().unwrap();
+        let ledger_path = dir.path().join("incentive-ledger.json");
+        let journal_path = dir.path().join("incentive-journal.jsonl");
+        let mut state = AppState::new();
+        state.incentive_ledger_path = Some(ledger_path.clone());
+        state.incentive_policy = Some(IncentivePolicy {
+            incentive_payments_enabled: false,
+            incentive_budget_sats: 100_000,
+            incentive_payment_cap_sats: 20_000,
+        });
+        let state = Arc::new(state);
+        let mut ids = Vec::new();
+        for n in 1..=4 {
+            let session = TorrentSession::new(metainfo_with_hash([n; 20]), "VWallet".into());
+            ids.push(
+                state
+                    .torrent_sessions
+                    .write()
+                    .await
+                    .add_session(session)
+                    .unwrap(),
+            );
+        }
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        account.unpaid_satoshis = MIN_PAYMENT_SATS - 1;
+        let mut ledger = IncentiveLedger::default();
+        ledger.add_account(&[1; 20], "VPeer", &account);
+        ledger.debts[0].review_required = true;
+        ledger.emitted_total = MIN_PAYMENT_SATS;
+        ledger.save(&ledger_path).unwrap();
+        account.unpaid_satoshis = MIN_PAYMENT_SATS;
+        account.record_payment_broadcast([9; 32], MIN_PAYMENT_SATS);
+        let journal = JsonlJournal::open(&journal_path).unwrap();
+        journal
+            .upsert([2; 20], "VPeer", account.receipt_epoch, &account)
+            .unwrap();
+        journal
+            .upsert([3; 20], "VPeer", account.receipt_epoch, &account)
+            .unwrap();
+        journal
+            .remove([3; 20], "VPeer", account.receipt_epoch)
+            .unwrap();
+        drop(journal);
+        let mut bytes = std::fs::read(&journal_path).unwrap();
+        bytes.extend_from_slice(b"{\"version\":");
+        std::fs::write(&journal_path, &bytes).unwrap();
+
+        for id in &ids[..2] {
+            let result = remove_torrent(State(state.clone()), Path(id.clone())).await;
+            assert!(
+                matches!(result, Err(RpcError::BadRequest(_))),
+                "removed a saved debt"
+            );
+        }
+        assert!(remove_torrent(State(state.clone()), Path(ids[2].clone()))
+            .await
+            .is_ok());
+        assert!(std::fs::read(&journal_path).unwrap() == bytes);
+        assert!(state.torrent_sessions.read().await.journal().is_none());
+        assert!(state.mempool.lock().await.get_transactions().is_empty());
+        std::fs::write(&journal_path, b"bad record\n").unwrap();
+        assert!(remove_torrent(State(state.clone()), Path(ids[3].clone()))
+            .await
+            .is_err());
+        assert!(
+            force_remove_torrent(State(state.clone()), Path(ids[3].clone()))
+                .await
+                .is_ok()
+        );
+        assert_eq!(state.torrent_sessions.read().await.list_sessions().len(), 2);
     }
 
     #[tokio::test]

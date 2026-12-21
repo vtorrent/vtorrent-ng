@@ -145,6 +145,24 @@ mod tests {
     }
 
     #[test]
+    fn disabled_removal_checks_saved_intents_without_writing_recovery_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = dir.path().join("incentive-ledger.json");
+        let path = dir.path().join("incentive-payment-intents.json");
+        let blocked = |hash| crate::incentive::saved_debt_blocks_removal(&ledger, hash).unwrap();
+        assert!(!blocked([1; 20]));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        IntentStore::open(&path)
+            .unwrap()
+            .put(intent("original", 1))
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(blocked([1; 20]));
+        assert!(!blocked([2; 20]));
+        assert!(std::fs::read(&path).unwrap() == before);
+    }
+
+    #[test]
     fn pending_payment_store_only_commits_successful_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("intents.json");
