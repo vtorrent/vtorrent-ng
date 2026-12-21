@@ -188,6 +188,7 @@ async fn daemon_retry_request_resets_only_matching_session_and_ledger_debt() {
 
     let mut ledger = IncentiveLedger {
         next_id: 3,
+        reservations: None,
         emitted_total: 0,
         debts: vec![
             IncentiveDebt {

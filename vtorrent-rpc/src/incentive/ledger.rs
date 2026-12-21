@@ -5,6 +5,7 @@
 //! that disappears is never re-paid, because the original can still be mined.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Result;
 use std::path::Path;
 use vtorrent_torrent::incentive::{PeerBandwidthAccount, MIN_PAYMENT_SATS};
@@ -91,11 +92,57 @@ pub struct IncentiveLedger {
     pub next_id: u64,
     #[serde(default)]
     pub emitted_total: u64,
+    /// Missing in older ledgers, whose in-flight amounts cannot be reconstructed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservations: Option<BTreeMap<String, u64>>,
     #[serde(default)]
     pub debts: Vec<IncentiveDebt>,
 }
 
 impl IncentiveLedger {
+    pub(super) fn reconcile_reservations(&mut self, total: u64) -> Result<u64> {
+        let invalid = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Inconsistent incentive reservations",
+            )
+        };
+        let legacy = self.reservations.is_none();
+        let reservations = self.reservations.get_or_insert_default();
+        let mut unused = 0u64;
+        let mut pending = 0u64;
+        for debt in &mut self.debts {
+            let amount = reservations.remove(&debt.key);
+            if debt.pending_txid.is_some() {
+                if amount.is_some_and(|a| a != debt.pending_satoshis) {
+                    return Err(invalid());
+                }
+                pending = pending
+                    .checked_add(debt.pending_satoshis)
+                    .ok_or_else(invalid)?;
+                continue;
+            }
+            if let Some(amount) = amount {
+                if amount < MIN_PAYMENT_SATS
+                    || amount > debt.unpaid_satoshis
+                    || debt.review_required
+                {
+                    return Err(invalid());
+                }
+                unused = unused.checked_add(amount).ok_or_else(invalid)?;
+            } else if legacy && debt.payment_in_flight && total > 0 {
+                debt.review_required = true;
+                debt.last_error =
+                    Some("Older payment needs review. Its budget charge was retained.".into());
+            }
+            debt.payment_in_flight = false;
+        }
+        if !reservations.is_empty() || total.saturating_sub(unused) < pending {
+            return Err(invalid());
+        }
+        total.checked_sub(unused).ok_or_else(invalid)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         super::read_json(path)
     }

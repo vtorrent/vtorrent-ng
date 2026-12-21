@@ -106,6 +106,12 @@ async fn pending_payment_survives_restart() {
         let mut next = RpcAppState::new();
         next.chain = state.chain.clone();
         drop(state);
+        if live {
+            let mut disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            disk["reservations"] = serde_json::json!({(saved[0].identity()): cap});
+            std::fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
+        }
         for _ in 0..2 {
             let worker = start(&next, dir.path(), cap, cap, policy).await.unwrap();
             shutdown(worker).await;
@@ -258,6 +264,145 @@ async fn an_in_flight_reservation_without_an_intent_is_released() {
     assert!(record.account.state_version > 4);
 
     shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn timeout_releases_only_unused_principal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incentive-ledger.json");
+    let journal = dir.path().join("incentive-journal.jsonl");
+    let state = RpcAppState::new();
+    let staking = state.staking_address.write().await;
+    let mut ledger = IncentiveLedger::default();
+    let mut account = PeerBandwidthAccount::new("VPeer".into());
+    account.unpaid_satoshis = 80_000;
+    ledger.add_account(&[1; 20], "VPeer", &account);
+    let mut s = TorrentSession::new(test_metainfo([2; 20]), "VWallet".into());
+    s.incentive_accounts.insert("VPeer".into(), account.clone());
+    state.torrent_sessions.write().await.add_session(s).unwrap();
+    account.record_payment_broadcast([9; 32], 23_000);
+    ledger.add_account(&[3; 20], "VPeer", &account);
+    ledger.emitted_total = 41_000 + 23_000;
+    ledger.save(&path).unwrap();
+    let worker = start(&state, dir.path(), 101_000, 25_000, RetryPolicy::Desktop)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while IncentiveLedger::load(&path).unwrap().emitted_total != 101_000 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::pause();
+    shutdown(worker).await;
+    tokio::time::resume();
+    drop(staking);
+    let next = RpcAppState::new();
+    assert_eq!(
+        JsonlJournal::open(&journal).unwrap().emitted_total(),
+        101_000
+    );
+    let tmp = path.with_extension("json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    assert!(start_for_test(&next, dir.path()).await.is_err());
+    assert_eq!(
+        JsonlJournal::open(&journal).unwrap().emitted_total(),
+        64_000
+    );
+    assert_eq!(IncentiveLedger::load(&path).unwrap().emitted_total, 101_000);
+    std::fs::remove_dir(tmp).unwrap();
+    for _ in 0..2 {
+        let worker = start(&next, dir.path(), 101_000, 14_000, RetryPolicy::Daemon)
+            .await
+            .unwrap();
+        shutdown(worker).await;
+        let mut ledger = IncentiveLedger::load(&path).unwrap();
+        assert_eq!(ledger.emitted_total, 64_000);
+        assert_eq!(
+            JsonlJournal::open(&journal).unwrap().emitted_total(),
+            64_000
+        );
+        assert_eq!(ledger.debts.len(), 3);
+        assert_eq!(ledger.debts[1].pending_txid, Some([9; 32]));
+        let mut total = ledger.emitted_total;
+        let (due, _) = select_due_ledger_payments(&mut ledger, 1, 14_000, 101_000, &mut total);
+        assert_eq!(due.len(), 2);
+        assert_eq!(total, 92_000);
+    }
+}
+
+#[tokio::test]
+async fn interrupted_budget_increase_and_invalid_reservations() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incentive-ledger.json");
+    let mut ledger = IncentiveLedger::default();
+    let mut account = PeerBandwidthAccount::new("VPeer".into());
+    account.unpaid_satoshis = 70_000;
+    account.payment_in_flight = true;
+    ledger.add_account(&[1; 20], "VPeer", &account);
+    let journal = dir.path().join("incentive-journal.jsonl");
+    JsonlJournal::open(&journal)
+        .unwrap()
+        .set_emitted_total(64_000)
+        .unwrap();
+    ledger.emitted_total = 79_000;
+    let state = RpcAppState::new();
+    for (identity, amount, valid) in [
+        ("wrong".to_string(), 15_000, false),
+        (ledger.debts[0].key.clone(), 81_000, false),
+        (ledger.debts[0].key.clone(), 15_000, true),
+    ] {
+        ledger.reservations = Some([(identity, amount)].into());
+        ledger.save(&path).unwrap();
+        let result = start(&state, dir.path(), 0, 0, RetryPolicy::Desktop).await;
+        if valid {
+            shutdown(result.unwrap()).await;
+            assert_eq!(IncentiveLedger::load(&path).unwrap().emitted_total, 64_000);
+        } else {
+            assert!(result.is_err());
+            assert_eq!(IncentiveLedger::load(&path).unwrap().emitted_total, 79_000);
+        }
+    }
+}
+
+#[tokio::test]
+async fn uncertain_legacy_charge_survives_manual_retry_and_allows_unrelated_payments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incentive-ledger.json");
+    let state = RpcAppState::new();
+    let mut ledger = IncentiveLedger::default();
+    let mut account = PeerBandwidthAccount::new("VPeer".into());
+    account.unpaid_satoshis = 70_000;
+    ledger.add_account(&[2; 20], "VPeer", &account);
+    account.payment_in_flight = true;
+    ledger.add_account(&[1; 20], "VPeer", &account);
+    ledger.emitted_total = 30_000;
+    ledger.save(&path).unwrap();
+    for _ in 0..2 {
+        let worker = start(&state, dir.path(), 0, 50_000, RetryPolicy::Daemon)
+            .await
+            .unwrap();
+        shutdown(worker).await;
+        let mut recovered = IncentiveLedger::load(&path).unwrap();
+        state.incentive_retry_requests.lock().unwrap().push([1; 20]);
+        let journal = state.torrent_sessions.read().await.journal().unwrap();
+        drain_retry_requests(
+            &state.incentive_retry_requests,
+            &state.torrent_sessions,
+            &journal,
+            &mut recovered,
+        )
+        .await;
+        assert_eq!(recovered.emitted_total, 30_000);
+        assert!(recovered.debts[1].review_required);
+        assert!(recovered.debts[1].last_error.is_some());
+        let mut total = recovered.emitted_total;
+        let (due, _) = select_due_ledger_payments(&mut recovered, 1, 12_000, 80_000, &mut total);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].info_hash, [2; 20]);
+        assert_eq!(total, 42_000);
+    }
 }
 
 #[tokio::test]
@@ -495,6 +640,7 @@ async fn desktop_retry_request_resets_only_matching_session_and_ledger_debt() {
 
     let ledger = IncentiveLedger {
         next_id: 3,
+        reservations: None,
         emitted_total: MIN_PAYMENT_SATS + MIN_PAYMENT_SATS / 2,
         debts: vec![
             IncentiveDebt {
@@ -716,6 +862,7 @@ fn desktop_ledger_due_selection_honors_retry_backoff() {
     let next_attempt_at = now + 300;
     let mut ledger = IncentiveLedger {
         next_id: 8,
+        reservations: None,
         emitted_total: 0,
         debts: vec![IncentiveDebt {
             id: 7,
@@ -778,6 +925,7 @@ fn desktop_ledger_retry_reset_is_eligible_in_same_pass() {
     let now = 1_700_000_000;
     let mut ledger = IncentiveLedger {
         next_id: 8,
+        reservations: None,
         emitted_total: 0,
         debts: vec![IncentiveDebt {
             id: 7,
@@ -819,6 +967,7 @@ fn desktop_ledger_retry_reset_is_eligible_in_same_pass() {
 async fn desktop_ledger_failure_error_is_sanitized() {
     let mut ledger = IncentiveLedger {
         next_id: 8,
+        reservations: None,
         emitted_total: 0,
         debts: vec![IncentiveDebt {
             id: 7,

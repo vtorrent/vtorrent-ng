@@ -98,11 +98,7 @@ impl Settlement {
             debt.pending_satoshis = intent.amount_satoshis;
             replay.push((intent.txid, tx));
         }
-        for debt in &mut self.ledger.debts {
-            if debt.pending_txid.is_none() {
-                debt.payment_in_flight = false;
-            }
-        }
+        let total = self.ledger.reconcile_reservations(total)?;
         self.confirm_ledger(&mut retired).await;
         self.checkpoint(total).await?;
         self.intents.retire(&retired)?;
@@ -187,15 +183,40 @@ impl Settlement {
         }
         let mut total = self.ledger.emitted_total;
         let now = vtorrent_core::time::now_secs();
-        let (_, debts) =
-            apply_ledger_payment_results(&mut self.ledger, results, now, &mut total, self.policy);
-        let (updates, accounts) = {
+        let updates = {
             let mut sessions = self.rpc.torrent_sessions.write().await;
-            apply_session_payment_results(&mut sessions, results, now, &mut total)
+            for result in results {
+                let (route, target) = result
+                    .account_key
+                    .split_once('\0')
+                    .ok_or_else(|| invalid("Invalid payment route"))?;
+                let identity = if route == "ledger" {
+                    target
+                        .parse()
+                        .ok()
+                        .and_then(|id| self.ledger.debt_mut(id))
+                        .map(|d| d.key.clone())
+                } else {
+                    sessions.get_session(route).ok().and_then(|s| {
+                        let account = s.incentive_accounts.get(target)?;
+                        Some(key(&s.metainfo.info_hash, target, account.receipt_epoch))
+                    })
+                }
+                .ok_or_else(|| invalid("Unknown incentive payment result"))?;
+                if result.success != result.txid.is_some()
+                    || self
+                        .ledger
+                        .reservations
+                        .as_mut()
+                        .and_then(|r| r.remove(&identity))
+                        != Some(result.amount_satoshis)
+                {
+                    return Err(invalid("Payment result does not match reservation"));
+                }
+            }
+            apply_ledger_payment_results(&mut self.ledger, results, now, &mut total, self.policy);
+            apply_session_payment_results(&mut sessions, results, now, &mut total).0
         };
-        if debts.len() + accounts.len() != results.len() {
-            return Err(invalid("Missing incentive account for payment result"));
-        }
         self.persist(updates).await?;
         self.checkpoint(total).await
     }
@@ -298,6 +319,20 @@ impl Settlement {
         }
         self.persist(updates).await?;
         if changed || !due.is_empty() {
+            let reservations = self.ledger.reservations.get_or_insert_default();
+            for payment in &due {
+                let identity = key(
+                    &payment.info_hash,
+                    &payment.peer_address,
+                    payment.receipt_epoch,
+                );
+                if reservations
+                    .insert(identity, payment.amount_satoshis)
+                    .is_some()
+                {
+                    return Err(invalid("Conflicting incentive reservation"));
+                }
+            }
             self.checkpoint(total).await?;
             for payment in due {
                 sender.emit(payment);

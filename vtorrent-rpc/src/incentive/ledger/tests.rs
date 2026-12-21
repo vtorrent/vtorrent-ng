@@ -6,6 +6,7 @@ fn roundtrips_debts_and_the_budget() {
     let path = directory.path().join("incentive-ledger.json");
     let mut ledger = IncentiveLedger {
         next_id: 0,
+        reservations: None,
         emitted_total: 42,
         debts: Vec::new(),
     };
