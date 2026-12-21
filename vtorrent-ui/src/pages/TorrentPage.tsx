@@ -76,7 +76,8 @@ export default function TorrentPage() {
   const navigate = useNavigate()
   const { data: sessions, loading, error, refresh } = useTorrentSessions(5_000)
   const settings = useTorrentSettings(30_000)
-  const torrentSettings = settings.data
+  const torrentSettings = settings.error ? null : settings.data
+  const paymentsEnabled = isTauri() || torrentSettings?.incentivePaymentsEnabled === true
   const inboundSeeding = torrentSettings?.seeding ?? false
   const showSeedingNote = torrentSettings !== null && !inboundSeeding
   const [showAdd, setShowAdd] = useState(false)
@@ -408,9 +409,12 @@ export default function TorrentPage() {
           <div>
             <p className="text-vtorrent-300 font-medium text-sm mb-1">How VTR Incentives Work</p>
             <p className="text-gray-400 text-xs leading-relaxed">
-              Downloaders pay seeders 0.5 VTR per GiB of data recorded in signed bandwidth receipts.{' '}
-              {isTauri() ? 'The desktop app' : 'The daemon'} settles payments automatically on-chain
-              within your budget and per-payment cap. Inbound seeding can stay off for payments.
+              Signed bandwidth receipts record downloads at 0.5 VTR per GiB.{' '}
+              {paymentsEnabled
+                ? 'Automatic payments to seeders use your settlement budget and per-payment cap. Inbound seeding can stay off.'
+                : torrentSettings?.incentivePaymentsEnabled === false
+                  ? 'The daemon has automatic payments turned off.'
+                  : 'Check the daemon startup options to confirm whether automatic payments are enabled.'}
             </p>
           </div>
         </div>
@@ -653,7 +657,7 @@ export default function TorrentPage() {
                         <TorrentFilesPanel torrent={torrent} onSaved={refresh} />
                       )}
                   </div>
-                  <TorrentPaymentFailureNotice torrent={torrent} onRetried={refresh} />
+                  <TorrentPaymentFailureNotice torrent={torrent} canRetry={paymentsEnabled} onRetried={refresh} />
                 </div>
               )
             })}

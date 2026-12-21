@@ -1,12 +1,56 @@
 use crate::error::{RpcError, RpcResult};
+use crate::incentive::ledger::IncentiveLedger;
 use crate::state::AppState;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use vtorrent_torrent::incentive::{sanitize_payment_error, IncentiveSummary};
 
 /// Maximum number of queued manual incentive payment retries.
 pub const MAX_INCENTIVE_RETRY_REQUESTS: usize = 1024;
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SettlementStatus {
+    pub settlement_last_error: Option<String>,
+    pub settlement_next_attempt_at: u64,
+    pub settlement_failed_debts: usize,
+    pub settlement_review_required: usize,
+    pub settlement_ledger_unavailable: bool,
+}
+
+/// Summarize the active network's ledger without exposing account records.
+pub fn settlement_status(state: &AppState) -> SettlementStatus {
+    let Some(ledger) = state
+        .incentive_ledger_path
+        .as_deref()
+        .and_then(|path| IncentiveLedger::load(path).ok())
+    else {
+        return SettlementStatus {
+            settlement_ledger_unavailable: true,
+            ..Default::default()
+        };
+    };
+    let mut status = SettlementStatus::default();
+    let mut latest = 0;
+    for debt in ledger.debts {
+        if debt.review_required {
+            status.settlement_review_required += 1;
+        } else if debt.last_error.is_some() || debt.failures > 0 {
+            status.settlement_failed_debts += 1;
+            if debt.last_attempt_at >= latest {
+                latest = debt.last_attempt_at;
+                status.settlement_last_error =
+                    Some(sanitize_payment_error(debt.last_error.as_deref()));
+            }
+            if state.incentive_payments_enabled() {
+                status.settlement_next_attempt_at =
+                    min_positive(status.settlement_next_attempt_at, debt.next_attempt_at);
+            }
+        }
+    }
+    status
+}
 
 /// Per-session payment failure state merged from live accounts and the ledger.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -24,6 +68,8 @@ struct LedgerFile {
 
 #[derive(Debug, Deserialize)]
 struct LedgerDebt {
+    #[serde(default)]
+    review_required: bool,
     #[serde(default)]
     key: String,
     #[serde(default)]
@@ -70,7 +116,7 @@ pub fn load_ledger_failures(path: Option<&Path>) -> HashMap<[u8; 20], SessionPay
         return failures;
     };
     for debt in file.debts {
-        if debt.last_error.is_none() && debt.failures == 0 {
+        if debt.review_required || (debt.last_error.is_none() && debt.failures == 0) {
             continue;
         }
         let Some(info_hash) = parse_info_hash(&debt.key) else {
@@ -118,6 +164,11 @@ pub fn merge_session_payment_failure(
 /// The settlement worker drains this queue; the handler itself performs no
 /// wallet, signing, or payment operation.
 pub async fn request_incentive_retry(state: &AppState, session_id: &str) -> RpcResult<()> {
+    if !state.incentive_payments_enabled() {
+        return Err(RpcError::BadRequest(
+            "torrent incentive payments are disabled".into(),
+        ));
+    }
     let info_hash = {
         let sessions = state.torrent_sessions.read().await;
         sessions
@@ -215,6 +266,13 @@ mod tests {
                         "last_error": null,
                         "failures": 0,
                         "next_attempt_at": 0
+                    },
+                    {
+                        "id": 9,
+                        "key": format!("{}:VHeld:1", hex::encode(desktop)),
+                        "review_required": true,
+                        "last_error": "held",
+                        "next_attempt_at": 1
                     }
                 ]
             }),

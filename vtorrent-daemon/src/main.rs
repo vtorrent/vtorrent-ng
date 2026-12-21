@@ -607,6 +607,12 @@ async fn main() -> anyhow::Result<()> {
     *rpc_state.download_dir.write().await = data_dir.join("downloads");
     rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));
     rpc_state.incentive_ledger_path = Some(data_dir.join("incentive-ledger.json"));
+    let incentive_policy = vtorrent_rpc::models::IncentivePolicy {
+        incentive_payments_enabled: cli.torrent_incentive_payments,
+        incentive_budget_sats: cli.torrent_incentive_budget_sats,
+        incentive_payment_cap_sats: cli.torrent_incentive_payment_cap_sats,
+    };
+    rpc_state.incentive_policy = Some(incentive_policy);
     rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
     rpc_state.catalog_catchup_blocks = cli.torrent_catalog_history;
     rpc_state.catalog_max_entries = cli.torrent_catalog_entries as usize;
@@ -1234,13 +1240,13 @@ async fn main() -> anyhow::Result<()> {
         }
     }));
 
-    let mut incentive = if cli.torrent_incentive_payments {
+    let mut incentive = if incentive_policy.incentive_payments_enabled {
         Some(
             vtorrent_rpc::incentive::worker::start(
                 &rpc_state,
                 &data_dir,
-                cli.torrent_incentive_budget_sats,
-                cli.torrent_incentive_payment_cap_sats,
+                incentive_policy.incentive_budget_sats,
+                incentive_policy.incentive_payment_cap_sats,
                 vtorrent_rpc::incentive::worker::RetryPolicy::Daemon,
             )
             .await?,

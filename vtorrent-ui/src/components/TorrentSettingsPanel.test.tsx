@@ -38,9 +38,13 @@ describe('torrent settings panel', () => {
     vi.clearAllMocks()
     backend.set.mockImplementation(async settings => settings)
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
 
   it('saves the directory, limits, and seed ratio', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', {})
     render(<TorrentSettingsPanel {...settings} />)
     fireEvent.change(screen.getByTestId('torrent-download-dir'), {
       target: { value: '/tmp/torrents' },
@@ -87,8 +91,18 @@ describe('torrent settings panel', () => {
     ))
   })
 
+  it('withdraws the previous startup limits if the daemon stops answering', () => {
+    const data = { ...settings.data, incentivePaymentsEnabled: true }
+    const { rerender } = render(<TorrentSettingsPanel {...settings} data={data} />)
+    expect(screen.getByText(/Settlement budget: 10 VTR/)).toBeInTheDocument()
+    rerender(<TorrentSettingsPanel {...settings} data={data} error="Daemon unavailable" />)
+    expect(screen.queryByText(/Settlement budget: 10 VTR/)).toBeNull()
+    expect(screen.getByText(/settlement limits unavailable/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save torrent settings' })).toBeDisabled()
+  })
+
   it('saves the automatic port-mapping preference', async () => {
-    ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    vi.stubGlobal('__TAURI_INTERNALS__', {})
     render(<TorrentSettingsPanel {...settings} />)
     fireEvent.click(screen.getByRole('checkbox', { name: 'Map my port automatically (UPnP)' }))
     fireEvent.click(screen.getByTestId('torrent-settings-save'))
@@ -97,7 +111,6 @@ describe('torrent settings panel', () => {
         expect.objectContaining({ portMappingEnabled: false }),
       ),
     )
-    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
   })
 
   it('shows the active port mapping endpoint', () => {
@@ -152,6 +165,7 @@ describe('torrent settings panel', () => {
   })
 
   it('rejects a settlement cap above the budget without invoking the backend', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', {})
     render(<TorrentSettingsPanel {...settings} />)
     fireEvent.change(screen.getByTestId('torrent-incentive-budget'), {
       target: { value: '1' },

@@ -345,8 +345,19 @@ pub struct TorrentSessionResponse {
     pub vtr_next_payment_retry_at: u64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct IncentivePolicy {
+    pub incentive_payments_enabled: bool,
+    pub incentive_budget_sats: u64,
+    pub incentive_payment_cap_sats: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TorrentSettingsResponse {
+    #[serde(flatten)]
+    pub incentive_policy: Option<IncentivePolicy>,
+    #[serde(flatten)]
+    pub settlement: crate::incentive_failures::SettlementStatus,
     pub download_dir: String,
     pub download_limit_bytes_per_sec: u64,
     pub upload_limit_bytes_per_sec: u64,

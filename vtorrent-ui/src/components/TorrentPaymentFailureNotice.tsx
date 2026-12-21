@@ -9,9 +9,10 @@ interface Props {
     'id' | 'name' | 'vtrFailedPaymentPeers' | 'vtrLastPaymentError' | 'vtrNextPaymentRetryAt'
   >
   onRetried?: () => void
+  canRetry?: boolean
 }
 
-export default function TorrentPaymentFailureNotice({ torrent, onRetried }: Props) {
+export default function TorrentPaymentFailureNotice({ torrent, onRetried, canRetry = true }: Props) {
   const [pending, setPending] = useState(false)
   const [retried, setRetried] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -59,8 +60,8 @@ export default function TorrentPaymentFailureNotice({ torrent, onRetried }: Prop
         <div className="min-w-0 flex-1 space-y-1">
           <p className="font-medium text-amber-200">{title}</p>
           {lastError && <p className="break-words text-amber-100/90">{lastError}</p>}
-          {retryText && <p className="text-amber-300/80">Next retry: {retryText}</p>}
-          {retried && (
+          {canRetry && retryText && <p className="text-amber-300/80">Next retry: {retryText}</p>}
+          {canRetry && retried && (
             <p role="status" className="text-emerald-300">
               Retry requested; the next settlement pass will retry.
             </p>
@@ -71,17 +72,19 @@ export default function TorrentPaymentFailureNotice({ torrent, onRetried }: Prop
             </p>
           )}
         </div>
-        <button
-          type="button"
-          data-testid={`torrent-retry-payment-${torrent.id}`}
-          disabled={pending}
-          title={`Retry payment for ${torrent.name}`}
-          onClick={() => void handleRetry()}
-          className="btn-secondary flex flex-shrink-0 items-center gap-1 text-xs disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <RefreshCw size={12} className={pending ? 'animate-spin' : ''} />
-          Retry payment
-        </button>
+        {canRetry && (
+          <button
+            type="button"
+            data-testid={`torrent-retry-payment-${torrent.id}`}
+            disabled={pending}
+            title={`Retry payment for ${torrent.name}`}
+            onClick={() => void handleRetry()}
+            className="btn-secondary flex flex-shrink-0 items-center gap-1 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RefreshCw size={12} className={pending ? 'animate-spin' : ''} />
+            Retry payment
+          </button>
+        )}
       </div>
     </div>
   )

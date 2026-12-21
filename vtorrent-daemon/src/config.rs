@@ -158,14 +158,20 @@ pub struct Cli {
     ///
     /// Payments require a signed peer receipt that agrees with our own
     /// download count within 5%; a missing or disputed receipt pays nothing.
-    #[arg(long, default_value_t = true)]
+    #[arg(
+        long,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = true
+    )]
     pub torrent_incentive_payments: bool,
 
-    /// Maximum total VTR (in satoshis) this process will pay to torrent peers.
+    /// Maximum total principal (in satoshis) for torrent payments across restarts.
     ///
-    /// Bounds the hot-wallet exposure from a malicious or buggy peer that
-    /// triggers repeated settlements. Counts every payment this process
-    /// broadcasts; a failed broadcast is refunded to the budget.
+    /// Includes confirmed and pending payments and outstanding reservations.
+    /// Fees are separate. A failed relay does not release a pending payment.
     #[arg(long, default_value_t = 1_000_000_000)]
     pub torrent_incentive_budget_sats: u64,
 
@@ -534,6 +540,18 @@ pub fn network_profile(cli: &Cli) -> NetworkProfile {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn incentive_payments_default_to_enabled_and_allow_explicit_disable() {
+        assert!(Cli::parse_from(["vtorrent-daemon"]).torrent_incentive_payments);
+        assert!(
+            Cli::parse_from(["vtorrent-daemon", "--torrent-incentive-payments"])
+                .torrent_incentive_payments
+        );
+        let disabled =
+            Cli::try_parse_from(["vtorrent-daemon", "--torrent-incentive-payments=false"]);
+        assert!(disabled.is_ok_and(|cli| !cli.torrent_incentive_payments));
+    }
 
     fn secret_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(

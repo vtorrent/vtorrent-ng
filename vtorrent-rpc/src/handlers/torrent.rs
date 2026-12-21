@@ -101,7 +101,11 @@ pub async fn list_torrent_sessions_data(
                 vtr_settled_paid_satoshis: summary.total_paid_satoshis,
                 vtr_failed_payment_peers: failure.failed_peers,
                 vtr_last_payment_error: failure.last_error,
-                vtr_next_payment_retry_at: failure.next_retry_at,
+                vtr_next_payment_retry_at: if state.incentive_payments_enabled() {
+                    failure.next_retry_at
+                } else {
+                    0
+                },
             }
         })
         .collect();
@@ -129,6 +133,8 @@ pub async fn get_torrent_settings(
         None => (false, 0),
     };
     Ok(Json(TorrentSettingsResponse {
+        incentive_policy: state.incentive_policy,
+        settlement: crate::incentive_failures::settlement_status(&state),
         download_dir: state
             .download_dir
             .read()
@@ -2080,6 +2086,19 @@ mod tests {
         assert_eq!(clean.vtr_failed_payment_peers, 0);
         assert_eq!(clean.vtr_last_payment_error, None);
         assert_eq!(clean.vtr_next_payment_retry_at, 0);
+
+        state.incentive_policy = Some(IncentivePolicy {
+            incentive_payments_enabled: false,
+            incentive_budget_sats: 123_000,
+            incentive_payment_cap_sats: 45_000,
+        });
+        let paused = list_torrent_sessions_data(&state).await.unwrap();
+        assert!(paused
+            .iter()
+            .all(|entry| entry.vtr_next_payment_retry_at == 0));
+        assert!(paused
+            .iter()
+            .any(|entry| entry.vtr_failed_payment_peers == 2));
     }
 
     #[test]

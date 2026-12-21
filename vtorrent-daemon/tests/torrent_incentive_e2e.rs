@@ -413,7 +413,7 @@ struct Daemon {
 }
 
 impl Daemon {
-    async fn start(binary: &Path, data_dir: &Path, log_name: &str) -> Self {
+    async fn start(binary: &Path, data_dir: &Path, log_name: &str, enabled: bool) -> Self {
         let started = Instant::now();
         std::fs::create_dir_all(data_dir).expect("create data dir");
         let rpc_port = free_port().await;
@@ -425,12 +425,17 @@ impl Daemon {
         let log = std::fs::File::create(&log_path).expect("create daemon log");
 
         let mut command = Command::new(binary);
+        if !enabled {
+            command.arg("--torrent-incentive-payments=false");
+        }
         command
             .args([
                 "--regtest",
                 "--testnet",
                 "--isolated",
                 "--no-dht",
+                "--torrent-incentive-budget-sats=800000007",
+                "--torrent-incentive-payment-cap-sats=70000003",
                 "--vtr-min-holding-age-secs",
                 "0",
                 "--rpc-addr",
@@ -744,7 +749,11 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
         .await
     });
 
-    let daemon = Daemon::start(&daemon_bin, &data_dir, "first.log").await;
+    let daemon = Daemon::start(&daemon_bin, &data_dir, "first.log", true).await;
+    let settings = daemon.get("/api/v1/torrent/settings").await;
+    assert_eq!(settings["incentive_payments_enabled"], true);
+    assert_eq!(settings["incentive_budget_sats"], 800_000_007);
+    assert_eq!(settings["incentive_payment_cap_sats"], 70_000_003);
 
     let faucet = daemon
         .post(
@@ -896,7 +905,21 @@ async fn torrent_incentive_receipt_settles_pays_and_restart_does_not_repay() {
         );
     }
 
-    let restarted = Daemon::start(&daemon_bin, &data_dir, "restart.log").await;
+    let before = std::fs::read(&intent_path).unwrap();
+    let disabled = Daemon::start(&daemon_bin, &data_dir, "disabled.log", false).await;
+    let settings = disabled.get("/api/v1/torrent/settings").await;
+    assert_eq!(settings["incentive_payments_enabled"], false);
+    assert_eq!(settings["incentive_budget_sats"], 800_000_007);
+    assert_eq!(settings["incentive_payment_cap_sats"], 70_000_003);
+    assert!(disabled.get("/api/v1/mempool").await["txids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    disabled.stop().await;
+    assert!(std::fs::read(&intent_path).unwrap() == before);
+    assert!(std::fs::read(&snapshot).unwrap() == b"[]");
+
+    let restarted = Daemon::start(&daemon_bin, &data_dir, "restart.log", true).await;
     restarted
         .post(
             "/api/v1/wallet/unlock",

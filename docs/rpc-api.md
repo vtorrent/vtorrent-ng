@@ -647,6 +647,7 @@ selection:
 Normal due-payment selection still runs afterwards, so the retry only clears
 failure backoff/error; it does not bypass wallet unlock, settlement budget,
 per-payment cap, holding policy, pending-transaction, or session-removal rules.
+Manual retries skip payments held for review.
 If the wallet is locked or funds are insufficient, the next attempt fails and
 records a fresh reason and backoff.
 
@@ -656,6 +657,8 @@ records a fresh reason and backoff.
   for an unknown session id.
 - `400` with `{"error":true,"message":"retry queue is full","code":400}` when
   the queue is at capacity.
+- `400` when the operator disabled torrent incentive payments. The daemon does
+  not queue a request in this case.
 
 The desktop app exposes the same action through Tauri command
 `retry_torrent_incentive_payment` (`torrentId` argument).
@@ -674,7 +677,35 @@ advertises `external_port` to HTTP trackers. A lost lease clears
 `external_address` and restores the listening port. See [inbound
 seeding](torrent-seeding.md) for manual forwarding.
 
-Sessions and settings are persisted in `<data-dir>/torrents.json`; `.torrent`
+The daemon reports its read-only startup settings on both GET and POST:
+
+| Field | Startup option | Default |
+|---|---|---|
+| `incentive_payments_enabled` | `--torrent-incentive-payments` | `true` |
+| `incentive_budget_sats` | `--torrent-incentive-budget-sats` | `1000000000` |
+| `incentive_payment_cap_sats` | `--torrent-incentive-payment-cap-sats` | `100000000` |
+
+Use `--torrent-incentive-payments=false` to disable the worker and skip replay
+of saved payment intents. The budget counts principal across restarts, including
+pending payments and reservations. Fees are separate. Older daemons may omit
+these fields. Treat missing limits as unavailable.
+
+`settlement_ledger_unavailable` is true if the node cannot read or decode the
+active network's ledger. A missing file means no recorded debts. When the
+ledger is available, `settlement_review_required` counts payments held for
+review. Their charges still count against the budget. `settlement_failed_debts`
+counts other failed payments. `settlement_last_error` gives the latest sanitized
+failure and `settlement_next_attempt_at` gives the earliest retry in Unix
+seconds, or `0` if none is scheduled.
+
+### POST /api/v1/torrent/settings
+
+Send `download_dir`, `download_limit_bytes_per_sec`, `upload_limit_bytes_per_sec`,
+`seed_ratio_target`, and optionally `torrent_encryption`. The response has the
+same fields as GET. The daemon ignores attempts to change the startup settings
+through this endpoint. The desktop app saves its own limits for the next node start.
+
+The node saves sessions and transfer settings in `<data-dir>/torrents.json`; `.torrent`
 sources are stored under `<data-dir>/torrents/`. Sessions restored while the
 wallet is locked stay `Paused` and resume on unlock. Each session includes
 `sequential`, the piece-selection order described below.

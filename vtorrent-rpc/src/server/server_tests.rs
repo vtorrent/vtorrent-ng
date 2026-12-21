@@ -926,6 +926,78 @@ async fn test_staking_rewards_shaped_with_pos_blocks() {
 }
 
 #[tokio::test]
+async fn torrent_settings_keep_startup_limits_across_http_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new();
+    state.incentive_policy = Some(crate::models::IncentivePolicy {
+        incentive_payments_enabled: false,
+        incentive_budget_sats: 800_000_007,
+        incentive_payment_cap_sats: 70_000_003,
+    });
+    let app = build_router(state);
+    let url = "/api/v1/torrent/settings";
+    let update = serde_json::json!({
+        "download_dir": dir.path(), "download_limit_bytes_per_sec": 123,
+        "upload_limit_bytes_per_sec": 0, "seed_ratio_target": 2,
+        "incentive_payments_enabled": true, "incentive_budget_sats": 9, "incentive_payment_cap_sats": 1,
+    });
+    let (status, posted) = post_json(app.clone(), url, update).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, fetched) = get(app, url).await;
+    assert_eq!(status, StatusCode::OK);
+    for body in [posted, fetched] {
+        assert_eq!(body["download_limit_bytes_per_sec"], 123);
+        assert_eq!(body["incentive_payments_enabled"], false);
+        assert_eq!(body["incentive_budget_sats"], 800_000_007);
+        assert_eq!(body["incentive_payment_cap_sats"], 70_000_003);
+    }
+}
+
+#[tokio::test]
+async fn torrent_settings_report_review_holds_and_unreadable_ledgers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incentive-ledger.json");
+    let mut state = AppState::new();
+    state.incentive_ledger_path = Some(path.clone());
+    let app = build_router(state);
+    let url = "/api/v1/torrent/settings";
+    let (status, clean) = get(app.clone(), url).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(clean["settlement_ledger_unavailable"], false);
+    assert_eq!(clean["settlement_review_required"], 0);
+    assert!(clean.get("incentive_payments_enabled").is_none());
+    assert!(clean.get("incentive_budget_sats").is_none());
+    assert!(clean.get("incentive_payment_cap_sats").is_none());
+    std::fs::write(&path, b"invalid").unwrap();
+    let (_, unreadable) = get(app.clone(), url).await;
+    assert_eq!(unreadable["settlement_ledger_unavailable"], true);
+    let mut ledger = crate::incentive::ledger::IncentiveLedger::default();
+    ledger.debts.push(crate::incentive::ledger::IncentiveDebt {
+        review_required: true,
+        next_attempt_at: 1,
+        last_error: Some("internal review detail".into()),
+        ..Default::default()
+    });
+    ledger.save(&path).unwrap();
+    let (_, held) = get(app.clone(), url).await;
+    assert_eq!(held["settlement_review_required"], 1);
+    assert_eq!(held["settlement_failed_debts"], 0);
+    assert_eq!(held["settlement_next_attempt_at"], 0);
+    assert!(!held.to_string().contains("internal review detail"));
+    ledger.debts.push(crate::incentive::ledger::IncentiveDebt {
+        failures: 1,
+        next_attempt_at: 42,
+        ..Default::default()
+    });
+    ledger.save(&path).unwrap();
+    let (_, mixed) = get(app, url).await;
+    assert_eq!(mixed["settlement_review_required"], 1);
+    assert_eq!(mixed["settlement_failed_debts"], 1);
+    assert_eq!(mixed["settlement_next_attempt_at"], 42);
+    assert!(!mixed.to_string().contains("internal review detail"));
+}
+
+#[tokio::test]
 async fn test_list_torrent_sessions_empty() {
     let app = build_router(AppState::new());
     let (status, body) = get(app, "/api/v1/torrent/sessions").await;
@@ -976,6 +1048,17 @@ async fn retry_route_queues_only_existing_session_once_and_is_protected() {
             .unwrap();
         (state, id, info_hash)
     }
+
+    let (mut disabled, id, _) = state_with_session(None).await;
+    disabled.incentive_policy = Some(crate::models::IncentivePolicy {
+        incentive_payments_enabled: false,
+        incentive_budget_sats: 1_000_000,
+        incentive_payment_cap_sats: 100_000,
+    });
+    let uri = format!("/api/v1/torrent/{id}/retry-payment");
+    let (status, _) = post_json(build_router(disabled.clone()), &uri, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(disabled.incentive_retry_requests.lock().unwrap().is_empty());
 
     let (state, id, info_hash) = state_with_session(None).await;
     let app = build_router(state.clone());

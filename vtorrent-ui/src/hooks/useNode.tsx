@@ -117,22 +117,28 @@ export interface TorrentSession {
 
 export type TorrentEncryption = 'off' | 'prefer' | 'require'
 
-export interface TorrentSettingsUpdate {
+interface TorrentPreferences {
   downloadDir: string
   downloadLimitBytesPerSec: number
   uploadLimitBytesPerSec: number
   seedRatioTarget: number
-  /** Process-wide settlement budget, applied on the next node start. */
-  incentiveBudgetSats: number
-  /** Per-payment settlement cap, applied on the next node start. */
-  incentivePaymentCapSats: number
   /** Peer encryption policy. Applies immediately. */
   torrentEncryption: TorrentEncryption
-  /** Automatic UPnP mapping for the desktop seeder. */
-  portMappingEnabled?: boolean
 }
 
-export interface TorrentSettings extends TorrentSettingsUpdate {
+interface SettlementLimits {
+  incentiveBudgetSats: number
+  incentivePaymentCapSats: number
+}
+
+export type TorrentSettingsUpdate = TorrentPreferences | (TorrentPreferences & SettlementLimits & {
+  portMappingEnabled: boolean
+})
+
+export type TorrentSettings = TorrentPreferences & (SettlementLimits | {
+  incentiveBudgetSats?: never
+  incentivePaymentCapSats?: never
+}) & {
   /** Whether this node accepts inbound torrent connections. */
   seeding: boolean
   /** Completed torrents currently served to inbound peers. */
@@ -141,10 +147,13 @@ export interface TorrentSettings extends TorrentSettingsUpdate {
   vtrMinHoldingSats: number
   /** Minimum age in seconds for a confirmed output to count. Zero disables it. */
   vtrMinHoldingAgeSecs: number
-  /** Tauri-only settlement failure status; browser RPC leaves these unset. */
+  /** Only daemons that report their startup policy supply this flag. */
+  incentivePaymentsEnabled?: boolean
   settlementLastError?: string | null
   settlementNextAttemptAt?: number
   settlementFailedDebts?: number
+  settlementReviewRequired?: number
+  settlementLedgerUnavailable?: boolean
   /** Persisted automatic port-mapping preference. */
   portMappingEnabled?: boolean
   /** Automatic UPnP state for the inbound seeder. */
@@ -309,34 +318,34 @@ async function fetchActivity(limit = 100): Promise<ActivityItem[]> {
   return camel(await rpcGet<unknown[]>(`/api/v1/wallet/activity?limit=${limit}`)) as ActivityItem[]
 }
 
+function daemonSettings(response: unknown): TorrentSettings {
+  const { incentivePaymentsEnabled, incentiveBudgetSats, incentivePaymentCapSats, ...other }: TorrentSettings = camel(response)
+  if (typeof incentivePaymentsEnabled !== 'boolean') return other
+  if (incentiveBudgetSats === undefined || !Number.isSafeInteger(incentiveBudgetSats) || incentiveBudgetSats < 0
+    || !Number.isSafeInteger(incentivePaymentCapSats) || incentivePaymentCapSats < 0) {
+    return { ...other, incentivePaymentsEnabled }
+  }
+  return { ...other, incentivePaymentsEnabled, incentiveBudgetSats, incentivePaymentCapSats }
+}
+
 export async function getTorrentSettings(): Promise<TorrentSettings> {
   if (isTauri()) {
-    return camel(await tauriInvoke<TorrentSettings>('get_torrent_settings')) as TorrentSettings
+    return camel(await tauriInvoke<TorrentSettings>('get_torrent_settings'))
   }
-  return camel(await rpcGet<unknown>('/api/v1/torrent/settings')) as TorrentSettings
+  return daemonSettings(await rpcGet<unknown>('/api/v1/torrent/settings'))
 }
 
 export async function setTorrentSettings(settings: TorrentSettingsUpdate): Promise<TorrentSettings> {
   if (isTauri()) {
-    return camel(await tauriInvoke<TorrentSettings>('set_torrent_settings', {
-      downloadDir: settings.downloadDir,
-      downloadLimitBytesPerSec: settings.downloadLimitBytesPerSec,
-      uploadLimitBytesPerSec: settings.uploadLimitBytesPerSec,
-      seedRatioTarget: settings.seedRatioTarget,
-      incentiveBudgetSats: settings.incentiveBudgetSats,
-      incentivePaymentCapSats: settings.incentivePaymentCapSats,
-      torrentEncryption: settings.torrentEncryption,
-      portMappingEnabled: settings.portMappingEnabled,
-    })) as TorrentSettings
+    return camel(await tauriInvoke<TorrentSettings>('set_torrent_settings', { ...settings }))
   }
-  return camel(await rpcPost<unknown>('/api/v1/torrent/settings', {
+  return daemonSettings(await rpcPost<unknown>('/api/v1/torrent/settings', {
     download_dir: settings.downloadDir,
     download_limit_bytes_per_sec: settings.downloadLimitBytesPerSec,
     upload_limit_bytes_per_sec: settings.uploadLimitBytesPerSec,
     seed_ratio_target: settings.seedRatioTarget,
     torrent_encryption: settings.torrentEncryption,
-    port_mapping_enabled: settings.portMappingEnabled,
-  })) as TorrentSettings
+  }))
 }
 
 export function useTorrentSettings(intervalMs = 30_000) {

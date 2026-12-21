@@ -53,6 +53,8 @@ const sessionRequest = vi.hoisted((): { loading: boolean; error: string | null }
 const pageMocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   retryPayment: vi.fn(),
+  paymentsEnabled: vi.fn<() => boolean | undefined>(() => true),
+  settingsError: vi.fn<() => string | null>(() => null),
 }))
 
 vi.mock('../hooks/useNode', () => ({
@@ -78,6 +80,7 @@ vi.mock('../hooks/useNode', () => ({
       seedRatioTarget: 0,
       incentiveBudgetSats: 1_000_000_000,
       incentivePaymentCapSats: 100_000_000,
+      incentivePaymentsEnabled: pageMocks.paymentsEnabled(),
       seeding: false,
       seededTorrents: 0,
       vtrMinHoldingSats: 10_000_000_000,
@@ -85,7 +88,7 @@ vi.mock('../hooks/useNode', () => ({
       torrentEncryption: 'prefer',
     },
     loading: false,
-    error: null,
+    error: pageMocks.settingsError(),
     refresh: vi.fn(),
   }),
   getTorrentSettings: vi.fn(),
@@ -279,6 +282,31 @@ describe('torrent controls', () => {
       expect(screen.getByTestId('torrent-chat-unavailable-torrent-1')).toHaveTextContent(/info hash/i)
     } finally {
       torrent.infoHash = 'ab'.repeat(20)
+    }
+  })
+
+  it.each([
+    { enabled: false, error: null },
+    { enabled: undefined, error: null },
+    { enabled: true, error: 'Daemon offline' },
+  ])('keeps failures without promising retries with daemon payments=$enabled and error=$error', ({ enabled, error }) => {
+    pageMocks.paymentsEnabled.mockReturnValue(enabled)
+    pageMocks.settingsError.mockReturnValue(error)
+    torrent.vtrFailedPaymentPeers = 1
+    torrent.vtrNextPaymentRetryAt = 1_700_000_000
+    try {
+      renderPage()
+      expect(screen.getByTestId('torrent-payment-failure-torrent-1')).toBeInTheDocument()
+      expect(screen.getByText(/0\.5 VTR per GiB/)).toHaveTextContent(
+        enabled === false ? /payments turned off/ : /check the daemon startup options/i,
+      )
+      expect(screen.queryByTestId('torrent-retry-payment-torrent-1')).toBeNull()
+      expect(screen.queryByText(/Next retry:/)).toBeNull()
+    } finally {
+      pageMocks.paymentsEnabled.mockReset()
+      pageMocks.settingsError.mockReset()
+      torrent.vtrFailedPaymentPeers = 0
+      torrent.vtrNextPaymentRetryAt = 0
     }
   })
 

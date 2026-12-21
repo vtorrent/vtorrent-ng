@@ -199,7 +199,9 @@ pub struct AppState {
     pub torrent_seeder: Arc<RwLock<Option<Arc<vtorrent_torrent::seed::SeederRegistry>>>>,
     /// Path used to persist the torrent session list and settings.
     pub torrent_state_path: Option<PathBuf>,
-    /// Path used to persist the desktop incentive settlement ledger.
+    /// Read-only startup policy supplied by the daemon.
+    pub incentive_policy: Option<crate::models::IncentivePolicy>,
+    /// Path used to persist the active network's incentive settlement ledger.
     pub incentive_ledger_path: Option<PathBuf>,
     /// Cancel unsigned payments independently of the desktop node mutex.
     pub incentive_cancel: tokio_util::sync::CancellationToken,
@@ -406,6 +408,11 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn incentive_payments_enabled(&self) -> bool {
+        self.incentive_policy
+            .is_none_or(|policy| policy.incentive_payments_enabled)
+    }
+
     /// Create an AppState that shares the live chain and mempool Arcs from the
     /// P2P node.  This is the constructor used by `vtorrent-daemon` so that RPC
     /// responses always reflect the current chain state.
@@ -429,6 +436,7 @@ impl AppState {
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
             incentive_ledger_path: None,
+            incentive_policy: None,
             incentive_cancel: Default::default(),
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
@@ -543,6 +551,7 @@ impl AppState {
             torrent_seeder: Arc::new(RwLock::new(None)),
             torrent_state_path: None,
             incentive_ledger_path: None,
+            incentive_policy: None,
             incentive_cancel: Default::default(),
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),

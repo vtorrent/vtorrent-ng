@@ -5,6 +5,7 @@ use crate::{
     error::{Result, TauriError},
     state::AppState,
 };
+use vtorrent_rpc::incentive_failures::{settlement_status, SettlementStatus};
 use vtorrent_torrent::session::TorrentSession;
 
 #[derive(Debug, Serialize)]
@@ -32,6 +33,8 @@ pub struct TorrentSettingsResult {
     pub settlement_next_attempt_at: u64,
     /// Number of ledger debts carrying a settlement error.
     pub settlement_failed_debts: usize,
+    pub settlement_review_required: usize,
+    pub settlement_ledger_unavailable: bool,
     /// Automatic inbound-seeder port mapping state.
     pub port_mapping: vtorrent_torrent::portmap::PortMappingStatus,
     /// Persisted preference for automatic port mapping.
@@ -83,8 +86,13 @@ pub async fn get_torrent_settings(
         Some(seeder) => (true, seeder.len().await),
         None => (false, 0),
     };
-    let (settlement_last_error, settlement_next_attempt_at, settlement_failed_debts) =
-        settlement_status(&state);
+    let SettlementStatus {
+        settlement_last_error,
+        settlement_next_attempt_at,
+        settlement_failed_debts,
+        settlement_review_required,
+        settlement_ledger_unavailable,
+    } = settlement_status(&handle.rpc_state);
     let port_mapping = handle.rpc_state.torrent_port_mapping.read().await.clone();
     let port_mapping_enabled = state.use_torrent_port_mapping();
     Ok(TorrentSettingsResult {
@@ -102,40 +110,11 @@ pub async fn get_torrent_settings(
         settlement_last_error,
         settlement_next_attempt_at,
         settlement_failed_debts,
+        settlement_review_required,
+        settlement_ledger_unavailable,
         port_mapping,
         port_mapping_enabled,
     })
-}
-
-/// Read the desktop incentive ledger for the last failure and next retry.
-/// The ledger is written by the settlement worker; a missing or unreadable
-/// file simply means there is no known failure to show.
-fn settlement_status(state: &AppState) -> (Option<String>, u64, usize) {
-    let Some(dir) = state.app_data_dir.lock().ok().and_then(|dir| dir.clone()) else {
-        return (None, 0, 0);
-    };
-    let Ok(ledger) =
-        crate::incentive::ledger::IncentiveLedger::load(&dir.join("incentive-ledger.json"))
-    else {
-        return (None, 0, 0);
-    };
-    let failed: Vec<_> = ledger
-        .debts
-        .iter()
-        .filter(|debt| debt.last_error.is_some())
-        .collect();
-    let last_error = failed
-        .iter()
-        .max_by_key(|debt| debt.last_attempt_at)
-        .and_then(|debt| debt.last_error.as_deref())
-        .map(|error| vtorrent_torrent::incentive::sanitize_payment_error(Some(error)));
-    let next_attempt_at = failed
-        .iter()
-        .map(|debt| debt.next_attempt_at)
-        .filter(|value| *value > 0)
-        .min()
-        .unwrap_or(0);
-    (last_error, next_attempt_at, failed.len())
 }
 
 #[allow(clippy::too_many_arguments)] // Tauri command; the UI passes named arguments.
@@ -920,8 +899,10 @@ mod tests {
         let state = app.state::<AppState>();
         let dir = tempfile::tempdir().unwrap();
         state.set_app_data_dir(dir.path().to_path_buf());
+        let network = tempfile::tempdir().unwrap();
+        let path = network.path().join("incentive-ledger.json");
         std::fs::write(
-            dir.path().join("incentive-ledger.json"),
+            &path,
             serde_json::json!({
                 "next_id": 2,
                 "emitted_total": 0,
@@ -935,13 +916,14 @@ mod tests {
                     "payment_in_flight": false,
                     "last_error": "insufficient funds",
                     "last_attempt_at": 100,
-                    "next_attempt_at": 200
+                    "next_attempt": 200
                 }]
             })
             .to_string(),
         )
         .unwrap();
-        let rpc = vtorrent_rpc::state::AppState::new();
+        let mut rpc = vtorrent_rpc::state::AppState::new();
+        rpc.incentive_ledger_path = Some(path.clone());
         *rpc.torrent_port_mapping.write().await = vtorrent_torrent::portmap::PortMappingStatus {
             enabled: true,
             mapped: true,
@@ -959,7 +941,7 @@ mod tests {
             tasks: Default::default(),
         });
 
-        let settings = get_torrent_settings(state).await.unwrap();
+        let settings = get_torrent_settings(state.clone()).await.unwrap();
         assert_eq!(
             settings.settlement_last_error.as_deref(),
             Some("insufficient funds")
@@ -971,6 +953,20 @@ mod tests {
             Some("203.0.113.5")
         );
         assert!(settings.port_mapping_enabled);
+        std::fs::write(&path, b"invalid").unwrap();
+        let unreadable =
+            serde_json::to_value(get_torrent_settings(state.clone()).await.unwrap()).unwrap();
+        assert_eq!(unreadable["settlementLedgerUnavailable"], true);
+        let mut ledger = crate::incentive::ledger::IncentiveLedger::default();
+        ledger.debts.push(crate::incentive::ledger::IncentiveDebt {
+            review_required: true,
+            next_attempt_at: 1,
+            ..Default::default()
+        });
+        ledger.save(&path).unwrap();
+        let held = serde_json::to_value(get_torrent_settings(state).await.unwrap()).unwrap();
+        assert_eq!(held["settlementReviewRequired"], 1);
+        assert_eq!(held["settlementNextAttemptAt"], 0);
     }
 
     #[tokio::test]
@@ -1006,8 +1002,10 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        let mut rpc = vtorrent_rpc::state::AppState::new();
+        rpc.incentive_ledger_path = Some(dir.path().join("incentive-ledger.json"));
         *state.node.lock().await = Some(crate::state::NodeHandle {
-            rpc_state: vtorrent_rpc::state::AppState::new(),
+            rpc_state: rpc,
             network: "vtorrent-mainnet".into(),
             start_time: std::time::Instant::now(),
             mempool_path: None,
@@ -1029,9 +1027,9 @@ mod tests {
 
     #[test]
     fn settlement_status_keeps_a_null_ledger_error_as_none() {
-        let state = AppState::new();
+        let mut state = vtorrent_rpc::state::AppState::new();
         let dir = tempfile::tempdir().unwrap();
-        state.set_app_data_dir(dir.path().to_path_buf());
+        state.incentive_ledger_path = Some(dir.path().join("incentive-ledger.json"));
         std::fs::write(
             dir.path().join("incentive-ledger.json"),
             serde_json::json!({
@@ -1054,7 +1052,11 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(settlement_status(&state), (None, 0, 0));
+        let status = settlement_status(&state);
+        assert!(!status.settlement_ledger_unavailable);
+        assert_eq!(status.settlement_last_error, None);
+        assert_eq!(status.settlement_next_attempt_at, 0);
+        assert_eq!(status.settlement_failed_debts, 0);
     }
 
     #[test]
