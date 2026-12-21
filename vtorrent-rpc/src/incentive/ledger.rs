@@ -162,6 +162,7 @@ impl IncentiveLedger {
         if account.unpaid_satoshis == 0
             && account.pending_payment.is_none()
             && account.last_confirmed_payment.is_none()
+            && account.total_paid_satoshis == 0
         {
             return;
         }

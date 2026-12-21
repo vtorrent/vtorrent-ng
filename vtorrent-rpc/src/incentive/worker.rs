@@ -123,7 +123,7 @@ pub async fn start(
         cap: incentive_payment_cap_sats,
         policy,
     };
-    settlement.recover().await?;
+    let mut owned = settlement.recover().await?;
 
     let (payment_sender, mut payment_receiver) = PaymentSender::channel();
     let payment_wif = Arc::clone(&rpc_state.wallet_wif);
@@ -135,8 +135,16 @@ pub async fn start(
     let payment_tx_submit = rpc_state.tx_submit.clone();
     let intent_store_for_worker = intent_store.clone();
     let (payment_result_tx, mut payment_result_rx) = mpsc::unbounded_channel::<PaymentResult>();
+    let stop = rpc_state.incentive_cancel.child_token();
+    *rpc_state
+        .incentive_worker_stop
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = stop.clone();
+    let payment_guard = stop.clone().drop_guard();
+    let settlement_guard = stop.clone().drop_guard();
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(async move {
+        let _guard = payment_guard;
         while let Some(payment) = payment_receiver.recv().await {
             let peer_address = payment.peer_address.clone();
             let prepare = async {
@@ -174,6 +182,18 @@ pub async fn start(
                 }
             };
             let txid = prepared.tx.txid();
+            // Evicting an earlier payment makes the same input selectable again.
+            // A second reservation may never claim that transaction, even without its body.
+            if owned.contains(&txid) {
+                let _ = payment_result_tx.send(PaymentResult {
+                    account_key: payment.account_key,
+                    amount_satoshis: payment.amount_satoshis,
+                    success: false,
+                    txid: None,
+                    error: Some("Transaction already belongs to a prior payment".into()),
+                });
+                continue;
+            }
             let Ok(raw) = serde_json::to_vec(&prepared.tx) else {
                 let _ = payment_result_tx.send(PaymentResult {
                     account_key: payment.account_key,
@@ -213,6 +233,7 @@ pub async fn start(
                 // Leave this and queued reservations intact until reconciliation.
                 return Err(error);
             }
+            owned.insert(txid);
             match vtorrent_wallet_service::broadcast_incentive_payment(
                 &payment_chain,
                 &payment_mempool,
@@ -252,6 +273,9 @@ pub async fn start(
                         );
                         return Err(Error::other("Could not retire rejected payment"));
                     }
+                    if !visible {
+                        owned.remove(&txid);
+                    }
                     let _ = payment_result_tx.send(PaymentResult {
                         account_key: payment.account_key,
                         amount_satoshis: payment.amount_satoshis,
@@ -264,9 +288,9 @@ pub async fn start(
         }
         Ok(())
     });
-    let stop = rpc_state.incentive_cancel.child_token();
     let stopping = stop.clone();
     tasks.spawn(async move {
+        let _guard = settlement_guard;
         let mut ticks = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             tokio::select! {
@@ -402,11 +426,7 @@ fn apply_session_payment_results(
         let Some((session_id, peer_key)) = result.account_key.split_once('\u{0}') else {
             continue;
         };
-        let Ok(session) = sessions.get_session_mut(session_id) else {
-            continue;
-        };
-        let info_hash = session.metainfo.info_hash;
-        let Some(account) = session.incentive_accounts.get_mut(peer_key) else {
+        let Some((info_hash, account)) = sessions.payment_account_mut(session_id, peer_key) else {
             continue;
         };
         match (result.success, result.txid) {

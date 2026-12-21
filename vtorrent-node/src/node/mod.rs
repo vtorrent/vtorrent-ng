@@ -952,7 +952,6 @@ impl Node {
         self.config.data_dir.join("peers.dat")
     }
 
-    /// Start the node — connects to peers and begins the event loop.
     /// A handle that asks the running node to leave its event loop.
     pub fn stop_handle(&self) -> tokio::sync::watch::Sender<bool> {
         self.stop_tx
@@ -1037,7 +1036,14 @@ impl Node {
         Ok(())
     }
 
+    /// Start the node and release its listeners before returning.
     pub async fn start(&mut self) -> Result<()> {
+        let result = self.run_until_stopped().await;
+        self.peer_manager.stop_listening().await;
+        result
+    }
+
+    async fn run_until_stopped(&mut self) -> Result<()> {
         let mut stop = self.stop_rx.clone();
         tokio::select! {
             biased;
@@ -1365,7 +1371,6 @@ impl Node {
                 }
             }
         }
-        self.peer_manager.stop_listening().await;
         Ok(())
     }
 
@@ -1839,6 +1844,44 @@ mod tests {
         assert!(handle.send(&unknown_peer, b"chat-frame").await.is_err());
         assert!(handle.known_endpoint(&unknown_peer).await.is_none());
         assert!(!handle.connect_known(&unknown_peer).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn stop_during_bootstrap_releases_listener_before_returning() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut node = Node::new(NodeConfig {
+            listen_addr: addr.to_string(),
+            data_dir: dir.path().to_path_buf(),
+            regtest: true,
+            isolated: true,
+            extra_seeds: vec![seed.local_addr().unwrap().to_string()],
+            ..NodeConfig::default()
+        })
+        .unwrap();
+        let stop = node.stop_handle();
+        let _block_seed_dial = node.peer_manager.ban_manager.clone().write_owned().await;
+        let mut running = Box::pin(node.start());
+        tokio::select! {
+            biased;
+            _ = &mut running => panic!("bootstrap did not wait for the seed dial"),
+            _ = tokio::task::yield_now() => (),
+        }
+        assert_eq!(
+            std::net::TcpListener::bind(addr).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        stop.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), running)
+            .await
+            .unwrap()
+            .unwrap();
+        let _rebound =
+            std::net::TcpListener::bind(addr).expect("listener survived bootstrap cancellation");
     }
 
     #[tokio::test]

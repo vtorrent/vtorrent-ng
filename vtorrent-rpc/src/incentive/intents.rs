@@ -57,8 +57,11 @@ impl IntentStore {
     pub fn open(path: &Path) -> Result<Self> {
         let records: Vec<PaymentIntent> = super::read_json(path)?;
         let mut state = HashMap::new();
+        let mut txids = std::collections::HashSet::new();
         for intent in records {
-            if state.insert(intent.account_key.clone(), intent).is_some() {
+            if !txids.insert(intent.txid)
+                || state.insert(intent.account_key.clone(), intent).is_some()
+            {
                 return Err(Error::new(
                     ErrorKind::InvalidData,
                     "Duplicate payment intent",
@@ -82,7 +85,9 @@ impl IntentStore {
 
     pub fn put(&self, intent: PaymentIntent) -> Result<()> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if state.contains_key(&intent.account_key) {
+        if state.contains_key(&intent.account_key)
+            || state.values().any(|saved| saved.txid == intent.txid)
+        {
             return Err(Error::new(
                 ErrorKind::AlreadyExists,
                 "Unresolved payment intent",
@@ -160,6 +165,20 @@ mod tests {
         assert!(blocked([1; 20]));
         assert!(!blocked([2; 20]));
         assert!(std::fs::read(&path).unwrap() == before);
+    }
+
+    #[test]
+    fn a_different_account_cannot_reserve_an_existing_transaction() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("intents.json");
+        let store = IntentStore::open(&path).unwrap();
+        store.put(intent("a", 1)).unwrap();
+        let mut other = intent("b", 1);
+        other.receipt_epoch += 1;
+        assert!(store.put(other.clone()).is_err());
+        assert_eq!(IntentStore::open(&path).unwrap().list().len(), 1);
+        std::fs::write(&path, serde_json::to_vec(&[intent("a", 1), other]).unwrap()).unwrap();
+        assert!(IntentStore::open(&path).is_err());
     }
 
     #[test]

@@ -396,10 +396,16 @@ impl TorrentSession {
     }
 }
 
+struct RemovedPayments {
+    info_hash: [u8; 20],
+    accounts: HashMap<String, PeerBandwidthAccount>,
+}
+
 /// Manages all active torrent sessions.
 #[derive(Default)]
 pub struct SessionManager {
     sessions: HashMap<String, TorrentSession>,
+    removed_payments: HashMap<String, RemovedPayments>,
     journal: Option<std::sync::Arc<dyn crate::incentive::IncentiveJournal>>,
 }
 
@@ -416,14 +422,12 @@ pub const MAX_RETAINED_SESSIONS: usize = 256;
 
 impl SessionManager {
     pub fn new() -> Self {
-        SessionManager {
-            sessions: HashMap::new(),
-            journal: None,
-        }
+        Self::default()
     }
 
     /// Install the durable incentive-account journal used by peer tasks.
     pub fn set_journal(&mut self, journal: std::sync::Arc<dyn crate::incentive::IncentiveJournal>) {
+        self.removed_payments.clear();
         self.journal = Some(journal);
     }
 
@@ -509,7 +513,71 @@ impl SessionManager {
 
     /// Remove a session.
     pub fn remove_session(&mut self, id: &str) -> Option<TorrentSession> {
-        self.sessions.remove(id)
+        let session = self.sessions.remove(id)?;
+        if self.journal.is_some() {
+            let accounts: HashMap<_, _> = session
+                .incentive_accounts
+                .iter()
+                .filter(|(_, account)| {
+                    account.payment_in_flight || account.pending_payment.is_some()
+                })
+                .map(|(peer, account)| (peer.clone(), account.clone()))
+                .collect();
+            if !accounts.is_empty() {
+                self.removed_payments.insert(
+                    id.to_owned(),
+                    RemovedPayments {
+                        info_hash: session.metainfo.info_hash,
+                        accounts,
+                    },
+                );
+            }
+        }
+        Some(session)
+    }
+
+    /// A forced removal stops transfers but cannot cancel an issued payment.
+    pub fn payment_account_mut(
+        &mut self,
+        id: &str,
+        peer: &str,
+    ) -> Option<([u8; 20], &mut PeerBandwidthAccount)> {
+        if let Some(session) = self.sessions.get_mut(id) {
+            return Some((
+                session.metainfo.info_hash,
+                session.incentive_accounts.get_mut(peer)?,
+            ));
+        }
+        let removed = self.removed_payments.get_mut(id)?;
+        Some((removed.info_hash, removed.accounts.get_mut(peer)?))
+    }
+
+    /// Include removed sessions for confirmation only, never for new payments.
+    pub fn pending_payments(&self) -> Vec<(String, String, [u8; 32])> {
+        self.sessions
+            .iter()
+            .map(|(id, s)| (id, &s.incentive_accounts))
+            .chain(
+                self.removed_payments
+                    .iter()
+                    .map(|(id, s)| (id, &s.accounts)),
+            )
+            .flat_map(|(id, accounts)| {
+                accounts.iter().filter_map(move |(peer, account)| {
+                    let pending = account.pending_payment?;
+                    Some((id.clone(), peer.clone(), pending.txid))
+                })
+            })
+            .collect()
+    }
+
+    pub fn prune_removed_payments(&mut self) {
+        self.removed_payments.retain(|_, removed| {
+            removed
+                .accounts
+                .retain(|_, a| a.payment_in_flight || a.pending_payment.is_some());
+            !removed.accounts.is_empty()
+        });
     }
 
     /// List all sessions.

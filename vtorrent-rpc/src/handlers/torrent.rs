@@ -28,6 +28,7 @@ pub async fn list_torrent_sessions_data(
     let ledger_failures =
         crate::incentive_failures::load_ledger_failures(state.incentive_ledger_path.as_deref());
     let sessions = state.torrent_sessions.read().await;
+    let retries_available = state.incentive_retries_available();
     let result: Vec<TorrentSessionResponse> = sessions
         .list_sessions()
         .iter()
@@ -101,7 +102,7 @@ pub async fn list_torrent_sessions_data(
                 vtr_settled_paid_satoshis: summary.total_paid_satoshis,
                 vtr_failed_payment_peers: failure.failed_peers,
                 vtr_last_payment_error: failure.last_error,
-                vtr_next_payment_retry_at: if state.incentive_payments_enabled() {
+                vtr_next_payment_retry_at: if retries_available {
                     failure.next_retry_at
                 } else {
                     0

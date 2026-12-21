@@ -33,6 +33,7 @@ pub fn settlement_status(state: &AppState) -> SettlementStatus {
     };
     let mut status = SettlementStatus::default();
     let mut latest = 0;
+    let retries_available = state.incentive_retries_available();
     for debt in ledger.debts {
         if debt.review_required {
             status.settlement_review_required += 1;
@@ -43,7 +44,7 @@ pub fn settlement_status(state: &AppState) -> SettlementStatus {
                 status.settlement_last_error =
                     Some(sanitize_payment_error(debt.last_error.as_deref()));
             }
-            if state.incentive_payments_enabled() {
+            if retries_available {
                 status.settlement_next_attempt_at =
                     min_positive(status.settlement_next_attempt_at, debt.next_attempt_at);
             }
@@ -180,6 +181,11 @@ pub async fn request_incentive_retry(state: &AppState, session_id: &str) -> RpcR
         .incentive_retry_requests
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    if !state.incentive_retries_available() {
+        return Err(RpcError::BadRequest(
+            "Incentive settlement stopped. Restart the node before retrying.".into(),
+        ));
+    }
     if queue.contains(&info_hash) {
         return Ok(());
     }

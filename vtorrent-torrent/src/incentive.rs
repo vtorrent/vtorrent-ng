@@ -195,9 +195,8 @@ pub struct PeerBandwidthAccount {
     pub last_payment_failed_at: u64,
     /// A payment transaction that was broadcast but is not yet confirmed.
     ///
-    /// The obligation stays in `unpaid_satoshis` until the transaction is
-    /// observed in a block. If it disappears from both the chain and the
-    /// mempool, the account becomes payable again.
+    /// The original ID stays pending through five confirmations, even if it
+    /// disappears from the local chain and mempool. Never replace it.
     #[serde(default)]
     pub pending_payment: Option<PendingPayment>,
     /// Allows replay to recognize a completed installment after interrupted cleanup.
@@ -323,12 +322,12 @@ impl PeerBandwidthAccount {
 
     /// Time-aware form of [`Self::blocks_removal`].
     pub fn blocks_removal_at(&self, now: u64) -> bool {
-        if self.unpaid_satoshis >= MIN_PAYMENT_SATS
-            || self.payment_in_flight
+        if self.payment_in_flight
             || self.pending_payment.is_some()
             || self
-                .agreed_owed()
-                .is_some_and(|agreed| agreed.satoshis >= MIN_PAYMENT_SATS)
+                .unpaid_satoshis
+                .saturating_add(self.agreed_owed().map_or(0, |a| a.satoshis))
+                >= MIN_PAYMENT_SATS
         {
             return true;
         }

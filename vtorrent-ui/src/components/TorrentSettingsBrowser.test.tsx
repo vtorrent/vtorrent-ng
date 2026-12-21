@@ -67,6 +67,27 @@ it('reports held charges without promising an automatic retry', async () => {
   expect(screen.queryByText(/next retry/i)).toBeNull()
 })
 
+it('keeps the rate draft and reports an invalid save reply even on HTTP 200', async () => {
+  await openSettings({})
+  const rate = screen.getByLabelText('Download limit (KB/s)')
+  fireEvent.change(rate, { target: { value: '32' } })
+  vi.stubGlobal('fetch', async () => Response.json({}))
+  fireEvent.click(screen.getByRole('button', { name: 'Save torrent settings' }))
+  await screen.findByText(/invalid torrent settings/i)
+  expect(screen.queryByText(/Torrent settings saved/)).toBeNull()
+  expect(rate).toHaveValue('32')
+})
+
+it.each([
+  { download_dir: null }, { download_limit_bytes_per_sec: '0' }, { upload_limit_bytes_per_sec: -1 },
+  { seed_ratio_target: null }, { torrent_encryption: 'sometimes' }, { seeding: 'false' }, { seeded_torrents: -1 },
+  { vtr_min_holding_sats: 0.25 }, { vtr_min_holding_age_secs: null },
+  { settlement_last_error: {} }, { settlement_ledger_unavailable: 'false' }, { settlement_failed_debts: -1 },
+  { port_mapping: { mapped: true } },
+])('rejects malformed settings on refresh: %j', async fields => {
+  await expect(openSettings(fields)).rejects.toThrow(/invalid torrent settings/i)
+})
+
 it('distinguishes unreadable settlement records from no failures', async () => {
   await openSettings({ settlement_ledger_unavailable: true })
   expect(screen.getByRole('alert')).toHaveTextContent(/cannot read.*settlement/i)

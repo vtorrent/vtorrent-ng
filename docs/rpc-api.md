@@ -610,9 +610,16 @@ relative/symlinked paths and data with no verified pieces.
 
 Remove a torrent session and stop serving it to inbound peers. The daemon
 refuses removal while the session has a payable debt, a pending payment,
-a reservation, or a payment held for review. Disabling payments keeps this
-check active. The daemon reads saved records without changing them and refuses
-removal if it cannot read them. See the on-call runbook for stuck payments.
+a reservation, or a payment held for review. For each account, the daemon adds
+the unpaid balance and the amount agreed in the latest receipt before checking
+the payment minimum. Disabling payments keeps this check active. The daemon
+reads saved records without changing them and refuses removal if it cannot
+read them. See the on-call runbook for stuck payments.
+
+`DELETE /api/v1/torrent/:id/force` overrides this check. It stops transfers
+and preserves the debt. An issued payment can still complete after removal.
+The worker credits a confirmed payment to the original account, even if you
+add the same torrent again.
 
 ### POST /api/v1/torrent/:id/retry-payment
 
@@ -661,6 +668,8 @@ records a fresh reason and backoff.
   the queue is at capacity.
 - `400` when the operator disabled torrent incentive payments. The daemon does
   not queue a request in this case.
+- `400` when the settlement worker has stopped. The node reports no scheduled
+  retries until restart. The startup settings and recorded failures remain visible.
 
 The desktop app exposes the same action through Tauri command
 `retry_torrent_incentive_payment` (`torrentId` argument).

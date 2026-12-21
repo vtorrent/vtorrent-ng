@@ -318,11 +318,46 @@ async function fetchActivity(limit = 100): Promise<ActivityItem[]> {
   return camel(await rpcGet<unknown[]>(`/api/v1/wallet/activity?limit=${limit}`)) as ActivityItem[]
 }
 
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isPortMapping(value: unknown): value is NonNullable<TorrentSettings['portMapping']> {
+  return isRecord(value) && typeof value.enabled === 'boolean' && typeof value.mapped === 'boolean'
+    && isCount(value.internalPort) && value.internalPort <= 65535
+    && isCount(value.externalPort) && value.externalPort <= 65535
+    && (value.externalAddress === null || typeof value.externalAddress === 'string')
+    && (value.error === null || typeof value.error === 'string')
+}
+
+type DaemonSettings = Omit<TorrentSettings, keyof SettlementLimits | 'incentivePaymentsEnabled'>
+
+function isDaemonSettings(value: Record<string, unknown>): value is Record<string, unknown> & DaemonSettings {
+  return typeof value.downloadDir === 'string' && value.downloadDir.trim() !== ''
+    && isCount(value.downloadLimitBytesPerSec) && isCount(value.uploadLimitBytesPerSec)
+    && typeof value.seedRatioTarget === 'number' && value.seedRatioTarget >= 0 && value.seedRatioTarget <= 100
+    && (value.torrentEncryption === 'off' || value.torrentEncryption === 'prefer' || value.torrentEncryption === 'require')
+    && typeof value.seeding === 'boolean' && isCount(value.seededTorrents)
+    && isCount(value.vtrMinHoldingSats) && isCount(value.vtrMinHoldingAgeSecs)
+    && (value.settlementLastError == null || typeof value.settlementLastError === 'string')
+    && (value.settlementNextAttemptAt === undefined || isCount(value.settlementNextAttemptAt))
+    && (value.settlementFailedDebts === undefined || isCount(value.settlementFailedDebts))
+    && (value.settlementReviewRequired === undefined || isCount(value.settlementReviewRequired))
+    && (value.settlementLedgerUnavailable === undefined || typeof value.settlementLedgerUnavailable === 'boolean')
+    && (value.portMappingEnabled === undefined || typeof value.portMappingEnabled === 'boolean')
+    && (value.portMapping === undefined || isPortMapping(value.portMapping))
+}
+
 function daemonSettings(response: unknown): TorrentSettings {
-  const { incentivePaymentsEnabled, incentiveBudgetSats, incentivePaymentCapSats, ...other }: TorrentSettings = camel(response)
+  const data: unknown = camel(response)
+  if (!isRecord(data) || !isDaemonSettings(data)) throw new Error('Invalid torrent settings response from the daemon.')
+  const { incentivePaymentsEnabled, incentiveBudgetSats, incentivePaymentCapSats, ...other } = data
   if (typeof incentivePaymentsEnabled !== 'boolean') return other
-  if (incentiveBudgetSats === undefined || !Number.isSafeInteger(incentiveBudgetSats) || incentiveBudgetSats < 0
-    || !Number.isSafeInteger(incentivePaymentCapSats) || incentivePaymentCapSats < 0) {
+  if (!isCount(incentiveBudgetSats) || !isCount(incentivePaymentCapSats)) {
     return { ...other, incentivePaymentsEnabled }
   }
   return { ...other, incentivePaymentsEnabled, incentiveBudgetSats, incentivePaymentCapSats }

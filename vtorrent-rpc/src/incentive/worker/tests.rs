@@ -5,6 +5,7 @@ use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
 use vtorrent_torrent::session::TorrentSession;
 
 mod interruptions;
+mod ownership;
 
 fn test_metainfo(info_hash: [u8; 20]) -> Metainfo {
     Metainfo {

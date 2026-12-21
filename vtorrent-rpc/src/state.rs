@@ -205,6 +205,8 @@ pub struct AppState {
     pub incentive_ledger_path: Option<PathBuf>,
     /// Cancel unsigned payments independently of the desktop node mutex.
     pub incentive_cancel: tokio_util::sync::CancellationToken,
+    /// Cancelled on stop or when either payment task exits.
+    pub incentive_worker_stop: Arc<std::sync::Mutex<tokio_util::sync::CancellationToken>>,
     /// Info hashes queued by the UI for an immediate incentive payment retry.
     pub incentive_retry_requests: Arc<std::sync::Mutex<Vec<[u8; 20]>>>,
     /// Indexed on-chain torrent announcements.
@@ -413,6 +415,15 @@ impl AppState {
             .is_none_or(|policy| policy.incentive_payments_enabled)
     }
 
+    pub(crate) fn incentive_retries_available(&self) -> bool {
+        self.incentive_payments_enabled()
+            && !self
+                .incentive_worker_stop
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_cancelled()
+    }
+
     /// Create an AppState that shares the live chain and mempool Arcs from the
     /// P2P node.  This is the constructor used by `vtorrent-daemon` so that RPC
     /// responses always reflect the current chain state.
@@ -438,6 +449,7 @@ impl AppState {
             incentive_ledger_path: None,
             incentive_policy: None,
             incentive_cancel: Default::default(),
+            incentive_worker_stop: Default::default(),
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -553,6 +565,7 @@ impl AppState {
             incentive_ledger_path: None,
             incentive_policy: None,
             incentive_cancel: Default::default(),
+            incentive_worker_stop: Default::default(),
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
