@@ -173,7 +173,7 @@ pub struct PeerBandwidthAccount {
     #[serde(default)]
     pub failures: u32,
     /// Sanitized reason for the most recent failed payment attempt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub last_payment_error: Option<String>,
     /// Unix timestamp of the most recent failed payment attempt.
     #[serde(default)]
@@ -186,7 +186,7 @@ pub struct PeerBandwidthAccount {
     #[serde(default)]
     pub pending_payment: Option<PendingPayment>,
     /// Allows replay to recognize a completed installment after interrupted cleanup.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub last_confirmed_payment: Option<[u8; 32]>,
     /// Monotonic version for journal writes. Incremented on every receipt,
     /// settlement, or payment-state change so an older clone cannot overwrite
@@ -1609,6 +1609,27 @@ mod tests {
     }
 
     #[test]
+    fn account_round_trips_with_and_without_a_confirmed_payment() {
+        let mut account = PeerBandwidthAccount::new("VPeer".into());
+        account.unpaid_satoshis = 30_000;
+        for expected in [None, Some([7; 32])] {
+            if let Some(id) = expected {
+                account.record_payment_broadcast(id, 10_000);
+                account.payment_confirmed();
+            }
+            let encoded = bincode::serialize(&account).unwrap();
+            let restored: PeerBandwidthAccount = bincode::deserialize(&encoded).unwrap();
+            assert_eq!(restored.last_confirmed_payment, expected);
+            assert_eq!(restored.last_payment_error, None);
+            assert_eq!(restored.state_version, account.state_version);
+            assert_eq!(
+                restored.unpaid_satoshis,
+                if expected.is_some() { 20_000 } else { 30_000 }
+            );
+        }
+    }
+
+    #[test]
     fn old_account_json_defaults_failure_fields() {
         use serde::de::{
             value::{Error as DeError, MapDeserializer},
@@ -1668,6 +1689,7 @@ mod tests {
         let restored = PeerBandwidthAccount::deserialize(old).expect("deserialize old account");
         assert_eq!(restored.peer_address, "VPeer");
         assert_eq!(restored.settled_peer_downloaded, 0);
+        assert_eq!(restored.last_confirmed_payment, None);
         assert_eq!(restored.last_payment_error, None);
         assert_eq!(restored.last_payment_failed_at, 0);
 

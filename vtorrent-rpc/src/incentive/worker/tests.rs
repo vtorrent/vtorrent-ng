@@ -626,7 +626,10 @@ async fn desktop_worker_records_payment_failure_reason_and_clears_on_broadcast()
         assert!(journal_upsert(&journal, *hash, peer, account.receipt_epoch, account).await);
     }
     let persisted = journal_account_from_disk(&journal_path, info_hash, "VPeer").unwrap();
-    assert!(persisted.get("last_payment_error").is_none());
+    assert_eq!(
+        persisted.get("last_payment_error"),
+        Some(&serde_json::Value::Null)
+    );
     assert_eq!(persisted["last_payment_failed_at"], 0);
     assert_eq!(persisted["next_attempt"], 0);
     assert_eq!(persisted["failures"], 0);
