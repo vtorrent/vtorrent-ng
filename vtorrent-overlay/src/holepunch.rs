@@ -203,6 +203,8 @@ pub struct PeerSession {
 }
 
 pub(crate) const MAX_EARLY_PACKETS: usize = 4;
+/// IPv4 UDP payload minus the data tag, node ID, counter and authentication tag.
+pub const MAX_DATA_PAYLOAD: usize = 65_507 - 1 - 32 - 4 - 16;
 
 struct ConfirmingSession {
     session: PeerSession,
@@ -279,10 +281,9 @@ impl Dial<'_> {
         sessions.admit(id, addr)?;
         let id = self.node_id.take().unwrap();
         let pending = sessions.confirming.remove(&id).unwrap();
-        let peer = pending.session.remote_pubkey;
-        if pending.session.local_pubkey < peer {
-            inbound.retain(|(remote, _), _| *remote != peer);
-        }
+        // Crossed confirmations were arbitrated before promotion. Neither
+        // endpoint may promote a leftover request over the agreed session.
+        inbound.retain(|(remote, _), _| *remote != pending.session.remote_pubkey);
         let connection = pending.session.id;
         sessions.active.insert(id, pending.session);
         // A later packet cannot overtake registration and staged packets.
@@ -432,12 +433,13 @@ impl HolePuncher {
     }
 
     pub(crate) async fn dial(&self, remote: &Endpoint) -> Result<Dial<'_>> {
+        let attempt = ConnectionId::fresh();
         let candidates = remote.candidates();
 
         // Try each candidate address (LAN first, then external)
         let mut mismatch = false;
         for addr in &candidates {
-            match self.punch_addr(remote, *addr).await {
+            match self.punch_addr(remote, *addr, attempt).await {
                 Ok(dial) => {
                     tracing::info!(
                         "Hole punch succeeded to {} via {}",
@@ -506,14 +508,19 @@ impl HolePuncher {
     }
 
     /// Punch a known endpoint, verifying its advertised static key.
-    async fn punch_addr(&self, remote: &Endpoint, addr: SocketAddr) -> Result<Dial<'_>> {
+    async fn punch_addr(
+        &self,
+        remote: &Endpoint,
+        addr: SocketAddr,
+        attempt: ConnectionId,
+    ) -> Result<Dial<'_>> {
         let remote_pubkey_bytes =
             hex::decode(&remote.node_id).map_err(|e| OverlayError::Crypto(e.to_string()))?;
         if remote_pubkey_bytes.len() != 32 {
             return Err(OverlayError::Crypto("invalid remote node ID length".into()));
         }
         let remote_static: [u8; 32] = remote_pubkey_bytes.try_into().unwrap();
-        self.punch_inner(Some(&remote_static), Some(remote), addr)
+        self.punch_inner(Some(&remote_static), Some(remote), addr, attempt)
             .await
             .map(|(_, dial)| dial)
     }
@@ -527,7 +534,8 @@ impl HolePuncher {
     }
 
     pub(crate) async fn dial_candidate(&self, addr: SocketAddr) -> Result<(Endpoint, Dial<'_>)> {
-        self.punch_inner(None, None, addr).await
+        self.punch_inner(None, None, addr, ConnectionId::fresh())
+            .await
     }
 
     async fn punch_inner(
@@ -535,8 +543,8 @@ impl HolePuncher {
         expected_static: Option<&[u8; 32]>,
         expected_endpoint: Option<&Endpoint>,
         addr: SocketAddr,
+        attempt: ConnectionId,
     ) -> Result<(Endpoint, Dial<'_>)> {
-        let started = tokio::time::Instant::now();
         let eph = EphemeralKeypair::generate();
         let eph_pub = eph.public_bytes();
         let local_pub = *self.local_keypair.public.as_bytes();
@@ -688,7 +696,7 @@ impl HolePuncher {
             .unwrap_or_else(|| Endpoint::new(node_id.clone(), addr));
 
         let session = PeerSession {
-            id: ConnectionId::fresh(),
+            id: attempt,
             remote_endpoint: endpoint.clone(),
             remote_addr: addr,
             shared_key: session_key,
@@ -703,9 +711,9 @@ impl HolePuncher {
             if sessions
                 .active
                 .get(&node_id)
-                .is_some_and(|s| s.created_at > started && local_pub > responder_static)
+                .is_some_and(|s| s.id.0 > attempt.0)
             {
-                return Err(OverlayError::HolePunch("simultaneous inbound dial".into()));
+                return Err(OverlayError::HolePunch("dial superseded".into()));
             }
             if sessions.confirming.len() >= MAX_SESSIONS
                 || sessions.confirming.contains_key(&node_id)
@@ -1230,35 +1238,133 @@ mod tests {
     use super::*;
     use crate::crypto::NodeKeypair;
 
-    #[tokio::test]
-    async fn delayed_crossed_confirmation_cannot_replace_the_winner() {
-        async fn peer() -> (Endpoint, Arc<HolePuncher>) {
+    type TestPeer = (Endpoint, Arc<HolePuncher>);
+
+    async fn ordered_pair() -> (TestPeer, TestPeer) {
+        async fn peer() -> TestPeer {
             let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
             let keys = NodeKeypair::generate();
             let endpoint = Endpoint::new(keys.node_id(), socket.local_addr().unwrap());
             (endpoint, Arc::new(HolePuncher::new(socket, keys)))
         }
-        async fn until(hp: &HolePuncher, tag: u8) -> Vec<u8> {
-            let mut buf = [0; 4096];
-            loop {
-                let (n, addr) = hp.socket.recv_from(&mut buf).await.unwrap();
-                hp.ingest(&buf[..n], addr);
-                if buf[0] == tag {
-                    return buf[..n].to_vec();
-                }
-                if buf[0] == TAG_PUNCH_V2 {
-                    hp.handle_punch(addr, &buf[..n]).await.unwrap();
-                }
+        let (a, b) = (peer().await, peer().await);
+        if a.0.node_id < b.0.node_id {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    }
+
+    async fn until(hp: &HolePuncher, tag: u8) -> Vec<u8> {
+        let mut buf = [0; 4096];
+        loop {
+            let (n, addr) = hp.socket.recv_from(&mut buf).await.unwrap();
+            hp.ingest(&buf[..n], addr);
+            if buf[0] == tag {
+                return buf[..n].to_vec();
+            }
+            if buf[0] == TAG_PUNCH_V2 {
+                hp.handle_punch(addr, &buf[..n]).await.unwrap();
             }
         }
+    }
+
+    async fn exchange(a: &TestPeer, b: &TestPeer) {
+        for ((src, sender), (dst, receiver)) in [(a, b), (b, a)] {
+            sender.send_data(&dst.node_id, b"ok").await.unwrap();
+            let data = until(receiver, TAG_DATA).await;
+            assert_eq!(
+                receiver
+                    .decrypt_data(&src.node_id, &data[33..])
+                    .await
+                    .unwrap(),
+                b"ok"
+            );
+        }
+    }
+
+    async fn connect(a: &TestPeer, b: &TestPeer) {
+        let (result, (), ()) = tokio::join!(
+            a.1.punch(&b.0),
+            async {
+                let confirm = until(&b.1, TAG_PUNCH_CONFIRM_V2).await;
+                b.1.handle_punch_confirm(a.0.addr, &confirm).await.unwrap();
+            },
+            async {
+                until(&a.1, TAG_CONFIRM_ACK).await;
+            }
+        );
+        result.unwrap();
+        exchange(a, b).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_confirmation_cannot_displace_a_later_reverse_dial() {
+        for reverse in [false, true] {
+            timeout(Duration::from_secs(5), async {
+                let (low, high) = ordered_pair().await;
+                let (a, b) = if reverse { (high, low) } else { (low, high) };
+                let delayed = tokio::select! {
+                    _ = a.1.punch(&b.0) => panic!("unexpected completion"),
+                    _ = until(&a.1, TAG_CONFIRM_ACK) => panic!("unexpected confirmation ack"),
+                    confirm = until(&b.1, TAG_PUNCH_CONFIRM_V2) => confirm,
+                };
+                connect(&b, &a).await;
+                assert!(b.1.handle_punch_confirm(a.0.addr, &delayed).await.is_err());
+                exchange(&a, &b).await;
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn older_candidate_ack_cannot_retire_a_newer_dial() {
+        for candidate_first in [true, false] {
+            timeout(Duration::from_secs(5), async {
+                let (a, b) = ordered_pair().await;
+                let dial = async |candidate: bool| {
+                    if candidate {
+                        a.1.punch_candidate(b.0.addr).await.map(|_| ())
+                    } else {
+                        a.1.punch(&b.0).await
+                    }
+                };
+                let older = dial(candidate_first);
+                tokio::pin!(older);
+                let mut ack = [0u8; 1500];
+                let (n, addr) = tokio::select! {
+                    _ = &mut older => panic!("unexpected completion"),
+                    reply = a.1.socket.recv_from(&mut ack) => reply.unwrap(),
+                    _ = until(&b.1, TAG_PUNCH_CONFIRM_V2) => panic!("unexpected confirmation"),
+                };
+                assert_eq!(ack[0], TAG_PUNCH_ACK_V2);
+                let (winner, (), _) = tokio::join!(
+                    dial(!candidate_first),
+                    async {
+                        let confirm = until(&b.1, TAG_PUNCH_CONFIRM_V2).await;
+                        b.1.handle_punch_confirm(a.0.addr, &confirm).await.unwrap();
+                    },
+                    until(&a.1, TAG_CONFIRM_ACK)
+                );
+                winner.unwrap();
+                exchange(&a, &b).await;
+                let id = a.1.current(&b.0.node_id).unwrap();
+                a.1.ingest(&ack[..n], addr);
+                assert!(older.await.is_err());
+                assert_eq!(a.1.current(&b.0.node_id), Some(id));
+                exchange(&a, &b).await;
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn delayed_crossed_confirmation_cannot_replace_the_winner() {
         for delayed in [false, true] {
             timeout(Duration::from_secs(5), async {
-                let mut a = peer().await;
-                let mut b = peer().await;
-                if a.0.node_id > b.0.node_id {
-                    std::mem::swap(&mut a, &mut b);
-                }
-                let ((low, l), (high, h)) = (a, b);
+                let ((low, l), (high, h)) = ordered_pair().await;
                 let punch = |hp: Arc<HolePuncher>, ep: Endpoint| {
                     tokio::spawn(async move { hp.punch(&ep).await })
                 };
@@ -1279,19 +1385,7 @@ mod tests {
                 }
                 loser.abort();
                 let _ = loser.await;
-                for ((src, sender), (dst, receiver)) in
-                    [((&low, &l), (&high, &h)), ((&high, &h), (&low, &l))]
-                {
-                    sender.send_data(&dst.node_id, b"ok").await.unwrap();
-                    let data = until(receiver, TAG_DATA).await;
-                    assert_eq!(
-                        receiver
-                            .decrypt_data(&src.node_id, &data[33..])
-                            .await
-                            .unwrap(),
-                        b"ok"
-                    );
-                }
+                exchange(&(low, l), &(high, h)).await;
             })
             .await
             .unwrap();

@@ -246,6 +246,10 @@ impl Node {
                         match command {
                             PeerCommand::Send(msg) => {
                                 let packet = encode_overlay_message(&msg);
+                                if packet.len() > vtorrent_overlay::holepunch::MAX_DATA_PAYLOAD {
+                                    tracing::debug!(peer = %node_id, bytes = packet.len(), "Skipping oversized overlay message");
+                                    continue;
+                                }
                                 if let Err(e) = overlay.send_on(&node_id, connection, &packet).await
                                 {
                                     tracing::debug!(peer = %node_id, "Overlay send failed: {}", e);

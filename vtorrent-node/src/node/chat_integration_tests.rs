@@ -36,6 +36,10 @@ async fn start_overlay(
 }
 
 async fn overlay_node(dir: &Path) -> Node {
+    node_with_chat(dir).await.0
+}
+
+async fn node_with_chat(dir: &Path) -> (Node, mpsc::Receiver<super::OverlayChatDatagram>) {
     let port = free_udp_port();
     let mut node = Node::new(NodeConfig {
         regtest: true,
@@ -49,9 +53,10 @@ async fn overlay_node(dir: &Path) -> Node {
         ..NodeConfig::default()
     })
     .unwrap();
+    let (ingress, _) = node.enable_chat();
     node.start_overlay().await;
     assert_eq!(node.overlay.as_ref().unwrap().local_addr.port(), port);
-    node
+    (node, ingress)
 }
 
 fn negotiated(node: &Node, addr: SocketAddr) -> bool {
@@ -88,6 +93,104 @@ async fn exchange_versions(node: &mut Node, peer: &str) {
             return;
         }
     }
+}
+
+#[tokio::test]
+async fn header_sync_keeps_the_shared_chat_route() {
+    use vtorrent_p2p::message::{decode_v2, HeadersMsg, PROTOCOL_VERSION};
+    use vtorrent_p2p::peer::PeerCommand;
+
+    async fn receive(a: &mut Node, b: &mut Node, command: &str) -> super::NetMessage {
+        loop {
+            tokio::select! {
+                event = a.overlay_rx.recv() => {
+                    assert!(!matches!(event.unwrap(), OverlayIngress::PeerDisconnected { .. }), "sender disconnected before {command}");
+                }
+                event = b.overlay_rx.recv() => {
+                    if let OverlayIngress::Message { msg, .. } = event.unwrap() {
+                        if msg.command_str() == command { return msg; }
+                    }
+                }
+            }
+        }
+    }
+    let da = tempfile::tempdir().unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let mut a = overlay_node(da.path()).await;
+    let (mut b, mut chat_rx) = node_with_chat(db.path()).await;
+    let from = ChatOverlay::new(a.overlay.clone().unwrap());
+    let to = ChatOverlay::new(b.overlay.clone().unwrap());
+    let addr = overlay_peer_addr(to.node_id()).unwrap();
+    {
+        let mut chain = a.chain.lock().await;
+        let mut prev = chain.best_hash().unwrap();
+        let mut modifier = chain.get_header(&prev).unwrap().stake_modifier;
+        chain.begin_trusted_replay();
+        for height in 1..=500 {
+            let block = super::handler::tests::coinbase_block(prev, modifier, height);
+            prev = block.hash();
+            modifier = block.header.stake_modifier;
+            chain.add_block(block).unwrap();
+            assert_eq!(chain.block_hash_at_height(height), Some(prev));
+        }
+        assert!(chain.finish_trusted_replay());
+        assert_eq!(chain.best_height(), 500);
+    }
+    tokio::time::timeout(Duration::from_secs(6), async {
+        from.connect(to.node_id(), to.endpoint().unwrap())
+            .await
+            .unwrap();
+        tokio::join!(
+            exchange_versions(&mut a, to.node_id()),
+            exchange_versions(&mut b, from.node_id())
+        );
+        let request = receive(&mut b, &mut a, "getheaders").await;
+        let other = ([127, 0, 0, 1], 22527).into();
+        let (tx, mut commands) = mpsc::channel(1);
+        a.peer_manager
+            .register_virtual_peer(other, "non-overlay".into(), tx)
+            .unwrap();
+        super::handler::handle_getheaders(&mut a, other, &request, PROTOCOL_VERSION)
+            .await
+            .unwrap();
+        let Some(PeerCommand::Send(full)) = commands.recv().await else {
+            panic!("no response");
+        };
+        assert_eq!(
+            decode_v2::<HeadersMsg>(&full.payload)
+                .unwrap()
+                .headers
+                .len(),
+            500
+        );
+        assert!(full.payload.len() > 65_507);
+        a.handle_message(addr, request).await.unwrap();
+        let reply = receive(&mut a, &mut b, "headers").await;
+        let headers = decode_v2::<HeadersMsg>(&reply.payload).unwrap();
+        assert_eq!(headers.headers.len(), 8);
+        assert!(reply.payload.len() + 16 + 53 <= 1200);
+        let first: crate::block::BlockHeader =
+            bincode::deserialize(&headers.headers[0].header).unwrap();
+        assert_eq!(
+            first.prev_block_hash,
+            b.chain.lock().await.best_hash().unwrap()
+        );
+        a.peer_manager
+            .send_to(addr, super::NetMessage::new("block", vec![0; 70_000]))
+            .await;
+        a.peer_manager
+            .send_to(addr, super::NetMessage::new("ping", vec![1; 8]))
+            .await;
+        receive(&mut a, &mut b, "ping").await;
+        from.send(to.node_id(), &encode_chat_netmessage(b"chat after sync"))
+            .await
+            .unwrap();
+        let received = chat_rx.recv().await.unwrap();
+        assert_eq!(received.from_node_id, from.node_id());
+        assert_eq!(received.payload, b"chat after sync");
+    })
+    .await
+    .expect("header response, next command and chat use one connection");
 }
 
 #[tokio::test]

@@ -1150,8 +1150,13 @@ pub(crate) async fn handle_getheaders(
             }
 
             let mut headers: Vec<HeaderEntry> = Vec::new();
-            let (from, to) =
-                capped_range(start_height, our_height, super::HEADERS_PER_BATCH as u32);
+            // Eight protocol-5 entries plus both envelopes fit a 1,200-byte datagram.
+            let limit = if node.overlay_peers.contains_key(&peer_addr) {
+                8
+            } else {
+                super::HEADERS_PER_BATCH as u32
+            };
+            let (from, to) = capped_range(start_height, our_height, limit);
             for h in from..=to {
                 if let Some(header) = chain.get_header_at_height(h) {
                     let hash = header.hash();
@@ -1299,7 +1304,7 @@ pub(crate) struct BlockTxnReq {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::block::{BlockHeader, TxInput, TxOutput, TxType};
     use crate::consensus::compute_stake_modifier;
@@ -1316,7 +1321,11 @@ mod tests {
         Node::new(config).expect("test node creation failed")
     }
 
-    fn coinbase_block(prev_hash: [u8; 32], prev_modifier: u64, height: u32) -> Block {
+    pub(in crate::node) fn coinbase_block(
+        prev_hash: [u8; 32],
+        prev_modifier: u64,
+        height: u32,
+    ) -> Block {
         let tx = Transaction {
             version: 1,
             tx_type: TxType::Coinbase,
