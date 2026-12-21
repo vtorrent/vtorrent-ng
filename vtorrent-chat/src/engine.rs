@@ -76,6 +76,7 @@ pub struct ChatRenewal<'a> {
     pub request: &'a [u8],
     pub expires_at: u64,
     pub reconnect: bool,
+    pub requires_exchange: bool,
 }
 
 struct RenewalWindow {
@@ -122,6 +123,7 @@ pub struct EngineStats {
 enum HandshakePurpose {
     Request,
     Session,
+    ResponseOnly,
     Renewal,
 }
 
@@ -405,6 +407,24 @@ impl ChatEngine {
         self.recovery_request(peer, self.establishments.get(&peer)?.session_id?)
     }
 
+    /// Include a proof or control request even before a message starts waiting.
+    pub fn active_session_request(&self, node_id: &str) -> Option<ChatRenewal<'_>> {
+        if let Some(request) = self
+            .active_establishment(node_id)
+            .or_else(|| self.active_renewal(node_id))
+        {
+            return Some(request);
+        }
+        let peer = parse_hex_fixed::<32>(node_id)?;
+        let pending = self.pending_handshakes.values().find(|pending| {
+            pending.peer_overlay_id == peer && pending.purpose == HandshakePurpose::Session
+        })?;
+        let mut request = self.recovery_request(peer, pending.session_id)?;
+        request.reconnect = false;
+        request.requires_exchange = false;
+        Some(request)
+    }
+
     fn recovery_request(&self, peer: [u8; 32], session_id: [u8; 16]) -> Option<ChatRenewal<'_>> {
         let pending = self.pending_handshakes.get(&(peer, session_id))?;
         Some(ChatRenewal {
@@ -412,6 +432,7 @@ impl ChatEngine {
             signing_key: &pending.peer_signing_key,
             request: &pending.payload,
             expires_at: pending.expires_at,
+            requires_exchange: true,
             reconnect: pending.retries == 1
                 || pending.retries as usize == HANDSHAKE_RETRY_DELAYS.len(),
         })
@@ -833,7 +854,9 @@ impl ChatEngine {
                         DeliveryState::Pending => has_undelivered = true,
                         DeliveryState::Unconfirmed => {
                             has_undelivered = true;
-                            self.service.mark_retry(&message.message_id, 0, now, now)?;
+                            let retry_at = (message.attempts != 0).then_some(now);
+                            self.service
+                                .set_pending(&message.message_id, 0, retry_at, now)?;
                         }
                         DeliveryState::Delivered => {}
                     }
@@ -1114,7 +1137,10 @@ impl ChatEngine {
     ) -> Result<Option<ChatDatagram>> {
         if self.pending_handshakes.values().any(|pending| {
             pending.peer_overlay_id == peer.overlay_node_id
-                && pending.purpose != HandshakePurpose::Request
+                && matches!(
+                    pending.purpose,
+                    HandshakePurpose::Session | HandshakePurpose::Renewal
+                )
         }) {
             return Ok(None);
         }
@@ -1201,15 +1227,18 @@ impl ChatEngine {
         now: u64,
     ) {
         let session_id = session.session_id();
-        if let Some(pending) = self
-            .establishments
-            .remove(&peer_overlay_id)
-            .and_then(|wait| wait.session_id)
-            .and_then(|id| self.pending_handshakes.get_mut(&(peer_overlay_id, id)))
-        {
-            // A crossed request may still receive its authenticated response.
-            pending.next_retry_at = None;
-        }
+        self.establishments.remove(&peer_overlay_id);
+        self.pending_handshakes.retain(|_, pending| {
+            if pending.peer_overlay_id != peer_overlay_id {
+                return true;
+            }
+            if pending.purpose == HandshakePurpose::Session {
+                // A crossed response can still establish the outbound session.
+                pending.purpose = HandshakePurpose::ResponseOnly;
+                pending.next_retry_at = None;
+            }
+            !initiator || pending.purpose != HandshakePurpose::ResponseOnly
+        });
         if let Some(previous) = self
             .session_index
             .insert((peer_overlay_id, initiator), session_id)
@@ -1619,6 +1648,7 @@ impl ChatEngine {
         peer_overlay_id: [u8; 32],
         now: u64,
     ) -> Result<Vec<ChatDatagram>> {
+        self.purge_expired_controls(now);
         let keys: Vec<([u8; 32], ControlKind)> = self
             .pending_controls
             .iter()
@@ -3628,6 +3658,109 @@ mod tests {
     }
 
     #[test]
+    fn crossed_establishment_still_renews_if_the_original_response_never_arrives() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 400;
+        let (_, original) = a.engine.queue_message(&b.key, "waiting", start).unwrap();
+        let (_, request) = b.engine.queue_message(&a.key, "peer", start + 1).unwrap();
+        let (out, _) = a.recv(&b.overlay_hex, request, start + 1);
+        let (responses, first) = split_packets(out);
+        assert_eq!((responses.len(), first.len()), (1, 1));
+        let mut sends = Vec::new();
+        let mut renewals = Vec::new();
+        for offset in 1..=16 {
+            let (requests, data) =
+                split_packets(a.engine.tick(start + 1 + offset).unwrap().datagrams);
+            sends.extend(data.iter().map(|_| offset));
+            for request in requests {
+                assert!(!original.contains(&request));
+                if !responses.contains(&request) {
+                    renewals.push(offset);
+                }
+            }
+        }
+        assert_eq!(sends, [1, 3, 7, 15]);
+        assert_eq!(renewals, [3, 4, 6, 10]);
+    }
+
+    #[test]
+    fn delayed_crossed_response_is_usable_until_a_newer_response_wins() {
+        for renew_first in [false, true] {
+            let (mut a, mut b) = establish_pair(NOW);
+            let start = NOW + 400;
+            let (sent, original) = a.engine.queue_message(&b.key, "crossing", start).unwrap();
+            let (_, crossed) = b.engine.queue_message(&a.key, "other", start).unwrap();
+            a.recv(&b.overlay_hex, crossed, start);
+            let (reply, _) = b.recv(&a.overlay_hex, original, start);
+            let (delayed, _) = split_packets(reply);
+            assert_eq!(delayed.len(), 1);
+            a.engine.tick(start + 1).unwrap();
+            let (requests, _) = split_packets(a.engine.tick(start + 3).unwrap().datagrams);
+            let renewal = requests
+                .into_iter()
+                .find(|packet| {
+                    a.engine
+                        .active_renewal(&b.overlay_hex)
+                        .is_some_and(|r| r.request == packet.payload)
+                })
+                .unwrap();
+            if renew_first {
+                let (reply, _) = b.recv(&a.overlay_hex, vec![renewal], start + 4);
+                a.recv(&b.overlay_hex, reply, start + 4);
+            }
+            a.recv(&b.overlay_hex, delayed, start + 5);
+            let (_, retry) = split_packets(a.engine.tick(start + 7).unwrap().datagrams);
+            let (ack, _) = b.recv(&a.overlay_hex, retry, start + 7);
+            a.recv(&b.overlay_hex, ack, start + 7);
+            let saved = messages(&a, &b.key);
+            let original = saved
+                .iter()
+                .find(|m| m.message_id == sent.message_id)
+                .unwrap();
+            assert_eq!(
+                original.state,
+                DeliveryState::Delivered,
+                "renew_first={renew_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsent_timeout_restarts_with_an_initial_send_and_four_retries() {
+        let (mut a, mut b) = establish_pair(NOW);
+        let start = NOW + 400;
+        let (original, _) = a.engine.queue_message(&b.key, "unsent", start).unwrap();
+        a.engine.tick(start + 30).unwrap();
+        let before = &messages(&a, &b.key)[0];
+        assert_eq!(
+            (before.state, before.attempts),
+            (DeliveryState::Unconfirmed, 0)
+        );
+        a.restart();
+        let resumed = start + 45;
+        let request = a.engine.tick(resumed).unwrap().datagrams;
+        let (response, _) = b.recv(&a.overlay_hex, request, resumed);
+        let (first, _) = a.recv(&b.overlay_hex, response, resumed);
+        assert_eq!(first.len(), 1);
+        let mut sends = vec![0];
+        let mut renewals = Vec::new();
+        for offset in 1..=16 {
+            let (requests, data) =
+                split_packets(a.engine.tick(resumed + offset).unwrap().datagrams);
+            sends.extend(data.iter().map(|_| offset));
+            renewals.extend(requests.iter().map(|_| offset));
+        }
+        assert_eq!(sends, [0, 1, 3, 7, 15]);
+        assert_eq!(renewals, [3, 4, 6, 10]);
+        let after = &messages(&a, &b.key)[0];
+        assert_eq!(after.message_id, original.message_id);
+        assert_eq!(
+            (after.state, after.attempts),
+            (DeliveryState::Unconfirmed, 4)
+        );
+    }
+
+    #[test]
     fn full_handshake_table_does_not_leave_idle_messages_pending() {
         let (mut a, b) = establish_pair(NOW);
         let start = NOW + 400;
@@ -4094,6 +4227,34 @@ mod tests {
         assert_eq!(d.engine.stats().pending_controls, 0);
         let unique: std::collections::HashSet<u64> = accept_nonces.iter().copied().collect();
         assert_eq!(unique.len(), accept_nonces.len());
+    }
+
+    #[test]
+    fn a_replacement_handshake_cannot_flush_an_expired_accept_before_tick() {
+        for elapsed in [29, 30] {
+            let mut a = Node::new(0x11, [0xa1; 32], NOW);
+            let mut b = Node::new(0x55, [0xb2; 32], NOW);
+            a.engine.import_contact(&b.qr, None, false, NOW).unwrap();
+            let request = a.engine.request_contact(&b.key, NOW).unwrap();
+            let (response, _) = b.recv(&a.overlay_hex, request, NOW);
+            a.recv(&b.overlay_hex, response, NOW);
+            b.restart();
+            let start = NOW + 3;
+            let old = b.engine.accept_contact(&a.key, start).unwrap();
+            let (_, new) = b
+                .engine
+                .queue_message(&a.key, "after accept", start + 20)
+                .unwrap();
+            assert_ne!(old, new);
+            let (reply, _) = a.recv(&b.overlay_hex, new, start + elapsed);
+            let (frames, _) = b.recv(&a.overlay_hex, reply, start + elapsed);
+            assert!(!frames.is_empty());
+            a.recv(&b.overlay_hex, frames, start + elapsed);
+            assert_eq!(
+                a.engine.profile(start + elapsed).unwrap().contacts[0].accepted_outgoing,
+                elapsed < 30
+            );
+        }
     }
 
     #[test]

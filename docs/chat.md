@@ -45,6 +45,12 @@ The desktop public-testnet profile enables the overlay. The daemon enables the o
 
 If the overlay is unavailable, profile and network commands return an offline error; local history listing, thread summaries, and disabling chat remain available while unlocked and eligible. On wallet lock, wallet switch, import overwrite, disable, eligibility loss, or overlay loss, the chat worker drops its engine, sessions, handshakes, retries, and queued network work. The desktop UI polls chat status every two seconds, stops profile and message polling, ignores live events, and clears the QR code, contacts, conversation history, drafts, proof previews, and unread state whenever chat is not enabled or status/profile loading fails. RPC clients poll status and history and must discard cached chat data on the same access transitions. The gate is local client policy. A modified client can skip it, and a chat recipient cannot verify the sender's balance.
 
+Locking a wallet cancels outstanding chat dials, direct sends, and relay sends
+before the lock command returns. The daemon also cancels them when it detects
+unlock expiry or replaces the wallet. Reopening the same profile starts a new
+chat session. Stored messages can retry with their original IDs, but the old
+network operations cannot resume.
+
 ### Local address approval
 
 Confirm the exact IP address and port before chat can dial a local endpoint.
@@ -53,6 +59,12 @@ A global endpoint or a code without an address gives no permission to dial
 a local address found through discovery. Chat can reply over an existing
 authenticated connection without dialing. If a saved local address awaits
 confirmation, chat blocks both direct sends and relay for that contact.
+
+When there is no connection, chat tries the saved address first. A different
+authorized address from discovery gets a separate attempt. Each dial can take
+up to five seconds. Waiting fragments share the result. After a failed dial,
+chat checks whether the peer established a direct connection before trying
+another address or a relay.
 
 Blocking or removing a contact, changing its identity, or withdrawing address
 approval cancels queued work for that contact. Packets already sent cannot be
@@ -71,7 +83,9 @@ fails, at 7 seconds. Each refresh has a two-second limit.
 If either peer establishes a verified session in time, the sender uses the
 original message IDs. The retry clock for a new message starts with its first
 send. If the deadline passes, waiting messages become **Unconfirmed** without
-using another retry. A new message can start a new wait.
+using another retry. A new message can start a new wait. If the sender restarts
+after a message timed out before its first send, the message still has its
+initial send and four retries available.
 
 ### If the recipient locks the wallet
 
@@ -106,6 +120,18 @@ If the recipient misses the renewal requests, the message can remain
 desktop wallet to retry unconfirmed messages with their original IDs.
 Sending the same text as a new message creates a different ID and can produce
 a duplicate.
+
+## Rust adapter changes
+
+`ChatTransport` uses `known_endpoint` followed by `connect` with the checked
+address. External implementations must remove `connect_known`. The node's
+`ChatOverlay::connect_known` API remains available.
+
+`ChatHost` implementations must share one `ChatSendScope` per wallet unlock
+and clone it into `WalletSnapshot::sends`. Call `revoke().await` on the shared
+scope when clearing access. This cancels transport operations, waits for them
+to stop, and replaces the scope for the next unlock. Transport futures must
+release their work on drop and must not acquire wallet locks.
 
 ## Storage and backup
 

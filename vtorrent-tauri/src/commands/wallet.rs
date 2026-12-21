@@ -397,6 +397,7 @@ pub struct LockResult {
 pub async fn lock_wallet(state: State<'_, AppState>) -> Result<LockResult> {
     let mut warning = state.wallet_lock.lock().await;
     let revoked = state.revoke_wallet();
+    state.chat_sends.lock().await.revoke().await;
     let stopped =
         super::node::shutdown_node(state.inner(), super::node::Shutdown::Lock(&mut warning)).await;
     revoked?;

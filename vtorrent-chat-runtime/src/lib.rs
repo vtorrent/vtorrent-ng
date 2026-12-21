@@ -9,7 +9,7 @@ pub use host::{ChatEventSink, ChatHost, NoopEventSink};
 pub use transport::{ChatTransport, OverlayTransport};
 pub use types::{
     AddressProofMessage, AddressProofPreview, AddressProofSent, ChatAccess, ChatAccessState,
-    ChatRuntimeError, ChatStatus, WalletSnapshot,
+    ChatRuntimeError, ChatSendScope, ChatStatus, WalletSnapshot,
 };
 pub use worker::{spawn_chat_runtime, start_chat_runtime, ChatCommand, ChatRuntimeHandle};
 

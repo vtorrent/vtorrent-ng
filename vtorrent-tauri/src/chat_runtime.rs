@@ -88,6 +88,7 @@ impl<R: Runtime + 'static> ChatHost for TauriChatHost<R> {
         let app = self.app.clone();
         Box::pin(async move {
             let state = app.state::<AppState>();
+            let sends = state.chat_sends.lock().await.clone();
             let wallet_path = state.wallet_path.lock().ok().and_then(|path| path.clone());
             let profile_id = state.wallet.lock().ok().and_then(|wallet| {
                 wallet.as_ref().and_then(|wallet| {
@@ -100,6 +101,7 @@ impl<R: Runtime + 'static> ChatHost for TauriChatHost<R> {
                 wallet_path,
                 network: Some(network),
                 profile_id,
+                sends,
             })
         })
     }
@@ -170,6 +172,12 @@ pub struct ChannelTransport {
     sent: mpsc::UnboundedSender<(String, Vec<u8>)>,
     connects: std::sync::Mutex<Vec<(String, Option<SocketAddr>)>>,
     connected: std::sync::Mutex<std::collections::HashSet<String>>,
+    send_gate: std::sync::Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
 }
 
 #[cfg(test)]
@@ -187,6 +195,7 @@ impl ChannelTransport {
                 sent,
                 connects: std::sync::Mutex::new(Vec::new()),
                 connected: std::sync::Mutex::new(std::collections::HashSet::new()),
+                send_gate: std::sync::Mutex::new(None),
             },
             sent_rx,
         )
@@ -224,6 +233,11 @@ impl ChatTransport for ChannelTransport {
         let node_id = node_id.to_string();
         let sent = self.sent.clone();
         Box::pin(async move {
+            let gate = self.send_gate.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
             sent.send((node_id, payload))
                 .map_err(|_| "test transport channel closed".into())
         })
@@ -298,6 +312,7 @@ mod tests {
         unlocked: bool,
     ) -> vtorrent_rpc::state::AppState {
         let mut rpc = vtorrent_rpc::state::AppState::new();
+        rpc.chat_sends = state.chat_sends.clone();
         rpc.vtr_min_holding_sats = holding_sats;
         rpc.vtr_min_holding_age_secs = 0;
         rpc.public_testnet = true;
@@ -434,6 +449,7 @@ mod tests {
         _b_dir: tempfile::TempDir,
         _rpc: vtorrent_rpc::state::AppState,
         _handle: ChatWorkerHandle,
+        transport: Arc<ChannelTransport>,
         chat_tx: mpsc::Sender<vtorrent_node::node::OverlayChatDatagram>,
         _transport_tx: watch::Sender<Option<Arc<dyn ChatTransport>>>,
         sent_rx: mpsc::UnboundedReceiver<(String, Vec<u8>)>,
@@ -465,8 +481,9 @@ mod tests {
         let endpoint: SocketAddr = "127.0.0.1:22540".parse().unwrap();
         let (transport, mut sent_rx) =
             ChannelTransport::new(worker_overlay_hex.clone(), Some(endpoint));
-        let transport = Arc::new(transport) as Arc<dyn ChatTransport>;
-        let (handle, chat_tx, transport_tx) = spawn_test_worker(&app, Some(transport)).await;
+        let transport = Arc::new(transport);
+        let (handle, chat_tx, transport_tx) =
+            spawn_test_worker(&app, Some(transport.clone())).await;
         let now = unix_now();
         let profile = enable_chat(state.clone()).await.unwrap();
         let worker_key = profile.signing_key.clone();
@@ -535,6 +552,7 @@ mod tests {
             _b_dir: b_dir,
             _rpc: rpc,
             _handle: handle,
+            transport,
             chat_tx,
             _transport_tx: transport_tx,
             sent_rx,
@@ -809,6 +827,36 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn desktop_lock_cancels_chat_while_node_shutdown_is_waiting() {
+        let mut fixture = accepted_worker_fixture([0xA1; 32], 0x52, [0xB2; 32]).await;
+        let state = fixture.app.state::<AppState>();
+        let (entered, waiting) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        *fixture.transport.send_gate.lock().unwrap() = Some((entered, held));
+        worker_send(&fixture._handle, &fixture.b_key, "waiting")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        let lifecycle = state.node_lifecycle.lock().await;
+        let lock = crate::commands::wallet::lock_wallet(state.clone());
+        tokio::pin!(lock);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut lock)
+            .await
+            .is_err());
+        assert!(state.wallet.lock().unwrap().is_none());
+        assert!(
+            release.send(()).is_err(),
+            "stalled send outlived wallet access"
+        );
+        drop(lifecycle);
+        lock.await.unwrap();
+        assert!(fixture.sent_rx.try_recv().is_err());
     }
 
     #[tokio::test]

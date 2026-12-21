@@ -349,6 +349,8 @@ pub struct AppState {
     /// `swaps`/`order_book` locks, so callers must never acquire swap/order
     /// locks while holding this lock.
     pub wallet_chat_lock: Arc<Mutex<()>>,
+    /// Shared with detached chat hosts and the embedded desktop worker.
+    pub chat_sends: Arc<Mutex<vtorrent_chat_runtime::ChatSendScope>>,
     /// Shared chat runtime handle installed by the daemon. `None` while the
     /// runtime is not running (standalone mode / startup).
     pub chat_runtime: Arc<RwLock<Option<vtorrent_chat_runtime::ChatRuntimeHandle>>>,
@@ -507,6 +509,7 @@ impl AppState {
             chat_secrets: Arc::new(RwLock::new(std::collections::BTreeMap::new())),
             wallet_operation_lock: Arc::new(Mutex::new(())),
             wallet_chat_lock: Arc::new(Mutex::new(())),
+            chat_sends: Arc::default(),
             chat_runtime: Arc::new(RwLock::new(None)),
             cold_stake_scripts: Arc::new(RwLock::new(std::collections::HashSet::new())),
             ws_tokens: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -623,6 +626,7 @@ impl AppState {
             chat_secrets: Arc::new(RwLock::new(std::collections::BTreeMap::new())),
             wallet_operation_lock: Arc::new(Mutex::new(())),
             wallet_chat_lock: Arc::new(Mutex::new(())),
+            chat_sends: Arc::default(),
             chat_runtime: Arc::new(RwLock::new(None)),
             cold_stake_scripts: Arc::new(RwLock::new(std::collections::HashSet::new())),
             ws_tokens: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -690,6 +694,7 @@ impl AppState {
     /// Clear in-memory unlocked wallet state. Caller must hold
     /// `wallet_chat_lock`.
     pub(crate) async fn clear_unlocked_wallet_state(&self) {
+        self.chat_sends.lock().await.revoke().await;
         *self.wallet_wif.write().await = None;
         *self.wallet_pq_key.write().await = None;
         *self.wallet_pq_address.write().await = None;

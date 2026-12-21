@@ -550,6 +550,7 @@ mod tests {
         endpoint: Option<SocketAddr>,
         sent: mpsc::UnboundedSender<(String, Vec<u8>)>,
         connected: Mutex<HashSet<String>>,
+        gate: Mutex<Option<(oneshot::Sender<StalledOperation>, oneshot::Receiver<()>)>>,
     }
 
     impl TestTransport {
@@ -561,9 +562,18 @@ mod tests {
                     endpoint: Some("127.0.0.1:22549".parse().unwrap()),
                     sent,
                     connected: Mutex::new(HashSet::new()),
+                    gate: Mutex::new(None),
                 },
                 rx,
             )
+        }
+
+        async fn wait_if_gated(&self, operation: StalledOperation) {
+            let gate = self.gate.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                let _ = entered.send(operation);
+                let _ = release.await;
+            }
         }
     }
 
@@ -592,6 +602,7 @@ mod tests {
             let sent = self.sent.clone();
             let node_id = node_id.to_string();
             Box::pin(async move {
+                self.wait_if_gated(StalledOperation::Direct).await;
                 sent.send((node_id, payload))
                     .map_err(|_| "test transport closed".to_string())
             })
@@ -602,8 +613,22 @@ mod tests {
             node_id: &'a str,
             _endpoint: SocketAddr,
         ) -> BoxFuture<'a, std::result::Result<(), String>> {
-            self.connected.lock().unwrap().insert(node_id.to_string());
-            Box::pin(async { Ok(()) })
+            Box::pin(async move {
+                self.wait_if_gated(StalledOperation::Dial).await;
+                self.connected.lock().unwrap().insert(node_id.to_string());
+                Ok(())
+            })
+        }
+
+        fn send_relayed<'a>(
+            &'a self,
+            _node_id: &'a str,
+            _payload: Vec<u8>,
+        ) -> BoxFuture<'a, std::result::Result<bool, String>> {
+            Box::pin(async move {
+                self.wait_if_gated(StalledOperation::Relay).await;
+                Ok(false)
+            })
         }
 
         fn known_endpoint<'a>(&'a self, _node_id: &'a str) -> BoxFuture<'a, Option<SocketAddr>> {
@@ -868,6 +893,112 @@ mod tests {
         chat_state.touch(now);
         store.save(&chat_state).unwrap();
         contact_key
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum StalledOperation {
+        Direct,
+        Dial,
+        Relay,
+    }
+
+    async fn check_daemon_revocation(operation: StalledOperation, expire: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _) = wallet_state(dir.path(), 0, true).await;
+        let key = seed_local_history(&state).await;
+        mutate_contact(&state, &key, unix_now(), |c| {
+            c.endpoint_confirmed = true;
+            if matches!(operation, StalledOperation::Dial) {
+                c.endpoint = Some("127.0.0.1:22550".into());
+            }
+        })
+        .await;
+        let (transport, mut sent) = TestTransport::new([0x47; 32]);
+        let peer = hex::encode([0x95; 32]);
+        if matches!(operation, StalledOperation::Direct) {
+            transport.connected.lock().unwrap().insert(peer.clone());
+        }
+        let host = RpcChatHost::new(&state);
+        let before = host.wallet_snapshot(NETWORK).await.unwrap();
+        let (entered, waiting) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        *transport.gate.lock().unwrap() = Some((entered, held));
+        let transport = Arc::new(transport);
+        let (runtime, _chat, _watch) = install_runtime(&state, Some(transport.clone())).await;
+        runtime_command(&runtime, |reply| ChatCommand::Send {
+            signing_key: key,
+            body: "waiting".into(),
+            thread: None,
+            magnet: None,
+            reply,
+        })
+        .await
+        .unwrap();
+        let stalled = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stalled, operation);
+        assert!(!release.is_closed());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            if expire {
+                *state.wallet_unlock_expiry.write().await = Some(1);
+                assert!(matches!(
+                    host.access(unix_now()).await,
+                    Err(ChatRuntimeError::Locked)
+                ));
+            } else {
+                state.lock_wallet().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            release.send(()).is_err(),
+            "pre-lock send was still live after lock returned"
+        );
+        assert!(sent.try_recv().is_err());
+        if matches!(operation, StalledOperation::Dial) {
+            assert!(!transport.connected.lock().unwrap().contains(&peer));
+        }
+        transport.connected.lock().unwrap().insert(peer.clone());
+        unlock_with_passphrase(&state, PASS, None, 0).await.unwrap();
+        let after = host.wallet_snapshot(NETWORK).await.unwrap();
+        assert!(before.profile_id.is_some() && before.profile_id == after.profile_id);
+        assert!(
+            before != after,
+            "reopening the same profile reused the old send authority"
+        );
+        runtime_command(&runtime, |reply| ChatCommand::Profile { reply })
+            .await
+            .unwrap();
+        assert!(runtime.engine_active_for_test());
+        let (target, _) = tokio::time::timeout(Duration::from_secs(2), sent.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(target, peer);
+        stop_current_runtime(&state).await;
+    }
+
+    #[tokio::test]
+    async fn daemon_lock_drains_stalled_chat_before_returning() {
+        check_daemon_revocation(StalledOperation::Direct, false).await;
+    }
+
+    #[tokio::test]
+    async fn daemon_lock_cancels_stalled_dial_before_reopening_the_same_profile() {
+        check_daemon_revocation(StalledOperation::Dial, false).await;
+    }
+
+    #[tokio::test]
+    async fn daemon_lock_cancels_stalled_relay_before_reopening_the_same_profile() {
+        check_daemon_revocation(StalledOperation::Relay, false).await;
+    }
+
+    #[tokio::test]
+    async fn expiry_detected_by_detached_chat_host_drains_direct_send() {
+        check_daemon_revocation(StalledOperation::Direct, true).await;
     }
 
     #[tokio::test]

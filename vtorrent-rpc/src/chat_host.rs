@@ -276,6 +276,7 @@ impl ChatHost for RpcChatHost {
         network: ChatNetwork,
     ) -> BoxFuture<'a, ChatRuntimeResult<WalletSnapshot>> {
         Box::pin(async move {
+            let _guard = self.state.wallet_chat_lock.lock().await;
             let wallet_path = self.state.wallet_path.clone();
             let profile_id = self
                 .state
@@ -288,6 +289,7 @@ impl ChatHost for RpcChatHost {
                 wallet_path,
                 network: Some(network),
                 profile_id,
+                sends: self.state.chat_sends.lock().await.clone(),
             })
         })
     }

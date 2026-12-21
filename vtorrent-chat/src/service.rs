@@ -832,6 +832,16 @@ impl ChatService {
         next_retry_at: u64,
         now: u64,
     ) -> Result<()> {
+        self.set_pending(message_id, attempts, Some(next_retry_at), now)
+    }
+
+    pub(crate) fn set_pending(
+        &self,
+        message_id: &str,
+        attempts: u32,
+        next_retry_at: Option<u64>,
+        now: u64,
+    ) -> Result<()> {
         let message_id = normalize_message_id(message_id)?;
         let mut state = self.store.load(now)?;
         let message = state
@@ -841,7 +851,7 @@ impl ChatService {
             .ok_or_else(|| ChatError::Ineligible("chat message was not found".into()))?;
         message.state = DeliveryState::Pending;
         message.attempts = attempts;
-        message.next_retry_at = Some(next_retry_at);
+        message.next_retry_at = next_retry_at;
         message.updated_at = now;
         state.touch(now);
         self.store.save(&state)

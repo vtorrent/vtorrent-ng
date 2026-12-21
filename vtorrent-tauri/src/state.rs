@@ -6,7 +6,7 @@
 /// (chain, mempool, DEX, torrents, staking) is always consistent.
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as TokioMutex;
 use tokio_util::sync::CancellationToken;
 use vtorrent_chat_runtime::ChatRuntimeHandle;
@@ -186,6 +186,7 @@ pub struct AppState {
     pub chat_lock: TokioMutex<()>,
     /// Running chat worker for the embedded node, if any.
     pub chat_worker: TokioMutex<Option<ChatRuntimeHandle>>,
+    pub(crate) chat_sends: Arc<TokioMutex<vtorrent_chat_runtime::ChatSendScope>>,
     /// Test-only hook between chat key generation and the wallet save.
     #[cfg(test)]
     pub(crate) chat_secret_save_probe: Mutex<Option<Box<dyn Fn() + Send>>>,
@@ -370,6 +371,7 @@ impl AppState {
             torrent_port_mapping_enabled: Mutex::new(None),
             chat_lock: TokioMutex::new(()),
             chat_worker: TokioMutex::new(None),
+            chat_sends: Arc::default(),
             #[cfg(test)]
             chat_secret_save_probe: Mutex::new(None),
         }

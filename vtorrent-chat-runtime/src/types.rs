@@ -1,6 +1,8 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use vtorrent_chat::ChatNetwork;
 
 /// Errors returned by the shared chat runtime and its host adapters.
@@ -49,12 +51,62 @@ pub struct ChatAccess {
     pub network: ChatNetwork,
 }
 
+/// Network operations authorized during one wallet unlock.
+#[derive(Debug, Clone)]
+pub struct ChatSendScope(watch::Sender<bool>);
+
+impl Default for ChatSendScope {
+    fn default() -> Self {
+        Self(watch::channel(false).0)
+    }
+}
+
+impl PartialEq for ChatSendScope {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+
+impl Eq for ChatSendScope {}
+
+impl ChatSendScope {
+    /// Cancel and drain transport operations. Old snapshots stay revoked.
+    pub async fn revoke(&mut self) {
+        self.0.send_replace(true);
+        self.0.closed().await;
+        *self = Self::default();
+    }
+
+    pub(crate) fn revoked(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    // Only subscribe during transport I/O. A host access check can itself
+    // discover wallet expiry and must never wait for its own subscription.
+    pub(crate) async fn transport<T>(
+        &self,
+        timeout: Duration,
+        operation: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let mut cancellation = self.0.subscribe();
+        if *cancellation.borrow() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            _ = cancellation.changed() => None,
+            result = tokio::time::timeout(timeout, operation) => result.ok(),
+        }
+    }
+}
+
 /// Wallet identity snapshot used to detect wallet or profile changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletSnapshot {
     pub wallet_path: Option<PathBuf>,
     pub network: Option<ChatNetwork>,
     pub profile_id: Option<String>,
+    pub sends: ChatSendScope,
 }
 
 /// Exact address-proof message awaiting explicit user confirmation.

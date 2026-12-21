@@ -575,6 +575,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     }
 
     let mut rpc_state = RpcAppState::new_with_shared(node.chain_arc(), node.mempool_arc());
+    rpc_state.chat_sends = state.chat_sends.clone();
     rpc_state.network = network_name.to_string();
     // Public testnet and mainnet enforce the 100 VTR holding policy. Local
     // regtest stays open unless an operator overrides it.
