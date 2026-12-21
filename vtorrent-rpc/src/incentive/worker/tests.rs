@@ -645,6 +645,57 @@ async fn desktop_worker_records_payment_failure_reason_and_clears_on_broadcast()
     );
 }
 
+#[test]
+fn disputed_payment_preserves_signed_earnings() {
+    use vtorrent_core::receipt::BandwidthReceipt;
+    const MIB: u64 = 1024 * 1024;
+    let mut sessions = SessionManager::new();
+    let mut session = TorrentSession::new(test_metainfo([9; 20]), "VLocal".into());
+    let mut account = PeerBandwidthAccount::new("VPeer".into());
+    account.peer_epoch = Some(7);
+    account.record_upload(MIB);
+    account.record_download(MIB);
+    let receipt = BandwidthReceipt {
+        info_hash: [9; 20],
+        window_start: 0,
+        window_end: 300,
+        uploaded_by_me: 2 * MIB,
+        downloaded_by_me: MIB / 2,
+        peer: "VLocal".into(),
+        signer: "VPeer".into(),
+        settlement_id: 1,
+        epoch: 7,
+    };
+    assert!(account.record_receipt(receipt));
+    assert!(account.agreed_owed().is_none());
+    session.incentive_accounts.insert("VPeer".into(), account);
+    let session_id = sessions.add_session(session).unwrap();
+    let mut emitted_total = 0;
+    let mut updates = Vec::new();
+    let mut due = Vec::new();
+    let settled = select_due_session_payments(
+        &mut sessions,
+        1_700_000_000,
+        MIN_PAYMENT_SATS,
+        MIN_PAYMENT_SATS,
+        &mut emitted_total,
+        &mut updates,
+        &mut due,
+    );
+    assert_eq!(settled, 0);
+    assert!(due.is_empty());
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].0, [9; 20]);
+    let updated = &sessions
+        .get_session(&session_id)
+        .unwrap()
+        .incentive_accounts["VPeer"];
+    assert_eq!(updated.total_earned_satoshis, 24_414);
+    assert_eq!(updated.bytes_uploaded, MIB / 2);
+    assert_eq!(updated.unpaid_satoshis, 0);
+    assert!(updated.peer_receipt.is_none());
+}
+
 #[tokio::test]
 async fn desktop_retry_request_resets_only_matching_session_and_ledger_debt() {
     let directory = tempfile::tempdir().unwrap();

@@ -62,7 +62,7 @@ cumulative counters and receipt epoch across connections to the same torrent.
 | Largest inbound frame | 256 KiB |
 | Idle connection timeout | 300 s after the last inbound frame |
 | Peer receipt verification | at most once per 25 s per connection and per peer address, including reconnects |
-| Our receipt cadence | after the first upload, then at least 30 s apart per connection when the total advances |
+| Our receipt cadence | after the first valid `ut_vtr` address on a connection attributes its early uploads, then at least 30 s apart per connection when the total advances |
 | HTTP tracker re-announce | every 30 minutes or on a port change, checked every 5 s |
 
 It also applies the shared upload limiter, the session seed-ratio target, and
@@ -86,30 +86,48 @@ is cached for 60 s so a corrupt piece cannot be re-read once per request.
 - Peers must advertise BEP-10. They can still download without providing a
   payment address through `ut_vtr` or a receipt through `ut_vtr_receipt`.
   Set an upload limit if you need to bound unpaid traffic.
+- Bytes sent before a connection's first valid `ut_vtr` address are counted
+  once in that connection's signed receipt when the address arrives. A
+  connection that stays anonymous, or closes first, keeps only transfer
+  statistics. Reusing a peer id on another connection does not claim those
+  bytes, and the session total is not increased twice.
 - Receipts from the downloading peer are verified (`peer` names our address,
   `signer` is the peer, `info_hash` must match this torrent, windows and
   settlement ids are bounded) and recorded in the same incentive account and
-  journal as the download path. Our earnings are recorded for settlement
-  visibility; the downloading peer's payment loop is what actually pays them.
+  journal as the download path. Our earnings require a matching signed
+  acknowledgment and are recorded for settlement visibility; the downloading
+  peer's payment loop is what actually pays them.
 
 ## Reading earnings and payments
 
-The rate is 0.5 VTR per GiB. The downloader pays for verified pieces backed by
-the seeder's signed byte count. Buffered blocks can finish a piece later. They
-do not count toward payment until the piece verifies. If the two estimates
-differ by at most 5%, settlement uses the smaller amount. A larger difference
-withholds payment until a later receipt agrees.
+The rate is 0.5 VTR per GiB. The downloader pays only for verified pieces that
+it wrote successfully. Accepted blocks waiting in a piece are tracked against
+the peer that sent them. A completed piece releases only its owner's bytes; a
+failed hash or write, lost lease, cancellation, or dropped task retires that
+attempt without moving its bytes to another peer. Buffered bytes can explain a
+receipt's excess above verified bytes, but never increase the payable amount.
+On a peer counter reset, useful partial data stays in memory and the completed
+piece counts in progress, while only bytes accepted under the new counter can
+become payable.
+
+Discarded bytes are deducted before verified bytes. A 1 MiB receipt increase
+after 128 KiB was discarded supports 896 KiB and waits for another receipt.
+If the two estimates differ by at most 5%, settlement uses the smaller amount.
+The worker rechecks the agreement against current verified and buffered bytes
+when it runs. A larger difference withholds that payment until a later receipt
+agrees, without delaying a separately acknowledged upload.
 
 The first matching receipt can settle on the next worker pass. Later windows
 become eligible after five minutes or 10 MiB of unsettled traffic. A payment
 requires at least 10,000 base units and enough budget and spendable funds.
 
 The seeder counts only uploads the peer acknowledges in a signed receipt as
-settled earnings. Other uploads remain pending, including blocks the peer
-discarded during an interruption. **Earnings** and **Export CSV** show settled
-amounts separately from pending estimates. The seeder's estimate is not proof
-of payment. Check the wallet for the actual output. The downloader counts a
-payment as paid after six confirmations.
+settled earnings. Valid acknowledgments settle even when the reciprocal
+payment claim is disputed. Other uploads remain pending, including blocks the
+peer discarded during an interruption. **Earnings** and **Export CSV** show
+settled amounts separately from pending estimates. The seeder's estimate is
+not proof of payment. Check the wallet for the actual output. The downloader
+counts a payment as paid after six confirmations.
 
 Each side rounds down to whole base units for each settlement. For example,
 16 MiB settles for 781,250 units in one window. If a receipt covers 15.5 MiB,
@@ -128,6 +146,30 @@ Restart the daemon with `--torrent-listen` and unlock the wallet. Previously
 active torrents resume and verify their data. Manually paused sessions stay
 paused. Check `seeded_torrents` before directing peers to this node. Pending
 payments recover separately from the live transfer counters.
+
+Both hosts keep a private `<data-dir>/torrent-acknowledgments` file (mode
+`0600` on Unix) in the selected network directory, separate from payment
+recovery and opened even when automatic payments are disabled. It stores at
+most 65,536 verified peer acknowledgment counters keyed by a digest of the
+network, local wallet address, torrent, and peer address. It keeps them across
+account eviction, session removal, and restart. A newer acknowledgment with
+the same count adds nothing; a lower count or older epoch is rejected. Only
+new acknowledged bytes, capped by uploads still pending when the receipt
+arrived, become payable, and the counter is saved durably before that credit
+is shown. A crash between saving the count and showing earnings can leave that
+estimate pending, but never credits it twice.
+
+A fresh profile can credit the first matching acknowledgment up to its actual
+upload. If the history file is missing beside an earlier `torrents.json`,
+incentive journal, or ledger, the profile is marked incomplete and the first
+count for an unknown peer is only a baseline; a genuine first upload can stay
+pending. At the capacity limit, existing entries update and new keys withhold
+earnings. If the file is corrupt, unsupported, locked by another writer, or a
+durable write fails, the host preserves the file, warns without naming the
+peer, withholds uncertain earnings, and keeps transfers and payment recovery
+running. Live partial buffers are discarded on restart. Removing the file does
+not reset history to a fresh profile when earlier torrent or incentive state
+still exists.
 
 ## Verification
 

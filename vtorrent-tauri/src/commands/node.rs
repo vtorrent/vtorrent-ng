@@ -546,6 +546,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     let regtest = config.regtest;
     let regtest_fast_stake = config.regtest_fast_stake;
     let public_testnet = config.public_testnet;
+    let testnet = config.testnet;
     let mut node =
         Node::new_with_chain(config, chain).map_err(|e| TauriError::NodeError(e.to_string()))?;
     node.bind_listener()
@@ -617,6 +618,16 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     rpc_state.staking_state_path = Some(data_dir.join("staking.json"));
     rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));
     rpc_state.incentive_ledger_path = Some(data_dir.join("incentive-ledger.json"));
+    let receipt_history = vtorrent_torrent::acknowledgments::ReceiptHistory::open(
+        &data_dir,
+        vtorrent_torrent::acknowledgments::network_label(public_testnet, testnet, regtest),
+        rpc_state.torrent_tasks.clone(),
+    );
+    rpc_state
+        .torrent_sessions
+        .write()
+        .await
+        .set_receipt_history(std::sync::Arc::new(receipt_history));
     rpc_state.incentive_cancel = access.clone();
     rpc_state.torrent_catalog_path = Some(data_dir.join("torrent-catalog.json"));
     *rpc_state.download_dir.write().await = data_dir.join("downloads");

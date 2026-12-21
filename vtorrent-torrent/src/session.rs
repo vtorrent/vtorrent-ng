@@ -240,6 +240,29 @@ impl TorrentSession {
         true
     }
 
+    pub(crate) fn accept_piece_block(
+        &mut self,
+        peer_address: &str,
+        owner: &std::sync::Arc<()>,
+        bytes: u64,
+    ) {
+        if let Some(account) = self.account_for(peer_address) {
+            account.accept_piece_block(owner, bytes);
+        }
+    }
+
+    pub(crate) fn complete_piece_download(
+        &mut self,
+        peer_address: &str,
+        owner: &std::sync::Arc<()>,
+        full_bytes: u64,
+    ) -> u64 {
+        let Some(account) = self.account_for(peer_address) else {
+            return 0;
+        };
+        account.complete_piece_download(owner, full_bytes)
+    }
+
     /// Get or create an incentive account while keeping the map bounded.
     ///
     /// A peer id is attacker-chosen until it presents a VTR address, so an
@@ -403,11 +426,26 @@ struct RemovedPayments {
 }
 
 /// Manages all active torrent sessions.
-#[derive(Default)]
 pub struct SessionManager {
     sessions: HashMap<String, TorrentSession>,
     removed_payments: HashMap<String, RemovedPayments>,
     journal: Option<std::sync::Arc<dyn crate::incentive::IncentiveJournal>>,
+    receipt_history: Option<std::sync::Arc<crate::acknowledgments::ReceiptHistory>>,
+    incentive_payments_enabled: bool,
+}
+
+impl Default for SessionManager {
+    fn default() -> Self {
+        Self {
+            sessions: HashMap::new(),
+            removed_payments: HashMap::new(),
+            journal: None,
+            receipt_history: Some(std::sync::Arc::new(
+                crate::acknowledgments::ReceiptHistory::default(),
+            )),
+            incentive_payments_enabled: true,
+        }
+    }
 }
 
 /// Maximum concurrent torrent sessions. Each session spawns a download task
@@ -434,6 +472,27 @@ impl SessionManager {
 
     pub fn journal(&self) -> Option<std::sync::Arc<dyn crate::incentive::IncentiveJournal>> {
         self.journal.clone()
+    }
+
+    pub fn set_receipt_history(
+        &mut self,
+        history: std::sync::Arc<crate::acknowledgments::ReceiptHistory>,
+    ) {
+        self.receipt_history = Some(history);
+    }
+
+    pub fn receipt_history(
+        &self,
+    ) -> Option<std::sync::Arc<crate::acknowledgments::ReceiptHistory>> {
+        self.receipt_history.clone()
+    }
+
+    pub fn set_incentive_payments_enabled(&mut self, enabled: bool) {
+        self.incentive_payments_enabled = enabled;
+    }
+
+    pub fn incentive_payments_enabled(&self) -> bool {
+        self.incentive_payments_enabled
     }
 
     /// Find a live account by torrent and peer, for journal reconciliation.

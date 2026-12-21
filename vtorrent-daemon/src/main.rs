@@ -607,6 +607,25 @@ async fn main() -> anyhow::Result<()> {
     *rpc_state.download_dir.write().await = data_dir.join("downloads");
     rpc_state.torrent_state_path = Some(data_dir.join("torrents.json"));
     rpc_state.incentive_ledger_path = Some(data_dir.join("incentive-ledger.json"));
+    let receipt_history = vtorrent_torrent::acknowledgments::ReceiptHistory::open(
+        &data_dir,
+        vtorrent_torrent::acknowledgments::network_label(
+            profile.public_testnet,
+            profile.testnet,
+            profile.regtest,
+        ),
+        rpc_state.torrent_tasks.clone(),
+    );
+    rpc_state
+        .torrent_sessions
+        .write()
+        .await
+        .set_receipt_history(Arc::new(receipt_history));
+    rpc_state
+        .torrent_sessions
+        .write()
+        .await
+        .set_incentive_payments_enabled(cli.torrent_incentive_payments);
     let incentive_policy = vtorrent_rpc::models::IncentivePolicy {
         incentive_payments_enabled: cli.torrent_incentive_payments,
         incentive_budget_sats: cli.torrent_incentive_budget_sats,

@@ -613,6 +613,13 @@ fn select_due_session_payments(
                     changed = true;
                     settled += 1;
                 } else if account.peer_receipt.is_some() {
+                    let earned = account.settle_uploads();
+                    if earned > 0 {
+                        tracing::debug!(
+                            peer = %account.peer_address,
+                            "Credited signed upload acknowledgment while withholding disputed payment"
+                        );
+                    }
                     tracing::warn!(
                         peer = %account.peer_address,
                         "Disputed incentive receipt; clearing it so a later cumulative receipt can settle"

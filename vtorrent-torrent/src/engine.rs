@@ -156,6 +156,7 @@ pub struct PieceAssembler {
     blocks: HashMap<u32, Vec<u8>>,
     ranges: Vec<(u32, u32)>,
     received: u64,
+    owner: Arc<()>,
 }
 
 impl PieceAssembler {
@@ -165,6 +166,7 @@ impl PieceAssembler {
             blocks: HashMap::new(),
             ranges: Vec::new(),
             received: 0,
+            owner: Arc::new(()),
         }
     }
 
@@ -1941,13 +1943,22 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         .clear_block(index, begin, task_id);
                     continue;
                 }
-                let asm = assemblers
-                    .entry(index)
-                    .or_insert_with(|| PieceAssembler::new(index, piece_len));
                 let block_len = data.len() as u64;
-                let accepted = asm.add_block(begin, data);
+                let (accepted, block_owner, complete) = {
+                    let asm = assemblers
+                        .entry(index)
+                        .or_insert_with(|| PieceAssembler::new(index, piece_len));
+                    let accepted = asm.add_block(begin, data);
+                    (accepted, asm.owner.clone(), asm.is_complete())
+                };
                 if accepted {
                     accepted_bytes = accepted_bytes.saturating_add(block_len);
+                    if let Some(peer_key) = peer_vtr_address.as_deref() {
+                        let mut guard = sessions.write().await;
+                        if let Ok(session) = guard.get_session_mut(&session_id) {
+                            session.accept_piece_block(peer_key, &block_owner, block_len);
+                        }
+                    }
                 }
                 let marked = if accepted {
                     // Mark the lease satisfied only now that the block is
@@ -1961,10 +1972,15 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 } else {
                     true
                 };
-                if marked && asm.is_complete() {
+                if marked && complete {
                     if let Some(expected) = metainfo.pieces.get(index as usize) {
-                        if asm.verify(expected) {
-                            if let Some(piece_data) = asm.assemble() {
+                        let verified = assemblers
+                            .get(&index)
+                            .is_some_and(|asm| asm.verify(expected));
+                        if verified {
+                            if let Some(piece_data) =
+                                assemblers.get(&index).and_then(|asm| asm.assemble())
+                            {
                                 let Some(claim) =
                                     PieceWriteClaim::acquire(scheduler.clone(), index)
                                 else {
@@ -2008,10 +2024,13 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                     // progress = verified_bytes / total_bytes
                                     let mut guard = sessions.write().await;
                                     if let Ok(s) = guard.get_session_mut(&session_id) {
-                                        let peer_key = peer_vtr_address
-                                            .clone()
-                                            .unwrap_or_else(|| hex::encode(task_id));
-                                        s.record_download(&peer_key, piece_data.len() as u64);
+                                        if let Some(peer_key) = peer_vtr_address.as_deref() {
+                                            s.complete_piece_download(
+                                                peer_key,
+                                                &block_owner,
+                                                piece_data.len() as u64,
+                                            );
+                                        }
                                         // Overwrite incremental sum with verified count
                                         // to ensure determinism and avoid double-count.
                                         s.bytes_downloaded = verified_bytes;
@@ -2177,58 +2196,13 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 if !envelope.verify().unwrap_or(false) {
                     continue;
                 }
-                let journal = {
-                    let guard = sessions.read().await;
-                    guard.journal()
-                };
-                let updated = {
-                    let mut guard = sessions.write().await;
-                    guard.get_session_mut(&session_id).ok().and_then(|session| {
-                        let account = session.incentive_accounts.get_mut(peer_addr)?;
-                        let partial_bytes = assemblers.values().map(|piece| piece.received).sum();
-                        if !account
-                            .record_receipt_with_partial_pieces(receipt.clone(), partial_bytes)
-                        {
-                            tracing::debug!(
-                                peer = %peer_addr,
-                                settlement_id = %receipt.settlement_id,
-                                "Ignoring replayed bandwidth receipt"
-                            );
-                            return None;
-                        }
-                        Some(account.clone())
-                    })
-                };
-                if let (Some(journal), Some(account)) = (journal, updated) {
-                    let info_hash = metainfo.info_hash;
-                    let peer_address = peer_addr.clone();
-                    match journal
-                        .write_account(info_hash, peer_address, account)
-                        .await
-                    {
-                        Ok(Ok(true)) => {}
-                        Ok(Ok(false)) => {
-                            tracing::debug!(
-                                peer = %peer_addr,
-                                "Incentive journal already holds a newer account state"
-                            );
-                        }
-                        Ok(Err(error)) => {
-                            tracing::warn!(
-                                peer = %peer_addr,
-                                "Could not journal incentive receipt: {}",
-                                error
-                            );
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                peer = %peer_addr,
-                                "Incentive journal task failed: {}",
-                                error
-                            );
-                        }
-                    }
-                }
+                crate::acknowledgments::record_verified_receipt(
+                    &sessions,
+                    &session_id,
+                    receipt.clone(),
+                    crate::acknowledgments::ReceiptSource::Downloading,
+                )
+                .await;
             }
             Ok(PeerMessage::KeepAlive) => {}
             Ok(_) => continue,
@@ -2547,6 +2521,9 @@ async fn announce_trackers(
     }
     Some(peers)
 }
+
+#[cfg(test)]
+mod accounting_tests;
 
 #[cfg(test)]
 mod tests {

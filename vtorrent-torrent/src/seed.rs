@@ -1124,36 +1124,23 @@ async fn record_peer_receipt(
     if already {
         return;
     }
-    // This connection uploaded to the peer; the peer should not be claiming
-    // larger cumulative uploads to us than we actually recorded. Reject an
-    // implausible claim before it becomes a permanent dispute.
-    if receipt.uploaded_by_me > downloaded_from_peer {
-        return;
-    }
     if !envelope.verify().unwrap_or(false) {
         return;
     }
-    let updated = {
-        let mut guard = state.sessions.write().await;
-        guard.get_session_mut(session_id).ok().and_then(|session| {
-            let account = session.incentive_accounts.get_mut(peer_address)?;
-            if !account.record_receipt(receipt.clone()) {
-                return None;
-            }
-            Some(account.clone())
-        })
-    };
-    if let Some(account) = updated {
-        let journal = {
-            let guard = state.sessions.read().await;
-            guard.journal()
-        };
-        if let Some(journal) = journal {
-            let _ = journal
-                .write_account(*info_hash, peer_address.to_owned(), account)
-                .await;
-        }
+    // This connection uploaded to the peer; ignore an implausible claim about
+    // our own debt without discarding the peer's signed acknowledgment of our
+    // uploads.
+    let mut verified = receipt.clone();
+    if verified.uploaded_by_me > downloaded_from_peer {
+        verified.uploaded_by_me = 0;
     }
+    crate::acknowledgments::record_verified_receipt(
+        &state.sessions,
+        session_id,
+        verified,
+        crate::acknowledgments::ReceiptSource::Seeding,
+    )
+    .await;
 }
 
 #[cfg(test)]
