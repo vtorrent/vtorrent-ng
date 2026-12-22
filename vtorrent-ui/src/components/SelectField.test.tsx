@@ -15,6 +15,20 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+function rectAt(top: number): DOMRect {
+  return {
+    top,
+    bottom: top + 28,
+    left: 10,
+    right: 190,
+    width: 180,
+    height: 28,
+    x: 10,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect
+}
+
 function renderChoice(onChange = vi.fn(), value = 'a', disabled = false) {
   render(
     <>
@@ -126,19 +140,51 @@ describe('SelectField', () => {
   })
 
   it('opens upward when there is not enough room below', () => {
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
-      top: 700,
-      bottom: 728,
-      left: 10,
-      right: 190,
-      width: 180,
-      height: 28,
-      x: 10,
-      y: 700,
-      toJSON: () => ({}),
-    } as DOMRect)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rectAt(700))
     const { combo } = renderChoice()
     fireEvent.click(combo)
+    const listbox = screen.getByRole('listbox', { name: 'Choice' })
+    expect(listbox).toHaveAttribute('data-placement', 'top')
+    expect(listbox).toHaveClass('bottom-full')
+    expect(listbox).not.toHaveClass('top-full')
+  })
+
+  it('repositions while open on resize and ancestor scroll', () => {
+    let rect = rectAt(50)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => rect)
+    const { combo } = renderChoice()
+    fireEvent.click(combo)
+    expect(screen.getByRole('listbox', { name: 'Choice' })).toHaveAttribute(
+      'data-placement',
+      'bottom',
+    )
+
+    rect = rectAt(700)
+    fireEvent(window, new Event('resize'))
+    expect(screen.getByRole('listbox', { name: 'Choice' })).toHaveAttribute(
+      'data-placement',
+      'top',
+    )
+
+    rect = rectAt(50)
+    fireEvent(window, new Event('scroll'))
+    expect(screen.getByRole('listbox', { name: 'Choice' })).toHaveAttribute(
+      'data-placement',
+      'bottom',
+    )
+  })
+
+  it('uses viewport placement for keyboard and type-ahead opening', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rectAt(700))
+    const first = renderChoice()
+    first.combo.focus()
+    fireEvent.keyDown(first.combo, { key: 'ArrowDown' })
+    expect(screen.getByRole('listbox', { name: 'Choice' })).toHaveAttribute('data-placement', 'top')
+
+    cleanup()
+    const second = renderChoice()
+    second.combo.focus()
+    fireEvent.keyDown(second.combo, { key: 'g' })
     expect(screen.getByRole('listbox', { name: 'Choice' })).toHaveAttribute('data-placement', 'top')
   })
 

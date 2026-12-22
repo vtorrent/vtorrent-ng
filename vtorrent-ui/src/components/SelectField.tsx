@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import clsx from 'clsx'
 
@@ -48,6 +48,14 @@ export default function SelectField({
   const selected = options.find(option => option.value === value)
   const isOpen = open && !disabled && options.length > 0
   const typeahead = useRef({ query: '', at: 0 })
+  const updatePlacement = useCallback(() => {
+    const rect = buttonRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const below = window.innerHeight - rect.bottom
+    const above = rect.top
+    const needed = Math.min(240, options.length * 40 + 8)
+    setPlacement(below < needed && above > below ? 'top' : 'bottom')
+  }, [options.length])
 
   if ((disabled || options.length === 0) && open) setOpen(false)
 
@@ -70,14 +78,16 @@ export default function SelectField({
     }
   }, [isOpen, activeIndex, listboxId])
 
-  const updatePlacement = () => {
-    const rect = buttonRef.current?.getBoundingClientRect()
-    if (!rect) return
-    const below = window.innerHeight - rect.bottom
-    const above = rect.top
-    const needed = Math.min(240, options.length * 40 + 8)
-    setPlacement(below < needed && above > below ? 'top' : 'bottom')
-  }
+  useEffect(() => {
+    if (!isOpen) return
+    const reposition = () => updatePlacement()
+    window.addEventListener('resize', reposition)
+    window.addEventListener('scroll', reposition, true)
+    return () => {
+      window.removeEventListener('resize', reposition)
+      window.removeEventListener('scroll', reposition, true)
+    }
+  }, [isOpen, updatePlacement])
 
   const openList = () => {
     if (options.length === 0) return
