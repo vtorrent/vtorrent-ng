@@ -117,7 +117,6 @@ export default function TorrentCatalogPanel() {
     setPassphrase('')
     setOtpCode('')
     setAnnounceError('')
-    setAnnouncement('')
   }
 
   const chosen = selected && seeds.find(seed =>
@@ -133,7 +132,6 @@ export default function TorrentCatalogPanel() {
     if (!chosen || announcing || !passphrase.trim()) return
     setAnnouncing(true)
     setAnnounceError('')
-    setAnnouncement('')
     try {
       const result = await announceTorrentCatalog({
         infoHash: chosen.infoHash,
@@ -145,7 +143,9 @@ export default function TorrentCatalogPanel() {
         category,
       })
       setAnnouncement(
-        `Announcement submitted · txid ${result.txid} · fee ${formatVTR(result.feeSatoshis)}. It appears after the next block.`,
+        result.relayed
+          ? `Announcement admitted and relayed · txid ${result.txid} · fee ${formatVTR(result.feeSatoshis)}. It appears after it is mined in a block.`
+          : `Announcement admitted locally · txid ${result.txid} · fee ${formatVTR(result.feeSatoshis)}. Relay is unavailable, so peers may not receive it until a block includes it.`,
       )
       setPassphrase('')
       setOtpCode('')
@@ -292,7 +292,7 @@ export default function TorrentCatalogPanel() {
               </select>
             </div>
             {chosen && (
-              <div className="space-y-1 text-xs text-gray-300 break-all" data-testid="torrent-catalog-preview">
+              <div id="torrent-catalog-preview" className="space-y-1 text-xs text-gray-300 break-all" data-testid="torrent-catalog-preview">
                 <p>This permanent public listing links your wallet to the torrent. Check for private details before signing.</p>
                 <p>Name: <bdi className="whitespace-pre-wrap">{chosen.catalogPreview.name}</bdi></p>
                 <p>Info hash: <span className="font-mono">{chosen.infoHash}</span></p>
@@ -318,6 +318,7 @@ export default function TorrentCatalogPanel() {
                   value={passphrase}
                   onChange={event => setPassphrase(event.target.value)}
                   autoComplete="current-password"
+                  aria-describedby={chosen ? 'torrent-catalog-preview' : undefined}
                   disabled={announcing || !chosen}
                   required
                 />
@@ -345,14 +346,10 @@ export default function TorrentCatalogPanel() {
                 {announceError}
               </p>
             )}
-            {announcement && (
-              <p className="text-xs text-emerald-400 break-all" data-testid="torrent-catalog-result">
-                {announcement}
-              </p>
-            )}
             <button
               type="submit"
               className="btn-primary text-xs"
+              aria-describedby={chosen ? 'torrent-catalog-preview' : undefined}
               disabled={announcing || !passphrase.trim() || !chosen}
               data-testid="torrent-catalog-announce"
             >
@@ -361,6 +358,11 @@ export default function TorrentCatalogPanel() {
           </>
         )}
       </form>
+      {announcement && (
+        <p className="text-xs text-emerald-400 break-all" data-testid="torrent-catalog-result">
+          {announcement}
+        </p>
+      )}
     </div>
   )
 }

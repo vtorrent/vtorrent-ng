@@ -11,7 +11,7 @@ const torrent = vi.hoisted(() => ({
   name: 'Test torrent',
   infoHash: 'ab'.repeat(20),
   state: 'Downloading',
-  progress: 0.25,
+  progress: 25,
   sizeBytes: 1024,
   downloadedBytes: 256,
   uploadedBytes: 0,
@@ -176,11 +176,21 @@ describe('torrent controls', () => {
     expect(screen.getByText(/\[2001:db8::1\]:51413/)).toBeInTheDocument()
   })
 
-  it('shows the lifetime earnings summary and export control', () => {
+  it('shows the listed-session earnings summary and export control', () => {
     renderPage()
-    expect(screen.getByText('Lifetime earned')).toBeInTheDocument()
+    expect(screen.getByText('Listed sessions earned')).toBeInTheDocument()
     expect(screen.getByText('No uploads yet')).toBeInTheDocument()
     expect(screen.getByTestId('torrent-export-earnings')).toBeEnabled()
+  })
+
+  it('uses the RPC percentage units directly at 0, 25, and 100 percent', () => {
+    for (const value of [0, 25, 100]) {
+      torrent.progress = value
+      const view = renderPage()
+      expect(screen.getByText(new RegExp(`^${value}%`))).toBeInTheDocument()
+      view.unmount()
+    }
+    torrent.progress = 25
   })
 
   it('distinguishes pending uploads from a session with no uploads', () => {

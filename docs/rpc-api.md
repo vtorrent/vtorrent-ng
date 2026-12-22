@@ -522,10 +522,12 @@ recorded in the order (`maker_pq_address`).
 ### GET /api/v1/torrent/sessions
 
 Returns all active torrent sessions. `catalog_preview` is `null` unless the
-session can publish. For an eligible public seed it contains the exact public
-`name` and `tracker` (a URL or `null`). Review these fields before authorizing
-an announcement. The local `trackers` list can contain credentials. Keep it
-private.
+session is an active registered complete public seed below the live seed-ratio
+limit. For an eligible seed it contains the exact public `name` and `tracker`
+(a URL or `null`). Only a plain public HTTP(S) tracker among the first eight
+unique tracker URLs can be selected; unsupported, private, and UDP endpoints
+are omitted. Review these fields before authorizing an announcement. The local
+`trackers` list can contain credentials. Keep it private.
 
 Each session also includes incentive totals and payment-failure state:
 
@@ -785,27 +787,38 @@ the normal network fee.
   "total_size": 4194304,
   "category": "software",
   "passphrase": "wallet passphrase",
-  "otp_code": "123456"
+  "otp_code": "123456",
+  "selection": {
+    "session_id": "<session id from GET /api/v1/torrent/sessions>",
+    "tracker": "https://tracker.example/announce"
+  }
 }
 ```
 
-Use the session's `info_hash`, original `name` and full size in bytes. The node
-rejects standalone hashes, mismatched fields, private torrents, unresolved
-magnets, partial selections and inactive seeds with HTTP 400 before signing.
-`category` defaults to `other`. Supply `otp_code` if the wallet has 2FA enabled.
+Use the session's `info_hash`, original `name` and full size in bytes, and copy
+`selection` from the reviewed preview (`tracker` may be `null` for a trackerless
+listing). The node rejects standalone hashes, mismatched fields, private
+torrents, unresolved magnets, partial selections, unregistered or paused seeds,
+ratio-limited seeds and changed or mismatched selections with HTTP 400 before
+signing. `category` defaults to `other`. Supply `otp_code` if the wallet has 2FA
+enabled.
 
-The node uses the first eligible URL in tracker order for a second output.
-It accepts plain `http://`, `https://` or `udp://` endpoints up to 74 bytes
-with an empty path, `/` or `/announce`. It skips user information, queries,
-fragments and custom paths. If no URL qualifies, the listing costs 1 sat plus
-the fee and downloaders may have trouble finding peers. Public testnet disables
-DHT. Check the preview for identifying information in the name and host.
+The node uses the first eligible URL among the first eight unique trackers for
+a second output. It accepts only plain public `http://` and `https://`
+endpoints up to 74 bytes with an empty path, `/` or `/announce`. It skips user
+information, queries, fragments, custom paths, non-public literal addresses,
+UDP trackers and later trackers. If no URL qualifies, the listing costs 1 sat
+plus the fee and downloaders may have trouble finding peers. Public testnet
+disables DHT. Check the preview for identifying information in the name and
+host.
 
 The response includes `txid`, `info_hash`, `total_size`, the published `name`
 (trimmed and cut at a UTF-8 boundary within 43 bytes), `tracker` (URL or
-`null`) and `fee_satoshis`. The entry appears after the node indexes the mined
-block. A fresh `data-dir` scans the most recent 50,000 blocks. Each wallet has
-a five-minute cooldown between announcements.
+`null`), `fee_satoshis`, and `relayed`. Local mempool admission is reported
+separately from relay queuing; the entry appears in the catalog only after the
+node indexes the mined block. A fresh `data-dir` scans the most recent 50,000
+blocks. Each wallet has a five-minute cooldown for admitted listings; failed
+mempool admission releases the reservation. Never resubmit automatically.
 
 ---
 

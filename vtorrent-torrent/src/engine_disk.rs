@@ -899,11 +899,22 @@ pub async fn adopt_for_download(
     download_dir: &std::path::Path,
     cancel: &CancellationToken,
 ) -> std::io::Result<u32> {
-    match adopt_complete(metainfo, download_dir, cancel).await {
+    adopt_for_download_observed(metainfo, download_dir, cancel, &|_| {}).await
+}
+
+/// Same adoption path with an observation callback after each verified piece.
+#[doc(hidden)]
+pub async fn adopt_for_download_observed<F: Fn(u32) + Send + Sync>(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+    cancel: &CancellationToken,
+    after_piece: &F,
+) -> std::io::Result<u32> {
+    match adopt_complete(metainfo, download_dir, cancel, after_piece).await {
         Ok(()) => Ok(metainfo.piece_count),
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            match adopt_owned_pieces(metainfo, download_dir, cancel).await? {
-                0 => adopt_unowned_pieces(metainfo, download_dir, cancel).await,
+            match adopt_owned_pieces(metainfo, download_dir, cancel, after_piece).await? {
+                0 => adopt_unowned_pieces(metainfo, download_dir, cancel, after_piece).await,
                 verified => Ok(verified),
             }
         }
@@ -923,13 +934,14 @@ pub async fn adopt_existing_torrent(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
 ) -> std::io::Result<()> {
-    adopt_complete(metainfo, download_dir, &CancellationToken::new()).await
+    adopt_complete(metainfo, download_dir, &CancellationToken::new(), &|_| {}).await
 }
 
-async fn adopt_complete(
+async fn adopt_complete<F: Fn(u32) + Send + Sync>(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
     cancel: &CancellationToken,
+    after_piece: &F,
 ) -> std::io::Result<()> {
     let invalid = || {
         std::io::Error::new(
@@ -964,6 +976,7 @@ async fn adopt_complete(
         if !piece_on_disk_matches(metainfo, download_dir, piece).await {
             return Err(invalid());
         }
+        after_piece(piece);
     }
     check_cancelled(cancel)?;
     let marker = marker_path(&base, metainfo);
@@ -1006,13 +1019,14 @@ pub async fn adopt_partial_torrent(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
 ) -> std::io::Result<u32> {
-    adopt_owned_pieces(metainfo, download_dir, &CancellationToken::new()).await
+    adopt_owned_pieces(metainfo, download_dir, &CancellationToken::new(), &|_| {}).await
 }
 
-async fn adopt_owned_pieces(
+async fn adopt_owned_pieces<F: Fn(u32) + Send + Sync>(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
     cancel: &CancellationToken,
+    after_piece: &F,
 ) -> std::io::Result<u32> {
     let invalid = || {
         std::io::Error::new(
@@ -1057,6 +1071,7 @@ async fn adopt_owned_pieces(
     for piece in 0..metainfo.piece_count {
         check_cancelled(cancel)?;
         if piece_on_disk_matches(metainfo, download_dir, piece).await {
+            after_piece(piece);
             tracker.mark_have(piece);
             verified += 1;
         }
@@ -1086,13 +1101,14 @@ pub async fn adopt_unowned_partial_torrent(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
 ) -> std::io::Result<u32> {
-    adopt_unowned_pieces(metainfo, download_dir, &CancellationToken::new()).await
+    adopt_unowned_pieces(metainfo, download_dir, &CancellationToken::new(), &|_| {}).await
 }
 
-async fn adopt_unowned_pieces(
+async fn adopt_unowned_pieces<F: Fn(u32) + Send + Sync>(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
     cancel: &CancellationToken,
+    after_piece: &F,
 ) -> std::io::Result<u32> {
     let invalid = || {
         std::io::Error::new(
@@ -1162,6 +1178,7 @@ async fn adopt_unowned_pieces(
     for piece in 0..metainfo.piece_count {
         check_cancelled(cancel)?;
         if piece_on_disk_matches(metainfo, download_dir, piece).await {
+            after_piece(piece);
             tracker.mark_have(piece);
             verified += 1;
         }

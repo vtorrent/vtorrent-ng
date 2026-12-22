@@ -140,6 +140,8 @@ mod tests {
         let active_key = rpc.wallet_wif.clone();
         let sessions = rpc.torrent_sessions.clone();
         let cooldowns = rpc.catalog_announce_cooldowns.clone();
+        let registry = Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
+        rpc.torrent_seeder = Arc::new(tokio::sync::RwLock::new(Some(registry.clone())));
         let mut meta = Metainfo::from_bytes(
             b"d4:infod6:lengthi4096e4:name6:sample12:piece lengthi4096e6:pieces20:12345678901234567890ee",
         ).unwrap();
@@ -208,6 +210,9 @@ mod tests {
             Err(TauriError::Torrent(_))
         ));
         seed.metainfo.is_private = true;
+        registry
+            .register(id.clone(), seed.metainfo.clone(), dir.path().into(), None)
+            .await;
         sessions.write().await.add_session(seed).unwrap();
         assert!(matches!(
             publish(pass, None).await,
@@ -220,6 +225,20 @@ mod tests {
             .unwrap()
             .metainfo
             .is_private = false;
+        registry
+            .register(
+                id.clone(),
+                sessions
+                    .read()
+                    .await
+                    .get_session(&id)
+                    .unwrap()
+                    .metainfo
+                    .clone(),
+                dir.path().into(),
+                None,
+            )
+            .await;
         for selection in [
             CatalogSelection {
                 session_id: "removed".into(),

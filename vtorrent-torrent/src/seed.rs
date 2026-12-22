@@ -28,7 +28,9 @@ use crate::metainfo::Metainfo;
 use crate::peer_wire::{valid_block_request, PeerMessage};
 use crate::portmap::PortMappingStatus;
 use crate::session::SessionManager;
-use crate::tracker::{tracker_target_allowed_with, AnnounceEvent, AnnounceRequest, HttpTracker};
+use crate::tracker::{
+    tracker_target_allowed_with, AnnounceEvent, AnnounceRequest, HttpTracker, SEED_TRACKER_ATTEMPTS,
+};
 use serde_bencode::value::Value;
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
@@ -43,14 +45,15 @@ use vtorrent_core::keys::PrivateKey;
 
 /// How often we re-announce to trackers while seeding.
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1_800);
+/// Bounded retry delay after a failed tracker announcement or port change.
+const ANNOUNCE_RETRY: Duration = Duration::from_secs(60);
 /// How often the announce task looks for newly registered torrents.
 const ANNOUNCE_SCAN: Duration = Duration::from_secs(5);
 /// Retry cadence for a receipt that a peer has not yet observed.
 const RECEIPT_RETRY: Duration = Duration::from_secs(1);
 /// An idle connection is dropped after this long.
 const CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-/// Tracker announces attempted per torrent, bounded like the downloader.
-const MAX_TRACKER_ATTEMPTS: usize = 8;
+
 /// Receipts from one peer are verified at most this often, across reconnects.
 const PEER_RECEIPT_INTERVAL: Duration = Duration::from_secs(25);
 /// Concurrent connections one source IP may hold.
@@ -346,6 +349,27 @@ impl SeederRegistry {
         self.entries.read().await.get(info_hash).cloned()
     }
 
+    /// Whether the exact live session is the active registered seed.
+    pub async fn is_registered_seed(
+        &self,
+        session_id: &str,
+        info_hash: &[u8; 20],
+        name: &str,
+        total_size: u64,
+        piece_count: u32,
+        pieces: &[[u8; 20]],
+    ) -> bool {
+        let entries = self.entries.read().await;
+        entries.get(info_hash).is_some_and(|torrent| {
+            !torrent.cancel.is_cancelled()
+                && torrent.session_id == session_id
+                && torrent.metainfo.name == name
+                && torrent.metainfo.total_size == total_size
+                && torrent.metainfo.piece_count == piece_count
+                && torrent.metainfo.pieces == pieces
+        })
+    }
+
     async fn snapshot(&self) -> Vec<Arc<SeedTorrent>> {
         self.entries.read().await.values().cloned().collect()
     }
@@ -591,6 +615,55 @@ pub async fn run_seeder(
     Ok(())
 }
 
+#[derive(Debug, Default)]
+struct TrackerAnnounceState {
+    started: bool,
+    announced_port: Option<u16>,
+    last_success: Option<std::time::Instant>,
+    retry_at: Option<std::time::Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnnounceOutcome {
+    Delivered,
+    Failed,
+    NoTrackers,
+}
+
+impl TrackerAnnounceState {
+    fn due_event(&self, port: u16, now: std::time::Instant) -> Option<AnnounceEvent> {
+        if self.retry_at.is_some_and(|retry| now < retry) {
+            return None;
+        }
+        let port_changed = self.announced_port != Some(port);
+        let regular_due = self
+            .last_success
+            .is_none_or(|last| now.duration_since(last) >= ANNOUNCE_INTERVAL);
+        if !port_changed && !regular_due {
+            return None;
+        }
+        Some(if self.started {
+            AnnounceEvent::None
+        } else {
+            AnnounceEvent::Started
+        })
+    }
+
+    fn record(&mut self, port: u16, now: std::time::Instant, outcome: AnnounceOutcome) {
+        match outcome {
+            AnnounceOutcome::Delivered | AnnounceOutcome::NoTrackers => {
+                self.started = true;
+                self.announced_port = Some(port);
+                self.last_success = Some(now);
+                self.retry_at = None;
+            }
+            AnnounceOutcome::Failed => {
+                self.retry_at = Some(now + ANNOUNCE_RETRY);
+            }
+        }
+    }
+}
+
 /// Announce every registered torrent promptly, then keep re-announcing.
 ///
 /// A short scan means a torrent registered after the seeder started is
@@ -605,8 +678,7 @@ fn spawn_tracker_announces(
     cancel: CancellationToken,
 ) {
     tasks.spawn(async move {
-        let mut announced: HashMap<[u8; 20], std::time::Instant> = HashMap::new();
-        let mut last_port = fallback_port;
+        let mut states: HashMap<[u8; 20], TrackerAnnounceState> = HashMap::new();
         loop {
             // Evicted sessions must not be announced forever. Prune the
             // registry before taking the announce snapshot. Capture the cutoff
@@ -628,39 +700,28 @@ fn spawn_tracker_announces(
                 .read()
                 .await
                 .announce_port(fallback_port);
-            let port_changed = port != last_port;
-            last_port = port;
-            let now = std::time::Instant::now();
             for torrent in &torrents {
-                let first = !announced.contains_key(&torrent.metainfo.info_hash);
-                let due = announced
-                    .get(&torrent.metainfo.info_hash)
-                    .is_none_or(|last| now.duration_since(*last) >= ANNOUNCE_INTERVAL);
-                if port_changed || due {
-                    let event = if first {
-                        AnnounceEvent::Started
-                    } else {
-                        AnnounceEvent::None
-                    };
-                    announce_to_trackers(&torrent.metainfo, port, peer_id, event).await;
-                    // The tracker path is optional for small swarms. Advertise
-                    // the seeder in the public DHT too, so peers can find it
-                    // when every tracker is down or the magnet has no tracker.
-                    // Private torrents stay off the public DHT, and a node with
-                    // --no-dht or --isolated must stay off it too.
-                    if torrent.metainfo.may_use_dht() && crate::dht::dht_enabled() {
-                        let dht = crate::dht::DhtClient::with_default_bootstrap_async().await;
-                        if let Err(error) =
-                            dht.announce_peer(&torrent.metainfo.info_hash, port).await
-                        {
-                            tracing::debug!(
-                                info_hash = %hex::encode(torrent.metainfo.info_hash),
-                                "DHT announce failed: {}",
-                                error
-                            );
-                        }
+                let state = states.entry(torrent.metainfo.info_hash).or_default();
+                let now = std::time::Instant::now();
+                let Some(event) = state.due_event(port, now) else {
+                    continue;
+                };
+                let outcome = announce_to_trackers(&torrent.metainfo, port, peer_id, event).await;
+                state.record(port, now, outcome);
+                // The tracker path is optional for small swarms. Advertise
+                // the seeder in the public DHT too, so peers can find it
+                // when every tracker is down or the magnet has no tracker.
+                // Private torrents stay off the public DHT, and a node with
+                // --no-dht or --isolated must stay off it too.
+                if torrent.metainfo.may_use_dht() && crate::dht::dht_enabled() {
+                    let dht = crate::dht::DhtClient::with_default_bootstrap_async().await;
+                    if let Err(error) = dht.announce_peer(&torrent.metainfo.info_hash, port).await {
+                        tracing::debug!(
+                            info_hash = %hex::encode(torrent.metainfo.info_hash),
+                            "DHT announce failed: {}",
+                            error
+                        );
                     }
-                    announced.insert(torrent.metainfo.info_hash, std::time::Instant::now());
                 }
             }
             // Forget torrents that were unregistered so a re-added torrent
@@ -669,7 +730,7 @@ fn spawn_tracker_announces(
                 .iter()
                 .map(|torrent| torrent.metainfo.info_hash)
                 .collect();
-            announced.retain(|info_hash, _| live.contains(info_hash));
+            states.retain(|info_hash, _| live.contains(info_hash));
 
             tokio::select! {
                 _ = tokio::time::sleep(ANNOUNCE_SCAN) => {}
@@ -685,22 +746,25 @@ async fn announce_to_trackers(
     port: u16,
     peer_id: [u8; 20],
     event: AnnounceEvent,
-) {
+) -> AnnounceOutcome {
+    let urls: Vec<String> = metainfo
+        .all_trackers()
+        .into_iter()
+        .take(SEED_TRACKER_ATTEMPTS)
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .collect();
+    if urls.is_empty() {
+        return AnnounceOutcome::NoTrackers;
+    }
     let tracker = match HttpTracker::new() {
         Ok(tracker) => tracker,
         Err(error) => {
             tracing::debug!("Could not create the tracker client: {}", error);
-            return;
+            return AnnounceOutcome::Failed;
         }
     };
-    for url in metainfo
-        .all_trackers()
-        .into_iter()
-        .take(MAX_TRACKER_ATTEMPTS)
-    {
-        if !url.starts_with("http") {
-            continue;
-        }
+    let mut delivered = false;
+    for url in urls {
         let request = AnnounceRequest {
             tracker_url: url.clone(),
             info_hash: metainfo.info_hash,
@@ -712,9 +776,15 @@ async fn announce_to_trackers(
             event,
             num_want: 50,
         };
-        if let Err(error) = tracker.announce(&request).await {
-            tracing::debug!(tracker = %url, "Seed announce failed: {}", error);
+        match tracker.announce(&request).await {
+            Ok(_) => delivered = true,
+            Err(error) => tracing::debug!(tracker = %url, "Seed announce failed: {}", error),
         }
+    }
+    if delivered {
+        AnnounceOutcome::Delivered
+    } else {
+        AnnounceOutcome::Failed
     }
 }
 
@@ -737,6 +807,11 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
     let Some(torrent) = state.registry.get(&info_hash).await else {
         return Err(TorrentError::PeerWireError("unknown info-hash".into()));
     };
+    if torrent.cancel.is_cancelled() {
+        return Err(TorrentError::PeerWireError(
+            "torrent is no longer registered".into(),
+        ));
+    }
     conn.accept_reply(info_hash, state.our_peer_id).await?;
     // This connection only ever serves. Requests are 17 bytes and the largest
     // legitimate inbound payload is a bitfield or extension message, so cap
@@ -1058,10 +1133,7 @@ async fn seeding_ratio_reached(state: &SeederState, session_id: &str) -> bool {
     let guard = state.sessions.read().await;
     guard
         .get_session(session_id)
-        .map(|session| {
-            session.bytes_downloaded > 0
-                && (session.bytes_uploaded as f64) >= (session.bytes_downloaded as f64) * target
-        })
+        .map(|session| session.seed_ratio_reached(target))
         .unwrap_or(false)
 }
 
@@ -1210,6 +1282,91 @@ mod tests {
         .await
         .unwrap();
         (conn, server)
+    }
+
+    #[test]
+    fn tracker_announce_state_retries_failed_changes_and_lease_loss() {
+        let start = std::time::Instant::now();
+        let mut state = TrackerAnnounceState::default();
+        assert_eq!(state.due_event(40_000, start), Some(AnnounceEvent::Started));
+        state.record(40_000, start, AnnounceOutcome::Delivered);
+        assert_eq!(
+            state.due_event(40_000, start + Duration::from_secs(1_799)),
+            None
+        );
+        assert_eq!(
+            state.due_event(40_000, start + Duration::from_secs(1_800)),
+            Some(AnnounceEvent::None)
+        );
+        let remap = start + Duration::from_secs(1_801);
+        assert_eq!(state.due_event(50_000, remap), Some(AnnounceEvent::None));
+        state.record(50_000, remap, AnnounceOutcome::Failed);
+        assert_eq!(
+            state.due_event(50_000, start + Duration::from_secs(1_860)),
+            None
+        );
+        let retry = start + Duration::from_secs(1_861);
+        assert_eq!(state.due_event(50_000, retry), Some(AnnounceEvent::None));
+        state.record(50_000, retry, AnnounceOutcome::Delivered);
+        assert_eq!(
+            state.due_event(50_000, start + Duration::from_secs(1_862)),
+            None
+        );
+        let lease_loss = start + Duration::from_secs(1_862);
+        assert_eq!(
+            state.due_event(40_000, lease_loss),
+            Some(AnnounceEvent::None)
+        );
+        state.record(40_000, lease_loss, AnnounceOutcome::Failed);
+        assert_eq!(
+            state.due_event(40_000, start + Duration::from_secs(1_900)),
+            None
+        );
+        let recovered = start + Duration::from_secs(1_922);
+        assert_eq!(
+            state.due_event(40_000, recovered),
+            Some(AnnounceEvent::None)
+        );
+        state.record(40_000, recovered, AnnounceOutcome::Delivered);
+        assert_eq!(
+            state.due_event(40_000, start + Duration::from_secs(3_000)),
+            None
+        );
+        assert_eq!(
+            state.due_event(40_000, start + Duration::from_secs(3_722)),
+            Some(AnnounceEvent::None)
+        );
+    }
+
+    #[test]
+    fn trackerless_torrents_keep_the_normal_announce_interval() {
+        let start = std::time::Instant::now();
+        let mut state = TrackerAnnounceState::default();
+        assert_eq!(state.due_event(40_000, start), Some(AnnounceEvent::Started));
+        state.record(40_000, start, AnnounceOutcome::NoTrackers);
+        assert_eq!(
+            state.due_event(40_000, start + Duration::from_secs(60)),
+            None
+        );
+        assert_eq!(
+            state.due_event(40_000, start + Duration::from_secs(1_800)),
+            Some(AnnounceEvent::None)
+        );
+    }
+
+    #[tokio::test]
+    async fn tracker_announcements_distinguish_missing_and_failed_trackers() {
+        let info = metainfo([8; 20], &[42; 8]);
+        assert_eq!(
+            announce_to_trackers(&info, 40_000, [1; 20], AnnounceEvent::Started).await,
+            AnnounceOutcome::NoTrackers
+        );
+        let mut local = info;
+        local.announce = Some("http://127.0.0.1:9/announce".into());
+        assert_eq!(
+            announce_to_trackers(&local, 40_000, [1; 20], AnnounceEvent::None).await,
+            AnnounceOutcome::Failed
+        );
     }
 
     #[tokio::test]

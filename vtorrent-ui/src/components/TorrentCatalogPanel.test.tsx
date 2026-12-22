@@ -68,6 +68,7 @@ describe('TorrentCatalogPanel', () => {
       totalSize: 4_194_304,
       name: 'demo.bin',
       feeSatoshis: 1_000,
+      relayed: true,
     })
   })
   afterEach(cleanup)
@@ -230,6 +231,72 @@ describe('TorrentCatalogPanel', () => {
     expect(screen.getByLabelText('Session')).toHaveValue('')
     expect(screen.getByLabelText('Wallet passphrase')).toHaveValue('')
     expect(screen.getByTestId('torrent-catalog-announce')).toBeDisabled()
+  })
+
+  it('keeps the last submitted receipt while clearing stale authorization after a poll failure', async () => {
+    const { rerender } = render(<TorrentCatalogPanel />)
+    await screen.findByText('catalog.bin')
+    selectSeed()
+    fireEvent.change(screen.getByTestId('torrent-catalog-passphrase'), {
+      target: { value: 'wallet-pass' },
+    })
+    fireEvent.change(screen.getByTestId('torrent-catalog-otp'), {
+      target: { value: '123456' },
+    })
+    fireEvent.click(screen.getByTestId('torrent-catalog-announce'))
+    expect(await screen.findByTestId('torrent-catalog-result')).toHaveTextContent('deadbeef')
+    backend.sessions.mockReturnValue({ data: [seed], loading: false, error: 'Offline' })
+    rerender(<TorrentCatalogPanel />)
+    expect(screen.getByText('Offline')).toBeVisible()
+    expect(screen.getByTestId('torrent-catalog-result')).toHaveTextContent('deadbeef')
+    backend.sessions.mockReturnValue({ data: [seed], loading: false, error: null })
+    rerender(<TorrentCatalogPanel />)
+    expect(screen.getByLabelText('Session')).toHaveValue('')
+    expect(screen.getByTestId('torrent-catalog-passphrase')).toHaveValue('')
+    expect(screen.getByTestId('torrent-catalog-result')).toHaveTextContent('deadbeef')
+    expect(screen.getByTestId('torrent-catalog-result')).toHaveTextContent('0.00001 VTR')
+    expect(backend.announce).toHaveBeenCalledTimes(1)
+  })
+
+  it('associates the trackerless warning and cost with both controls', async () => {
+    backend.sessions.mockReturnValue({
+      data: [{
+        ...seed,
+        name: 'é'.repeat(26),
+        catalogPreview: { name: 'é'.repeat(21), tracker: null },
+      }],
+    })
+    render(<TorrentCatalogPanel />)
+    await screen.findByText('catalog.bin')
+    selectSeed()
+    for (const testId of ['torrent-catalog-passphrase', 'torrent-catalog-announce']) {
+      const control = screen.getByTestId(testId)
+      expect(control).toHaveAccessibleDescription(/No tracker will be published/)
+      expect(control).toHaveAccessibleDescription(/1 sat/)
+    }
+  })
+
+  it('reports local admission differently when relaying is unavailable', async () => {
+    backend.announce.mockResolvedValueOnce({
+      txid: 'deadbeef',
+      infoHash: 'aa'.repeat(20),
+      totalSize: 4_194_304,
+      name: 'demo.bin',
+      feeSatoshis: 1_000,
+      relayed: false,
+    })
+    render(<TorrentCatalogPanel />)
+    await screen.findByText('catalog.bin')
+    selectSeed()
+    fireEvent.change(screen.getByTestId('torrent-catalog-passphrase'), {
+      target: { value: 'wallet-pass' },
+    })
+    fireEvent.click(screen.getByTestId('torrent-catalog-announce'))
+    const result = await screen.findByTestId('torrent-catalog-result')
+    expect(result).toHaveTextContent(/admitted locally/i)
+    expect(result).toHaveTextContent(/relay is unavailable/i)
+    expect(result).not.toHaveTextContent(/appears after it is mined/i)
+    expect(backend.announce).toHaveBeenCalledTimes(1)
   })
 
   it('shows a catalog load error instead of pretending it is empty', async () => {

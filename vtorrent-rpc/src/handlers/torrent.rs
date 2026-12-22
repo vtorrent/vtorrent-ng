@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use vtorrent_torrent::metainfo::FilePriority;
-use vtorrent_torrent::session::SessionState;
+use vtorrent_torrent::session::{SessionState, TorrentSession};
 
 pub async fn list_torrent_sessions(
     State(state): State<Arc<AppState>>,
@@ -27,12 +27,19 @@ pub async fn list_torrent_sessions_data(
 ) -> RpcResult<Vec<TorrentSessionResponse>> {
     let ledger_failures =
         crate::incentive_failures::load_ledger_failures(state.incentive_ledger_path.as_deref());
-    let sessions = state.torrent_sessions.read().await;
+    let sessions: Vec<TorrentSession> = {
+        let guard = state.torrent_sessions.read().await;
+        guard.list_sessions().into_iter().cloned().collect()
+    };
+    let mut previews = Vec::with_capacity(sessions.len());
+    for session in &sessions {
+        previews.push(super::torrent_catalog::catalog_preview(state, session).await);
+    }
     let retries_available = state.incentive_retries_available();
     let result: Vec<TorrentSessionResponse> = sessions
-        .list_sessions()
         .iter()
-        .map(|s| {
+        .zip(previews)
+        .map(|(s, catalog_preview)| {
             let summary = s.incentive_summary();
             let failure = crate::incentive_failures::merge_session_payment_failure(
                 &summary,
@@ -90,7 +97,7 @@ pub async fn list_torrent_sessions_data(
                 eta_secs: s.eta_secs(),
                 peers,
                 trackers: s.metainfo.all_trackers(),
-                catalog_preview: super::torrent_catalog::catalog_preview(s),
+                catalog_preview,
                 download_limit_bytes_per_sec: s.download_limit_bytes_per_sec,
                 upload_limit_bytes_per_sec: s.upload_limit_bytes_per_sec,
                 sequential: s.sequential,
@@ -2417,6 +2424,46 @@ mod tests {
         assert!(
             !dir.path().join("payload/.vtorrent-torrent").exists(),
             "cancelled engine claimed the directory"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_after_a_verified_adoption_piece_prevents_marker_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut info = recheck_metainfo();
+        info.piece_count = 128;
+        info.total_size = 512;
+        info.files[0].length = 512;
+        info.pieces = vec![info.pieces[0]; 128];
+        std::fs::create_dir(dir.path().join("payload")).unwrap();
+        std::fs::write(dir.path().join("payload/data"), b"good".repeat(128)).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let notify = std::sync::Mutex::new(Some(tx));
+        let task_cancel = cancel.clone();
+        let task_dir = dir.path().to_owned();
+        let task = tokio::spawn(async move {
+            vtorrent_torrent::engine_disk::adopt_for_download_observed(
+                &info,
+                &task_dir,
+                &task_cancel,
+                &move |piece| {
+                    if piece == 0 {
+                        if let Some(sender) = notify.lock().unwrap().take() {
+                            let _ = sender.send(());
+                        }
+                    }
+                },
+            )
+            .await
+        });
+        rx.await.unwrap();
+        cancel.cancel();
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        assert!(
+            !dir.path().join("payload/.vtorrent-torrent").exists(),
+            "cancelled adoption claimed the directory after verification"
         );
     }
 

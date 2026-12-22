@@ -175,6 +175,13 @@ impl TorrentSession {
         }
     }
 
+    /// Whether uploads have reached the configured seed-ratio target.
+    pub fn seed_ratio_reached(&self, target: f64) -> bool {
+        target > 0.0
+            && self.bytes_downloaded > 0
+            && (self.bytes_uploaded as f64) >= (self.bytes_downloaded as f64) * target
+    }
+
     /// Only a running seed with resolved metadata may accept inbound peers.
     pub fn can_seed(&self) -> bool {
         self.state == SessionState::Seeding

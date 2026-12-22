@@ -239,7 +239,7 @@ export default function TorrentPage() {
         <div className="card">
           <div className="flex items-center gap-2 mb-1">
             <Coins size={14} className="text-vtorrent-400" />
-            <p className="text-xs text-gray-400">Lifetime earned</p>
+            <p className="text-xs text-gray-400">Listed sessions earned</p>
           </div>
           <p className="font-mono font-bold text-vtorrent-300">{formatVTR(earnings.lifetimeEarnedSats)}</p>
           <p className="text-[11px] text-gray-400 mt-1">
@@ -449,7 +449,7 @@ export default function TorrentPage() {
             {torrents.length > 0 && (
               <div className="space-y-4">
                 {torrents.map((torrent: TorrentSession) => {
-              const progressPct = Math.round(torrent.progress * 100)
+              const progressPct = Math.min(100, Math.max(0, Math.round(torrent.progress)))
               const share = buildTorrentShare({
                 infoHash: torrent.infoHash,
                 name: torrent.name,

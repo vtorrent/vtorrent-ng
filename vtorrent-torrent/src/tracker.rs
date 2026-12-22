@@ -115,6 +115,34 @@ pub fn tracker_target_allowed_with(ip: std::net::IpAddr, allow_private: bool) ->
     allow_private || !is_non_public(ip)
 }
 
+/// Tracker attempts made by the seeder per torrent announcement pass.
+pub const SEED_TRACKER_ATTEMPTS: usize = 8;
+
+/// Whether a tracker URL is a plain HTTP(S) endpoint whose literal target is
+/// public. Hostnames are resolved later with the same public-target policy
+/// before any request is pinned to an address.
+pub fn is_public_http_tracker_url(raw: &str) -> bool {
+    if !(raw.starts_with("http://") || raw.starts_with("https://"))
+        || !is_plain_tracker_url(raw)
+        || validate_tracker_url_with(raw, false).is_err()
+    {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    !(matches!(
+        host.as_str(),
+        "localhost" | "ip6-localhost" | "ip6-loopback"
+    ) || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal"))
+}
+
 /// Check the original spelling before URL parsing can normalize a private path away.
 pub fn is_plain_tracker_url(raw: &str) -> bool {
     let Some(("http" | "https" | "udp", endpoint)) = raw.split_once("://") else {

@@ -195,19 +195,24 @@ claim more than the shipped code.
   entries on reorg, and the desktop Torrent Tools page lists entries, adds them
   as magnet links (with the tracker when present), and lets you choose a
   complete public seed. A fresh index scans the last 50,000 blocks by default,
-  configurable up to 1,000,000. Each wallet has a five-minute cooldown between
-  announcements.
+  configurable up to 1,000,000. Each wallet has a five-minute cooldown for
+  admitted listings; failed mempool admission releases the reservation.
   The index keeps a bounded undo history of replaced and evicted rows, up to
   the configured entry limit. On restart a cursor whose block hash no longer
   matches the chain triggers a fresh scan within the configured history window.
   Older rows outside those bounds may require a wider rescan.
   Before signing, review the name, full info hash, size, category and tracker.
   The listing permanently links these details to the publishing wallet.
-  Both desktop and HTTP check that the full torrent is verified, public and
-  still seeding. A partial selection at 100% does not qualify.
+  Both desktop and HTTP check that the full torrent is a live registered public
+  seed below the seed-ratio limit, with a matching reviewed session and tracker
+  selection. A partial selection at 100% does not qualify. Only the first
+  eligible plain public HTTP(S) tracker among the first eight is published;
+  otherwise the listing is trackerless and warns before approval.
   If the wallet locks or the active key changes before signing, the desktop
-  clears the selection and credentials. Unlock the correct wallet, select the
-  torrent and review the listing again. The form never retries automatically.
+  clears the selection and credentials while keeping the last submitted
+  transaction ID and fee visible. Unlock the correct wallet, select the torrent
+  and review the listing again. The form never retries automatically. Admission
+  and relay status are reported separately from mined confirmation.
 
 ## Limits and not-wired behavior
 

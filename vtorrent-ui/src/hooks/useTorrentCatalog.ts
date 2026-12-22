@@ -20,6 +20,7 @@ export interface TorrentCatalogAnnouncement {
   name: string
   tracker: string | null
   feeSatoshis: number
+  relayed: boolean
 }
 
 export interface TorrentCatalogAvailability {
@@ -94,5 +95,6 @@ export async function announceTorrentCatalog(request: {
     name: String(raw.name ?? request.name),
     tracker: typeof raw.tracker === 'string' ? raw.tracker : null,
     feeSatoshis: Number(raw.fee_satoshis ?? 0),
+    relayed: raw.relayed === true,
   }
 }
