@@ -365,7 +365,7 @@ claim more than the shipped code.
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
   and restored the index after a restart.
-- Desktop settlement and tools: **194 Tauri tests**, including the
+- Desktop settlement and tools: **195 Tauri tests**, including the
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, creator/tracker/adopt command validation, stale
   tracker cleanup, and persisted settlement limits.

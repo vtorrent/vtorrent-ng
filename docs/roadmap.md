@@ -64,7 +64,7 @@ capability gaps and their priorities.
 | `notifications-design.md` | — | **SHIPPED**: toasts + feed over the event WS + swap-deadline alerts (`/swap/deadlines`) |
 | `atomic-swap-ux-design.md` | — | guided wizard + deadline tracker |
 | `payment-requests-design.md` | — | **SHIPPED** (`7ed7560`): VTR URI + receive QR; request matching pending |
-| `wallet-organization-design.md` | — | **PARTIAL** (`5b86513`): contacts + tx notes shipped; desktop and PQ history/export fixed; cold-stake script history and multi-address RPC wallet pending |
+| `wallet-organization-design.md` | — | **PARTIAL** (`5b86513`): contacts + tx notes shipped; desktop V/Q + stored cold-stake history and RPC V/Q + session cold-stake history/export fixed; multi-address RPC wallet and RPC cold-stake persistence pending |
 | `wallet-export-statements-design.md` | wallet-organization, earnings-view | **PARTIAL** (`314fb1a`): CSV/JSON export; period statements pending |
 | `staking-efficiency-design.md` | — | stake health + consolidation |
 | `staking-pools-design.md` | cold-staking | trustless delegation first |
@@ -102,14 +102,15 @@ capability gaps and their priorities.
 - **Verification unlocks:** reputation, micropayments (both consume verified
   receipts).
 - **Wallet-organization remaining history work:** desktop history and activity
-  include all `V…` and `Q…` wallet keys; RPC history and export cover the hot
-  wallet's `V…` change and `Q…` addresses. Cold-stake P2CS/P2PQCS script
-  history and a multi-address RPC wallet remain.
+  include all `V…` and `Q…` wallet keys plus stored P2CS/P2PQCS cold-stake
+  scripts; RPC history and export cover the hot wallet's `V…` change and `Q…`
+  addresses plus current-session cold-stake scripts. A multi-address RPC wallet
+  and RPC cold-stake script persistence remain.
 - **Network-upgrade is the gate** for every consensus change.
 
 ## 9. Suggested first three (after sign-off)
 
-1. **Wallet-organization remainder** (cold-stake script history and multi-address RPC wallet; desktop V/Q history and RPC V/Q export are shipped).
+1. **Wallet-organization remainder** (multi-address RPC wallet and RPC cold-stake script persistence; desktop V/Q/cold-stake history and RPC V/Q/session cold-stake export are shipped).
 2. **Earnings-view** (product value, no consensus).
 3. **Network-upgrade + op-return + cold-staking** (the consensus batch).
 
