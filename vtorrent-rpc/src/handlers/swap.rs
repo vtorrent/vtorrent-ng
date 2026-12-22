@@ -647,7 +647,7 @@ async fn fund_btc_with_broadcast(
     };
     if let Some(raw) = &swap.btc_funding_raw {
         if u64::from(swap.btc_expiry)
-            < now.saturating_add(u64::from(
+            <= now.saturating_add(u64::from(
                 vtorrent_wallet_service::swap_policy::MIN_BTC_SWAP_WINDOW,
             ))
         {
@@ -1310,11 +1310,24 @@ async fn claim_btc_with_verification(
         .get_order(&req.order_id)
         .cloned()
         .ok_or_else(|| RpcError::NotFound("Swap order not found".into()))?;
-    let mut swaps = state.swaps.write().await;
-    let (preimage, btc_funding_txid, maker_btc_address, btc_amount, btc_expiry, refund_address) = {
+    let (
+        preimage,
+        btc_funding_txid,
+        maker_btc_address,
+        btc_amount,
+        btc_expiry,
+        refund_address,
+        swap_hash_lock,
+    ) = {
+        let mut swaps = state.swaps.write().await;
         let swap = swaps
             .get_mut(&req.order_id)
             .ok_or_else(|| RpcError::NotFound(format!("Swap {} not found", req.order_id)))?;
+        if swap.btc_claim_txid.is_some() {
+            return Err(RpcError::BadRequest(
+                "BTC claim already recorded; reconcile or fee-bump the recorded claim".into(),
+            ));
+        }
         if swap.btc_refund_txid.is_some() {
             return Err(RpcError::BadRequest("BTC refund already submitted".into()));
         }
@@ -1378,6 +1391,7 @@ async fn claim_btc_with_verification(
             swap.btc_amount,
             swap.btc_expiry,
             refund_address,
+            swap.hash_lock,
         )
     };
 
@@ -1387,7 +1401,7 @@ async fn claim_btc_with_verification(
     {
         use sha2::{Digest, Sha256};
         if Sha256::digest(preimage).as_slice() != hash_lock
-            || swaps[&req.order_id].hash_lock != hash_lock
+            || swap_hash_lock != hash_lock
             || order.maker_btc_address.as_deref() != Some(&maker_btc_address)
             || order.target_amount != btc_amount
             || btc_expiry < 500_000_000
@@ -1446,15 +1460,32 @@ async fn claim_btc_with_verification(
         )
         .map_err(RpcError::BadRequest)?
     };
+    let mut swaps = state.swaps.write().await;
     let swap = swaps
         .get_mut(&req.order_id)
         .ok_or_else(|| RpcError::Internal("Swap state disappeared".into()))?;
+    if swap.btc_claim_txid.is_some()
+        || swap.btc_refund_txid.is_some()
+        || swap.vtr_refund_txid.is_some()
+        || swap.hash_lock != hash_lock
+        || swap.btc_funding_txid != Some(btc_funding_txid)
+        || swap.maker_btc_address.as_deref() != Some(maker_btc_address.as_str())
+        || swap.taker_btc_refund_address.as_deref() != Some(refund_address.as_str())
+        || swap.btc_amount != btc_amount
+        || swap.btc_expiry != btc_expiry
+        || swap.preimage.is_some_and(|known| known != preimage)
+    {
+        return Err(RpcError::BadRequest(
+            "Swap state changed during BTC verification; refresh and retry".into(),
+        ));
+    }
     swap.btc_claim_txid = Some(txid);
     // Persist the signed claim so a stalled broadcast can be rebuilt at a
     // higher fee and replaced (the claim is RBF-signalling).
     swap.btc_claim_raw = Some(raw.clone());
     swap.refresh_status();
     crate::swap_recovery::persist(state, &order, Some(swap)).await?;
+    drop(swaps);
     broadcast(&raw).await?;
 
     Ok(SwapActionResponse {

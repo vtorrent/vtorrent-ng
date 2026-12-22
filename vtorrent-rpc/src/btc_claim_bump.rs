@@ -18,6 +18,41 @@ use vtorrent_node::atomic_swap::BtcClaimReplacement;
 /// fee-escalation loop.
 pub const MAX_BTC_CLAIM_REPLACEMENTS: usize = 8;
 
+/// Resolve a parent txid supplied in Bitcoin display order, while continuing
+/// to accept the raw-order hex returned by older clients.
+fn resolve_parent(
+    input: &str,
+    swap: &vtorrent_node::atomic_swap::SwapState,
+) -> RpcResult<[u8; 32]> {
+    let provided = crate::handlers::parse_hash32(input, "replaces_txid")?;
+    let mut reverse = provided;
+    reverse.reverse();
+    let current = swap
+        .btc_claim_replacements
+        .last()
+        .map(|replacement| replacement.txid)
+        .or(swap.btc_claim_txid);
+    if current == Some(provided) {
+        return Ok(provided);
+    }
+    if current == Some(reverse) {
+        return Ok(reverse);
+    }
+    let known = |candidate: [u8; 32]| {
+        swap.btc_claim_txid == Some(candidate)
+            || swap.btc_claim_replacements.iter().any(|replacement| {
+                replacement.replaces_txid == candidate || replacement.txid == candidate
+            })
+    };
+    if known(provided) {
+        Ok(provided)
+    } else if known(reverse) {
+        Ok(reverse)
+    } else {
+        Ok(provided)
+    }
+}
+
 pub async fn bump_btc_claim(
     State(state): State<Arc<AppState>>,
     Json(req): Json<BtcClaimBumpRequest>,
@@ -53,7 +88,6 @@ pub async fn bump_with_broadcast(
     }
     crate::handlers::authorize_wallet_operation(state, &req.passphrase, req.otp_code.as_deref())
         .await?;
-    let parent = crate::handlers::parse_hash32(&req.replaces_txid, "replaces_txid")?;
     let order = state
         .order_book
         .read()
@@ -66,6 +100,7 @@ pub async fn bump_with_broadcast(
     let swap = swaps
         .get_mut(&req.order_id)
         .ok_or_else(|| RpcError::NotFound("Swap state not found".into()))?;
+    let parent = resolve_parent(&req.replaces_txid, swap)?;
 
     // Only a claim that has actually been submitted can be bumped, and only
     // while the claim window is still safely open — a replacement after the
@@ -110,8 +145,8 @@ pub async fn bump_with_broadcast(
         let rebroadcast = broadcast(&retry.raw).await?;
         return Ok(BtcClaimBumpResponse {
             order_id: req.order_id,
-            txid: hex::encode(rebroadcast),
-            replaces_txid: hex::encode(parent),
+            txid: crate::handlers::btc_txid_hex(&rebroadcast),
+            replaces_txid: crate::handlers::btc_txid_hex(&parent),
             total_fee_satoshis: retry.total_fee_satoshis,
             status: "BtcClaimReplaced".into(),
         });
@@ -202,8 +237,8 @@ pub async fn bump_with_broadcast(
 
     Ok(BtcClaimBumpResponse {
         order_id: req.order_id,
-        txid: hex::encode(txid),
-        replaces_txid: hex::encode(parent),
+        txid: crate::handlers::btc_txid_hex(&txid),
+        replaces_txid: crate::handlers::btc_txid_hex(&parent),
         total_fee_satoshis: req.total_fee_satoshis,
         status: "BtcClaimReplaced".into(),
     })

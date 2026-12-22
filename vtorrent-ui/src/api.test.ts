@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest'
-import { btcRecoveryKind, camel, describeError, formatInvokeError, rpcGet, RPC_TIMEOUT_MS } from './api'
+import {
+  btcRecoveryKind, camel, describeError, formatInvokeError, isRpcTimeout, rpcGet, rpcPost,
+  RPC_TIMEOUT_MS, RPC_VERIFY_TIMEOUT_MS,
+} from './api'
 
 describe('camel', () => {
   it('normalizes Tauri snake_case node info to camelCase', () => {
@@ -133,6 +136,36 @@ describe('rpc timeouts', () => {
     try {
       await expect(rpcGet('/api/v1/info')).resolves.toEqual({ ok: true })
     } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('waits longer than 15s for BTC verification and classifies its timeout', async () => {
+    const originalFetch = globalThis.fetch
+    let seen: AbortSignal | undefined
+    globalThis.fetch = vi.fn((_url: string, init?: RequestInit) => {
+      seen = init?.signal ?? undefined
+      return new Promise((_resolve, reject) => {
+        seen?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+    }) as unknown as typeof fetch
+    vi.useFakeTimers()
+    try {
+      let settled = false
+      const pending = rpcPost('/api/v1/swap/btc-claim', {}, RPC_VERIFY_TIMEOUT_MS)
+      const outcome = pending.then(
+        () => { settled = true; return null },
+        (error: unknown) => { settled = true; return error },
+      )
+      await vi.advanceTimersByTimeAsync(RPC_TIMEOUT_MS + 1)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(RPC_VERIFY_TIMEOUT_MS - RPC_TIMEOUT_MS)
+      const error = await outcome
+      expect(settled).toBe(true)
+      expect(isRpcTimeout(error)).toBe(true)
+      expect(String((error as Error).message)).toMatch(/130s/)
+    } finally {
+      vi.useRealTimers()
       globalThis.fetch = originalFetch
     }
   })

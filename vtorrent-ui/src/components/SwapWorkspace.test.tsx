@@ -543,6 +543,82 @@ describe('swap workspace', () => {
     expect(onRefresh).toHaveBeenCalled()
   })
 
+  it('keeps a manual refresh failure after an older status read succeeds', async () => {
+    let finishRead!: () => void
+    backend.status.mockReturnValueOnce(new Promise<SwapChainStatus>(resolve => {
+      finishRead = () => resolve(fundedBoth)
+    }))
+    backend.reconcile.mockRejectedValueOnce(new Error('Synthetic refresh failed'))
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+    await waitFor(() => expect(backend.status).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh chain state' }))
+    expect(await screen.findByText('Synthetic refresh failed')).toBeVisible()
+    await act(async () => finishRead())
+    await waitFor(() => expect(screen.getByRole('img', { name: 'BTC locked: complete' })).toBeVisible())
+    expect(screen.getByText('Synthetic refresh failed')).toBeInTheDocument()
+    expect(backend.reconcile).toHaveBeenCalledTimes(1)
+  })
+
+  it('withholds the maker refund and explains a recorded BTC claim after restart', async () => {
+    backend.status.mockResolvedValue(fundedBoth)
+    backend.deadlines.mockResolvedValue([{
+      orderId: order.id,
+      btcExpiry: 1_600_000_000,
+      secondsRemaining: -100_000,
+    }])
+    render(
+      <SwapWorkspace
+        orders={[{ ...order, makerAddress: 'VMe', expiresAt: 1_600_021_600, btcClaimRecorded: true }]}
+        onRefresh={vi.fn()}
+      />,
+    )
+    expect(await screen.findByText('BTC claim recorded')).toBeVisible()
+    expect(screen.getByText(/secret may be public/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Refund VTR' })).toBeNull()
+  })
+
+  it.each([
+    ['invalid_funding', 'BTC funding is invalid'],
+    ['spent_elsewhere', 'BTC funding was spent elsewhere'],
+  ] as const)('explains exceptional BTC state %s without waiting or funding again', async (state, title) => {
+    backend.status.mockResolvedValue({
+      ...fundedBoth,
+      btc: { ...fundedBoth.btc, state },
+    })
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+    expect(await screen.findByText(title)).toBeVisible()
+    expect(screen.queryByText('Waiting for chain confirmation')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^(Fund BTC|Import BTC funding|Claim BTC)$/ })).toBeNull()
+  })
+
+  it('marks a timed-out BTC claim uncertain and does not offer another claim', async () => {
+    const timeout = new Error('The node did not answer within 130s.')
+    timeout.name = 'RpcTimeoutError'
+    backend.status.mockResolvedValue(fundedBoth)
+    backend.claimBtc.mockRejectedValueOnce(timeout)
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+    const claim = await screen.findByRole('button', { name: 'Claim BTC' })
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'pw' } })
+    fireEvent.click(claim)
+    expect(await screen.findByText(/BTC claim outcome is uncertain/)).toBeVisible()
+    expect(screen.getByText('BTC claim recorded')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Refund VTR' })).toBeNull()
+    expect(backend.claimBtc).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports an uncertain BTC scan after timeout without retrying it', async () => {
+    const timeout = new Error('The node did not answer within 130s.')
+    timeout.name = 'RpcTimeoutError'
+    backend.status.mockResolvedValue(fundedBoth)
+    backend.reconcile.mockRejectedValueOnce(timeout)
+    render(<SwapWorkspace orders={[order]} onRefresh={vi.fn()} />)
+    await screen.findByRole('img', { name: 'BTC locked: complete' })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh chain state' }))
+    expect(await screen.findByText(/BTC chain state is uncertain/)).toBeVisible()
+    expect(backend.reconcile).toHaveBeenCalledTimes(1)
+  })
+
   it('shows inline validation and backend errors for BTC funding import', async () => {
     const makerOrder = { ...order, makerAddress: 'VMe' }
     render(<SwapWorkspace orders={[makerOrder]} onRefresh={vi.fn()} />)

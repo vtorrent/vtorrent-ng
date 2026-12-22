@@ -1285,6 +1285,32 @@ async fn test_dex_orders_empty() {
 }
 
 #[tokio::test]
+async fn daemon_dex_orders_include_recorded_claim_and_public_match_details() {
+    use vtorrent_node::atomic_swap::{AtomicSwap, OrderStatus, SwapOrder, SwapState};
+    let state = AppState::new();
+    let mut order = SwapOrder::new("VMaker".into(), 100_000_000, "BTC".into(), 50_000, 86_400);
+    let secret = AtomicSwap::new();
+    order.status = OrderStatus::Matched;
+    order.hash_lock = Some(secret.hash_lock);
+    order.preimage = Some(secret.preimage);
+    order.funding_txid = Some([7; 32]);
+    order.maker_pq_address = Some("QMaker".into());
+    order.taker_pq_address = Some("QTaker".into());
+    order.taker_address = Some("VTaker".into());
+    let id = hex::encode(order.order_id);
+    let mut swap = SwapState::new(order.order_id, secret.hash_lock);
+    swap.btc_claim_txid = Some([8; 32]);
+    state.swaps.write().await.insert(id, swap);
+    state.order_book.write().await.add_order(order);
+    let (status, body) = get(build_router(state), "/api/v1/dex/orders").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0]["btc_claim_recorded"], true);
+    assert_eq!(body[0]["match_details"]["funding_txid"], "07".repeat(32));
+    assert_eq!(body[0]["match_details"]["taker_address"], "VTaker");
+    assert!(body[0]["match_details"].get("preimage").is_none());
+}
+
+#[tokio::test]
 async fn test_swap_btc_fund_unknown_order() {
     let state = AppState::new();
     // Funding requires an unlocked wallet; unlock so this exercises the

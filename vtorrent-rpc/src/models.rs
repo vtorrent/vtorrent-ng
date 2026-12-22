@@ -443,6 +443,10 @@ pub struct DexOrderResponse {
     pub funding_txid: Option<String>,
     pub created_at: u64,
     pub expires_at: u64,
+    #[serde(default)]
+    pub match_details: Option<MatchOrderResponse>,
+    #[serde(default)]
+    pub btc_claim_recorded: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -944,7 +948,7 @@ pub struct VtrRefundBumpRequest {
     pub otp_code: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BtcClaimBumpRequest {
     pub order_id: String,
     pub replaces_txid: String,

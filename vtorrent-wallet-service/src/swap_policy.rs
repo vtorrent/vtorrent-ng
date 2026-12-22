@@ -37,7 +37,7 @@ pub fn btc_swap_expiry(vtr_expiry: u32, now: u64) -> Result<u32, String> {
     let minimum = now
         .checked_add(MIN_BTC_SWAP_WINDOW)
         .ok_or("BTC swap expiry overflow")?;
-    if latest < minimum {
+    if latest <= minimum {
         return Err("VTR expiry is too close to fund BTC safely".into());
     }
     Ok(latest.min(now.saturating_add(vtorrent_btc::htlc::DEFAULT_HTLC_LOCKTIME)))
@@ -199,12 +199,20 @@ mod tests {
             btc_swap_expiry(NOW + 7 * 24 * 3600, NOW.into()).unwrap(),
             NOW + 48 * 3600
         );
-        let boundary = NOW + SWAP_CLAIM_SAFETY_MARGIN + MIN_BTC_SWAP_WINDOW;
-        assert_eq!(
-            btc_swap_expiry(boundary, NOW.into()).unwrap(),
-            NOW + MIN_BTC_SWAP_WINDOW
-        );
-        assert!(btc_swap_expiry(boundary - 1, NOW.into()).is_err());
+        for extra in [0u32, 1] {
+            let boundary = NOW + SWAP_CLAIM_SAFETY_MARGIN + MIN_BTC_SWAP_WINDOW + extra;
+            let result = btc_swap_expiry(boundary, NOW.into());
+            if extra == 0 {
+                assert!(result.is_err(), "exactly the minimum window is unsafe");
+            } else {
+                assert_eq!(result.unwrap(), NOW + MIN_BTC_SWAP_WINDOW + 1);
+            }
+        }
+        assert!(btc_swap_expiry(
+            NOW + SWAP_CLAIM_SAFETY_MARGIN + MIN_BTC_SWAP_WINDOW - 1,
+            NOW.into()
+        )
+        .is_err());
         for (expiry, now) in [
             (NOW, NOW.into()),
             (u32::MAX, u64::MAX),
@@ -248,6 +256,19 @@ mod tests {
         let (order, utxo) =
             funded_order_with_vtr(vtorrent_node::atomic_swap::VTR_PQ_HTLC_FEE_SATOSHIS + 546);
         assert!(verify_output(&order, &utxo, 105, NOW.into()).is_ok());
+    }
+
+    #[test]
+    fn verifies_the_strict_funding_window_and_time_elapsed_during_verification() {
+        let (order, utxo) = funded_order();
+        let latest = NOW + 42 * 3600;
+        let equality_now = latest - MIN_BTC_SWAP_WINDOW;
+        assert!(verify_output(&order, &utxo, 105, (equality_now - 1).into()).is_ok());
+        assert!(verify_output(&order, &utxo, 105, equality_now.into()).is_err());
+        for (remaining, ok) in [(3_599u32, false), (3_600, false), (3_601, true)] {
+            let expiry = NOW + SWAP_CLAIM_SAFETY_MARGIN + remaining;
+            assert_eq!(btc_swap_expiry(expiry, NOW.into()).is_ok(), ok);
+        }
     }
 
     #[test]

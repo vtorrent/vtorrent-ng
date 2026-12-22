@@ -267,6 +267,13 @@ fn scan_proves_unfunded(scan: &SwapScan) -> bool {
     scan.funding.is_none()
 }
 
+/// Release requires both an unfunded contract scan and a confirmed spend of
+/// the reserved input. A bounded or confirmed-only scan alone cannot prove the
+/// input is free for another swap.
+fn reservation_release_proved(scan: &SwapScan, input_spent: bool) -> bool {
+    scan_proves_unfunded(scan) && input_spent
+}
+
 /// Release BTC input reservations whose funding transaction can no longer be
 /// claimed.
 ///
@@ -334,32 +341,6 @@ pub async fn release_expired_reservations(state: &AppState) -> usize {
                 continue;
             }
         };
-        // A partial scan cannot prove an old funding tx absent. Free the
-        // reserved input, but keep the contract so a later covered scan can
-        // still refund or recover it.
-        if scan.funding.is_none() && scan.scan_start > 0 {
-            let btc = state.btc_wallet.read().await;
-            let Some(wallet) = btc.as_ref() else {
-                break;
-            };
-            match wallet.release_swap_input_keep_contract(&contract.order_id) {
-                Ok(true) => {
-                    released += 1;
-                    tracing::info!(
-                        order_id = %contract.order_id,
-                        scan_start = scan.scan_start,
-                        "Released BTC input reservation; kept contract because the scan is partial"
-                    );
-                }
-                Ok(false) => {}
-                Err(error) => tracing::warn!(
-                    order_id = %contract.order_id,
-                    error = %error,
-                    "Could not persist partial-scan BTC reservation release"
-                ),
-            }
-            continue;
-        }
         // Only release when the funding tx is provably not confirmed.
         if !scan_proves_unfunded(&scan) {
             tracing::info!(
@@ -368,10 +349,10 @@ pub async fn release_expired_reservations(state: &AppState) -> usize {
             );
             continue;
         }
-        // Expiry alone is not enough: the claim branch has no upper time bound,
-        // so a late funding tx could still be claimed. Require a confirmed
-        // spend of the reserved input, which makes the signed funding tx
-        // impossible to confirm.
+        // Expiry and an unfunded contract scan are not enough: a bounded,
+        // confirmed-only scan cannot prove a reserved input free. Require a
+        // confirmed spend of the reserved input, which makes the signed
+        // funding tx impossible to confirm.
         let (Some(input_txid), Some(input_vout)) =
             (contract.input_txid.as_deref(), contract.input_vout)
         else {
@@ -400,10 +381,11 @@ pub async fn release_expired_reservations(state: &AppState) -> usize {
                 }
             }
         };
-        if !spent {
+        if !reservation_release_proved(&scan, spent) {
             tracing::info!(
                 order_id = %contract.order_id,
-                "BTC reserved input is not observed spent; keeping reservation"
+                scan_start = scan.scan_start,
+                "BTC reserved input is not observed spent; keeping reservation for review"
             );
             continue;
         }
@@ -780,15 +762,43 @@ mod tests {
             refund_txid: None,
             preimage: None,
         };
-        // Funding not observed: safe to release.
         assert!(scan_proves_unfunded(&scan));
-        // Funding confirmed: must keep the reservation for refund.
         scan.funding = Some(SwapAnchor {
             txid: [4; 32],
             block_hash: [5; 32],
             height: 16,
         });
         assert!(!scan_proves_unfunded(&scan));
+    }
+
+    #[test]
+    fn release_requires_spent_input_at_start_and_truncated_scans() {
+        for scan_start in [1u32, 1_311] {
+            let mut scan = SwapScan {
+                tip_hash: [8; 32],
+                tip_height: 5_342,
+                scan_start,
+                funding: None,
+                spend: None,
+                invalid_funding: false,
+                coinbase: false,
+                invalidated_anchor: false,
+                refund_txid: None,
+                preimage: None,
+            };
+            assert!(!reservation_release_proved(&scan, false));
+            assert!(reservation_release_proved(&scan, true));
+            scan.funding = Some(SwapAnchor {
+                txid: [4; 32],
+                block_hash: [5; 32],
+                height: 1_300,
+            });
+            assert!(!reservation_release_proved(&scan, false));
+            assert!(
+                !reservation_release_proved(&scan, true),
+                "late funding must keep the reservation even if the input was spent"
+            );
+        }
     }
 
     fn observation(state: BtcSettlementState, confirmations: u32) -> BtcSwapObservation {

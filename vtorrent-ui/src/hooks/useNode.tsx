@@ -9,7 +9,7 @@
  * without a full page reload.
  */
 
-import { camel, fetchWsToken, isTauri, rpcDelete, rpcGet, rpcPost, tauriInvoke, RPC_BASE, describeError } from '../api'
+import { camel, fetchWsToken, isTauri, rpcDelete, rpcGet, rpcPost, tauriInvoke, RPC_BASE, RPC_VERIFY_TIMEOUT_MS, describeError } from '../api'
 import { useState, useEffect, useCallback, useRef } from 'react'
 
 // ─── Type declarations ────────────────────────────────────────────────────────
@@ -979,7 +979,7 @@ export async function importSwapBtcFunding(
       btc_expiry: req.btcExpiry,
       passphrase: req.passphrase,
       otp_code: req.otpCode ?? null,
-    })
+    }, RPC_VERIFY_TIMEOUT_MS)
   ) as ImportSwapBtcFundingResult
 }
 
@@ -1037,7 +1037,7 @@ export async function btcClaim(
       order_id: orderId,
       passphrase,
       otp_code: otpCode ?? null,
-    })
+    }, RPC_VERIFY_TIMEOUT_MS)
   ) as SwapActionResult
 }
 
@@ -1130,7 +1130,7 @@ export interface BtcChainStatus {
 export async function reconcileBtcSwap(orderId: string): Promise<BtcChainStatus> {
   const result = isTauri()
     ? await tauriInvoke<unknown>('reconcile_btc_swap', { orderId })
-    : await rpcPost<unknown>('/api/v1/swap/btc-reconcile', { order_id: orderId })
+    : await rpcPost<unknown>('/api/v1/swap/btc-reconcile', { order_id: orderId }, RPC_VERIFY_TIMEOUT_MS)
   return camel(result) as BtcChainStatus
 }
 

@@ -474,7 +474,10 @@ count until unlock).
 
 ### GET /api/v1/dex/orders
 
-Returns all open DEX orders.
+Returns all open DEX orders and locally tracked funded swaps. Each row includes
+`match_details` for a funded local match and `btc_claim_recorded` when a BTC
+claim transaction was recorded, so a browser reload can suppress duplicate
+claims and VTR refunds.
 
 ### POST /api/v1/dex/order
 
@@ -919,8 +922,9 @@ a fresh SPV check before revealing the preimage.
 
 Fund the BTC side after the exact VTR contract has six local confirmations.
 BTC refund eligibility is at least six hours before VTR refund eligibility,
-with at least one hour remaining to fund BTC. The refund address must belong
-to the local BTC wallet. Retrying a pending attempt reuses its signed transaction.
+with strictly more than one hour remaining to fund BTC or retry a reserved
+funding transaction. The refund address must belong to the local BTC wallet.
+Retrying a pending attempt reuses its signed transaction.
 
 **Request:**
 ```json
@@ -1045,7 +1049,11 @@ The scan covers up to 4,032 recent blocks on Bitcoin regtest and 1,008 on all
 other networks. `scan_start` and `tip_height` are inclusive. BTC funding imports
 and claims retain the 1,008-block limit on every network. The scan excludes the
 BTC mempool. Missing funding neither proves a refund nor permits reuse of
-reserved inputs. A fresh scan can recognize a counterparty refund without a
+reserved inputs. Background reservation release is fail-closed: an expired
+reservation is released only when a scan shows the funding transaction
+unconfirmed and also proves a confirmed spend of the reserved input. Missing
+funding at a start height of 1 or at a truncated scan keeps the reservation for
+review instead of freeing the input. A fresh scan can recognize a counterparty refund without a
 local refund ID. It checks the transaction template, destination, witness script,
 branch selector, key and signature. Unrecognized spends remain `spent_elsewhere`.
 Run `btc-reconcile` to refresh an older cached `spent_elsewhere` result. The scan
@@ -1138,6 +1146,12 @@ An identical parent/fee retry reuses the latest saved replacement. Superseded
 requests are rejected. After ambiguous delivery, ordinary `swap/refund` on the
 VTR leg retries the latest saved version without increasing its fee. Persistence
 failure prevents admission; relay failure leaves the saved transaction intact.
+
+`POST /api/v1/swap/btc-claim-bump` uses the same explicit approval, encrypted
+recovery and chain-safe expiry checks for the recorded BTC claim. `txid` and
+`replaces_txid` use standard Bitcoin display order. Requests accept display
+order and remain compatible with raw-order txids returned by older clients.
+An identical parent/fee retry reuses the latest saved replacement.
 
 ---
 

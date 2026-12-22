@@ -7,6 +7,7 @@ import {
   ShieldCheck,
   Zap,
 } from 'lucide-react'
+import { isRpcTimeout } from '../api'
 import { formatVTR, useWallet } from '../hooks/useWallet'
 import { useBtcAddress } from '../hooks/useBtc'
 import {
@@ -153,6 +154,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [statusError, setStatusError] = useState('')
   const [message, setMessage] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [otpCode, setOtpCode] = useState('')
@@ -192,7 +194,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       if (nextStatus.orderId !== orderId) throw new Error('Unexpected swap order ID')
       const next = deadlines.find(item => item.orderId === orderId && item.btcExpiry > 0
         && Number.isFinite(item.btcExpiry) && Number.isFinite(item.secondsRemaining))
-      setError('')
+      setStatusError('')
       setStatus(nextStatus)
       setNow(Math.floor(Date.now() / 1000))
       setDeadline(next ? {
@@ -203,7 +205,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       if (request < reads.completed) return
       setStatus(null)
       setDeadline(null)
-      setError(err instanceof Error ? err.message : String(err))
+      setStatusError(err instanceof Error ? err.message : String(err))
     } finally {
       reads.completed = Math.max(reads.completed, request)
       if (request === reads.started) setLoading(false)
@@ -229,7 +231,11 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
     return () => window.clearTimeout(timer)
   }, [role, claimCutoff, now])
 
-  const runAction = async (action: () => Promise<unknown>, success: string) => {
+  const runAction = async (
+    action: () => Promise<unknown>,
+    success: string,
+    options?: { timeoutMessage?: string; onTimeout?: () => void },
+  ) => {
     const orderId = selected?.id
     if (!orderId) return
     setBusy(true)
@@ -241,7 +247,12 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
       await loadStatus(orderId)
       onRefresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (isRpcTimeout(err) && options?.timeoutMessage) {
+        setError(options.timeoutMessage)
+        options.onTimeout?.()
+      } else {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
       setBusy(false)
       setPassphrase('')
@@ -475,6 +486,9 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
     } else if (vtr?.state.startsWith('claim')) {
       actionTitle = 'Waiting for claim confirmations'
       actionBody = 'Refresh chain state to check BTC. Each claim needs six confirmations.'
+    } else if (role === 'maker' && btcClaimPending && !btc?.state?.startsWith('claim')) {
+      actionTitle = 'BTC claim recorded'
+      actionBody = 'A BTC claim was already submitted, so its secret may be public and refunding VTR is unavailable. Refresh chain state to reconcile the claim before taking another action.'
     } else if (!vtrFunded || vtr?.state !== 'funded') {
       actionTitle = 'Waiting for VTR funding'
       actionBody = role === 'maker'
@@ -596,24 +610,45 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
             onClick={() => runAction(
               async () => {
                 if (maker) {
-                  await btcClaim(selected.id, passphrase, otpCode || undefined)
+                  try {
+                    await btcClaim(selected.id, passphrase, otpCode || undefined)
+                  } catch (err) {
+                    if (isRpcTimeout(err)) setBtcClaimSubmitted(true)
+                    throw err
+                  }
                   setBtcClaimSubmitted(true)
                 } else {
                   await vtrClaim({ orderId: selected.id, preimage: '', passphrase, otpCode: otpCode || undefined })
                 }
               },
-              maker ? 'BTC claim submitted.' : 'VTR claim submitted.'
+              maker ? 'BTC claim submitted.' : 'VTR claim submitted.',
+              maker ? {
+                timeoutMessage: 'BTC claim outcome is uncertain. Refresh chain state to reconcile before retrying; do not submit another claim.',
+              } : undefined
             )}>{actionTitle}</button>
         </div>
       )
+    } else if (btc?.state === 'invalid_funding') {
+      actionTitle = 'BTC funding is invalid'
+      actionBody = 'The observed BTC funding does not match the swap HTLC terms. Do not fund this swap again. Review the recorded funding details and recovery state.'
+    } else if (btc?.state === 'spent_elsewhere') {
+      actionTitle = 'BTC funding was spent elsewhere'
+      actionBody = 'A different transaction spent the BTC funding input. Do not fund or claim this swap again. Check recovery details and wait for reconciliation.'
     } else {
       actionTitle = 'Waiting for chain confirmation'
       actionBody = 'Refresh chain state to check BTC. Each claim needs six confirmations.'
     }
 
-    if (expired && refundable && !btc?.state.startsWith('claim') && !vtr?.state.startsWith('claim')) {
+    if (
+      expired && refundable && !btc?.state.startsWith('claim') && !vtr?.state.startsWith('claim')
+      && !(role === 'maker' && btcClaimPending)
+    ) {
       actionTitle = 'Swap expired'
-      actionBody = 'The HTLC deadline passed. Refund the side you funded.'
+      actionBody = btc?.state === 'invalid_funding'
+        ? 'The HTLC deadline passed and the observed BTC funding is invalid. Refund only the side you funded; do not fund this swap again.'
+        : btc?.state === 'spent_elsewhere'
+          ? 'The HTLC deadline passed and the BTC funding input was spent elsewhere. Refund only the side you funded; do not fund or claim BTC again.'
+          : 'The HTLC deadline passed. Refund the side you funded.'
       actionControls = (
         <div className="space-y-3">
           <input
@@ -905,6 +940,12 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
               <p className="text-xs text-red-300">{error}</p>
             </div>
           )}
+          {statusError && (
+            <div className="flex items-start gap-2 bg-red-900/20 border border-red-800/30 rounded-lg px-3 py-2.5">
+              <AlertCircle size={14} className="text-red-400 flex-shrink-0 mt-0.5" />
+              <p className="text-xs text-red-300">{statusError}</p>
+            </div>
+          )}
 
           {message && (
             <div className="flex items-start gap-2 bg-emerald-900/15 border border-emerald-800/30 rounded-lg px-3 py-2.5">
@@ -920,7 +961,10 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
               disabled={busy}
               onClick={() => runAction(
                 () => reconcileBtcSwap(selected.id),
-                'BTC chain state refreshed.'
+                'BTC chain state refreshed.',
+                {
+                  timeoutMessage: 'BTC chain state is uncertain until a fresh scan completes. Refresh again or check the recorded claim; no claim or refund was retried automatically.',
+                }
               )}
             >
               {busy ? 'Refreshing…' : 'Refresh chain state'}

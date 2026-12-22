@@ -29,6 +29,7 @@ vi.mock('../api', () => ({
   rpcPost: api.rpcPost,
   tauriInvoke: api.tauriInvoke,
   RPC_BASE: 'http://127.0.0.1:22525',
+  RPC_VERIFY_TIMEOUT_MS: 130_000,
   describeError: vi.fn(),
 }))
 
@@ -107,7 +108,7 @@ describe('importSwapBtcFunding', () => {
       btc_expiry: 1_800_151_200,
       passphrase: 'test-pass',
       otp_code: '123456',
-    })
+    }, 130_000)
 
     api.rpcPost.mockRejectedValueOnce(new Error('BTC funding details conflict'))
     await expect(importSwapBtcFunding(request)).rejects.toThrow('BTC funding details conflict')

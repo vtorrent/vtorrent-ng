@@ -23,19 +23,29 @@ pub async fn get_dex_orders(
             o.status == vtorrent_node::atomic_swap::OrderStatus::Open
                 || swaps.contains_key(&hex::encode(o.order_id))
         })
-        .map(|o| DexOrderResponse {
-            id: hex::encode(o.order_id),
-            maker_address: o.maker_address.clone(),
-            maker_pq_address: o.maker_pq_address.clone(),
-            offer_amount_satoshis: o.vtr_amount,
-            offer_asset: "VTR".to_string(),
-            request_amount_satoshis: o.target_amount,
-            request_asset: o.target_asset.clone(),
-            rate: o.rate(),
-            status: format!("{:?}", o.status),
-            funding_txid: o.funding_txid.map(hex::encode),
-            created_at: o.created_at,
-            expires_at: o.expiry as u64,
+        .map(|o| {
+            let id = hex::encode(o.order_id);
+            let swap = swaps.get(&id);
+            DexOrderResponse {
+                id,
+                maker_address: o.maker_address.clone(),
+                maker_pq_address: o.maker_pq_address.clone(),
+                offer_amount_satoshis: o.vtr_amount,
+                offer_asset: "VTR".to_string(),
+                request_amount_satoshis: o.target_amount,
+                request_asset: o.target_asset.clone(),
+                rate: o.rate(),
+                status: format!("{:?}", o.status),
+                funding_txid: o.funding_txid.map(hex::encode),
+                created_at: o.created_at,
+                expires_at: o.expiry as u64,
+                btc_claim_recorded: swap.is_some_and(|swap| swap.btc_claim_txid.is_some()),
+                match_details: (o.funding_txid.is_some()
+                    && o.hash_lock.is_some()
+                    && o.preimage.is_some()
+                    && swap.is_some())
+                .then(|| crate::handlers::swap::match_response(o)),
+            }
         })
         .collect();
 

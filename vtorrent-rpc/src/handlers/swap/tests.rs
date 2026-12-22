@@ -986,6 +986,66 @@ async fn btc_claim_rechecks_deadline_after_network_verification() {
 }
 
 #[tokio::test]
+async fn btc_claim_does_not_block_order_reads_during_btc_verification() {
+    let (state, id) = claim_fixture().await;
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let task_state = state.clone();
+    let task_id = id.clone();
+    let task = tokio::spawn(async move {
+        claim_btc_with_verification(
+            &task_state,
+            BtcClaimRequest {
+                passphrase: Default::default(),
+                otp_code: None,
+                order_id: task_id,
+            },
+            async move |_: &vtorrent_btc::htlc::BtcHtlc, _| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.await;
+                Ok(())
+            },
+            async |raw: &[u8]| Ok(txid(raw)),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    let swaps = tokio::time::timeout(std::time::Duration::from_millis(200), state.swaps.read())
+        .await
+        .expect("order reads must remain available while BTC verification runs");
+    assert!(swaps.contains_key(&id));
+    drop(swaps);
+    release_tx.send(()).unwrap();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status, "BtcClaimSubmitted");
+}
+
+#[tokio::test]
+async fn btc_claim_rejects_duplicate_recorded_claim_without_verification() {
+    let (state, id, _) = claim_bump_fixture().await;
+    let result = claim_btc_with_verification(
+        &state,
+        BtcClaimRequest {
+            passphrase: Default::default(),
+            otp_code: None,
+            order_id: id.clone(),
+        },
+        async |_: &vtorrent_btc::htlc::BtcHtlc, _| panic!("recorded claim must fail before scan"),
+        async |_: &[u8]| panic!("recorded claim must not be broadcast again"),
+    )
+    .await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("already recorded"), "{error}");
+}
+
+#[tokio::test]
 async fn btc_claim_rejects_order_mismatch_before_network_access() {
     for field in 0..4 {
         let (state, id) = claim_fixture().await;
@@ -1403,6 +1463,60 @@ async fn funding_failure_reserves_input_and_retries_identical_transaction() {
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0], attempts[1]);
     assert_eq!(response.btc_funding_txid, btc_txid_hex(&txid(&attempts[0])));
+}
+
+#[tokio::test]
+async fn reserved_funding_retry_requires_more_than_the_minimum_window() {
+    let (state, id, refund_address) = fixture().await;
+    let _ = fund_btc_with_broadcast(
+        &state,
+        BtcFundRequest {
+            order_id: id.clone(),
+            btc_refund_address: refund_address.clone(),
+            passphrase: Default::default(),
+            otp_code: None,
+        },
+        async |_: &[u8]| Err(RpcError::BadRequest("ambiguous broadcast failure".into())),
+    )
+    .await;
+    {
+        let mut swaps = state.swaps.write().await;
+        let swap = swaps.get_mut(&id).unwrap();
+        swap.btc_expiry = NOW as u32 + vtorrent_wallet_service::swap_policy::MIN_BTC_SWAP_WINDOW;
+    }
+    let result = fund_btc_with_broadcast(
+        &state,
+        BtcFundRequest {
+            order_id: id.clone(),
+            btc_refund_address: refund_address.clone(),
+            passphrase: Default::default(),
+            otp_code: None,
+        },
+        async |_: &[u8]| panic!("window at equality must not be broadcast"),
+    )
+    .await;
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("Reserved BTC funding window has elapsed"));
+    {
+        let mut swaps = state.swaps.write().await;
+        swaps.get_mut(&id).unwrap().btc_expiry =
+            NOW as u32 + vtorrent_wallet_service::swap_policy::MIN_BTC_SWAP_WINDOW + 1;
+    }
+    let response = fund_btc_with_broadcast(
+        &state,
+        BtcFundRequest {
+            order_id: id,
+            btc_refund_address: refund_address,
+            passphrase: Default::default(),
+            otp_code: None,
+        },
+        async |raw: &[u8]| Ok(txid(raw)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status, "BtcFunded");
 }
 
 #[tokio::test]
@@ -1883,7 +1997,7 @@ async fn btc_claim_bump_persists_when_recovery_was_enabled_before_claim() {
     )
     .await
     .unwrap();
-    assert_eq!(response.replaces_txid, hex::encode(claim));
+    assert_eq!(response.replaces_txid, btc_txid_hex(&claim));
 }
 
 #[tokio::test]
@@ -1899,17 +2013,73 @@ async fn btc_claim_bump_replaces_with_higher_fee_and_signals_rbf() {
     .await
     .unwrap();
     assert_eq!(response.status, "BtcClaimReplaced");
-    assert_eq!(response.replaces_txid, hex::encode(claim));
+    assert_eq!(response.replaces_txid, btc_txid_hex(&claim));
 
     let swaps = state.swaps.read().await;
     let swap = &swaps[&id];
     let replacement = swap.latest_btc_claim().unwrap();
+    assert_eq!(response.txid, btc_txid_hex(&replacement.txid));
+    assert_eq!(replacement.replaces_txid, claim);
     assert_eq!(replacement.total_fee_satoshis, 6_000);
     let tx: bitcoin::Transaction = bitcoin::consensus::deserialize(&replacement.raw).unwrap();
     assert!(tx.input[0].sequence.is_rbf(), "replacement must signal RBF");
     // The replacement pays the higher fee, so its output is smaller.
     assert_eq!(tx.output[0].value.to_sat(), swap.btc_amount - 6_000);
     assert_eq!(swap.btc_claim_txid, Some(replacement.replaces_txid));
+}
+
+#[tokio::test]
+async fn btc_claim_bump_round_trips_display_order_and_accepts_raw_parents() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut state, id, claim) = claim_bump_fixture().await;
+    state.swap_recovery_dir = Some(directory.path().to_path_buf());
+    assert_ne!(btc_txid_hex(&claim), hex::encode(claim));
+    let display_parent = btc_txid_hex(&claim);
+    let mut request = bump_request(&id, claim, 6_000);
+    request.replaces_txid = display_parent.clone();
+    let first = crate::btc_claim_bump::bump_with_broadcast(
+        &state,
+        request.clone(),
+        async |raw: &[u8]| Ok(txid(raw)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.replaces_txid, display_parent);
+    let raw_first = state.swaps.read().await[&id]
+        .latest_btc_claim()
+        .unwrap()
+        .txid;
+    assert_eq!(first.txid, btc_txid_hex(&raw_first));
+
+    let retried =
+        crate::btc_claim_bump::bump_with_broadcast(&state, request, async |raw: &[u8]| {
+            Ok(txid(raw))
+        })
+        .await
+        .unwrap();
+    assert_eq!(retried.txid, first.txid);
+    let raw_retry = crate::btc_claim_bump::bump_with_broadcast(
+        &state,
+        bump_request(&id, claim, 6_000),
+        async |raw: &[u8]| Ok(txid(raw)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(raw_retry.txid, first.txid);
+    assert_eq!(raw_retry.replaces_txid, display_parent);
+
+    let mut second = bump_request(&id, raw_first, 7_000);
+    second.replaces_txid = first.txid.clone();
+    let next = crate::btc_claim_bump::bump_with_broadcast(&state, second, async |raw: &[u8]| {
+        Ok(txid(raw))
+    })
+    .await
+    .unwrap();
+    assert_eq!(next.replaces_txid, first.txid);
+    let swaps = state.swaps.read().await;
+    let replacements = &swaps[&id].btc_claim_replacements;
+    assert_eq!(replacements.len(), 2);
+    assert_eq!(replacements[1].replaces_txid, raw_first);
 }
 
 #[tokio::test]
@@ -1974,9 +2144,11 @@ async fn restore_adopts_the_latest_signed_claim_raw() {
     .await
     .unwrap();
     let first_txid: [u8; 32] = hex::decode(&first.txid).unwrap().try_into().unwrap();
+    let mut first_raw = first_txid;
+    first_raw.reverse();
     crate::btc_claim_bump::bump_with_broadcast(
         &state,
-        bump_request(&id, first_txid, 7_000),
+        bump_request(&id, first_raw, 7_000),
         async |raw: &[u8]| Ok(txid(raw)),
     )
     .await

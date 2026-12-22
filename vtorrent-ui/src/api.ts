@@ -114,20 +114,31 @@ export function btcRecoveryKind(error: unknown): BtcRecoveryKind | null {
  * generous.
  */
 export const RPC_TIMEOUT_MS = 15_000
+/** BTC verification and swap reconciliation can legitimately take up to 120 s. */
+export const RPC_VERIFY_TIMEOUT_MS = 130_000
 
-async function fetchWithTimeout(input: string, init: RequestInit = {}): Promise<Response> {
+export function isRpcTimeout(error: unknown): boolean {
+  return error instanceof Error && error.name === 'RpcTimeoutError'
+}
+
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs = RPC_TIMEOUT_MS,
+): Promise<Response> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     return await fetch(input, { ...init, signal: controller.signal })
   } catch (error) {
     if (controller.signal.aborted) {
-      const seconds = Math.round(RPC_TIMEOUT_MS / 1000)
+      const seconds = Math.round(timeoutMs / 1000)
       // Attach the cause manually: the TS lib target here predates
       // `new Error(msg, { cause })`, but the lint rule wants the chain kept.
       const timeout = new Error(
         `The node did not answer within ${seconds}s. Check that it is running, then try again.`
       )
+      timeout.name = 'RpcTimeoutError'
       ;(timeout as Error & { cause?: unknown }).cause = error
       throw timeout
     }
@@ -137,18 +148,22 @@ async function fetchWithTimeout(input: string, init: RequestInit = {}): Promise<
   }
 }
 
-export async function rpcGet<T>(path: string): Promise<T> {
-  const res = await fetchWithTimeout(`${RPC_BASE}${path}`, { headers: authHeaders() })
+export async function rpcGet<T>(path: string, timeoutMs = RPC_TIMEOUT_MS): Promise<T> {
+  const res = await fetchWithTimeout(`${RPC_BASE}${path}`, { headers: authHeaders() }, timeoutMs)
   if (!res.ok) throw new Error(`RPC ${path} → ${res.status}`)
   return res.json() as Promise<T>
 }
 
-export async function rpcPost<T>(path: string, body: unknown): Promise<T> {
+export async function rpcPost<T>(
+  path: string,
+  body: unknown,
+  timeoutMs = RPC_TIMEOUT_MS,
+): Promise<T> {
   const res = await fetchWithTimeout(`${RPC_BASE}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
-  })
+  }, timeoutMs)
   if (!res.ok) {
     let msg = `RPC POST ${path} → ${res.status}`
     try {

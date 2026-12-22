@@ -77,8 +77,10 @@ OP_ENDIF
    ```
 
    The refund address must belong to the local BTC wallet. Funding requires
-   one confirmed wallet UTXO large enough for amount plus fee. The signing key
-   is selected for that UTXO's address, including nonzero address indices.
+   one confirmed wallet UTXO large enough for amount plus fee and strictly more
+   than one hour remaining before refund eligibility; exact equality is
+   rejected, matching claim and import checks. The signing key is selected for
+   that UTXO's address, including nonzero address indices.
 
 5. `POST /api/v1/swap/btc-claim` takes `order_id`. Before signing or revealing
    the maker's locally held secret, the shared RPC/desktop handler runs a fresh
@@ -257,8 +259,15 @@ and public contract terms. The reservation survives a rescan: the old input
 cannot become spendable merely because its original block is scanned again.
 
 An ambiguous broadcast failure retains the reservation. A same-process retry
-uses the same signed transaction, and refuses a changed refund address or an
-elapsed funding window. Concurrent orders cannot reuse the reserved input.
+uses the same signed transaction, and refuses a changed refund address or a
+funding window that is no longer strictly more than one hour. Concurrent orders
+cannot reuse the reserved input.
+
+An expired reservation stays held unless a fresh scan reports the funding
+transaction unconfirmed and a confirmed spend of the reserved input is proven.
+A missing funding observation from a start-height-1 or truncated
+confirmed-only scan is not proof that the input is free; the reservation remains
+recoverable for review.
 
 With BTC persistence enabled, contract terms and signed refunds survive
 restart. The BTC refund endpoint can reconstruct its leg without the original
@@ -376,7 +385,9 @@ transactions and all BTC transactions are unchanged. In particular, changing an
 HTLC funding txid would require counterparty coordination; this endpoint never
 changes the funding outpoint, refund destination, or timelock. BTC claims are
 also fee-bumpable (`POST /api/v1/swap/btc-claim-bump`); BTC refunds are not, by
-design (see "BTC refunds are not fee-replaceable").
+design (see "BTC refunds are not fee-replaceable"). BTC claim bump request and
+response txids use Bitcoin display order, while old raw-order parent ids remain
+accepted for compatibility; internal claim storage remains unchanged.
 
 Read `GET /api/v1/swap/{order_id}/vtr-refund-history` for the original refund and
 its replacements (txids, parent IDs, total fees, approval times; no signed data).
