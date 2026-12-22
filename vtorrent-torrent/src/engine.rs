@@ -1303,8 +1303,9 @@ fn record_peer_bitfield(
 
 fn record_peer_have(scheduler: &Arc<StdMutex<SchedulerState>>, task_id: [u8; 20], index: u32) {
     let mut sched = scheduler.lock().unwrap_or_else(|e| e.into_inner());
-    sched.tracker.set_peer_have(task_id, index);
-    sched.signal_work();
+    if sched.tracker.set_peer_have(task_id, index) {
+        sched.signal_work();
+    }
 }
 
 /// Drive a single peer connection: exchange bitfields, request blocks, and
@@ -1773,7 +1774,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 // 180 s receive deadline.
                 tokio::select! {
                     _ = finish.cancelled() => break,
-                    _ = work.changed() => continue,
+                    Ok(()) = work.changed() => continue,
                     result = tokio::time::timeout(std::time::Duration::from_secs(10), conn.recv()) => {
                         match result {
                             Ok(result) => result,
@@ -1806,6 +1807,10 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
             }
             Ok(PeerMessage::Unchoke) => {
                 peer_choked = false;
+                scheduler
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .mark_owner_unchoked(task_id);
             }
             Ok(PeerMessage::Interested) | Ok(PeerMessage::NotInterested) => {
                 // A downloader only cares about the remote's choke state.

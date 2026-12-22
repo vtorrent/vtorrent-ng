@@ -94,16 +94,24 @@ impl PieceTracker {
         self.peer_pieces.insert(peer_id, have);
     }
 
-    /// Record a peer's `Have` message.
-    pub fn set_peer_have(&mut self, peer_id: [u8; 20], index: u32) {
+    /// Record a peer's `Have` message. Returns true when this newly marked
+    /// an in-range piece as available.
+    pub fn set_peer_have(&mut self, peer_id: [u8; 20], index: u32) -> bool {
+        if index >= self.piece_count {
+            return false;
+        }
         let len = self.bitfield_len();
         let entry = self
             .peer_pieces
             .entry(peer_id)
             .or_insert_with(|| vec![0u8; len]);
-        if (index as usize) < self.piece_count as usize {
-            entry[index as usize / 8] |= 0x80 >> (index % 8);
+        let mask = 0x80 >> (index % 8);
+        let byte = &mut entry[index as usize / 8];
+        if *byte & mask != 0 {
+            return false;
         }
+        *byte |= mask;
+        true
     }
 
     /// Count how many peers have a given piece.
@@ -217,6 +225,11 @@ struct PieceOwner {
     /// inside the stall window would otherwise keep resetting `last_progress`
     /// and hold the piece forever, so a hard deadline reclaims it regardless.
     first_leased: Instant,
+    /// The owner sent `Choke` while still holding a partial piece and was the
+    /// only known source. If another peer advertises the piece later, the
+    /// piece can be handed off without waiting for the stall timeout. Cleared
+    /// on `Unchoke` or accepted progress.
+    choked: bool,
 }
 
 /// Per-piece view of a per-file selection. A piece is wanted when at least one
@@ -509,13 +522,18 @@ impl SchedulerState {
     fn purge_expired_leases(&mut self) {
         let now = Instant::now();
         let mut released_pieces: Vec<u32> = Vec::new();
+        let mut lease_expired = false;
         for (piece, leases) in self.requested_blocks.iter_mut() {
+            let before = leases.len();
             leases.retain(|lease| {
                 // A received block is in the owner's assembler and must keep
                 // its lease so it is never re-requested. Only a block that
                 // never arrived becomes requestable again.
                 lease.received || now.duration_since(lease.leased_at) < BLOCK_LEASE_TIMEOUT
             });
+            if leases.len() < before {
+                lease_expired = true;
+            }
             if leases.is_empty() {
                 released_pieces.push(*piece);
             }
@@ -530,14 +548,16 @@ impl SchedulerState {
         // A received block keeps its lease forever, which is correct for
         // avoiding re-requests but lets a peer that delivers one block and
         // then chokes pin the piece to its task. Reclaim pieces with no
-        // accepted block for the stall window and cool the peer down so it is
-        // not immediately handed the same piece again.
+        // accepted block for the stall window, a choked piece another peer
+        // now advertises, or a piece past the hard deadline. Cool the peer
+        // down so it is not immediately handed the same piece again.
         let stalled: Vec<(u32, [u8; 20])> = self
             .piece_owner
             .iter()
-            .filter(|(_, owner)| {
+            .filter(|(piece, owner)| {
                 now.duration_since(owner.last_progress) >= PIECE_STALL_TIMEOUT
                     || now.duration_since(owner.first_leased) >= PIECE_HARD_DEADLINE
+                    || (owner.choked && self.tracker.another_peer_has_piece(&owner.task, **piece))
             })
             .map(|(piece, owner)| (*piece, owner.task))
             .collect();
@@ -549,10 +569,12 @@ impl SchedulerState {
             self.reclaimed.push((piece, task));
             self.stalled
                 .insert((piece, task), now + PIECE_STALL_COOLDOWN);
-            tracing::debug!(piece, "Reclaiming a stalled piece from its peer task");
+            tracing::debug!(piece, "Reclaiming an unavailable piece from its peer task");
         }
+        let stalled_before = self.stalled.len();
         self.stalled.retain(|_, until| *until > now);
-        if released_work || stalled_work {
+        let cooldown_expired = self.stalled.len() < stalled_before;
+        if released_work || stalled_work || lease_expired || cooldown_expired {
             self.signal_work();
         }
     }
@@ -636,6 +658,7 @@ impl SchedulerState {
             task: peer,
             last_progress: Instant::now(),
             first_leased: Instant::now(),
+            choked: false,
         });
         let len = piece_len(piece);
         let block_size = self.block_size as u64;
@@ -672,6 +695,7 @@ impl SchedulerState {
                 lease.received = true;
                 if let Some(owner) = self.piece_owner.get_mut(&piece) {
                     owner.last_progress = Instant::now();
+                    owner.choked = false;
                 }
                 return true;
             }
@@ -721,9 +745,12 @@ impl SchedulerState {
                 .piece_owner
                 .get(piece)
                 .is_some_and(|owner| owner.task == peer)
-                && self.tracker.another_peer_has_piece(&peer, *piece)
             {
-                reclaimed_pieces.push(*piece);
+                if self.tracker.another_peer_has_piece(&peer, *piece) {
+                    reclaimed_pieces.push(*piece);
+                } else if let Some(owner) = self.piece_owner.get_mut(piece) {
+                    owner.choked = true;
+                }
             }
         }
         let work_changed = !released_pieces.is_empty() || !reclaimed_pieces.is_empty();
@@ -750,6 +777,16 @@ impl SchedulerState {
         }
         if work_changed {
             self.signal_work();
+        }
+    }
+
+    /// Clear the choked marker after a peer unchokes us. Its partial pieces
+    /// remain owned until completion, stall timeout or task exit.
+    pub fn mark_owner_unchoked(&mut self, peer: [u8; 20]) {
+        for owner in self.piece_owner.values_mut() {
+            if owner.task == peer {
+                owner.choked = false;
+            }
         }
     }
 
@@ -795,16 +832,24 @@ impl SchedulerState {
 
     /// Mark a block as no longer in flight (e.g. on cancel).
     pub fn clear_block(&mut self, piece: u32, begin: u32, peer: [u8; 20]) {
+        let mut work_changed = false;
+        let mut remove_piece = false;
         if let Some(leases) = self.requested_blocks.get_mut(&piece) {
             // A received block is already in the owner's assembler. A remote
             // Cancel must not orphan it or let another task re-lease the
             // piece while that data is still held.
+            let before = leases.len();
             leases.retain(|lease| lease.begin != begin || lease.owner != peer || lease.received);
-            if leases.is_empty() {
-                self.requested_blocks.remove(&piece);
-                self.piece_owner.remove(&piece);
-                self.tracker.clear_requested(piece);
-            }
+            work_changed = leases.len() < before;
+            remove_piece = leases.is_empty();
+        }
+        if remove_piece {
+            self.requested_blocks.remove(&piece);
+            self.piece_owner.remove(&piece);
+            self.tracker.clear_requested(piece);
+        }
+        if work_changed {
+            self.signal_work();
         }
     }
 
@@ -824,10 +869,14 @@ impl SchedulerState {
     /// Mark a piece as fully downloaded, clearing any in-flight block tracking
     /// for it so `requested_blocks` does not leak stale offsets.
     pub fn mark_have(&mut self, index: u32) {
+        let was_have = self.tracker.has_piece(index);
         self.tracker.mark_have(index);
         self.requested_blocks.remove(&index);
         self.piece_owner.remove(&index);
         self.stalled.retain(|(piece, _), _| *piece != index);
+        if !was_have {
+            self.signal_work();
+        }
     }
 
     /// Whether the piece is already on disk.
@@ -1191,6 +1240,84 @@ mod tests {
         assert!(work.has_changed().unwrap());
         work.borrow_and_update();
         assert!(!work.has_changed().unwrap());
+    }
+
+    #[test]
+    fn cancel_and_completion_notify_only_on_change() {
+        let mut state = SchedulerState::new(1);
+        let peer = [1u8; 20];
+        state.tracker.set_peer_bitfield(peer, &[0x80]);
+        let len = |_: u32| 32 * 1024u64;
+        let (piece, begin, _) = state.next_block(&len, peer).unwrap();
+        let mut work = state.subscribe_work();
+
+        state.clear_block(piece, begin, peer);
+        assert!(work.has_changed().unwrap());
+        work.borrow_and_update();
+        assert!(!work.has_changed().unwrap());
+
+        state.mark_have(piece);
+        assert!(work.has_changed().unwrap());
+        work.borrow_and_update();
+        state.mark_have(piece);
+        assert!(!work.has_changed().unwrap());
+    }
+
+    #[test]
+    fn have_tracking_reports_only_new_availability() {
+        let mut tracker = PieceTracker::new(1);
+        let peer = [1u8; 20];
+        assert!(tracker.set_peer_have(peer, 0));
+        assert!(!tracker.set_peer_have(peer, 0));
+        assert!(!tracker.set_peer_have(peer, 1));
+    }
+
+    #[test]
+    fn a_later_advertiser_hands_off_a_choked_partial_piece() {
+        let mut state = SchedulerState::new(1);
+        let peer = [1u8; 20];
+        let other = [2u8; 20];
+        state.tracker.set_peer_bitfield(peer, &[0x80]);
+        let len = |_: u32| 32 * 1024u64;
+        let (piece, begin, _) = state.next_block(&len, peer).unwrap();
+        assert!(state.mark_received(piece, begin, peer));
+        assert_eq!(state.next_block(&len, peer).unwrap().1, 16 * 1024);
+        state.release_in_flight(peer);
+        assert!(state.piece_owner.get(&piece).unwrap().choked);
+
+        assert!(state.tracker.set_peer_have(other, piece));
+        let (next_piece, next_begin, _) = state.next_block(&len, other).unwrap();
+        assert_eq!(next_piece, piece);
+        assert_eq!(next_begin, 0);
+        let owner = state.piece_owner.get(&piece).unwrap();
+        assert_eq!(owner.task, other);
+        assert!(!owner.choked);
+        assert!(state.tracker.is_requested(piece));
+        let (_, reclaimed) = state.refresh_outstanding(peer);
+        assert!(reclaimed.contains(&piece));
+        assert_eq!(state.select_piece(&peer), None);
+    }
+
+    #[test]
+    fn unchoking_keeps_a_partial_piece_before_another_advertiser() {
+        let mut state = SchedulerState::new(1);
+        let peer = [1u8; 20];
+        let other = [2u8; 20];
+        state.tracker.set_peer_bitfield(peer, &[0x80]);
+        let len = |_: u32| 32 * 1024u64;
+        let (piece, begin, _) = state.next_block(&len, peer).unwrap();
+        assert!(state.mark_received(piece, begin, peer));
+        assert_eq!(state.next_block(&len, peer).unwrap().1, 16 * 1024);
+        state.release_in_flight(peer);
+        assert!(state.piece_owner.get(&piece).unwrap().choked);
+
+        state.mark_owner_unchoked(peer);
+        assert!(!state.piece_owner.get(&piece).unwrap().choked);
+        assert!(state.tracker.set_peer_have(other, piece));
+        assert_eq!(state.next_block(&len, other), None);
+        let (next_piece, next_begin, _) = state.next_block(&len, peer).unwrap();
+        assert_eq!(next_piece, piece);
+        assert_eq!(next_begin, 16 * 1024);
     }
 
     #[test]
