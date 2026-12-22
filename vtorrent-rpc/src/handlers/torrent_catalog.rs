@@ -1207,7 +1207,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_tracker_encoder_only_publishes_public_http_endpoints() {
+    fn catalog_tracker_encoder_only_accepts_plain_endpoints() {
         for url in [
             "http://tracker.example/announce",
             "https://tracker.example:443/announce",
