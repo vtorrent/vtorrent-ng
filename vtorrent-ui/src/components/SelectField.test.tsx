@@ -10,7 +10,10 @@ const options = [
   { value: 'c', label: 'Gamma' },
 ]
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
 function renderChoice(onChange = vi.fn(), value = 'a', disabled = false) {
   render(
@@ -38,7 +41,10 @@ describe('SelectField', () => {
 
     fireEvent.click(combo)
     expect(combo).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('listbox', { name: 'Choice' })).toBeInTheDocument()
+    expect(screen.getByRole('listbox', { name: 'Choice' })).toHaveAttribute(
+      'data-placement',
+      'bottom',
+    )
     expect(screen.getByRole('option', { name: 'Alpha' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(screen.getByRole('option', { name: 'Gamma' }))
     expect(onChange).toHaveBeenCalledWith('c')
@@ -90,6 +96,50 @@ describe('SelectField', () => {
     )
     expect(combo).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('closes when options become empty and stays closed when they repopulate', () => {
+    const view = (choices: typeof options) => (
+      <>
+        <label htmlFor="choice">Choice</label>
+        <SelectField
+          id="choice"
+          aria-label="Choice"
+          value="a"
+          options={choices}
+          onChange={vi.fn()}
+        />
+      </>
+    )
+    const { rerender } = render(view(options))
+    const combo = screen.getByRole('combobox', { name: 'Choice' })
+    fireEvent.click(combo)
+    expect(combo).toHaveAttribute('aria-expanded', 'true')
+
+    rerender(view([]))
+    expect(combo).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+
+    rerender(view(options))
+    expect(combo).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('opens upward when there is not enough room below', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 700,
+      bottom: 728,
+      left: 10,
+      right: 190,
+      width: 180,
+      height: 28,
+      x: 10,
+      y: 700,
+      toJSON: () => ({}),
+    } as DOMRect)
+    const { combo } = renderChoice()
+    fireEvent.click(combo)
+    expect(screen.getByRole('listbox', { name: 'Choice' })).toHaveAttribute('data-placement', 'top')
   })
 
   it('closes when clicking outside and stays closed while disabled', () => {

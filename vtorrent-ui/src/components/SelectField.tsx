@@ -41,6 +41,7 @@ export default function SelectField({
   const rootRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const [placement, setPlacement] = useState<'bottom' | 'top'>('bottom')
   const selectedIndex = Math.max(0, options.findIndex(option => option.value === value))
   const [rawActiveIndex, setActiveIndex] = useState(selectedIndex)
   const activeIndex = Math.min(rawActiveIndex, Math.max(0, options.length - 1))
@@ -48,7 +49,7 @@ export default function SelectField({
   const isOpen = open && !disabled && options.length > 0
   const typeahead = useRef({ query: '', at: 0 })
 
-  if (disabled && open) setOpen(false)
+  if ((disabled || options.length === 0) && open) setOpen(false)
 
   useEffect(() => {
     if (!isOpen) return
@@ -69,9 +70,19 @@ export default function SelectField({
     }
   }, [isOpen, activeIndex, listboxId])
 
+  const updatePlacement = () => {
+    const rect = buttonRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const below = window.innerHeight - rect.bottom
+    const above = rect.top
+    const needed = Math.min(240, options.length * 40 + 8)
+    setPlacement(below < needed && above > below ? 'top' : 'bottom')
+  }
+
   const openList = () => {
     if (options.length === 0) return
     setActiveIndex(selectedIndex)
+    updatePlacement()
     setOpen(true)
   }
 
@@ -146,7 +157,10 @@ export default function SelectField({
           if (match >= 0) {
             const index = (start + match) % options.length
             setActiveIndex(index)
-            if (!isOpen) setOpen(true)
+            if (!isOpen) {
+              updatePlacement()
+              setOpen(true)
+            }
           }
         }
         break
@@ -194,7 +208,11 @@ export default function SelectField({
           id={listboxId}
           role="listbox"
           aria-label={ariaLabel}
-          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded-lg border border-vtorrent-900/60 bg-navy-900 py-1 text-sm shadow-xl"
+          data-placement={placement}
+          className={clsx(
+            'absolute left-0 right-0 z-50 max-h-60 overflow-y-auto rounded-lg border border-vtorrent-900/60 bg-navy-900 py-1 text-sm shadow-xl',
+            placement === 'top' ? 'bottom-full mb-1' : 'top-full mt-1',
+          )}
         >
           {options.map((option, index) => (
             <li
