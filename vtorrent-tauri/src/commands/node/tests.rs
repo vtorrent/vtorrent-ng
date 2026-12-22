@@ -3,6 +3,18 @@ use super::*;
 pub(super) static START_NODE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[test]
+fn history_addresses_include_v_and_pq_wallet_keys() {
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let addresses = wallet_history_addresses(&wallet);
+    assert_eq!(
+        addresses.len(),
+        wallet.list_addresses().len() + wallet.list_pq_addresses().len()
+    );
+    assert!(addresses.contains(&wallet.default_address().unwrap().to_string()));
+    assert!(addresses.contains(&wallet.default_pq_address().unwrap().to_string()));
+}
+
+#[test]
 fn rejects_legacy_desktop_btc_state() {
     let dir = std::env::temp_dir().join(format!("vtr-tauri-legacy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

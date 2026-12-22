@@ -1460,21 +1460,30 @@ pub async fn get_transaction(
     })
 }
 
+fn wallet_history_addresses(wallet: &vtorrent_wallet::wallet::Wallet) -> Vec<String> {
+    let mut addresses: Vec<String> = wallet
+        .list_addresses()
+        .into_iter()
+        .map(|(address, _, _, _)| address)
+        .collect();
+    for (address, _, _) in wallet.list_pq_addresses() {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    addresses
+}
+
 #[tauri::command]
 pub async fn get_activity(
     state: tauri::State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<Vec<ActivityResult>> {
-    let addresses: Vec<String> = state
-        .wallet
-        .lock()
-        .map_err(|_| TauriError::WalletLocked)?
-        .as_ref()
-        .ok_or(TauriError::WalletNotInitialized)?
-        .list_addresses()
-        .into_iter()
-        .map(|(address, _, _, _)| address)
-        .collect();
+    let addresses = {
+        let guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
+        let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
+        wallet_history_addresses(wallet)
+    };
     let guard = state.node.lock().await;
     let handle = guard
         .as_ref()
@@ -1516,16 +1525,11 @@ pub async fn get_transactions(
     state: tauri::State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<Vec<TxResult>> {
-    let addresses: Vec<String> = state
-        .wallet
-        .lock()
-        .map_err(|_| TauriError::WalletLocked)?
-        .as_ref()
-        .ok_or(TauriError::WalletNotInitialized)?
-        .list_addresses()
-        .into_iter()
-        .map(|(address, _, _, _)| address)
-        .collect();
+    let addresses = {
+        let guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
+        let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
+        wallet_history_addresses(wallet)
+    };
     let guard = state.node.lock().await;
     let handle = guard
         .as_ref()

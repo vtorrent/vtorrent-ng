@@ -1013,6 +1013,21 @@ pub async fn lock_wallet(State(state): State<Arc<AppState>>) -> RpcResult<Json<V
     Ok(Json(json!({ "success": true, "message": "Wallet locked" })))
 }
 
+async fn wallet_history_addresses(state: &AppState) -> Vec<String> {
+    let change = state.wallet_change_address.read().await.clone();
+    let pq = state.wallet_pq_address.read().await.clone();
+    let mut addresses = Vec::new();
+    if let Some(address) = change {
+        addresses.push(address);
+    }
+    if let Some(address) = pq {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    addresses
+}
+
 /// GET /api/v1/wallet/transactions?limit=N
 /// Returns the most recent confirmed transactions from the main chain.
 pub async fn get_transactions(
@@ -1025,15 +1040,15 @@ pub async fn get_transactions(
         .unwrap_or(50)
         .min(500);
 
-    let address = state.wallet_change_address.read().await.clone();
-    let txs = if let Some(address) = address {
+    let addresses = wallet_history_addresses(&state).await;
+    let txs = if addresses.is_empty() {
+        Vec::new()
+    } else {
         state
             .chain
             .lock()
             .await
-            .get_recent_transactions_for_addresses(&[address], limit)
-    } else {
-        Vec::new()
+            .get_recent_transactions_for_addresses(&addresses, limit)
     };
 
     let result = txs
@@ -1062,13 +1077,7 @@ pub async fn get_activity(
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(100)
         .clamp(1, 500);
-    let addresses: Vec<String> = state
-        .wallet_change_address
-        .read()
-        .await
-        .clone()
-        .into_iter()
-        .collect();
+    let addresses = wallet_history_addresses(&state).await;
     let chain = state.chain.lock().await;
     let mempool = state.mempool.lock().await;
     let entries = vtorrent_node::activity::wallet_activity(
@@ -1540,15 +1549,15 @@ pub async fn export_transactions(
         .min(10_000);
     let format = params.get("format").map(String::as_str).unwrap_or("csv");
 
-    let address = state.wallet_change_address.read().await.clone();
-    let rows = if let Some(address) = address {
+    let addresses = wallet_history_addresses(&state).await;
+    let rows = if addresses.is_empty() {
+        Vec::new()
+    } else {
         state
             .chain
             .lock()
             .await
-            .get_recent_transactions_for_addresses(&[address], limit)
-    } else {
-        Vec::new()
+            .get_recent_transactions_for_addresses(&addresses, limit)
     };
 
     let tip = state.chain.lock().await.best_height();

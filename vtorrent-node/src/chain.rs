@@ -1123,6 +1123,16 @@ impl Chain {
             .unwrap_or_default()
     }
 
+    /// Convert either a V… P2PKH or Q… P2PQH address to its output script.
+    pub fn address_to_script(&self, address: &str) -> Vec<u8> {
+        if let Ok(pq) = vtorrent_pq::PqAddress::parse(address) {
+            return vtorrent_script::build_p2pqh(&pq.hash)
+                .map(|script| script.as_bytes().to_vec())
+                .unwrap_or_default();
+        }
+        self.address_to_p2pkh_script(address)
+    }
+
     /// Get the full UTXO set.
     pub fn get_utxo_set(&self) -> &BTreeMap<([u8; 32], u32), Utxo> {
         &self.utxo_set
@@ -1184,7 +1194,7 @@ impl Chain {
     ) -> Vec<(String, u32, u32, String, u64, u64)> {
         let scripts: HashSet<Vec<u8>> = addresses
             .iter()
-            .map(|address| self.address_to_p2pkh_script(address))
+            .map(|address| self.address_to_script(address))
             .filter(|script| !script.is_empty())
             .collect();
         if scripts.is_empty() {

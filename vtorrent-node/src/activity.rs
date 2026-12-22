@@ -31,7 +31,7 @@ pub fn wallet_activity(
     }
     let scripts: HashSet<Vec<u8>> = addresses
         .iter()
-        .map(|address| chain.address_to_p2pkh_script(address))
+        .map(|address| chain.address_to_script(address))
         .filter(|script| !script.is_empty())
         .collect();
     if scripts.is_empty() {
@@ -166,5 +166,35 @@ mod tests {
         assert_eq!(entries[0].status, "confirmed");
         assert_eq!(entries[0].amount_satoshis, 10 * COIN);
         assert_eq!(entries[0].confirmations, 1);
+    }
+
+    #[test]
+    fn confirmed_activity_and_history_include_pq_outputs() {
+        let key = vtorrent_pq::PqKeypair::from_seed([9u8; 32]);
+        let address = key.address().encode();
+        let script = vtorrent_script::build_p2pqh(&key.address().hash)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let mut chain = Chain::new_regtest().unwrap();
+        let mut mempool = Mempool::new(10_000);
+        crate::testnet::build_testnet_block(&mut chain, &mut mempool, &script, 10 * COIN).unwrap();
+
+        let entries = wallet_activity(
+            &chain,
+            &mempool,
+            std::slice::from_ref(&address),
+            10,
+            1_700_000_100,
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].status, "confirmed");
+        assert_eq!(entries[0].tx_type, "receive");
+        assert_eq!(entries[0].amount_satoshis, 10 * COIN);
+
+        let history = chain.get_recent_transactions_for_addresses(&[address], 10);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].3, "receive");
+        assert_eq!(history[0].4, 10 * COIN);
     }
 }
