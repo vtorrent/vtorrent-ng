@@ -64,7 +64,7 @@ capability gaps and their priorities.
 | `notifications-design.md` | — | **SHIPPED**: toasts + feed over the event WS + swap-deadline alerts (`/swap/deadlines`) |
 | `atomic-swap-ux-design.md` | — | guided wizard + deadline tracker |
 | `payment-requests-design.md` | — | **SHIPPED** (`7ed7560`): VTR URI + receive QR; request matching pending |
-| `wallet-organization-design.md` | — | **PARTIAL** (`5b86513`): contacts + tx notes shipped; full-history fix pending multi-address wallet |
+| `wallet-organization-design.md` | — | **PARTIAL** (`5b86513`): contacts + tx notes shipped; desktop and PQ history/export fixed; cold-stake script history and multi-address RPC wallet pending |
 | `wallet-export-statements-design.md` | wallet-organization, earnings-view | **PARTIAL** (`314fb1a`): CSV/JSON export; period statements pending |
 | `staking-efficiency-design.md` | — | stake health + consolidation |
 | `staking-pools-design.md` | cold-staking | trustless delegation first |
@@ -101,13 +101,15 @@ capability gaps and their priorities.
 - **Cold-staking unlocks:** watch-only, hardware-signing, multisig, pools.
 - **Verification unlocks:** reputation, micropayments (both consume verified
   receipts).
-- **Wallet-organization fixes a bug** (`get_transactions` change-address-only)
-  that also blocks `wallet-export-statements`.
+- **Wallet-organization remaining history work:** desktop history and activity
+  include all `V…` and `Q…` wallet keys; RPC history and export cover the hot
+  wallet's `V…` change and `Q…` addresses. Cold-stake P2CS/P2PQCS script
+  history and a multi-address RPC wallet remain.
 - **Network-upgrade is the gate** for every consensus change.
 
 ## 9. Suggested first three (after sign-off)
 
-1. **Wallet-organization** (fixes the history bug; unblocks export).
+1. **Wallet-organization remainder** (cold-stake script history and multi-address RPC wallet; desktop V/Q history and RPC V/Q export are shipped).
 2. **Earnings-view** (product value, no consensus).
 3. **Network-upgrade + op-return + cold-staking** (the consensus batch).
 

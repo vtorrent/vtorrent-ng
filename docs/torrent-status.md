@@ -297,8 +297,14 @@ claim more than the shipped code.
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
   limit, MSE/PE, IPv6 peer, PEX, sequential, move, port-mapping, dual-stack
-  seeder, and IPv6 DHT changes: **213 library tests and 5 integration tests**,
-  all passing.
+  seeder, IPv6 DHT, choke handoff, work-wakeup, and availability-cache changes:
+  **276 library tests and 8 integration tests**, all passing. Scheduler and
+  engine-accounting tests cover immediate and later-advertiser partial-piece
+  handoff, unchoke preservation, stalled-owner reclamation, work-version
+  wakeups, and availability-count synchronization.
+- `cargo test --workspace --all-features` on the combined local stack:
+  **2,524 passed, 0 failed, 15 ignored across 76 targets** before the final
+  SelectField-only placement change.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -342,9 +348,10 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **138 tests**, including the earnings summary/CSV helper, export
+- Frontend: **347 tests**, including the earnings summary/CSV helper, export
   action, settlement-failure notice, port-mapping notices and preference,
-  sequential toggle, move action, and the full desktop session shape.
+  sequential toggle, move action, SelectField reset/viewport placement/live
+  repositioning, and the full desktop session shape.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`
@@ -358,13 +365,14 @@ claim more than the shipped code.
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
   and restored the index after a restart.
-- Desktop settlement and tools: **141 Tauri tests**, including the
+- Desktop settlement and tools: **194 Tauri tests**, including the
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, creator/tracker/adopt command validation, stale
   tracker cleanup, and persisted settlement limits.
-- UI: **115 Vitest tests**, lint, TypeScript, and build clean, including the
-  creator, adoption, tracker, catalog, and settings panels.
-- Torrent tools: **36 tests** in `tools/torrent-tools`, including real HTTP
+- UI: **347 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+  chunk warnings only), including the creator, adoption, tracker, catalog,
+  SelectField and settings panels.
+- Torrent tools: **38 tests** in `tools/torrent-tools`, including real HTTP
   tracker security tests, TLS and certificate reload, per-label rate limits,
   token validation, and the 2-seeder/1-leecher swarm.
 - **Multi-peer soak workload:** node2 adopted a 4 MiB, 16-piece torrent
