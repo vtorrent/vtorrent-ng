@@ -134,13 +134,60 @@ pub fn is_public_http_tracker_url(raw: &str) -> bool {
     let Some(host) = parsed.host_str() else {
         return false;
     };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
     let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if bare.parse::<std::net::IpAddr>().is_err() && !host.contains('.') {
+        return false;
+    }
     !(matches!(
         host.as_str(),
         "localhost" | "ip6-localhost" | "ip6-loopback"
     ) || host.ends_with(".localhost")
         || host.ends_with(".local")
         || host.ends_with(".internal"))
+}
+
+/// Check the complete public-target policy for a plain HTTP(S) tracker,
+/// including resolving a hostname to public socket addresses. This matches the
+/// policy applied by the tracker client before it pins and connects.
+pub async fn validate_public_http_tracker_url(raw: &str) -> Result<()> {
+    if !is_public_http_tracker_url(raw) {
+        return Err(TorrentError::TrackerError(
+            "Tracker URL is not a public HTTP(S) endpoint".into(),
+        ));
+    }
+    let parsed = reqwest::Url::parse(raw)
+        .map_err(|e| TorrentError::TrackerError(format!("Invalid tracker URL: {}", e)))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| TorrentError::TrackerError("Tracker URL has no host".into()))?;
+    let literal = host.trim_start_matches('[').trim_end_matches(']');
+    if literal.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| {
+            TorrentError::TrackerError(format!("Cannot resolve tracker host {}: {}", host, e))
+        })?
+        .collect();
+    if addrs.is_empty() {
+        return Err(TorrentError::TrackerError(format!(
+            "Tracker host {} did not resolve",
+            host
+        )));
+    }
+    for addr in addrs {
+        if is_non_public(addr.ip()) {
+            return Err(TorrentError::TrackerError(format!(
+                "Tracker host {} resolves to non-public address {}",
+                host,
+                addr.ip()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Check the original spelling before URL parsing can normalize a private path away.

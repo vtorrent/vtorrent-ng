@@ -2440,6 +2440,8 @@ mod tests {
         let cancel = tokio_util::sync::CancellationToken::new();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let notify = std::sync::Mutex::new(Some(tx));
+        let verified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let callback_verified = Arc::clone(&verified);
         let task_cancel = cancel.clone();
         let task_dir = dir.path().to_owned();
         let task = tokio::spawn(async move {
@@ -2448,6 +2450,7 @@ mod tests {
                 &task_dir,
                 &task_cancel,
                 &move |piece| {
+                    callback_verified.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if piece == 0 {
                         if let Some(sender) = notify.lock().unwrap().take() {
                             let _ = sender.send(());
@@ -2461,10 +2464,71 @@ mod tests {
         cancel.cancel();
         let error = task.await.unwrap().unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        let callback_verified = verified.load(std::sync::atomic::Ordering::SeqCst);
+        assert!((1..128).contains(&callback_verified));
         assert!(
             !dir.path().join("payload/.vtorrent-torrent").exists(),
             "cancelled adoption claimed the directory after verification"
         );
+    }
+
+    #[tokio::test]
+    async fn cancelling_owned_or_unowned_partial_adoption_prevents_resume_commit() {
+        for owned in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut info = recheck_metainfo();
+            info.piece_count = 128;
+            info.total_size = 512;
+            info.files[0].length = 512;
+            info.pieces = vec![info.pieces[0]; 128];
+            let payload = dir.path().join("payload");
+            std::fs::create_dir(&payload).unwrap();
+            let mut data = b"good".repeat(127);
+            data.extend_from_slice(b"oops");
+            std::fs::write(payload.join("data"), data).unwrap();
+            if owned {
+                std::fs::write(
+                    payload.join(".vtorrent-torrent"),
+                    format!("v1:{}\n", hex::encode(info.info_hash)),
+                )
+                .unwrap();
+            }
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let notify = std::sync::Mutex::new(Some(tx));
+            let verified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let callback_verified = Arc::clone(&verified);
+            let task_cancel = cancel.clone();
+            let task_dir = dir.path().to_owned();
+            let task = tokio::spawn(async move {
+                vtorrent_torrent::engine_disk::adopt_for_download_observed(
+                    &info,
+                    &task_dir,
+                    &task_cancel,
+                    &move |piece| {
+                        callback_verified.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if piece == 0 {
+                            if let Some(sender) = notify.lock().unwrap().take() {
+                                let _ = sender.send(());
+                            }
+                        }
+                    },
+                )
+                .await
+            });
+            rx.await.unwrap();
+            cancel.cancel();
+            let error = task.await.unwrap().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+            let callback_verified = verified.load(std::sync::atomic::Ordering::SeqCst);
+            assert!((1..128).contains(&callback_verified), "owned={owned}");
+            assert_eq!(payload.join(".vtorrent-torrent").exists(), owned);
+            assert!(!vtorrent_torrent::engine_disk::resume_file_path(
+                dir.path(),
+                &recheck_metainfo().info_hash
+            )
+            .exists());
+        }
     }
 
     #[tokio::test]

@@ -619,8 +619,8 @@ pub async fn run_seeder(
 struct TrackerAnnounceState {
     started: bool,
     announced_port: Option<u16>,
-    last_success: Option<std::time::Instant>,
-    retry_at: Option<std::time::Instant>,
+    last_success: Option<tokio::time::Instant>,
+    retry_at: Option<tokio::time::Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -631,14 +631,14 @@ enum AnnounceOutcome {
 }
 
 impl TrackerAnnounceState {
-    fn due_event(&self, port: u16, now: std::time::Instant) -> Option<AnnounceEvent> {
+    fn due_event(&self, port: u16, now: tokio::time::Instant) -> Option<AnnounceEvent> {
         if self.retry_at.is_some_and(|retry| now < retry) {
             return None;
         }
         let port_changed = self.announced_port != Some(port);
         let regular_due = self
             .last_success
-            .is_none_or(|last| now.duration_since(last) >= ANNOUNCE_INTERVAL);
+            .is_none_or(|last| now >= last + ANNOUNCE_INTERVAL);
         if !port_changed && !regular_due {
             return None;
         }
@@ -649,19 +649,35 @@ impl TrackerAnnounceState {
         })
     }
 
-    fn record(&mut self, port: u16, now: std::time::Instant, outcome: AnnounceOutcome) {
+    fn record(&mut self, port: u16, finished: tokio::time::Instant, outcome: AnnounceOutcome) {
         match outcome {
             AnnounceOutcome::Delivered | AnnounceOutcome::NoTrackers => {
                 self.started = true;
                 self.announced_port = Some(port);
-                self.last_success = Some(now);
+                self.last_success = Some(finished);
                 self.retry_at = None;
             }
             AnnounceOutcome::Failed => {
-                self.retry_at = Some(now + ANNOUNCE_RETRY);
+                self.retry_at = Some(finished + ANNOUNCE_RETRY);
             }
         }
     }
+}
+
+async fn announce_if_due<F, Fut>(
+    state: &mut TrackerAnnounceState,
+    port: u16,
+    now: tokio::time::Instant,
+    announce: F,
+) -> Option<(AnnounceEvent, AnnounceOutcome)>
+where
+    F: FnOnce(AnnounceEvent) -> Fut,
+    Fut: std::future::Future<Output = AnnounceOutcome>,
+{
+    let event = state.due_event(port, now)?;
+    let outcome = announce(event).await;
+    state.record(port, tokio::time::Instant::now(), outcome);
+    Some((event, outcome))
 }
 
 /// Announce every registered torrent promptly, then keep re-announcing.
@@ -702,12 +718,13 @@ fn spawn_tracker_announces(
                 .announce_port(fallback_port);
             for torrent in &torrents {
                 let state = states.entry(torrent.metainfo.info_hash).or_default();
-                let now = std::time::Instant::now();
-                let Some(event) = state.due_event(port, now) else {
+                let due = announce_if_due(state, port, tokio::time::Instant::now(), |event| {
+                    announce_to_trackers(&torrent.metainfo, port, peer_id, event)
+                })
+                .await;
+                if due.is_none() {
                     continue;
-                };
-                let outcome = announce_to_trackers(&torrent.metainfo, port, peer_id, event).await;
-                state.record(port, now, outcome);
+                }
                 // The tracker path is optional for small swarms. Advertise
                 // the seeder in the public DHT too, so peers can find it
                 // when every tracker is down or the magnet has no tracker.
@@ -1284,12 +1301,16 @@ mod tests {
         (conn, server)
     }
 
-    #[test]
-    fn tracker_announce_state_retries_failed_changes_and_lease_loss() {
-        let start = std::time::Instant::now();
+    #[tokio::test]
+    async fn tracker_announce_state_retries_failed_changes_and_lease_loss() {
+        let start = tokio::time::Instant::now();
         let mut state = TrackerAnnounceState::default();
         assert_eq!(state.due_event(40_000, start), Some(AnnounceEvent::Started));
         state.record(40_000, start, AnnounceOutcome::Delivered);
+        assert_eq!(
+            state.due_event(50_000, start + Duration::from_secs(100)),
+            Some(AnnounceEvent::None)
+        );
         assert_eq!(
             state.due_event(40_000, start + Duration::from_secs(1_799)),
             None
@@ -1338,9 +1359,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn trackerless_torrents_keep_the_normal_announce_interval() {
-        let start = std::time::Instant::now();
+    #[tokio::test]
+    async fn trackerless_torrents_keep_the_normal_announce_interval() {
+        let start = tokio::time::Instant::now();
         let mut state = TrackerAnnounceState::default();
         assert_eq!(state.due_event(40_000, start), Some(AnnounceEvent::Started));
         state.record(40_000, start, AnnounceOutcome::NoTrackers);
@@ -1350,6 +1371,60 @@ mod tests {
         );
         assert_eq!(
             state.due_event(40_000, start + Duration::from_secs(1_800)),
+            Some(AnnounceEvent::None)
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_announce_attempts_measure_retry_and_interval_from_completion() {
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        let mut state = TrackerAnnounceState::default();
+        let failed = announce_if_due(&mut state, 40_000, start, |event| async move {
+            assert_eq!(event, AnnounceEvent::Started);
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            AnnounceOutcome::Failed
+        })
+        .await;
+        assert_eq!(
+            failed,
+            Some((AnnounceEvent::Started, AnnounceOutcome::Failed))
+        );
+        let retry = state
+            .retry_at
+            .expect("failed attempt must schedule a retry");
+        assert!(retry >= start + Duration::from_secs(150));
+        assert_eq!(
+            state.due_event(40_000, start + Duration::from_secs(149)),
+            None
+        );
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let retry_now = tokio::time::Instant::now();
+        assert!(retry_now >= retry);
+        assert_eq!(
+            state.due_event(40_000, retry_now),
+            Some(AnnounceEvent::Started)
+        );
+        let delivered = announce_if_due(&mut state, 40_000, retry_now, |event| async move {
+            assert_eq!(event, AnnounceEvent::Started);
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            AnnounceOutcome::Delivered
+        })
+        .await;
+        assert_eq!(
+            delivered,
+            Some((AnnounceEvent::Started, AnnounceOutcome::Delivered))
+        );
+        let finished = state
+            .last_success
+            .expect("successful attempt must record completion");
+        assert!(finished >= start + Duration::from_secs(240));
+        assert_eq!(
+            state.due_event(40_000, finished + Duration::from_secs(1_799)),
+            None
+        );
+        assert_eq!(
+            state.due_event(40_000, finished + Duration::from_secs(1_800)),
             Some(AnnounceEvent::None)
         );
     }

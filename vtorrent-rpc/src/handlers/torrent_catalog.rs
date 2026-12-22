@@ -108,13 +108,22 @@ fn catalog_session_eligible(session: &TorrentSession) -> bool {
     !meta.is_private && session.can_seed() && session.selected_bytes_total == meta.total_size
 }
 
-fn catalog_tracker(session: &TorrentSession) -> Option<String> {
-    session
+async fn catalog_tracker(session: &TorrentSession) -> Option<String> {
+    for url in session
         .metainfo
         .all_trackers()
         .into_iter()
         .take(vtorrent_torrent::tracker::SEED_TRACKER_ATTEMPTS)
-        .find(|url| publishable_tracker(url))
+    {
+        if publishable_tracker(&url)
+            && vtorrent_torrent::tracker::validate_public_http_tracker_url(&url)
+                .await
+                .is_ok()
+        {
+            return Some(url);
+        }
+    }
+    None
 }
 
 pub(super) async fn catalog_preview(
@@ -145,7 +154,7 @@ pub(super) async fn catalog_preview(
     }
     Some(CatalogPreview {
         name: catalog_name(&meta.name).to_owned(),
-        tracker: catalog_tracker(session),
+        tracker: catalog_tracker(session).await,
     })
 }
 
@@ -1224,6 +1233,7 @@ mod tests {
             "udp://example.com:80",
             "http://127.0.0.1/announce",
             "http://localhost/announce",
+            "http://router/announce",
             "https://seed.localhost/announce",
             "https://tracker.local/announce",
             "https://tracker.internal/announce",

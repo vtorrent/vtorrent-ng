@@ -806,8 +806,8 @@ enabled.
 The node uses the first eligible URL among the first eight unique trackers for
 a second output. It accepts only plain public `http://` and `https://`
 endpoints up to 74 bytes with an empty path, `/` or `/announce`. It skips user
-information, queries, fragments, custom paths, non-public literal addresses,
-UDP trackers and later trackers. If no URL qualifies, the listing costs 1 sat
+information, queries, fragments, custom paths, non-public addresses (including
+resolved hostnames), UDP trackers and later trackers. If no URL qualifies, the listing costs 1 sat
 plus the fee and downloaders may have trouble finding peers. Public testnet
 disables DHT. Check the preview for identifying information in the name and
 host.

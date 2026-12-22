@@ -206,7 +206,7 @@ claim more than the shipped code.
   Both desktop and HTTP check that the full torrent is a live registered public
   seed below the seed-ratio limit, with a matching reviewed session and tracker
   selection. A partial selection at 100% does not qualify. Only the first
-  eligible plain public HTTP(S) tracker among the first eight is published;
+  eligible plain public HTTP(S) tracker whose host resolves publicly among the first eight is published;
   otherwise the listing is trackerless and warns before approval.
   If the wallet locks or the active key changes before signing, the desktop
   clears the selection and credentials while keeping the last submitted

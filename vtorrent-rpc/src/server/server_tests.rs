@@ -523,8 +523,8 @@ async fn catalog_publishes_the_first_plain_tracker_shown_in_the_preview() {
     let (state, mut relayed) = catalog_publisher().await;
     let app = build_router(state.clone());
     let mut seed = catalog_seed();
-    seed.metainfo.announce = Some("https://tracker.example/custom/announce".into());
-    let plain = "https://backup.example/announce";
+    seed.metainfo.announce = Some("https://9.9.9.9/custom/announce".into());
+    let plain = "https://8.8.8.8/announce";
     seed.metainfo.announce_list = vec![vec![plain.into(), "udp://other.example:80".into()]];
     let request = catalog_request(&seed);
     add_catalog_seed(&state, seed).await;
@@ -551,7 +551,7 @@ async fn catalog_preview_and_signed_outputs_omit_tracker_credentials() {
     let app = build_router(state.clone());
     let mut seed = catalog_seed();
     seed.metainfo.name = "é".repeat(26);
-    seed.metainfo.announce = Some("https://tracker.example/announce?token=synthetic".into());
+    seed.metainfo.announce = Some("https://8.8.8.8/announce?token=synthetic".into());
     let request = catalog_request(&seed);
     add_catalog_seed(&state, seed).await;
     let (_, sessions) = get(app.clone(), "/api/v1/torrent/sessions").await;
@@ -578,10 +578,12 @@ async fn catalog_preview_and_signed_outputs_omit_tracker_credentials() {
 #[tokio::test]
 async fn catalog_preview_omits_unregistered_ratio_limited_and_unusable_trackers() {
     use vtorrent_torrent::session::SessionState;
-    let http = "https://backup.example/announce";
+    let http = "https://8.8.8.8/announce";
     let udp = "udp://tracker.example:6969/announce";
     let local = "http://127.0.0.1:8080/announce";
-    for case in ["disabled", "ratio", "udp", "ninth", "local", "paused"] {
+    for case in [
+        "disabled", "ratio", "udp", "ninth", "local", "hostname", "paused",
+    ] {
         let (state, _relayed) = catalog_publisher().await;
         let app = build_router(state.clone());
         let mut seed = catalog_seed();
@@ -600,6 +602,9 @@ async fn catalog_preview_omits_unregistered_ratio_limited_and_unusable_trackers(
         if case == "udp" {
             seed.metainfo.announce = Some(udp.into());
             seed.metainfo.announce_list = vec![vec![http.into()]];
+        }
+        if case == "hostname" {
+            seed.metainfo.announce = Some("http://127.0.0.1.nip.io/announce".into());
         }
         if case == "ninth" {
             seed.metainfo.announce = None;
@@ -626,7 +631,7 @@ async fn catalog_preview_omits_unregistered_ratio_limited_and_unusable_trackers(
         match case {
             "disabled" | "ratio" | "paused" => assert!(preview.is_null(), "{case}"),
             "udp" | "local" => assert_eq!(preview["tracker"], http, "{case}"),
-            "ninth" => assert!(preview["tracker"].is_null(), "{case}"),
+            "ninth" | "hostname" => assert!(preview["tracker"].is_null(), "{case}"),
             _ => unreachable!(),
         }
     }
@@ -637,12 +642,12 @@ async fn catalog_requires_matching_selection_and_releases_cooldown_on_failed_adm
     let (state, mut relayed) = catalog_publisher().await;
     let app = build_router(state.clone());
     let mut seed = catalog_seed();
-    let tracker = "https://tracker.example/announce";
+    let tracker = "https://8.8.8.8/announce";
     seed.metainfo.announce = Some(tracker.into());
     let request = catalog_request(&seed);
     add_catalog_seed(&state, seed).await;
     let mut wrong = request.clone();
-    wrong["selection"]["tracker"] = "https://other.example/announce".into();
+    wrong["selection"]["tracker"] = "https://1.1.1.1/announce".into();
     let (status, _) = post_json(app.clone(), CATALOG_ANNOUNCE, wrong).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(relayed.try_recv().is_err());
@@ -669,7 +674,7 @@ async fn catalog_reports_unrelayed_local_admission() {
     state.tx_submit = None;
     let app = build_router(state.clone());
     let mut seed = catalog_seed();
-    seed.metainfo.announce = Some("https://tracker.example/announce".into());
+    seed.metainfo.announce = Some("https://8.8.8.8/announce".into());
     let request = catalog_request(&seed);
     add_catalog_seed(&state, seed).await;
     let (status, response) = post_json(app, CATALOG_ANNOUNCE, request).await;
@@ -684,7 +689,7 @@ async fn catalog_announcement_requires_hot_wallet_auth_and_mempool_admission_acc
     let (state, mut relayed) = catalog_publisher().await;
     let app = build_router(state.clone());
     let mut seed = catalog_seed();
-    seed.metainfo.announce = Some("https://tracker.example/announce".into());
+    seed.metainfo.announce = Some("https://8.8.8.8/announce".into());
     let mut request = catalog_request(&seed);
     request.as_object_mut().unwrap().remove("selection");
     add_catalog_seed(&state, seed).await;

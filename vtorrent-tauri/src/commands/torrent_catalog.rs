@@ -146,8 +146,8 @@ mod tests {
             b"d4:infod6:lengthi4096e4:name6:sample12:piece lengthi4096e6:pieces20:12345678901234567890ee",
         ).unwrap();
         let hash = meta.info_hash;
-        let tracker = "https://tracker.example/announce";
-        meta.announce = Some("https://tracker.example/announce?token=synthetic".into());
+        let tracker = "https://8.8.8.8/announce";
+        meta.announce = Some("https://8.8.8.8/announce?token=synthetic".into());
         meta.announce_list = vec![vec![tracker.into()]];
         let mut seed = TorrentSession::new(meta, address.clone());
         seed.state = SessionState::Seeding;
