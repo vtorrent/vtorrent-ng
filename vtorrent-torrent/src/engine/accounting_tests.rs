@@ -411,7 +411,6 @@ async fn choke_hands_a_partial_piece_to_a_second_peer() {
         .await
         .expect("Choke must hand off the partial piece when another peer has it");
 
-        second.send(&PeerMessage::KeepAlive).await.unwrap();
         let (handoff_begin, handoff_len) =
             tokio::time::timeout(Duration::from_secs(2), request(&mut second))
                 .await

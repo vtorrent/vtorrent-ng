@@ -11,8 +11,10 @@ claim more than the shipped code.
   remote `Unchoke` and releases unanswered leases on `Choke`. A partial piece
   held by a choking peer is released for another advertising peer instead of
   waiting for the stall timeout; when the choking peer is the only source, its
-  partial data is kept until it unchokes or the stall timeout elapses. The
-  client also has rarest-first block scheduling, SHA-1 piece verification,
+  partial data is kept until it unchokes or the stall timeout elapses. Idle
+  peer tasks wake immediately when work is released or a peer advertises new
+  availability. The client also has rarest-first block scheduling, SHA-1 piece
+  verification,
   resume files, disk-failure handling, rate limits, and the seed-ratio target.
   Tracker peers are converted to
   `SocketAddr` so IPv6 addresses are bracketed correctly.

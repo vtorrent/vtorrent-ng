@@ -3,6 +3,7 @@
 use crate::metainfo::{FilePriority, TorrentFile};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 /// How long a block request stays "in flight" without a response before the
 /// lease expires and the block becomes requestable again. Covers peers that
@@ -361,6 +362,11 @@ pub struct SchedulerState {
     /// attacker could otherwise make every peer task hold a maximum-size
     /// partial piece at the same time.
     assembling_bytes: usize,
+    /// Monotonic version incremented whenever work may have become available
+    /// for an idle peer task, such as a released lease, an exited owner or a
+    /// newly advertised piece. Peer tasks wait on this instead of only polling
+    /// at the end of their receive timeout.
+    work: watch::Sender<u64>,
 }
 
 /// Aggregate in-flight assembly budget shared by every peer task.
@@ -390,7 +396,18 @@ impl SchedulerState {
             stalled: HashMap::new(),
             writing_pieces: std::collections::HashSet::new(),
             assembling_bytes: 0,
+            work: watch::channel(0).0,
         }
+    }
+
+    /// Subscribe to scheduler work-availability changes.
+    pub fn subscribe_work(&self) -> watch::Receiver<u64> {
+        self.work.subscribe()
+    }
+
+    pub(crate) fn signal_work(&self) {
+        self.work
+            .send_modify(|version| *version = version.wrapping_add(1));
     }
 
     pub fn set_selection(&mut self, selection: PieceSelection) {
@@ -504,6 +521,7 @@ impl SchedulerState {
             }
         }
         self.requested_blocks.retain(|_, leases| !leases.is_empty());
+        let released_work = !released_pieces.is_empty();
         for piece in released_pieces {
             self.piece_owner.remove(&piece);
             self.tracker.clear_requested(piece);
@@ -523,6 +541,7 @@ impl SchedulerState {
             })
             .map(|(piece, owner)| (*piece, owner.task))
             .collect();
+        let stalled_work = !stalled.is_empty();
         for (piece, task) in stalled {
             self.piece_owner.remove(&piece);
             self.requested_blocks.remove(&piece);
@@ -533,6 +552,9 @@ impl SchedulerState {
             tracing::debug!(piece, "Reclaiming a stalled piece from its peer task");
         }
         self.stalled.retain(|_, until| *until > now);
+        if released_work || stalled_work {
+            self.signal_work();
+        }
     }
 
     /// Pick a piece this peer can make progress on.
@@ -704,6 +726,7 @@ impl SchedulerState {
                 reclaimed_pieces.push(*piece);
             }
         }
+        let work_changed = !released_pieces.is_empty() || !reclaimed_pieces.is_empty();
         for piece in released_pieces {
             self.requested_blocks.remove(&piece);
             if self
@@ -725,6 +748,9 @@ impl SchedulerState {
                 .insert((piece, peer), now + PIECE_STALL_COOLDOWN);
             tracing::debug!(piece, "Handing a choked partial piece to another peer task");
         }
+        if work_changed {
+            self.signal_work();
+        }
     }
 
     /// Release every piece a task was assembling, making its blocks requestable
@@ -739,10 +765,14 @@ impl SchedulerState {
             .filter(|(_, owner)| owner.task == peer)
             .map(|(piece, _)| *piece)
             .collect();
+        let work_changed = !owned.is_empty();
         for piece in owned {
             self.requested_blocks.remove(&piece);
             self.piece_owner.remove(&piece);
             self.tracker.clear_requested(piece);
+        }
+        if work_changed {
+            self.signal_work();
         }
     }
 
@@ -760,6 +790,7 @@ impl SchedulerState {
         self.piece_owner.remove(&piece);
         self.tracker.clear_requested(piece);
         self.stalled.retain(|(index, _), _| *index != piece);
+        self.signal_work();
     }
 
     /// Mark a block as no longer in flight (e.g. on cancel).
@@ -806,7 +837,11 @@ impl SchedulerState {
 
     /// Undo a provisional `mark_have` when the disk write fails.
     pub fn mark_not_have(&mut self, index: u32) {
+        let was_have = self.tracker.has_piece(index);
         self.tracker.mark_not_have(index);
+        if was_have {
+            self.signal_work();
+        }
     }
 }
 
@@ -1139,6 +1174,23 @@ mod tests {
             next_begin, 0,
             "the receiving peer fetches the handed-off piece from the first block"
         );
+    }
+
+    #[test]
+    fn releasing_work_notifies_waiting_peers() {
+        let mut state = SchedulerState::new(1);
+        let peer = [1u8; 20];
+        state.tracker.set_peer_bitfield(peer, &[0x80]);
+        let mut work = state.subscribe_work();
+        assert!(!work.has_changed().unwrap());
+        let len = |_: u32| 32 * 1024u64;
+        assert!(state.next_block(&len, peer).is_some());
+        assert!(!work.has_changed().unwrap());
+
+        state.release_in_flight(peer);
+        assert!(work.has_changed().unwrap());
+        work.borrow_and_update();
+        assert!(!work.has_changed().unwrap());
     }
 
     #[test]

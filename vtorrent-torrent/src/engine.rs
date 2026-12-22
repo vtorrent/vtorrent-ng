@@ -1296,11 +1296,15 @@ fn record_peer_bitfield(
         return;
     }
     *bitfield_seen = true;
-    scheduler
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .tracker
-        .set_peer_bitfield(task_id, bits);
+    let mut sched = scheduler.lock().unwrap_or_else(|e| e.into_inner());
+    sched.tracker.set_peer_bitfield(task_id, bits);
+    sched.signal_work();
+}
+
+fn record_peer_have(scheduler: &Arc<StdMutex<SchedulerState>>, task_id: [u8; 20], index: u32) {
+    let mut sched = scheduler.lock().unwrap_or_else(|e| e.into_inner());
+    sched.tracker.set_peer_have(task_id, index);
+    sched.signal_work();
 }
 
 /// Drive a single peer connection: exchange bitfields, request blocks, and
@@ -1432,11 +1436,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                     continue;
                 }
                 PeerMessage::Have { index } => {
-                    scheduler
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tracker
-                        .set_peer_have(task_id, index);
+                    record_peer_have(&scheduler, task_id, index);
                     continue;
                 }
                 PeerMessage::Unchoke => {
@@ -1507,11 +1507,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         continue;
                     }
                     PeerMessage::Have { index } => {
-                        scheduler
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tracker
-                            .set_peer_have(task_id, index);
+                        record_peer_have(&scheduler, task_id, index);
                         continue;
                     }
                     PeerMessage::Unchoke => {
@@ -1583,6 +1579,10 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
         std::time::Duration::from_secs(900),
     );
     let mut accepted_bytes: u64 = 0;
+    let mut work = scheduler
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .subscribe_work();
 
     loop {
         if cancel.is_cancelled() || finish.is_cancelled() {
@@ -1767,11 +1767,13 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
             }
             None => {
                 // A task with no remaining work can be waiting while another
-                // task completes the torrent. A 10 s slice lets the top-of-loop
-                // completion/cancel check run instead of blocking for the full
+                // task completes the torrent or releases work. The work signal
+                // wakes it immediately; the 10 s slice still runs the
+                // completion/cancel check instead of blocking for the full
                 // 180 s receive deadline.
                 tokio::select! {
                     _ = finish.cancelled() => break,
+                    _ = work.changed() => continue,
                     result = tokio::time::timeout(std::time::Duration::from_secs(10), conn.recv()) => {
                         match result {
                             Ok(result) => result,
@@ -1793,11 +1795,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 );
             }
             Ok(PeerMessage::Have { index }) => {
-                scheduler
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tracker
-                    .set_peer_have(task_id, index);
+                record_peer_have(&scheduler, task_id, index);
             }
             Ok(PeerMessage::Choke) => {
                 peer_choked = true;
