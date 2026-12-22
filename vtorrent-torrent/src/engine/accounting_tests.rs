@@ -52,9 +52,10 @@ fn transfer(dir: &std::path::Path) -> PeerTaskContext {
     }
 }
 
-async fn connect(
+async fn connect_with_choke(
     ctx: &PeerTaskContext,
     peer: &str,
+    unchoke: bool,
 ) -> (PeerConnection, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let task = tokio::spawn(run_peer_task(listener.local_addr().unwrap(), ctx.clone()));
@@ -63,8 +64,11 @@ async fn connect(
         .await
         .unwrap();
     conn.accept_reply(hash, [8; 20]).await.unwrap();
-    for message in [
-        PeerMessage::Bitfield { bits: vec![0x80] },
+    let mut messages = vec![PeerMessage::Bitfield { bits: vec![0x80] }];
+    if unchoke {
+        messages.push(PeerMessage::Unchoke);
+    }
+    messages.extend([
         PeerMessage::Extended {
             id: 0,
             payload: build_ut_vtr_handshake(OUR_UT_VTR_ID),
@@ -73,10 +77,18 @@ async fn connect(
             id: OUR_UT_VTR_ID,
             payload: build_ut_vtr_address(peer),
         },
-    ] {
+    ]);
+    for message in messages {
         conn.send(&message).await.unwrap();
     }
     (conn, task)
+}
+
+async fn connect(
+    ctx: &PeerTaskContext,
+    peer: &str,
+) -> (PeerConnection, tokio::task::JoinHandle<()>) {
+    connect_with_choke(ctx, peer, true).await
 }
 
 async fn request(conn: &mut PeerConnection) -> (u32, usize) {
@@ -277,6 +289,63 @@ async fn abandoned_piece_cannot_be_paid_to_the_original_owner() {
             ctx.sessions.read().await.list_sessions()[0].bytes_downloaded,
             PIECE
         );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn requests_wait_for_unchoke_and_choke_releases_them() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = transfer(dir.path());
+        let (mut conn, task) = connect_with_choke(&ctx, FIRST, false).await;
+
+        // No block request may be sent while the remote is choked. Drain any
+        // extension/address message from the peer task, then require silence
+        // until the peer sends Unchoke.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        loop {
+            match tokio::time::timeout_at(deadline, conn.recv()).await {
+                Ok(Ok(PeerMessage::Request { .. })) => {
+                    panic!("request sent before remote Unchoke")
+                }
+                Ok(Ok(_)) => continue,
+                Ok(Err(_)) => panic!("peer connection closed before Unchoke"),
+                Err(_) => break,
+            }
+        }
+
+        conn.send(&PeerMessage::Unchoke).await.unwrap();
+        let (first_begin, _) = tokio::time::timeout(Duration::from_secs(2), request(&mut conn))
+            .await
+            .expect("request after Unchoke");
+        assert_eq!(first_begin, 0);
+        assert_eq!(
+            ctx.scheduler.lock().unwrap().outstanding_for(ctx.task_id),
+            1
+        );
+
+        conn.send(&PeerMessage::Choke).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if ctx.scheduler.lock().unwrap().outstanding_for(ctx.task_id) == 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Choke must release unanswered block leases");
+
+        conn.send(&PeerMessage::Unchoke).await.unwrap();
+        let (retry_begin, _) = tokio::time::timeout(Duration::from_secs(2), request(&mut conn))
+            .await
+            .expect("request reissued after second Unchoke");
+        assert_eq!(retry_begin, 0);
+
+        drop(conn);
+        task.await.unwrap();
     })
     .await
     .unwrap();

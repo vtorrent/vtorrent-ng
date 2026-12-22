@@ -1359,6 +1359,11 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
     let mut peer_vtr_address: Option<String> = None;
     let mut peer_receipt_id: Option<u8> = None;
     let mut peer_pex_id: Option<u8> = None;
+    // BEP-3 peers start choked. Track the remote's choke state across the
+    // discovery messages and the main loop so requests are only sent while
+    // the peer has unchoked us. Sending before Unchoke can leave requests
+    // queued at the remote until their 90-second lease expires.
+    let mut peer_choked = true;
     let mut local_address = String::new();
     // Whether the peer's bitfield has been recorded. Declared before the
     // extension handshake because a real peer announces its pieces
@@ -1434,6 +1439,14 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         .set_peer_have(task_id, index);
                     continue;
                 }
+                PeerMessage::Unchoke => {
+                    peer_choked = false;
+                    continue;
+                }
+                PeerMessage::Choke => {
+                    peer_choked = true;
+                    continue;
+                }
                 PeerMessage::Extended { payload, .. } => {
                     // Some peers send the address before their extension
                     // handshake. Keep it rather than discarding it and making
@@ -1499,6 +1512,14 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                             .unwrap_or_else(|e| e.into_inner())
                             .tracker
                             .set_peer_have(task_id, index);
+                        continue;
+                    }
+                    PeerMessage::Unchoke => {
+                        peer_choked = false;
+                        continue;
+                    }
+                    PeerMessage::Choke => {
+                        peer_choked = true;
                         continue;
                     }
                     _ => continue,
@@ -1684,12 +1705,14 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
             next_pex = std::time::Instant::now() + std::time::Duration::from_secs(60);
         }
 
-        // Request blocks while we have pipeline capacity and pieces to fetch.
-        while in_flight
-            < scheduler
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .max_pipelined_blocks
+        // Request blocks while the peer has unchoked us, we have pipeline
+        // capacity, and there are pieces to fetch.
+        while !peer_choked
+            && in_flight
+                < scheduler
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .max_pipelined_blocks
         {
             let piece_len = |index: u32| piece_length(&metainfo, index);
             let (piece, begin, len) = {
@@ -1777,13 +1800,17 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                     .set_peer_have(task_id, index);
             }
             Ok(PeerMessage::Choke) => {
-                // Wait for unchoke; just continue.
+                peer_choked = true;
+                scheduler
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .release_in_flight(task_id);
             }
-            Ok(PeerMessage::Interested)
-            | Ok(PeerMessage::NotInterested)
-            | Ok(PeerMessage::Unchoke) => {
-                // Interest/choke bookkeeping is not required for a simple
-                // seeder; requests are served regardless.
+            Ok(PeerMessage::Unchoke) => {
+                peer_choked = false;
+            }
+            Ok(PeerMessage::Interested) | Ok(PeerMessage::NotInterested) => {
+                // A downloader only cares about the remote's choke state.
             }
             Ok(PeerMessage::Request {
                 index,

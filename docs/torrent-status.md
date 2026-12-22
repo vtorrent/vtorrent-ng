@@ -7,7 +7,8 @@ claim more than the shipped code.
 
 - **Core client** (`vtorrent-torrent`): BEP-3 `.torrent` and magnet parsing,
   BEP-9 metadata fetch, HTTP and UDP tracker announces including compact IPv6
-  peers (`peers6`), DHT `get_peers` fallback, TCP peer wire, rarest-first block
+  peers (`peers6`), DHT `get_peers` fallback, TCP peer wire that waits for the
+  remote `Unchoke` and releases unanswered leases on `Choke`, rarest-first block
   scheduling, SHA-1 piece verification, resume files, disk-failure handling,
   rate limits, and the seed-ratio target. Tracker peers are converted to
   `SocketAddr` so IPv6 addresses are bracketed correctly.
@@ -297,7 +298,10 @@ claim more than the shipped code.
   (`encrypted=true`) and seeded the same payload back to Transmission using its
   default `preferred` encryption (`encrypted=true`). The download harness found
   and fixed a zero-length leecher bitfield; the seed harness found the missing
-  MSE support. See `docs/interop-2026-12-14-transmission.md`.
+  MSE support. See `docs/interop-2026-12-14-transmission.md`. On 2026-12-22 a
+  follow-up download with the engine waiting for remote `Unchoke` completed in
+  a 60-second script run including Transmission startup and seeding setup, rather
+  than waiting out the 90-second block lease timeout.
 - qBittorrent 5.3.1 (libtorrent 2.1.3) interop: **PASS in both directions** with
   MSE/PE. `scripts/interop-qbittorrent.sh` sets qBittorrent to Require
   encryption for the reverse direction and asserts `encrypted=true` in both

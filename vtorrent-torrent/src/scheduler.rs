@@ -673,6 +673,31 @@ impl SchedulerState {
         (self.outstanding_for(peer), reclaimed)
     }
 
+    /// Release unreceived block leases owned by one peer, for example when it
+    /// chokes us. Blocks already accepted into the peer's assembler keep their
+    /// leases so the piece is not handed to another task; a completely
+    /// unreceived piece is released back to the scheduler immediately.
+    pub fn release_in_flight(&mut self, peer: [u8; 20]) {
+        let mut released_pieces = Vec::new();
+        for (piece, leases) in self.requested_blocks.iter_mut() {
+            leases.retain(|lease| lease.owner != peer || lease.received);
+            if leases.is_empty() {
+                released_pieces.push(*piece);
+            }
+        }
+        for piece in released_pieces {
+            self.requested_blocks.remove(&piece);
+            if self
+                .piece_owner
+                .get(&piece)
+                .is_some_and(|owner| owner.task == peer)
+            {
+                self.piece_owner.remove(&piece);
+            }
+            self.tracker.clear_requested(piece);
+        }
+    }
+
     /// Release every piece a task was assembling, making its blocks requestable
     /// by another task. Called when the task exits.
     pub fn release_owned(&mut self, peer: [u8; 20]) {
@@ -1007,6 +1032,58 @@ mod tests {
             Some(16 * 1024),
             "a received lease cannot be cancelled by the peer"
         );
+    }
+
+    #[test]
+    fn choking_releases_unreceived_leases_and_preserves_received_blocks() {
+        let mut state = SchedulerState::new(2);
+        let peer = [1u8; 20];
+        let other = [2u8; 20];
+        state.tracker.set_peer_bitfield(peer, &[0xC0]);
+        state.tracker.set_peer_bitfield(other, &[0xC0]);
+        let len = |_: u32| 32 * 1024u64;
+
+        let (piece, begin, _) = state.next_block(&len, peer).unwrap();
+        assert!(state.mark_received(piece, begin, peer));
+        let (_, pending_begin, _) = state.next_block(&len, peer).unwrap();
+        assert_eq!(state.outstanding_for(peer), 1);
+
+        state.release_in_flight(peer);
+        assert_eq!(state.outstanding_for(peer), 0);
+        assert_eq!(
+            state.requested_block_length(piece, begin, peer),
+            Some(16 * 1024),
+            "a received block must keep its lease"
+        );
+        assert_eq!(
+            state.requested_block_length(piece, pending_begin, peer),
+            None,
+            "an unanswered request must be released"
+        );
+        assert!(state.tracker.is_requested(piece));
+        let next = state.next_block(&len, other).unwrap();
+        assert_eq!(
+            next.0, 1,
+            "another peer cannot steal a piece holding our received block"
+        );
+    }
+
+    #[test]
+    fn choking_releases_an_unreceived_piece_for_another_peer() {
+        let mut state = SchedulerState::new(2);
+        let peer = [1u8; 20];
+        let other = [2u8; 20];
+        state.tracker.set_peer_bitfield(peer, &[0xC0]);
+        state.tracker.set_peer_bitfield(other, &[0xC0]);
+        let len = |_: u32| 32 * 1024u64;
+
+        let (piece, _, _) = state.next_block(&len, peer).unwrap();
+        assert_eq!(piece, 0);
+        assert_eq!(state.outstanding_for(peer), 1);
+        state.release_in_flight(peer);
+        assert_eq!(state.outstanding_for(peer), 0);
+        assert!(!state.tracker.is_requested(piece));
+        assert_eq!(state.select_piece(&other), Some(piece));
     }
 
     #[test]
