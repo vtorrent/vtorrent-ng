@@ -24,6 +24,9 @@ pub struct PieceTracker {
     /// Packed, not one byte per piece: 200 peers on a 1M-piece torrent would
     /// otherwise cost 200 MB just for availability.
     peer_pieces: HashMap<[u8; 20], Vec<u8>>,
+    /// Cached count of peers advertising each piece, so rarest-first selection
+    /// does not rescan every peer bitfield for every candidate piece.
+    peer_counts: Vec<u32>,
 }
 
 impl PieceTracker {
@@ -33,6 +36,7 @@ impl PieceTracker {
             have: vec![false; piece_count as usize],
             requested: vec![false; piece_count as usize],
             peer_pieces: HashMap::new(),
+            peer_counts: vec![0; piece_count as usize],
         }
     }
 
@@ -91,6 +95,22 @@ impl PieceTracker {
         for (dst, src) in have.iter_mut().zip(bits.iter()) {
             *dst = *src;
         }
+        let old = self.peer_pieces.remove(&peer_id);
+        for index in 0..self.piece_count {
+            let had = old
+                .as_deref()
+                .is_some_and(|old| Self::bits_have(old, index, self.piece_count));
+            let has = Self::bits_have(&have, index, self.piece_count);
+            if had == has {
+                continue;
+            }
+            let count = &mut self.peer_counts[index as usize];
+            if has {
+                *count = count.saturating_add(1);
+            } else {
+                *count = count.saturating_sub(1);
+            }
+        }
         self.peer_pieces.insert(peer_id, have);
     }
 
@@ -101,31 +121,43 @@ impl PieceTracker {
             return false;
         }
         let len = self.bitfield_len();
-        let entry = self
-            .peer_pieces
-            .entry(peer_id)
-            .or_insert_with(|| vec![0u8; len]);
-        let mask = 0x80 >> (index % 8);
-        let byte = &mut entry[index as usize / 8];
-        if *byte & mask != 0 {
-            return false;
+        let newly_set = {
+            let entry = self
+                .peer_pieces
+                .entry(peer_id)
+                .or_insert_with(|| vec![0u8; len]);
+            let mask = 0x80 >> (index % 8);
+            let byte = &mut entry[index as usize / 8];
+            if *byte & mask != 0 {
+                false
+            } else {
+                *byte |= mask;
+                true
+            }
+        };
+        if newly_set {
+            let count = &mut self.peer_counts[index as usize];
+            *count = count.saturating_add(1);
         }
-        *byte |= mask;
-        true
+        newly_set
     }
 
     /// Count how many peers have a given piece.
     pub fn peer_count_for(&self, index: u32) -> usize {
-        let piece_count = self.piece_count;
-        self.peer_pieces
-            .values()
-            .filter(|bits| Self::bits_have(bits, index, piece_count))
-            .count()
+        self.peer_counts.get(index as usize).copied().unwrap_or(0) as usize
     }
 
     /// Forget a peer's availability when its task exits.
     pub fn remove_peer(&mut self, peer: &[u8; 20]) {
-        self.peer_pieces.remove(peer);
+        let Some(bits) = self.peer_pieces.remove(peer) else {
+            return;
+        };
+        for index in 0..self.piece_count {
+            if Self::bits_have(&bits, index, self.piece_count) {
+                let count = &mut self.peer_counts[index as usize];
+                *count = count.saturating_sub(1);
+            }
+        }
     }
 
     /// Whether this specific peer advertised the piece.
@@ -906,6 +938,40 @@ mod tests {
         assert_eq!(tracker.peer_count_for(0), 1);
         assert_eq!(tracker.peer_count_for(1), 1);
         assert_eq!(tracker.peer_count_for(2), 0);
+    }
+
+    #[test]
+    fn availability_counts_stay_in_sync_with_peer_updates() {
+        let mut tracker = PieceTracker::new(4);
+        let first = [1u8; 20];
+        let second = [2u8; 20];
+        tracker.set_peer_bitfield(first, &[0xC0]);
+        tracker.set_peer_bitfield(second, &[0x60]);
+        assert_eq!(tracker.peer_count_for(0), 1);
+        assert_eq!(tracker.peer_count_for(1), 2);
+        assert_eq!(tracker.peer_count_for(2), 1);
+        assert_eq!(tracker.peer_count_for(3), 0);
+
+        assert!(tracker.set_peer_have(first, 2));
+        assert!(!tracker.set_peer_have(first, 2));
+        assert!(!tracker.set_peer_have(first, 4));
+        assert_eq!(tracker.peer_count_for(2), 2);
+
+        tracker.set_peer_bitfield(first, &[0x80]);
+        assert_eq!(tracker.peer_count_for(0), 1);
+        assert_eq!(tracker.peer_count_for(1), 1);
+        assert_eq!(tracker.peer_count_for(2), 1);
+        tracker.set_peer_bitfield(second, &[0x60]);
+        assert_eq!(tracker.peer_count_for(1), 1);
+        assert_eq!(tracker.peer_count_for(2), 1);
+
+        tracker.remove_peer(&second);
+        tracker.remove_peer(&second);
+        assert_eq!(tracker.peer_count_for(0), 1);
+        assert_eq!(tracker.peer_count_for(1), 0);
+        assert_eq!(tracker.peer_count_for(2), 0);
+        assert_eq!(tracker.peer_count_for(3), 0);
+        assert_eq!(tracker.peer_count_for(99), 0);
     }
 
     #[test]
