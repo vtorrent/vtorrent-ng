@@ -478,8 +478,62 @@ fn a_full_reset_discards_reservation_observations() {
         "an observation from the abandoned branch must not re-reserve the input"
     );
     assert!(
-        w.reserved_input_spent(&record.txid, record.vout),
-        "the reset dropped the observation, so the spend itself is untouched"
+        !w.reserved_input_spent(&record.txid, record.vout),
+        "a full reset must drop the stale chain-derived spend marker too"
+    );
+}
+
+#[tokio::test]
+async fn already_recorded_reserved_spend_releases_expired_contract_without_another_peer_scan() {
+    let w = BtcWallet::new([7u8; 64]);
+    let record = Utxo {
+        txid: "ce".repeat(32),
+        vout: 0,
+        value: 50_000,
+        address: "bc1qtest".into(),
+        height: 1,
+    };
+    {
+        let mut set = w.utxos.lock();
+        set.reserve_utxo(record.clone());
+        set.record_swap_contract(contract("order", Some((&record.txid, record.vout))));
+        assert!(set.note_spend(&record.txid, record.vout));
+    }
+    assert!(w
+        .scan_reserved_input_spent(&record.txid, 0, &[])
+        .await
+        .unwrap());
+    assert!(w.release_swap_reservation("order").unwrap());
+    assert!(w.swap_contract("order").is_none());
+}
+
+#[tokio::test]
+async fn full_reset_invalidates_spent_reserved_release_proof() {
+    let mut w = BtcWallet::new([7u8; 64]);
+    let record = Utxo {
+        txid: "cf".repeat(32),
+        vout: 0,
+        value: 50_000,
+        address: "bc1qtest".into(),
+        height: 1,
+    };
+    {
+        let mut set = w.utxos.lock();
+        set.reserve_utxo(record.clone());
+        set.record_swap_contract(contract("order", Some((&record.txid, record.vout))));
+        assert!(set.note_spend(&record.txid, record.vout));
+    }
+    w.reset_for_reorg_at_for_tests(None);
+    assert!(!w.reserved_input_spent(&record.txid, 0));
+    assert!(
+        !w.scan_reserved_input_spent(&record.txid, 0, &[])
+            .await
+            .unwrap(),
+        "a reset marker cannot prove a current confirmed spend"
+    );
+    assert!(
+        w.swap_contract("order").is_some(),
+        "expired recovery must stay until a fresh scan confirms the spend"
     );
 }
 

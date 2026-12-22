@@ -628,14 +628,18 @@ impl UtxoSet {
         self.utxos.retain(|u| !(u.txid == txid && u.vout == vout));
     }
 
-    /// Clear chain-derived UTXOs while preserving recovery metadata.
+    /// Clear chain-derived UTXOs and spend observations while preserving
+    /// recovery metadata.
     ///
-    /// A reorg invalidates confirmed outputs, but reservations, signed swap
-    /// transactions, contracts, and the address index are wallet state, not
-    /// chain state. Keeping them prevents a rescan from making a reserved
-    /// input selectable again and preserves recovery after restart.
+    /// A reorg invalidates confirmed outputs and observed spends, but
+    /// reservations, signed swap transactions, contracts, and the address
+    /// index are wallet state, not chain state. Keeping them prevents a rescan
+    /// from making a reserved input selectable again and preserves recovery
+    /// after restart. Confirmed reserved-input spends are rebuilt by the
+    /// rescan instead of being trusted across a reset.
     pub fn clear_chain_utxos(&mut self) {
         self.utxos.clear();
+        self.spent_reserved.clear();
     }
 
     /// Drop chain-derived UTXOs confirmed above `height`.
@@ -711,6 +715,7 @@ impl UtxoSet {
         self.undo.clear();
         self.pending_removals.clear();
         self.observed_reservation_spends.clear();
+        self.spent_reserved.clear();
     }
 
     /// Clear the height journal while retaining wallet-local sends whose
@@ -721,6 +726,9 @@ impl UtxoSet {
         let entries = std::mem::take(&mut self.undo);
         self.preserve_local_sends(entries);
         self.observed_reservation_spends.clear();
+        // Without a persisted chain lineage a recorded reserved-input spend
+        // is not current confirmation evidence; a rescan must re-observe it.
+        self.spent_reserved.clear();
     }
 
     fn preserve_local_sends(&mut self, entries: Vec<UndoEntry>) {

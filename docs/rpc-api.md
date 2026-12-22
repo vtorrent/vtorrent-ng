@@ -1074,9 +1074,10 @@ preimage. Secret revelation is rejected within one hour of BTC refund eligibilit
 including a deadline recheck after the scan and a conservative BTC chain-time check.
 Unspent VTR funding is also rechecked before signing.
 
-Browser and desktop clients allow 150 seconds for the 120-second scan plus peer
-resolution and response overhead. A client timeout is shown as an uncertain
-claim outcome until a status read reports `btc_claim_recorded` (or
+Browser HTTP clients allow 150 seconds for the 120-second scan plus peer
+resolution and response overhead; desktop IPC has no JavaScript timeout and
+relies on the backend bounds. A browser timeout is shown as an uncertain claim
+outcome until a status read reports `btc_claim_recorded` (or
 `btc_claim_recorded: false` clears the warning); the UI does not automatically
 retry the claim, and the backend rejects a duplicate recorded claim.
 

@@ -349,8 +349,9 @@ of current BTC settlement or completion of the entire swap.
 `POST /api/v1/swap/btc-reconcile` with `{"order_id":"..."}` and the configured
 API key requests a fresh BTC scan; the desktop exposes the same action. The
 network phase is bounded to 120 seconds, with one settlement scan at a time.
-Browser and desktop clients wait up to 150 seconds for verification requests so
-the 120-second scan and pre-scan peer resolution can both finish.
+Browser HTTP clients wait up to 150 seconds for verification requests so the
+120-second scan and pre-scan peer resolution can both finish; desktop IPC has
+no JavaScript timer and relies on the backend bounds.
 It reuses anchored header validation and compact-filter agreement (two distinct
 network groups outside regtest, one on regtest), but uses an isolated scan tracker,
 not the wallet's persisted UTXO cache. Downloaded blocks must match their header,

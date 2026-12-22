@@ -911,18 +911,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn already_recorded_reserved_spend_releases_expired_contract_without_another_peer_scan() {
+    async fn stale_persisted_reserved_spend_does_not_release_expired_contract() {
         let (state, _directory, contract, input_txid) = persisted_spent_reservation().await;
         let scan = release_scan(1, 20);
         let released = release_contract_with_scan(&state, &contract, &scan, &[]).await;
         assert!(
-            released,
-            "an already-recorded confirmed spend is sufficient proof when funding is absent"
+            !released,
+            "a persisted spend marker without a current scan is not confirmation proof"
         );
         let btc = state.btc_wallet.read().await;
         let wallet = btc.as_ref().unwrap();
-        assert!(wallet.swap_contract("order-1").is_none());
         assert!(!wallet.reserved_input_spent(&input_txid, 0));
+        assert!(
+            wallet.swap_contract("order-1").is_some(),
+            "late funding recovery must survive a stale persisted marker"
+        );
     }
 
     fn observation(state: BtcSettlementState, confirmations: u32) -> BtcSwapObservation {

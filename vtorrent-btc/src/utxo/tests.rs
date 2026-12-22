@@ -437,6 +437,8 @@ fn test_clear_chain_utxos_preserves_recovery_metadata() {
     let mut set = UtxoSet::new();
     set.add(utxo("a", 0, 5000));
     set.reserve("b", 0);
+    set.reserve_utxo(utxo("c", 0, 5000));
+    assert!(set.note_spend("c", 0));
     set.set_next_index(7);
     set.record_swap_transaction("tx1".into(), vec![1, 2, 3]);
     set.record_swap_contract(SwapContract {
@@ -457,6 +459,10 @@ fn test_clear_chain_utxos_preserves_recovery_metadata() {
 
     assert!(set.list().is_empty());
     assert_eq!(set.next_index(), 7);
+    assert!(
+        !set.was_reserved_spent("c", 0),
+        "chain-derived spend observations must be rebuilt by a rescan"
+    );
     assert!(set.release("b", 0), "reservation must survive a reorg");
     assert!(set.pending_swap_transactions().contains_key("tx1"));
     assert!(set.swap_contract("order1").is_some());
