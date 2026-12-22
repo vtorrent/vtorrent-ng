@@ -171,7 +171,10 @@ fn wallet_state_round_trip_preserves_swap_metadata_after_chain_reset() {
     let restored = UtxoSet::load(&path).unwrap();
 
     assert_eq!(restored.reserved_utxo("reserved", 1).unwrap().value, 5000);
-    assert!(restored.was_reserved_spent("spent", 2));
+    assert!(
+        !restored.was_reserved_spent("spent", 2),
+        "a chain reset must drop spend markers that no longer have current confirmation evidence"
+    );
     assert_eq!(restored.pending_swap_transactions()["funding"], [1, 2, 3]);
     let contract = restored.swap_contract("order").unwrap();
     assert_eq!(contract.refund_raw.as_deref(), Some([4, 5, 6].as_slice()));
