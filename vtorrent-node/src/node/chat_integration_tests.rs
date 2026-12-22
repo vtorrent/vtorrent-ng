@@ -13,6 +13,10 @@ use super::chat::{encode_chat_netmessage, ChatOverlay};
 use super::overlay::{decode_overlay_message, overlay_peer_addr};
 use super::{Node, NodeConfig, OverlayIngress};
 
+/// Serialize the reserve-then-bind window across parallel tests so two tests
+/// cannot receive the same ephemeral port before either overlay binds it.
+static OVERLAY_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn free_udp_port() -> u16 {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind ephemeral UDP port");
     socket.local_addr().expect("local UDP address").port()
@@ -22,6 +26,7 @@ async fn start_overlay(
     dir: &Path,
     name: &str,
 ) -> (ChatOverlay, mpsc::Receiver<OverlayEvent>, SocketAddr) {
+    let _port_guard = OVERLAY_PORT_LOCK.lock().await;
     let port = free_udp_port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let config = OverlayConfig {
@@ -40,6 +45,7 @@ async fn overlay_node(dir: &Path) -> Node {
 }
 
 async fn node_with_chat(dir: &Path) -> (Node, mpsc::Receiver<super::OverlayChatDatagram>) {
+    let _port_guard = OVERLAY_PORT_LOCK.lock().await;
     let port = free_udp_port();
     let mut node = Node::new(NodeConfig {
         regtest: true,
