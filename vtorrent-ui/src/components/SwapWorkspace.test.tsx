@@ -606,6 +606,7 @@ describe('swap workspace', () => {
     expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Refund VTR' })).toBeNull()
     expect(backend.claimBtc).toHaveBeenCalledTimes(1)
+    expect(backend.status).toHaveBeenCalledTimes(1)
   })
 
   it('moves to recorded guidance immediately after a non-timeout claim broadcast error', async () => {

@@ -45,7 +45,11 @@ cargo "$@" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 if (( status != 0 )); then
-    echo "error: required test command failed with status $status" >&2
+    if [[ -n "${KEEP_TEST_LOG:-}" || -n "${TEST_LOG:-}" ]]; then
+        echo "error: required test command failed with status $status (log: $log)" >&2
+    else
+        echo "error: required test command failed with status $status" >&2
+    fi
     exit "$status"
 fi
 escape="$(printf '\033')"

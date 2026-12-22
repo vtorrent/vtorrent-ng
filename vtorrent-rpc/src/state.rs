@@ -719,8 +719,10 @@ impl AppState {
         self.chat_secrets.write().await.clear();
     }
 
-    /// Arm a fresh unsigned-payment generation after a successful unlock.
-    pub(crate) async fn arm_incentive_preparation(&self) {
+    /// Arm a fresh unsigned-payment generation after a successful unlock or
+    /// wallet restore. Caller must hold `wallet_chat_lock` so a concurrent lock
+    /// cannot cancel the old generation between restoring the key and arming.
+    pub async fn arm_incentive_preparation(&self) {
         *self.incentive_lock_cancel.write().await = tokio_util::sync::CancellationToken::new();
     }
 

@@ -1682,6 +1682,93 @@ async fn open_wallet_clears_prepared_sends() {
 }
 
 #[tokio::test]
+async fn open_wallet_rearms_incentive_preparation_for_a_running_node() {
+    use crate::state::NodeHandle;
+    use vtorrent_node::chain::Chain;
+    use vtorrent_rpc::incentive::ledger::IncentiveLedger;
+    use vtorrent_rpc::incentive::worker::{
+        shutdown, start, RetryPolicy, DEFAULT_INCENTIVE_BUDGET_SATS,
+        DEFAULT_INCENTIVE_PAYMENT_CAP_SATS,
+    };
+    use vtorrent_rpc::state::AppState as RpcAppState;
+    use vtorrent_torrent::incentive::{PeerBandwidthAccount, MIN_PAYMENT_SATS};
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("app");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wallet.vtr");
+    let wallet = Wallet::create("pw").unwrap();
+    let address = wallet.default_address().unwrap().to_string();
+    wallet.save(&path).unwrap();
+    state.set_app_data_dir(dir.clone());
+    *state.wallet_path.lock().unwrap() = Some(path.clone());
+
+    let mut chain = Chain::new_regtest().unwrap();
+    chain.mint_to_address(&address, 100_000_000).unwrap();
+    let rpc = RpcAppState::new();
+    *rpc.chain.lock().await = chain;
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc.clone(),
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop: tokio::sync::watch::channel(false).0,
+        tasks: Default::default(),
+    });
+
+    let info = open_wallet(
+        state.clone(),
+        path.to_string_lossy().into_owned(),
+        "pw".into(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(info.is_unlocked);
+    assert!(rpc.wallet_wif.read().await.is_some());
+    assert!(rpc.wallet_change_address.read().await.is_some());
+    assert!(
+        !rpc.incentive_lock_cancel.read().await.is_cancelled(),
+        "open_wallet must re-arm incentive preparation after locking the running node"
+    );
+
+    let incentive_dir = tempfile::tempdir().unwrap();
+    let ledger_path = incentive_dir.path().join("incentive-ledger.json");
+    let peer = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+    let mut account = PeerBandwidthAccount::new(peer.into());
+    account.unpaid_satoshis = MIN_PAYMENT_SATS;
+    let mut ledger = IncentiveLedger::default();
+    ledger.add_account(&[23; 20], peer, &account);
+    ledger.save(&ledger_path).unwrap();
+    let worker = start(
+        &rpc,
+        incentive_dir.path(),
+        DEFAULT_INCENTIVE_BUDGET_SATS,
+        DEFAULT_INCENTIVE_PAYMENT_CAP_SATS,
+        RetryPolicy::Desktop,
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if !rpc.mempool.lock().await.get_transactions().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("re-armed desktop node did not select and admit a due incentive payment");
+    assert!(shutdown(worker).await);
+    assert!(state.node.lock().await.take().is_some());
+}
+
+#[tokio::test]
 async fn direct_send_clears_prepared_sends() {
     use crate::state::{NodeHandle, PreparedSend};
     use std::sync::Arc;

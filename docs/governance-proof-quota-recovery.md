@@ -79,8 +79,8 @@ The target hash is
 
 The test is ignored by default and requires a release build because it
 replays more than 100 full-snapshot blocks and waits through two real retry
-intervals. It retains temporary artifacts on success or failure and prints
-their directory before launching the daemons.
+intervals. It retains temporary artifacts on success or failure; libtest
+captures the printed directory on a passing run unless `--nocapture` is added.
 
 ```bash
 cp release/Cargo.lock Cargo.lock

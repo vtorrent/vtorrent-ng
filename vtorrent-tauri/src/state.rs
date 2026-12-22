@@ -315,27 +315,36 @@ impl AppState {
             .map_err(|error| crate::error::TauriError::Wallet(error.to_string()))?;
         *rpc.wallet_encrypted.write().await = Some(file.encrypted);
 
-        let same_key = rpc
-            .wallet_wif
-            .read()
-            .await
-            .as_ref()
-            .is_some_and(|current| current.as_str() == wif.as_str());
-        if same_key {
-            *rpc.wallet_pq_key.write().await = Some(pq_key);
-            *rpc.wallet_pq_address.write().await = Some(pq_address);
-            *rpc.wallet_unlock_expiry.write().await = Some(0);
-            return Ok(());
+        {
+            let _guard = rpc.wallet_chat_lock.lock().await;
+            let same_key = rpc
+                .wallet_wif
+                .read()
+                .await
+                .as_ref()
+                .is_some_and(|current| current.as_str() == wif.as_str());
+            if same_key {
+                *rpc.wallet_pq_key.write().await = Some(pq_key);
+                *rpc.wallet_pq_address.write().await = Some(pq_address);
+                *rpc.wallet_unlock_expiry.write().await = Some(0);
+                if rpc.incentive_lock_cancel.read().await.is_cancelled() {
+                    rpc.arm_incentive_preparation().await;
+                }
+                return Ok(());
+            }
         }
         if let Err(error) = vtorrent_rpc::swap_recovery::restore_with_wif(rpc, &wif).await {
             rpc.lock_wallet().await;
             return Err(error.into());
         }
+        self.wallet_access()?;
+        let _guard = rpc.wallet_chat_lock.lock().await;
         *rpc.wallet_wif.write().await = Some(wif);
         *rpc.wallet_change_address.write().await = Some(address);
         *rpc.wallet_pq_key.write().await = Some(pq_key);
         *rpc.wallet_pq_address.write().await = Some(pq_address);
         *rpc.wallet_unlock_expiry.write().await = Some(0);
+        rpc.arm_incentive_preparation().await;
         Ok(())
     }
 

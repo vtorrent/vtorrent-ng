@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -125,17 +126,33 @@ class ReleasePackagingTests(unittest.TestCase):
             "scripts/spv-reorg-soak.sh",
         ):
             text = (ROOT / script).read_text()
-            self.assertIn(
-                "ensure-release-lock.sh",
-                text,
-                f"{script} must bootstrap and validate Cargo.lock",
+            source_lines = [
+                line.strip()
+                for line in text.splitlines()
+                if not line.lstrip().startswith("#")
+                and "ensure-release-lock.sh" in line
+            ]
+            self.assertTrue(
+                any(line.startswith("source ") for line in source_lines),
+                f"{script} must source ensure-release-lock.sh to bootstrap Cargo.lock",
             )
         for script in (
             "scripts/bench-gate.sh",
             "scripts/wallet-import-check.sh",
             "scripts/spv-reorg-soak.sh",
         ):
-            self.assertIn("--locked", (ROOT / script).read_text(), script)
+            text = (ROOT / script).read_text()
+            cargo_lines = [
+                line
+                for line in text.splitlines()
+                if not line.lstrip().startswith("#")
+                and re.search(r"\bcargo\s+(?:bench|build|test)\b", line)
+            ]
+            self.assertTrue(cargo_lines, f"{script} must invoke cargo")
+            self.assertTrue(
+                all("--locked" in line for line in cargo_lines),
+                f"{script} must pass --locked to every cargo invocation",
+            )
         agents = (ROOT / "AGENTS.md").read_text()
         self.assertIn("cd tools/torrent-tools && cargo test --locked", agents)
         self.assertIn("tools/torrent-tools/Cargo.lock", agents)
@@ -306,9 +323,11 @@ class ReleasePackagingTests(unittest.TestCase):
         )
         result = self._run_required(failed, log, runner_temp)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"(log: {log})", result.stderr)
         self.assertEqual(list(runner_temp.iterdir()), [])
         result = self._run_required(failed, None, runner_temp)
         self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("log:", result.stderr)
         self.assertEqual(list(runner_temp.iterdir()), [])
         result = self._run_required(
             passing, log, runner_temp, extra_env={"REQUIRED_TEST_COUNT": "2"}

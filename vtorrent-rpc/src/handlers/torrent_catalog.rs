@@ -157,7 +157,9 @@ async fn catalog_tracker_with_validator(
                 }
             }
             if let Some(index) = statuses.iter().position(|status| *status == Some(true)) {
-                return Some(urls[index].clone());
+                if statuses[..index].iter().all(Option::is_some) {
+                    return Some(urls[index].clone());
+                }
             }
         }
     }
@@ -1607,5 +1609,40 @@ mod tests {
             .unwrap();
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
         assert_eq!(rows[0].catalog_preview.as_ref().unwrap().tracker, None);
+    }
+
+    #[tokio::test]
+    async fn cached_tracker_does_not_skip_validation_of_an_earlier_tracker() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = tokio::sync::Mutex::new(std::collections::HashMap::new());
+        let urls = vec![
+            "https://first-tracker.example/announce".to_string(),
+            "https://second-tracker.example/announce".to_string(),
+        ];
+        let session = tracker_session_with(&urls);
+        cache.lock().await.insert(urls[1].clone(), (100, true));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let known = urls.clone();
+        let validator: TrackerValidator = Arc::new(move |url| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let known = known.clone();
+            Box::pin(async move { known.iter().any(|candidate| candidate == &url) })
+        });
+        let result = catalog_tracker_with_validator(
+            &cache,
+            &session,
+            false,
+            101,
+            std::time::Duration::from_millis(50),
+            validator,
+        )
+        .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the missing earlier tracker must be validated before using a cached later tracker"
+        );
+        assert_eq!(result.as_deref(), Some(urls[0].as_str()));
     }
 }

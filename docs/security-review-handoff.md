@@ -69,15 +69,16 @@ The real-bitcoind tests are ignored by default and need the
 `vtr-btc-regtest` container with block filters enabled:
 
 ```bash
-TMPDIR=/tmp/opencode cargo test -p vtorrent-daemon --release --features test-util \
+cp release/Cargo.lock Cargo.lock
+TMPDIR=/tmp/opencode cargo test --locked -p vtorrent-daemon --release --features test-util \
     --test process_recovery independent_daemons_agree_on_btc_spv_tip_and_reorg \
-    -- --ignored --nocapture
-TMPDIR=/tmp/opencode cargo test -p vtorrent-daemon --release --features test-util \
+    -- --ignored
+TMPDIR=/tmp/opencode cargo test --locked -p vtorrent-daemon --release --features test-util \
     --test process_recovery multi_node_htlc_swap_settles_across_real_btc_spv \
-    -- --ignored --nocapture
-TMPDIR=/tmp/opencode cargo test -p vtorrent-daemon --release --features test-util \
+    -- --ignored
+TMPDIR=/tmp/opencode cargo test --locked -p vtorrent-daemon --release --features test-util \
     --test process_recovery btc_spv_drops_a_reorged_out_funding_output \
-    -- --ignored --nocapture
+    -- --ignored
 ```
 
 The proof quota recovery test also needs the container and takes about three

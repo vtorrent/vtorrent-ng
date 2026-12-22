@@ -626,8 +626,10 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
                     setBtcClaimUncertain(false)
                     setBtcClaimSubmitted(true)
                   } catch (err) {
-                    await loadStatus(selected.id)
-                    onRefresh()
+                    if (!isRpcTimeout(err)) {
+                      await loadStatus(selected.id)
+                      onRefresh()
+                    }
                     throw err
                   }
                 } else {
