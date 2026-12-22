@@ -1028,6 +1028,16 @@ async fn wallet_history_addresses(state: &AppState) -> Vec<String> {
     addresses
 }
 
+async fn wallet_history_scripts(state: &AppState) -> Vec<Vec<u8>> {
+    state
+        .cold_stake_scripts
+        .read()
+        .await
+        .iter()
+        .cloned()
+        .collect()
+}
+
 /// GET /api/v1/wallet/transactions?limit=N
 /// Returns the most recent confirmed transactions from the main chain.
 pub async fn get_transactions(
@@ -1041,14 +1051,15 @@ pub async fn get_transactions(
         .min(500);
 
     let addresses = wallet_history_addresses(&state).await;
-    let txs = if addresses.is_empty() {
+    let scripts = wallet_history_scripts(&state).await;
+    let txs = if addresses.is_empty() && scripts.is_empty() {
         Vec::new()
     } else {
         state
             .chain
             .lock()
             .await
-            .get_recent_transactions_for_addresses(&addresses, limit)
+            .get_recent_transactions_for_addresses_and_scripts(&addresses, &scripts, limit)
     };
 
     let result = txs
@@ -1078,12 +1089,14 @@ pub async fn get_activity(
         .unwrap_or(100)
         .clamp(1, 500);
     let addresses = wallet_history_addresses(&state).await;
+    let scripts = wallet_history_scripts(&state).await;
     let chain = state.chain.lock().await;
     let mempool = state.mempool.lock().await;
-    let entries = vtorrent_node::activity::wallet_activity(
+    let entries = vtorrent_node::activity::wallet_activity_with_scripts(
         &chain,
         &mempool,
         &addresses,
+        &scripts,
         limit,
         now_secs() as u32,
     );
@@ -1550,14 +1563,15 @@ pub async fn export_transactions(
     let format = params.get("format").map(String::as_str).unwrap_or("csv");
 
     let addresses = wallet_history_addresses(&state).await;
-    let rows = if addresses.is_empty() {
+    let scripts = wallet_history_scripts(&state).await;
+    let rows = if addresses.is_empty() && scripts.is_empty() {
         Vec::new()
     } else {
         state
             .chain
             .lock()
             .await
-            .get_recent_transactions_for_addresses(&addresses, limit)
+            .get_recent_transactions_for_addresses_and_scripts(&addresses, &scripts, limit)
     };
 
     let tip = state.chain.lock().await.best_height();

@@ -1192,11 +1192,37 @@ impl Chain {
         addresses: &[String],
         limit: usize,
     ) -> Vec<(String, u32, u32, String, u64, u64)> {
-        let scripts: HashSet<Vec<u8>> = addresses
+        self.get_recent_transactions_for_addresses_and_scripts(addresses, &[], limit)
+    }
+
+    pub fn get_recent_transactions_for_scripts(
+        &self,
+        scripts: &[Vec<u8>],
+        limit: usize,
+    ) -> Vec<(String, u32, u32, String, u64, u64)> {
+        self.get_recent_transactions_for_addresses_and_scripts(&[], scripts, limit)
+    }
+
+    pub fn get_recent_transactions_for_addresses_and_scripts(
+        &self,
+        addresses: &[String],
+        extra_scripts: &[Vec<u8>],
+        limit: usize,
+    ) -> Vec<(String, u32, u32, String, u64, u64)> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut scripts: HashSet<Vec<u8>> = addresses
             .iter()
             .map(|address| self.address_to_script(address))
             .filter(|script| !script.is_empty())
             .collect();
+        scripts.extend(
+            extra_scripts
+                .iter()
+                .filter(|script| !script.is_empty())
+                .cloned(),
+        );
         if scripts.is_empty() {
             return Vec::new();
         }

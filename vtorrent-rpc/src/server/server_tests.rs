@@ -2792,6 +2792,50 @@ async fn wallet_history_activity_export_include_pq_address() {
 }
 
 #[tokio::test]
+async fn wallet_history_activity_export_include_cold_stake_script() {
+    let script = vtorrent_script::standard::build_p2cs(&[1u8; 20], &[2u8; 20], 0)
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let state = AppState::new_with_shared(
+        Arc::new(tokio::sync::Mutex::new(
+            vtorrent_node::chain::Chain::new_regtest().unwrap(),
+        )),
+        Arc::new(tokio::sync::Mutex::new(
+            vtorrent_node::mempool::Mempool::new(10_000),
+        )),
+    );
+    state
+        .cold_stake_scripts
+        .write()
+        .await
+        .insert(script.clone());
+    let amount = 5 * vtorrent_node::consensus::COIN;
+    {
+        let mut chain = state.chain.lock().await;
+        let mut mempool = state.mempool.lock().await;
+        vtorrent_node::testnet::build_testnet_block(&mut chain, &mut mempool, &script, amount)
+            .unwrap();
+    }
+    let app = build_router(state);
+
+    let (status, transactions) = get(app.clone(), "/api/v1/wallet/transactions").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(transactions.as_array().unwrap().len(), 1);
+    assert_eq!(transactions[0]["amount_satoshis"].as_u64(), Some(amount));
+
+    let (status, activity) = get(app.clone(), "/api/v1/wallet/activity").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(activity[0]["amount_satoshis"].as_u64(), Some(amount));
+
+    let (status, export) = get_text(app, "/api/v1/wallet/export?format=json").await;
+    assert_eq!(status, StatusCode::OK);
+    let items: serde_json::Value = serde_json::from_str(&export).unwrap();
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["amount_sats"].as_u64(), Some(amount));
+}
+
+#[tokio::test]
 async fn swap_import_btc_funding_route_requires_api_key_when_configured() {
     let mut state = AppState::new();
     state.rpc_api_key = Some("test-key".into());

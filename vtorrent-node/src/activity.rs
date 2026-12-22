@@ -26,21 +26,42 @@ pub fn wallet_activity(
     limit: usize,
     now: u32,
 ) -> Vec<ActivityEntry> {
-    if limit == 0 || addresses.is_empty() {
+    wallet_activity_with_scripts(chain, mempool, addresses, &[], limit, now)
+}
+
+/// Merge confirmed and pending activity for addresses plus extra scripts such
+/// as wallet-owned cold-stake P2CS/P2PQCS scriptPubKeys.
+pub fn wallet_activity_with_scripts(
+    chain: &Chain,
+    mempool: &Mempool,
+    addresses: &[String],
+    extra_scripts: &[Vec<u8>],
+    limit: usize,
+    now: u32,
+) -> Vec<ActivityEntry> {
+    if limit == 0 || (addresses.is_empty() && extra_scripts.iter().all(|script| script.is_empty()))
+    {
         return Vec::new();
     }
-    let scripts: HashSet<Vec<u8>> = addresses
+    let mut scripts: HashSet<Vec<u8>> = addresses
         .iter()
         .map(|address| chain.address_to_script(address))
         .filter(|script| !script.is_empty())
         .collect();
+    scripts.extend(
+        extra_scripts
+            .iter()
+            .filter(|script| !script.is_empty())
+            .cloned(),
+    );
     if scripts.is_empty() {
         return Vec::new();
     }
+    let scripts_vec: Vec<Vec<u8>> = scripts.iter().cloned().collect();
 
     let best = chain.best_height();
     let mut entries: Vec<ActivityEntry> = chain
-        .get_recent_transactions_for_addresses(addresses, limit)
+        .get_recent_transactions_for_scripts(&scripts_vec, limit)
         .into_iter()
         .map(
             |(txid, height, timestamp, tx_type, amount, fee)| ActivityEntry {
@@ -196,5 +217,33 @@ mod tests {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].3, "receive");
         assert_eq!(history[0].4, 10 * COIN);
+    }
+
+    #[test]
+    fn confirmed_activity_and_history_include_cold_stake_scripts() {
+        let script = vtorrent_script::standard::build_p2cs(&[1u8; 20], &[2u8; 20], 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let mut chain = Chain::new_regtest().unwrap();
+        let mut mempool = Mempool::new(10_000);
+        crate::testnet::build_testnet_block(&mut chain, &mut mempool, &script, 5 * COIN).unwrap();
+
+        let entries = wallet_activity_with_scripts(
+            &chain,
+            &mempool,
+            &[],
+            std::slice::from_ref(&script),
+            10,
+            1_700_000_100,
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].status, "confirmed");
+        assert_eq!(entries[0].tx_type, "receive");
+        assert_eq!(entries[0].amount_satoshis, 5 * COIN);
+
+        let history = chain.get_recent_transactions_for_addresses_and_scripts(&[], &[script], 10);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].4, 5 * COIN);
     }
 }

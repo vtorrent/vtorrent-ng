@@ -1474,15 +1474,22 @@ fn wallet_history_addresses(wallet: &vtorrent_wallet::wallet::Wallet) -> Vec<Str
     addresses
 }
 
+fn wallet_history_scripts(wallet: &vtorrent_wallet::wallet::Wallet) -> Vec<Vec<u8>> {
+    wallet.cold_stake_scripts()
+}
+
 #[tauri::command]
 pub async fn get_activity(
     state: tauri::State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<Vec<ActivityResult>> {
-    let addresses = {
+    let (addresses, scripts) = {
         let guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
         let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
-        wallet_history_addresses(wallet)
+        (
+            wallet_history_addresses(wallet),
+            wallet_history_scripts(wallet),
+        )
     };
     let guard = state.node.lock().await;
     let handle = guard
@@ -1492,8 +1499,9 @@ pub async fn get_activity(
     let mempool = handle.rpc_state.mempool.lock().await;
     let now = vtorrent_core::time::now_secs() as u32;
     let limit = limit.unwrap_or(100).clamp(1, 500);
-    let mut entries =
-        vtorrent_node::activity::wallet_activity(&chain, &mempool, &addresses, limit, now);
+    let mut entries = vtorrent_node::activity::wallet_activity_with_scripts(
+        &chain, &mempool, &addresses, &scripts, limit, now,
+    );
     drop(chain);
     drop(mempool);
     drop(guard);
@@ -1525,10 +1533,13 @@ pub async fn get_transactions(
     state: tauri::State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<Vec<TxResult>> {
-    let addresses = {
+    let (addresses, scripts) = {
         let guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
         let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
-        wallet_history_addresses(wallet)
+        (
+            wallet_history_addresses(wallet),
+            wallet_history_scripts(wallet),
+        )
     };
     let guard = state.node.lock().await;
     let handle = guard
@@ -1536,7 +1547,7 @@ pub async fn get_transactions(
         .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
     let chain = handle.rpc_state.chain.lock().await;
     let limit = limit.unwrap_or(50);
-    let txs = chain.get_recent_transactions_for_addresses(&addresses, limit);
+    let txs = chain.get_recent_transactions_for_addresses_and_scripts(&addresses, &scripts, limit);
     let best = chain.best_height();
     Ok(txs
         .into_iter()

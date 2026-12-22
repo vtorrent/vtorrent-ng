@@ -15,6 +15,19 @@ fn history_addresses_include_v_and_pq_wallet_keys() {
 }
 
 #[test]
+fn history_scripts_include_stored_cold_stake_scripts() {
+    let mut wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let ecdsa = wallet.generate_cold_stake_keys(0, None).unwrap();
+    let pq = wallet.generate_pq_cold_stake_keys(0, None).unwrap();
+    wallet.record_cold_stake(&ecdsa);
+    wallet.record_pq_cold_stake(&pq);
+    let scripts = wallet_history_scripts(&wallet);
+    assert_eq!(scripts.len(), 2);
+    assert!(scripts.contains(&ecdsa.script_pubkey));
+    assert!(scripts.contains(&pq.script_pubkey));
+}
+
+#[test]
 fn rejects_legacy_desktop_btc_state() {
     let dir = std::env::temp_dir().join(format!("vtr-tauri-legacy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

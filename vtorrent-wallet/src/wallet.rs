@@ -1256,6 +1256,22 @@ impl Wallet {
             .any(|keys| keys.script_pubkey == script_pubkey)
     }
 
+    /// All stored P2CS and P2PQCS scriptPubKeys owned by this wallet.
+    pub fn cold_stake_scripts(&self) -> Vec<Vec<u8>> {
+        let mut scripts = Vec::new();
+        for keys in &self.data.cold_stake {
+            if !keys.script_pubkey.is_empty() {
+                scripts.push(keys.script_pubkey.clone());
+            }
+        }
+        for keys in &self.data.pq_cold_stake {
+            if !keys.script_pubkey.is_empty() {
+                scripts.push(keys.script_pubkey.clone());
+            }
+        }
+        scripts
+    }
+
     /// Check whether 2FA is enabled.
     /// Compare a candidate passphrase with the one that unlocked this wallet.
     pub fn verify_passphrase(&self, candidate: &str) -> bool {
@@ -1435,6 +1451,19 @@ mod tests {
         let debug = format!("{:?}", wallet.data);
         assert!(!debug.contains(&secret));
         assert!(debug.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn cold_stake_scripts_lists_stored_ecdsa_and_pq_scripts() {
+        let mut wallet = Wallet::create("test-passphrase").unwrap();
+        let ecdsa = generate_cold_stake_keys(0, None).unwrap();
+        let pq = generate_pq_cold_stake_keys(0, None).unwrap();
+        wallet.record_cold_stake(&ecdsa);
+        wallet.record_pq_cold_stake(&pq);
+        let scripts = wallet.cold_stake_scripts();
+        assert_eq!(scripts.len(), 2);
+        assert!(scripts.contains(&ecdsa.script_pubkey));
+        assert!(scripts.contains(&pq.script_pubkey));
     }
 
     #[test]
