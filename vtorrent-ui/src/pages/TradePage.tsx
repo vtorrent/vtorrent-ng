@@ -191,7 +191,7 @@ export default function TradePage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 bg-navy-900/60 rounded-xl p-1 w-fit">
+      <div className="flex flex-wrap gap-1 bg-navy-900/60 rounded-xl p-1 w-fit max-w-full">
         {(['orderbook', 'create', 'myorders', 'swap'] as const).map(t => (
           <button
             key={t}

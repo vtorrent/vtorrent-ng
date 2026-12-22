@@ -124,14 +124,10 @@ export default function WelcomePage() {
       <div className="flex-1 flex flex-col items-center justify-center overflow-y-auto">
       {/* Header */}
       <div className="text-center mb-7 relative">
-        <div
-          aria-hidden
-          className="absolute left-1/2 top-8 -translate-x-1/2 -translate-y-1/2 w-72 h-72 rounded-full bg-vtorrent-500/10 blur-3xl pointer-events-none"
-        />
         <div className="mb-5 flex justify-center relative">
           <AppIcon size={80} />
         </div>
-        <h1 className="text-4xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-white via-white to-vtorrent-300 mb-3">
+        <h1 className="text-4xl font-bold text-vtorrent-100 mb-3">
           vTorrent 2.0
         </h1>
         <p className="text-gray-400 text-sm max-w-xs mx-auto">

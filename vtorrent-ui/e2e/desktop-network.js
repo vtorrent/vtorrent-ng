@@ -1,14 +1,27 @@
 /* global browser, $ */
+function selectedTestnet() {
+  return browser.execute(() => {
+    const button = document.querySelector('[data-testid="network-testnet"]')
+    return button?.getAttribute('aria-pressed') === 'true'
+      && localStorage.getItem('vtr-network') === 'testnet'
+  })
+}
+
 export async function requireTestnet() {
+  const testnet = await $('[data-testid="network-testnet"]')
+  await testnet.waitForDisplayed({
+    timeout: 5000,
+    timeoutMsg: 'Testnet selection is not visible in the network picker',
+  })
+  await browser.waitUntil(
+    () => selectedTestnet(),
+    { timeout: 5000, timeoutMsg: 'Testnet selection was not saved' },
+  )
   const peers = await $('button*=Custom seed peers')
   await peers.waitForDisplayed({
     timeout: 5000,
     timeoutMsg: 'Testnet selection is not visible in the network picker',
   })
-  await browser.waitUntil(
-    () => browser.execute(() => localStorage.getItem('vtr-network') === 'testnet'),
-    { timeout: 5000, timeoutMsg: 'Testnet selection was not saved' },
-  )
 }
 
 export async function selectTestnetForCreation() {
@@ -16,8 +29,25 @@ export async function selectTestnetForCreation() {
   await createCard.waitForDisplayed({ timeout: 30000 })
   await createCard.click()
 
-  // The welcome page has the same picker as the creation form.
-  await $('#wallet-passphrase').waitForDisplayed({ timeout: 10000 })
-  await $('[data-testid="network-testnet"]').click()
+  // The welcome page has the same picker as the creation form. As with the
+  // open-wallet card, a real click can be dropped while WebKit is mapping the
+  // window, so fall back to a DOM click before proceeding.
+  const passphrase = await $('#wallet-passphrase')
+  if (!(await passphrase.isDisplayed())) {
+    await browser.execute(() => {
+      document.getElementById('card-create')?.click()
+    })
+  }
+  await passphrase.waitForDisplayed({ timeout: 10000 })
+
+  const testnet = await $('[data-testid="network-testnet"]')
+  await testnet.waitForDisplayed({ timeout: 5000 })
+  await testnet.click()
+  if (!(await selectedTestnet())) {
+    await browser.execute(() => {
+      document.querySelector('[data-testid="network-testnet"]')?.click()
+    })
+  }
   await requireTestnet()
+  await $('#wallet-passphrase-confirm').waitForDisplayed({ timeout: 5000 })
 }

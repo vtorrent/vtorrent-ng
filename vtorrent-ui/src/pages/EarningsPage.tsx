@@ -48,7 +48,7 @@ export default function EarningsPage() {
 
   return (
     <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold flex items-center gap-2">
             <Coins size={22} className="text-amber-400" /> Earnings
@@ -57,7 +57,7 @@ export default function EarningsPage() {
             Staking rewards, torrent seeding incentives, and swap activity.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-lg overflow-hidden border border-slate-700">
             {WINDOWS.map(w => (
               <button

@@ -56,7 +56,7 @@ from running fewer targets locally and from separate CI jobs.
 cd vtorrent-ui && pnpm exec playwright test
 ```
 
-Five Playwright suites, all against the browser mock, so no daemon or display is
+Six Playwright suites, all against the browser mock, so no daemon or display is
 needed. They run in the CI `frontend` job on every push.
 
 | Suite | Checks |
@@ -66,6 +66,7 @@ needed. They run in the CI `frontend` job on every push.
 | `axe.spec.ts` | axe-core WCAG 2.1 AA scan, **both themes**, public and protected screens |
 | `labels.spec.ts` | Every form control has a name that survives typing (not just a placeholder) |
 | `states.spec.ts` | Hover-state contrast and keyboard focus rings, **both themes** |
+| `layout.spec.ts` | No horizontal overflow at 375px exploratory and 900px minimum desktop widths, **both themes** |
 
 `axe` and `labels` exist because passing the first two was not enough: axe
 accepts a placeholder as a fallback name, and it only examines the resting DOM,

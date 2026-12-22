@@ -454,7 +454,7 @@ export default function DashboardPage() {
       )}
 
       {/* Page header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-white">Dashboard</h1>
           <p className="text-gray-400 text-sm mt-0.5">Your vTorrent wallet overview</p>
@@ -484,7 +484,7 @@ export default function DashboardPage() {
       </div>
 
       {/* Stats row */}
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="card">
           <p className="text-xs text-gray-400 mb-1">Total Balance</p>
           <p className="text-xl font-bold text-vtorrent-300 font-mono">{formatVTR(totalBalance)}</p>
@@ -515,7 +515,7 @@ export default function DashboardPage() {
       {/* Receive / payment request */}
       <ReceiveCard />
 
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Addresses */}
         <div className="card">
           <div className="flex items-center justify-between mb-4">

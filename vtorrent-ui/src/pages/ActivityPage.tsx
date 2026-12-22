@@ -86,7 +86,7 @@ export default function ActivityPage() {
 
   return (
     <div className="p-6 max-w-4xl mx-auto space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-white">Activity</h1>
           <p className="text-sm text-gray-400 mt-0.5">
@@ -115,7 +115,7 @@ export default function ActivityPage() {
             onChange={event => setQuery(event.target.value)}
           />
         </div>
-        <div className="flex gap-1 bg-navy-900/60 rounded-xl p-1">
+        <div className="flex flex-wrap gap-1 bg-navy-900/60 rounded-xl p-1">
           {(['all', 'broadcast', 'pending', 'confirmed', 'reorged', 'failed'] as const).map(status => (
             <button
               key={status}

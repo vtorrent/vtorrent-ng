@@ -370,7 +370,7 @@ const STEPS: { id: Step; label: string }[] = [
 function StepIndicator({ current }: StepIndicatorProps) {
   const currentIdx = STEPS.findIndex(s => s.id === current)
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {STEPS.map((s, i) => (
         <div key={s.id} className="flex items-center gap-2">
           <div className={`flex items-center gap-1.5 text-xs font-medium ${

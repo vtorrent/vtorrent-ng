@@ -33,6 +33,16 @@ async function scan(page: Page, screen: string) {
   const blocking = results.violations.filter(
     v => v.impact === 'serious' || v.impact === 'critical'
   )
+  const unresolvedContrast = results.incomplete.filter(
+    v => v.id === 'color-contrast'
+  )
+
+  if (results.incomplete.length > 0) {
+    const summary = results.incomplete
+      .map(v => `${v.id}: ${v.nodes.length} node(s)`)
+      .join(', ')
+    console.log(`[axe] ${screen} incomplete\n  ${summary}`)
+  }
 
   if (results.violations.length > 0) {
     const summary = results.violations
@@ -50,6 +60,10 @@ async function scan(page: Page, screen: string) {
   expect(
     blocking.map(v => `${screen}: ${v.id} (${v.nodes.length} nodes) — ${v.help}`),
     `${screen} has serious or critical accessibility violations`
+  ).toEqual([])
+  expect(
+    unresolvedContrast.map(v => `${screen}: ${v.id} (${v.nodes.length} nodes) — ${v.help}`),
+    `${screen} has unresolved color-contrast checks`
   ).toEqual([])
 }
 
