@@ -263,11 +263,12 @@ uses the same signed transaction, and refuses a changed refund address or a
 funding window that is no longer strictly more than one hour. Concurrent orders
 cannot reuse the reserved input.
 
-An expired reservation stays held unless a fresh scan reports the funding
-transaction unconfirmed and a confirmed spend of the reserved input is proven.
-A missing funding observation from a start-height-1 or truncated
-confirmed-only scan is not proof that the input is free; the reservation remains
-recoverable for review.
+An expired reservation and contract are released only when a full-chain fresh
+scan (`scan_start` 1) reports the funding transaction unconfirmed and a
+confirmed spend of the reserved input is proven. A truncated scan keeps the
+contract and reservation recoverable for review even when the input is spent,
+because late funding below the scan start cannot be ruled out; an already
+recorded confirmed spend still counts as proof on a later full scan.
 
 With BTC persistence enabled, contract terms and signed refunds survive
 restart. The BTC refund endpoint can reconstruct its leg without the original
@@ -348,6 +349,8 @@ of current BTC settlement or completion of the entire swap.
 `POST /api/v1/swap/btc-reconcile` with `{"order_id":"..."}` and the configured
 API key requests a fresh BTC scan; the desktop exposes the same action. The
 network phase is bounded to 120 seconds, with one settlement scan at a time.
+Browser and desktop clients wait up to 150 seconds for verification requests so
+the 120-second scan and pre-scan peer resolution can both finish.
 It reuses anchored header validation and compact-filter agreement (two distinct
 network groups outside regtest, one on regtest), but uses an isolated scan tracker,
 not the wallet's persisted UTXO cache. Downloaded blocks must match their header,

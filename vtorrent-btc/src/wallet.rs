@@ -541,6 +541,12 @@ impl BtcWallet {
         vout: u32,
         peers: &[std::net::SocketAddr],
     ) -> Result<bool> {
+        // A confirmed spend observed by an earlier wallet or reconciliation
+        // scan is already proof; the reservation record itself was removed by
+        // `note_spend`, so do not lose that observation on a retry.
+        if self.reserved_input_spent(txid, vout) {
+            return Ok(true);
+        }
         let Some(utxo) = self.reserved_utxo(txid, vout) else {
             return Ok(false);
         };

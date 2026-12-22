@@ -114,8 +114,11 @@ export function btcRecoveryKind(error: unknown): BtcRecoveryKind | null {
  * generous.
  */
 export const RPC_TIMEOUT_MS = 15_000
-/** BTC verification and swap reconciliation can legitimately take up to 120 s. */
-export const RPC_VERIFY_TIMEOUT_MS = 130_000
+/**
+ * BTC verification and swap reconciliation can take up to 120 s, plus peer
+ * resolution (up to 10 s) and response overhead before the node replies.
+ */
+export const RPC_VERIFY_TIMEOUT_MS = 150_000
 
 export function isRpcTimeout(error: unknown): boolean {
   return error instanceof Error && error.name === 'RpcTimeoutError'

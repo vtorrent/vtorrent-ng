@@ -2617,6 +2617,7 @@ async fn import_btc_funding_records_verified_terms_and_journals() {
     .unwrap()
     .0;
     let json = serde_json::to_value(status).unwrap();
+    assert_eq!(json["btc_claim_recorded"], true);
     assert_eq!(json["btc_funding"]["txid"], txid_display);
     assert_eq!(json["btc_funding"]["refund_address"], refund_address);
     assert_eq!(json["btc_funding"]["amount_satoshis"], order.target_amount);

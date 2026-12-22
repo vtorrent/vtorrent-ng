@@ -1071,6 +1071,7 @@ export async function swapRefund(
 export interface SwapChainStatus {
   orderId: string
   btcReconciled: boolean
+  btcClaimRecorded?: boolean
   btc: BtcChainStatus | null
   btcFunding?: BtcFundingInfo | null
   vtr: {

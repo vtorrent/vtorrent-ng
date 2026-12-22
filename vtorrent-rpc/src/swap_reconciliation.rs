@@ -17,6 +17,7 @@ pub struct SwapStatusResponse {
     pub order_id: String,
     pub vtr: VtrSwapObservation,
     pub btc_reconciled: bool,
+    pub btc_claim_recorded: bool,
     pub btc: Option<vtorrent_node::atomic_swap::BtcSwapObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub btc_funding: Option<crate::models::BtcFundingInfo>,
@@ -41,12 +42,13 @@ pub async fn get_swap_status(
     Path(order_id): Path<String>,
 ) -> RpcResult<Json<SwapStatusResponse>> {
     let vtr = status(&state, &order_id).await?;
-    let (btc, btc_funding) = {
+    let (btc, btc_funding, btc_claim_recorded) = {
         let swaps = state.swaps.read().await;
         let swap = swaps.get(&order_id);
         (
             swap.and_then(|swap| swap.btc_observation.clone()),
             swap.and_then(btc_funding_info),
+            swap.is_some_and(|swap| swap.btc_claim_txid.is_some()),
         )
     };
     Ok(Json(SwapStatusResponse {
@@ -55,6 +57,7 @@ pub async fn get_swap_status(
         order_id,
         vtr,
         btc_reconciled: false,
+        btc_claim_recorded,
     }))
 }
 
@@ -63,12 +66,13 @@ pub async fn reconcile_swap(
     Json(req): Json<crate::models::BtcClaimRequest>,
 ) -> RpcResult<Json<SwapStatusResponse>> {
     let vtr = reconcile(&state, &req.order_id).await?;
-    let (btc, btc_funding) = {
+    let (btc, btc_funding, btc_claim_recorded) = {
         let swaps = state.swaps.read().await;
         let swap = swaps.get(&req.order_id);
         (
             swap.and_then(|swap| swap.btc_observation.clone()),
             swap.and_then(btc_funding_info),
+            swap.is_some_and(|swap| swap.btc_claim_txid.is_some()),
         )
     };
     Ok(Json(SwapStatusResponse {
@@ -77,6 +81,7 @@ pub async fn reconcile_swap(
         order_id: req.order_id,
         vtr,
         btc_reconciled: false,
+        btc_claim_recorded,
     }))
 }
 

@@ -591,8 +591,8 @@ describe('swap workspace', () => {
     expect(screen.queryByRole('button', { name: /^(Fund BTC|Import BTC funding|Claim BTC)$/ })).toBeNull()
   })
 
-  it('marks a timed-out BTC claim uncertain and does not offer another claim', async () => {
-    const timeout = new Error('The node did not answer within 130s.')
+  it('marks a timed-out BTC claim uncertain and does not present it as recorded', async () => {
+    const timeout = new Error('The node did not answer within 150s.')
     timeout.name = 'RpcTimeoutError'
     backend.status.mockResolvedValue(fundedBoth)
     backend.claimBtc.mockRejectedValueOnce(timeout)
@@ -601,14 +601,54 @@ describe('swap workspace', () => {
     fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'pw' } })
     fireEvent.click(claim)
     expect(await screen.findByText(/BTC claim outcome is uncertain/)).toBeVisible()
-    expect(screen.getByText('BTC claim recorded')).toBeVisible()
+    expect(screen.getByText('BTC claim outcome uncertain')).toBeVisible()
+    expect(screen.queryByText('BTC claim recorded')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Refund VTR' })).toBeNull()
     expect(backend.claimBtc).toHaveBeenCalledTimes(1)
   })
 
+  it('reconciles a timed-out BTC claim back to not recorded and restores valid actions', async () => {
+    const timeout = new Error('The node did not answer within 150s.')
+    timeout.name = 'RpcTimeoutError'
+    backend.status.mockResolvedValue(fundedBoth)
+    backend.reconcile.mockResolvedValue(fundedBoth.btc)
+    backend.claimBtc.mockRejectedValueOnce(timeout)
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+    const claim = await screen.findByRole('button', { name: 'Claim BTC' })
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'pw' } })
+    fireEvent.click(claim)
+    expect(await screen.findByText(/BTC claim outcome is uncertain/)).toBeVisible()
+    backend.status.mockResolvedValue({ ...fundedBoth, btcClaimRecorded: false })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh chain state' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Claim BTC' })).toBeVisible())
+    expect(screen.queryByText(/BTC claim outcome is uncertain/)).toBeNull()
+    expect(screen.queryByText('BTC claim outcome uncertain')).toBeNull()
+    expect(screen.queryByText('BTC claim recorded')).toBeNull()
+    expect(backend.claimBtc).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a timed-out BTC claim suppressed when reconciliation reports it recorded', async () => {
+    const timeout = new Error('The node did not answer within 150s.')
+    timeout.name = 'RpcTimeoutError'
+    backend.status.mockResolvedValue(fundedBoth)
+    backend.reconcile.mockResolvedValue(fundedBoth.btc)
+    backend.claimBtc.mockRejectedValueOnce(timeout)
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+    const claim = await screen.findByRole('button', { name: 'Claim BTC' })
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'pw' } })
+    fireEvent.click(claim)
+    expect(await screen.findByText(/BTC claim outcome is uncertain/)).toBeVisible()
+    backend.status.mockResolvedValue({ ...fundedBoth, btcClaimRecorded: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh chain state' }))
+    expect(await screen.findByText('BTC claim recorded')).toBeVisible()
+    expect(screen.queryByText('BTC claim outcome uncertain')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Refund VTR' })).toBeNull()
+  })
+
   it('reports an uncertain BTC scan after timeout without retrying it', async () => {
-    const timeout = new Error('The node did not answer within 130s.')
+    const timeout = new Error('The node did not answer within 150s.')
     timeout.name = 'RpcTimeoutError'
     backend.status.mockResolvedValue(fundedBoth)
     backend.reconcile.mockRejectedValueOnce(timeout)

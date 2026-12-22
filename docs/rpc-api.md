@@ -1008,7 +1008,8 @@ should sign.
 
 Authenticated, read-only VTR settlement view. Reports `order_id`, `vtr` (state,
 tip hash/height, funding/spend txids and confirmation anchors, pending competing
-spend ID, and `reorg_count`), plus `btc_reconciled: false`.
+spend ID, and `reorg_count`), `btc_claim_recorded` for a locally recorded BTC
+claim, and `btc_reconciled: false`.
 
 States distinguish `funding_prepared`, `funding_pending`, `funding_confirming`,
 `funded`, `claim_prepared`, `claim_pending`, `claim_confirming`, `claimed`,
@@ -1050,10 +1051,11 @@ other networks. `scan_start` and `tip_height` are inclusive. BTC funding imports
 and claims retain the 1,008-block limit on every network. The scan excludes the
 BTC mempool. Missing funding neither proves a refund nor permits reuse of
 reserved inputs. Background reservation release is fail-closed: an expired
-reservation is released only when a scan shows the funding transaction
-unconfirmed and also proves a confirmed spend of the reserved input. Missing
-funding at a start height of 1 or at a truncated scan keeps the reservation for
-review instead of freeing the input. A fresh scan can recognize a counterparty refund without a
+reservation and contract are released only when a full-chain scan
+(`scan_start: 1`) shows the funding transaction unconfirmed and also proves a
+confirmed spend of the reserved input. A truncated scan or observed funding
+keeps the reservation and contract for review, even when the reserved input is
+spent, because late funding below a truncated scan start cannot be ruled out. A fresh scan can recognize a counterparty refund without a
 local refund ID. It checks the transaction template, destination, witness script,
 branch selector, key and signature. Unrecognized spends remain `spent_elsewhere`.
 Run `btc-reconcile` to refresh an older cached `spent_elsewhere` result. The scan
@@ -1071,6 +1073,12 @@ through the scanned tip. Failed or incomplete verification never broadcasts the
 preimage. Secret revelation is rejected within one hour of BTC refund eligibility,
 including a deadline recheck after the scan and a conservative BTC chain-time check.
 Unspent VTR funding is also rechecked before signing.
+
+Browser and desktop clients allow 150 seconds for the 120-second scan plus peer
+resolution and response overhead. A client timeout is shown as an uncertain
+claim outcome until a status read reports `btc_claim_recorded` (or
+`btc_claim_recorded: false` clears the warning); the UI does not automatically
+retry the claim, and the backend rejects a duplicate recorded claim.
 
 The scan is bounded to 1,008 recent blocks and 120 seconds, requires a tip timestamp
 within two hours of the local clock, and requires two distinct compact-filter peer

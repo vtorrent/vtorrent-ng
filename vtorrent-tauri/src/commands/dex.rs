@@ -150,12 +150,13 @@ pub async fn get_swap_status(
     let vtr = vtorrent_rpc::swap_reconciliation::status(&handle.rpc_state, &order_id)
         .await
         .map_err(TauriError::from)?;
-    let (btc, btc_funding) = {
+    let (btc, btc_funding, btc_claim_recorded) = {
         let swaps = handle.rpc_state.swaps.read().await;
         let swap = swaps.get(&order_id);
         (
             swap.and_then(|swap| swap.btc_observation.clone()),
             swap.and_then(vtorrent_rpc::swap_reconciliation::btc_funding_info),
+            swap.is_some_and(|swap| swap.btc_claim_txid.is_some()),
         )
     };
     Ok(vtorrent_rpc::swap_reconciliation::SwapStatusResponse {
@@ -164,6 +165,7 @@ pub async fn get_swap_status(
         order_id,
         vtr,
         btc_reconciled: false,
+        btc_claim_recorded,
     })
 }
 

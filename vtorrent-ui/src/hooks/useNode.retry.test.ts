@@ -16,7 +16,7 @@ vi.mock('../api', () => ({
   rpcPost: api.rpcPost,
   tauriInvoke: api.tauriInvoke,
   RPC_BASE: 'http://127.0.0.1:22525',
-  RPC_VERIFY_TIMEOUT_MS: 130_000,
+  RPC_VERIFY_TIMEOUT_MS: 150_000,
   describeError: vi.fn(),
 }))
 

@@ -261,13 +261,14 @@ fn is_release_candidate(contract: &vtorrent_btc::utxo::SwapContract, now: u64) -
     contract.input_txid.is_some() && u64::from(contract.expiry) < now
 }
 
-/// Whether a fresh scan proves the funding transaction is not confirmed, so the
-/// reservation can be released.
+/// Whether a full-chain fresh scan proves the funding transaction is not
+/// confirmed. Bounded scans cannot establish absence for late funding below
+/// their start height, so they never qualify for contract deletion.
 fn scan_proves_unfunded(scan: &SwapScan) -> bool {
-    scan.funding.is_none()
+    scan.scan_start == 1 && scan.funding.is_none()
 }
 
-/// Release requires both an unfunded contract scan and a confirmed spend of
+/// Release requires both a full-chain unfunded scan and a confirmed spend of
 /// the reserved input. A bounded or confirmed-only scan alone cannot prove the
 /// input is free for another swap.
 fn reservation_release_proved(scan: &SwapScan, input_spent: bool) -> bool {
@@ -277,15 +278,20 @@ fn reservation_release_proved(scan: &SwapScan, input_spent: bool) -> bool {
 /// Release BTC input reservations whose funding transaction can no longer be
 /// claimed.
 ///
-/// A reservation is only released when **both** hold:
+/// A reservation is only released when all of these hold:
 /// 1. The HTLC has expired (`now > contract.expiry`). After expiry the maker
 ///    can no longer claim, so a funding tx that later confirms can only be
 ///    refunded by us — it can never be claimed out from under a new swap.
-/// 2. A fresh scan reports the funding tx as not observed (`FundingNotObserved`
-///    or `InvalidFunding`), so it is not confirmed in the chain.
+/// 2. A fresh full-chain scan (`scan_start == 1`) reports the funding tx as not
+///    observed, so no late funding below a truncated scan window is hidden.
+/// 3. A confirmed spend of the reserved input is proven; that makes the signed
+///    funding transaction impossible to confirm.
 ///
-/// The scan is BIP-158 (confirmed-only), so condition 2 does not prove absence
-/// from a mempool; condition 1 is what makes release safe regardless.
+/// The scan is BIP-158 (confirmed-only), so it does not prove absence from the
+/// mempool; conditions 1 and 3 still make release safe. A truncated scan keeps
+/// the contract and reservation for review even when the input is spent,
+/// because a late funding transaction below the scan start is indistinguishable
+/// from a non-funding spend.
 ///
 /// Returns the number of reservations released. Failures on individual
 /// contracts are logged and skipped; they are retried on the next call.
@@ -341,77 +347,85 @@ pub async fn release_expired_reservations(state: &AppState) -> usize {
                 continue;
             }
         };
-        // Only release when the funding tx is provably not confirmed.
-        if !scan_proves_unfunded(&scan) {
-            tracing::info!(
-                order_id = %contract.order_id,
-                "BTC funding is confirmed; keeping reservation for refund"
-            );
-            continue;
-        }
-        // Expiry and an unfunded contract scan are not enough: a bounded,
-        // confirmed-only scan cannot prove a reserved input free. Require a
-        // confirmed spend of the reserved input, which makes the signed
-        // funding tx impossible to confirm.
-        let (Some(input_txid), Some(input_vout)) =
-            (contract.input_txid.as_deref(), contract.input_vout)
-        else {
-            continue;
-        };
-        let spent = {
-            let btc = state.btc_wallet.read().await;
-            let Some(wallet) = btc.as_ref() else {
-                break;
-            };
-            // Bound the network scan while this read guard is held; an
-            // unresponsive peer set must not block BTC wallet writes forever.
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(120),
-                wallet.scan_reserved_input_spent(input_txid, input_vout, &peers),
-            )
-            .await
-            {
-                Ok(result) => result.unwrap_or(false),
-                Err(_) => {
-                    tracing::warn!(
-                        order_id = %contract.order_id,
-                        "BTC reserved-input spend scan timed out; keeping reservation"
-                    );
-                    continue;
-                }
-            }
-        };
-        if !reservation_release_proved(&scan, spent) {
-            tracing::info!(
-                order_id = %contract.order_id,
-                scan_start = scan.scan_start,
-                "BTC reserved input is not observed spent; keeping reservation for review"
-            );
-            continue;
-        }
-        let btc = state.btc_wallet.read().await;
-        let Some(wallet) = btc.as_ref() else {
-            break;
-        };
-        match wallet.release_swap_reservation(&contract.order_id) {
-            Ok(true) => {
-                released += 1;
-                tracing::info!(
-                    order_id = %contract.order_id,
-                    "Released expired BTC input reservation"
-                );
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(
-                    order_id = %contract.order_id,
-                    error = %error,
-                    "Could not persist BTC reservation release"
-                );
-            }
+        if release_contract_with_scan(state, &contract, &scan, &peers).await {
+            released += 1;
         }
     }
     released
+}
+
+async fn release_contract_with_scan(
+    state: &AppState,
+    contract: &vtorrent_btc::utxo::SwapContract,
+    scan: &SwapScan,
+    peers: &[std::net::SocketAddr],
+) -> bool {
+    if !scan_proves_unfunded(scan) {
+        tracing::info!(
+            order_id = %contract.order_id,
+            scan_start = scan.scan_start,
+            "BTC scan does not prove funding absent; keeping reservation for review"
+        );
+        return false;
+    }
+    let (Some(input_txid), Some(input_vout)) =
+        (contract.input_txid.as_deref(), contract.input_vout)
+    else {
+        return false;
+    };
+    let spent = {
+        let btc = state.btc_wallet.read().await;
+        let Some(wallet) = btc.as_ref() else {
+            return false;
+        };
+        // Bound the network scan while this read guard is held; an
+        // unresponsive peer set must not block BTC wallet writes forever.
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            wallet.scan_reserved_input_spent(input_txid, input_vout, peers),
+        )
+        .await
+        {
+            Ok(result) => result.unwrap_or(false),
+            Err(_) => {
+                tracing::warn!(
+                    order_id = %contract.order_id,
+                    "BTC reserved-input spend scan timed out; keeping reservation"
+                );
+                return false;
+            }
+        }
+    };
+    if !reservation_release_proved(scan, spent) {
+        tracing::info!(
+            order_id = %contract.order_id,
+            scan_start = scan.scan_start,
+            "BTC reserved input is not observed spent; keeping reservation for review"
+        );
+        return false;
+    }
+    let btc = state.btc_wallet.read().await;
+    let Some(wallet) = btc.as_ref() else {
+        return false;
+    };
+    match wallet.release_swap_reservation(&contract.order_id) {
+        Ok(true) => {
+            tracing::info!(
+                order_id = %contract.order_id,
+                "Released expired BTC input reservation"
+            );
+            true
+        }
+        Ok(false) => false,
+        Err(error) => {
+            tracing::warn!(
+                order_id = %contract.order_id,
+                error = %error,
+                "Could not persist BTC reservation release"
+            );
+            false
+        }
+    }
 }
 
 /// Run a BTC settlement scan for a contract using already-resolved peers.
@@ -749,7 +763,7 @@ mod tests {
     }
 
     #[test]
-    fn release_requires_unconfirmed_funding() {
+    fn release_requires_full_chain_unconfirmed_funding() {
         let mut scan = SwapScan {
             tip_hash: [8; 32],
             tip_height: 20,
@@ -763,6 +777,12 @@ mod tests {
             preimage: None,
         };
         assert!(scan_proves_unfunded(&scan));
+        scan.scan_start = 2;
+        assert!(
+            !scan_proves_unfunded(&scan),
+            "a bounded scan cannot prove late funding absent"
+        );
+        scan.scan_start = 1;
         scan.funding = Some(SwapAnchor {
             txid: [4; 32],
             block_hash: [5; 32],
@@ -772,33 +792,137 @@ mod tests {
     }
 
     #[test]
-    fn release_requires_spent_input_at_start_and_truncated_scans() {
-        for scan_start in [1u32, 1_311] {
-            let mut scan = SwapScan {
-                tip_hash: [8; 32],
-                tip_height: 5_342,
-                scan_start,
-                funding: None,
-                spend: None,
-                invalid_funding: false,
-                coinbase: false,
-                invalidated_anchor: false,
-                refund_txid: None,
-                preimage: None,
-            };
-            assert!(!reservation_release_proved(&scan, false));
-            assert!(reservation_release_proved(&scan, true));
-            scan.funding = Some(SwapAnchor {
-                txid: [4; 32],
-                block_hash: [5; 32],
-                height: 1_300,
-            });
-            assert!(!reservation_release_proved(&scan, false));
-            assert!(
-                !reservation_release_proved(&scan, true),
-                "late funding must keep the reservation even if the input was spent"
-            );
+    fn release_requires_full_scan_and_spent_input() {
+        let mut scan = SwapScan {
+            tip_hash: [8; 32],
+            tip_height: 5_342,
+            scan_start: 1,
+            funding: None,
+            spend: None,
+            invalid_funding: false,
+            coinbase: false,
+            invalidated_anchor: false,
+            refund_txid: None,
+            preimage: None,
+        };
+        assert!(!reservation_release_proved(&scan, false));
+        assert!(reservation_release_proved(&scan, true));
+        scan.funding = Some(SwapAnchor {
+            txid: [4; 32],
+            block_hash: [5; 32],
+            height: 1_300,
+        });
+        assert!(!reservation_release_proved(&scan, true));
+
+        scan.funding = None;
+        scan.scan_start = 1_311;
+        assert!(!reservation_release_proved(&scan, false));
+        assert!(
+            !reservation_release_proved(&scan, true),
+            "a truncated scan missing late funding below its start must retain the contract even when the input is spent"
+        );
+    }
+
+    async fn persisted_spent_reservation() -> (
+        AppState,
+        tempfile::TempDir,
+        vtorrent_btc::utxo::SwapContract,
+        String,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("utxos.json");
+        let input_txid = "cd".repeat(32);
+        let state_json = serde_json::json!({
+            "utxos": [],
+            "reserved": [],
+            "reserved_utxos": [],
+            "spent_reserved": [[input_txid, 0]],
+            "swap_contracts": {
+                "order-1": {
+                    "order_id": "order-1",
+                    "funding_txid": "ab".repeat(32),
+                    "hash_lock": vec![0u8; 32],
+                    "recipient": "bc1qrecipient",
+                    "refund_address": "bc1qrefund",
+                    "expiry": 100,
+                    "amount": 1_000,
+                    "refund_raw": null,
+                    "input_txid": input_txid,
+                    "input_vout": 0,
+                    "input_released": false
+                }
+            },
+            "journal_version": 3
+        });
+        std::fs::write(&path, serde_json::to_vec(&state_json).unwrap()).unwrap();
+        let wallet = vtorrent_btc::wallet::BtcWallet::with_persistence(
+            [1u8; 64],
+            bitcoin::Network::Regtest,
+            path,
+        )
+        .unwrap();
+        let state = AppState::new();
+        *state.btc_network.write().await = bitcoin::Network::Regtest;
+        *state.mock_time.write().await = Some(1_000);
+        *state.btc_wallet.write().await = Some(wallet);
+        let contract = state
+            .btc_wallet
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .swap_contract("order-1")
+            .unwrap();
+        (state, directory, contract, input_txid)
+    }
+
+    fn release_scan(scan_start: u32, tip_height: u32) -> SwapScan {
+        SwapScan {
+            tip_hash: [8; 32],
+            tip_height,
+            scan_start,
+            funding: None,
+            spend: None,
+            invalid_funding: false,
+            coinbase: false,
+            invalidated_anchor: false,
+            refund_txid: None,
+            preimage: None,
         }
+    }
+
+    #[tokio::test]
+    async fn truncated_scan_retains_contract_when_late_funding_may_explain_the_spend() {
+        let (state, _directory, contract, _) = persisted_spent_reservation().await;
+        let scan = release_scan(1_311, 5_342);
+        let released = release_contract_with_scan(&state, &contract, &scan, &[]).await;
+        assert!(!released);
+        assert!(
+            state
+                .btc_wallet
+                .read()
+                .await
+                .as_ref()
+                .unwrap()
+                .swap_contract("order-1")
+                .is_some(),
+            "late funding recovery must survive a truncated scan"
+        );
+    }
+
+    #[tokio::test]
+    async fn already_recorded_reserved_spend_releases_expired_contract_without_another_peer_scan() {
+        let (state, _directory, contract, input_txid) = persisted_spent_reservation().await;
+        let scan = release_scan(1, 20);
+        let released = release_contract_with_scan(&state, &contract, &scan, &[]).await;
+        assert!(
+            released,
+            "an already-recorded confirmed spend is sufficient proof when funding is absent"
+        );
+        let btc = state.btc_wallet.read().await;
+        let wallet = btc.as_ref().unwrap();
+        assert!(wallet.swap_contract("order-1").is_none());
+        assert!(!wallet.reserved_input_spent(&input_txid, 0));
     }
 
     fn observation(state: BtcSettlementState, confirmations: u32) -> BtcSwapObservation {

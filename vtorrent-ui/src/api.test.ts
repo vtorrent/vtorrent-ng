@@ -159,11 +159,13 @@ describe('rpc timeouts', () => {
       )
       await vi.advanceTimersByTimeAsync(RPC_TIMEOUT_MS + 1)
       expect(settled).toBe(false)
-      await vi.advanceTimersByTimeAsync(RPC_VERIFY_TIMEOUT_MS - RPC_TIMEOUT_MS)
+      await vi.advanceTimersByTimeAsync(120_000 + 10_000 + 1_000)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(RPC_VERIFY_TIMEOUT_MS - 146_001)
       const error = await outcome
       expect(settled).toBe(true)
       expect(isRpcTimeout(error)).toBe(true)
-      expect(String((error as Error).message)).toMatch(/130s/)
+      expect(String((error as Error).message)).toMatch(/150s/)
     } finally {
       vi.useRealTimers()
       globalThis.fetch = originalFetch

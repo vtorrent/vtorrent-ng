@@ -51,6 +51,8 @@ const VTR_STATE_LABELS: Record<string, string> = {
 const BTC_CLAIM_SCAN_BLOCKS = 1_008
 const MIN_BTC_CLAIM_SECONDS = 3_600
 const MAX_TIMER_DELAY_MS = 2_147_483_647
+const BTC_CLAIM_TIMEOUT_MESSAGE =
+  'BTC claim outcome is uncertain. Refresh chain state to reconcile before retrying; do not submit another claim.'
 
 const BTC_STATE_LABELS: Record<string, string> = {
   funding_not_observed: 'Not observed',
@@ -161,6 +163,7 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   const [recipient, setRecipient] = useState('')
   const [recipientPq, setRecipientPq] = useState('')
   const [btcClaimSubmitted, setBtcClaimSubmitted] = useState(false)
+  const [btcClaimUncertain, setBtcClaimUncertain] = useState(false)
   const [btcRefundAddress, setBtcRefundAddress] = useState('')
   const [importJson, setImportJson] = useState('')
   const [importBusy, setImportBusy] = useState(false)
@@ -196,6 +199,10 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
         && Number.isFinite(item.btcExpiry) && Number.isFinite(item.secondsRemaining))
       setStatusError('')
       setStatus(nextStatus)
+      if (typeof nextStatus.btcClaimRecorded === 'boolean') {
+        setBtcClaimUncertain(false)
+        setError(current => current === BTC_CLAIM_TIMEOUT_MESSAGE ? '' : current)
+      }
       setNow(Math.floor(Date.now() / 1000))
       setDeadline(next ? {
         ...next,
@@ -395,7 +402,8 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
   const vtrFunded = (vtr?.funding?.confirmations ?? 0) >= 6
   const btcLock = btcLockStep(btc)
   const btcFundingDepth = btc?.funding?.confirmations ?? 0
-  const btcClaimPending = btcClaimSubmitted || selected?.btcClaimRecorded
+  const btcClaimRecorded = Boolean(selected?.btcClaimRecorded || status?.btcClaimRecorded)
+  const btcClaimPending = btcClaimSubmitted || btcClaimRecorded || btcClaimUncertain
   const makerClaim = role === 'maker' && !btcClaimPending && btc?.state === 'funded' && btcFundingDepth >= 6
   const btcFundingDetailsText = selected && btcFunding
     ? JSON.stringify({
@@ -486,9 +494,12 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
     } else if (vtr?.state.startsWith('claim')) {
       actionTitle = 'Waiting for claim confirmations'
       actionBody = 'Refresh chain state to check BTC. Each claim needs six confirmations.'
-    } else if (role === 'maker' && btcClaimPending && !btc?.state?.startsWith('claim')) {
+    } else if (role === 'maker' && (btcClaimRecorded || btcClaimSubmitted) && !btc?.state?.startsWith('claim')) {
       actionTitle = 'BTC claim recorded'
       actionBody = 'A BTC claim was already submitted, so its secret may be public and refunding VTR is unavailable. Refresh chain state to reconcile the claim before taking another action.'
+    } else if (role === 'maker' && btcClaimUncertain && !btc?.state?.startsWith('claim')) {
+      actionTitle = 'BTC claim outcome uncertain'
+      actionBody = 'The node did not answer before the timeout. A claim may or may not have been submitted. Refresh chain state to reconcile before retrying; do not submit another claim or refund VTR yet.'
     } else if (!vtrFunded || vtr?.state !== 'funded') {
       actionTitle = 'Waiting for VTR funding'
       actionBody = role === 'maker'
@@ -610,12 +621,8 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
             onClick={() => runAction(
               async () => {
                 if (maker) {
-                  try {
-                    await btcClaim(selected.id, passphrase, otpCode || undefined)
-                  } catch (err) {
-                    if (isRpcTimeout(err)) setBtcClaimSubmitted(true)
-                    throw err
-                  }
+                  await btcClaim(selected.id, passphrase, otpCode || undefined)
+                  setBtcClaimUncertain(false)
                   setBtcClaimSubmitted(true)
                 } else {
                   await vtrClaim({ orderId: selected.id, preimage: '', passphrase, otpCode: otpCode || undefined })
@@ -623,7 +630,8 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
               },
               maker ? 'BTC claim submitted.' : 'VTR claim submitted.',
               maker ? {
-                timeoutMessage: 'BTC claim outcome is uncertain. Refresh chain state to reconcile before retrying; do not submit another claim.',
+                timeoutMessage: BTC_CLAIM_TIMEOUT_MESSAGE,
+                onTimeout: () => setBtcClaimUncertain(true),
               } : undefined
             )}>{actionTitle}</button>
         </div>
