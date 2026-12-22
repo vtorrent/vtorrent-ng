@@ -126,7 +126,7 @@ def elf_sections(data, names):
     return found
 
 
-def match_elf_sections(target, staged, packaged, packaged_path):
+def match_elf_sections(target, staged_data, packaged_path):
     if "linux" not in target:
         raise ValueError("--match-elf only supports Linux ELF targets")
     if packaged_path.is_symlink() or not packaged_path.is_file():
@@ -136,7 +136,7 @@ def match_elf_sections(target, staged, packaged, packaged_path):
     if (stat.S_IMODE(packaged_path.stat().st_mode) & 0o111) != 0o111:
         raise ValueError(f"packaged tool is not executable: {packaged_path}")
     names = (".text", ".rodata", ".note.gnu.build-id")
-    staged_sections = elf_sections(staged, names)
+    staged_sections = elf_sections(staged_data, names)
     packaged_sections = elf_sections(packaged_data, names)
     for name in names:
         if staged_sections[name] != packaged_sections[name]:
@@ -144,7 +144,7 @@ def match_elf_sections(target, staged, packaged, packaged_path):
     print(
         f"matched {packaged_path.name} target={target} "
         f"sections=.text,.rodata,.note.gnu.build-id "
-        f"staged-sha256={hashlib.sha256(staged).hexdigest()} "
+        f"staged-sha256={hashlib.sha256(staged_data).hexdigest()} "
         f"packaged-sha256={hashlib.sha256(packaged_data).hexdigest()}"
     )
 
@@ -174,7 +174,7 @@ def verify_directory(directory, target, compare, match_elf):
                 if sha256(other) != digest:
                     raise ValueError(f"sha256 differs from {other}")
             if match_elf is not None:
-                match_elf_sections(target, data, match_elf / path.name, match_elf / path.name)
+                match_elf_sections(target, data, match_elf / path.name)
             print(
                 f"verified {path.name} target={target} format={kind} "
                 f"mode={mode:o} sha256={digest} size={metadata.st_size}"
@@ -197,7 +197,7 @@ def main():
     group.add_argument(
         "--match-elf",
         type=Path,
-        help="compare ELF build-id/.text/.rodata with packaged AppImage tools",
+        help="staged ELF directory compared with packaged AppImage ELF sections",
     )
     args = parser.parse_args()
     if not args.dir.is_dir():

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Regression checks for release packaging locks, metadata, and test guards."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -66,7 +67,8 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertIn("cargo clippy --locked --workspace", build)
         self.assertIn("cargo audit --file tools/torrent-tools/Cargo.lock", build)
         self.assertIn("appstreamcli validate-tree --no-net --strict", build)
-        self.assertIn('--match-elf "$PWD/vtorrent-tauri/binaries"', build)
+        self.assertIn('--dir "$PWD/vtorrent-tauri/binaries"', build)
+        self.assertIn('--match-elf "$root/usr/lib/vTorrent/binaries"', build)
         self.assertIn("appstream", build)
         self.assertNotIn("if command -v appstreamcli", build)
         nightly = (ROOT / ".github/workflows/nightly.yml").read_text()
@@ -105,6 +107,18 @@ class ReleasePackagingTests(unittest.TestCase):
         test_fast = (ROOT / "scripts/test-fast.sh").read_text()
         self.assertNotIn("cargo test -p", test_fast)
         self.assertNotIn("cargo build -p", test_fast)
+        for script in (
+            "scripts/audit-deps.sh",
+            "scripts/desktop-e2e.sh",
+            "scripts/interop-qbittorrent.sh",
+            "scripts/interop-transmission-seed.sh",
+            "scripts/interop-transmission.sh",
+        ):
+            self.assertIn(
+                "ensure-release-lock.sh",
+                (ROOT / script).read_text(),
+                f"{script} must bootstrap and validate Cargo.lock",
+            )
         agents = (ROOT / "AGENTS.md").read_text()
         self.assertIn("cd tools/torrent-tools && cargo test --locked", agents)
         self.assertIn("tools/torrent-tools/Cargo.lock", agents)
@@ -137,6 +151,41 @@ class ReleasePackagingTests(unittest.TestCase):
             text=True,
         )
 
+    @unittest.skipIf(os.name == "nt", "ensure-release-lock.sh requires a POSIX shell")
+    def test_ensure_release_lock_bootstraps_and_rejects_differences(self):
+        directory = Path(tempfile.mkdtemp(prefix="vtorrent-lock-helper-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        (directory / "scripts").mkdir()
+        (directory / "release").mkdir()
+        shutil.copy2(
+            ROOT / "scripts/ensure-release-lock.sh",
+            directory / "scripts/ensure-release-lock.sh",
+        )
+        (directory / "release/Cargo.lock").write_bytes(b"reviewed-lock")
+        result = subprocess.run(
+            [
+                "/bin/bash",
+                "-c",
+                f'source "{directory}/scripts/ensure-release-lock.sh"',
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((directory / "Cargo.lock").read_bytes(), b"reviewed-lock")
+        (directory / "Cargo.lock").write_bytes(b"different-lock")
+        result = subprocess.run(
+            [
+                "/bin/bash",
+                "-c",
+                f'source "{directory}/scripts/ensure-release-lock.sh"',
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("differs from release/Cargo.lock", result.stderr)
+
     @unittest.skipIf(os.name == "nt", "find-python.sh requires a POSIX shell")
     def test_find_python_resolves_python_only_path_and_fails_when_missing(self):
         directory = Path(tempfile.mkdtemp(prefix="vtorrent-python-"))
@@ -158,6 +207,27 @@ class ReleasePackagingTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "python")
+        python2_dir = Path(tempfile.mkdtemp(prefix="vtorrent-python2-"))
+        self.addCleanup(shutil.rmtree, python2_dir, ignore_errors=True)
+        python2 = python2_dir / "python"
+        python2.write_text("#!/bin/sh\nif [ \"$1\" = \"-c\" ]; then exit 1; fi\nexit 0\n")
+        python2.chmod(0o755)
+        result = subprocess.run(
+            ["/bin/bash", "-c", f'source "{ROOT}/scripts/find-python.sh"'],
+            env={"PATH": str(python2_dir)},
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Python 3 is required", result.stderr)
+        result = subprocess.run(
+            ["/bin/bash", "-c", f'source "{ROOT}/scripts/find-python.sh"'],
+            env={"PATH": str(python2_dir), "PYTHON": str(python2)},
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a working Python 3 interpreter", result.stderr)
         empty = Path(tempfile.mkdtemp(prefix="vtorrent-no-python-"))
         self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
         result = subprocess.run(
@@ -188,6 +258,8 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         ansi = self._fake_cargo(
             "printf 'test module::required_case ... \\033[32mok\\033[0m\\n'\n"
+            "i=0\n"
+            "while [ \"$i\" -lt 5000 ]; do echo 'trailing noise line for pipe buffer test'; i=$((i+1)); done\n"
             "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n"
         )
         result = self._run_required(ansi)
@@ -380,6 +452,14 @@ class ReleasePackagingTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        staged_sha = hashlib.sha256(
+            (staged / "vtorrent-create-torrent").read_bytes()
+        ).hexdigest()
+        packaged_sha = hashlib.sha256(
+            (packaged / "vtorrent-create-torrent").read_bytes()
+        ).hexdigest()
+        self.assertIn(f"staged-sha256={staged_sha}", result.stdout)
+        self.assertIn(f"packaged-sha256={packaged_sha}", result.stdout)
         stale = self._elf_tool_dir(text=b"different-text")
         result = subprocess.run(
             [

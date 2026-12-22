@@ -7,6 +7,8 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=scripts/ensure-release-lock.sh
+source "$ROOT/scripts/ensure-release-lock.sh"
 DISPLAY_NUM="${DISPLAY_NUM:-105}"
 PORT="${TAURI_DRIVER_PORT:-4444}"
 HOME_DIR="$ROOT/target/desktop-e2e-home"

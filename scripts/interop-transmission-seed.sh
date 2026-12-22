@@ -9,6 +9,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/find-python.sh
 source "$ROOT/scripts/find-python.sh"
+# shellcheck source=scripts/ensure-release-lock.sh
+source "$ROOT/scripts/ensure-release-lock.sh"
 WORK="$ROOT/target/interop-transmission-seed"
 TOOLS="$ROOT/tools/torrent-tools/target/release"
 TRACKER_PORT="${TRACKER_PORT:-26900}"

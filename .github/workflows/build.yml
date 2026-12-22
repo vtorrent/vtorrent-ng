@@ -484,9 +484,9 @@ jobs:
           (cd "$work" && "$appimage" --appimage-extract >/dev/null)
           root="$(pwd)/$work/squashfs-root"
           python3 scripts/verify-desktop-tools.py \
-            --dir "$root/usr/lib/vTorrent/binaries" \
+            --dir "$PWD/vtorrent-tauri/binaries" \
             --target "$CARGO_BUILD_TARGET" \
-            --match-elf "$PWD/vtorrent-tauri/binaries"
+            --match-elf "$root/usr/lib/vTorrent/binaries"
           metadata="usr/share/metainfo/io.vtorrent.client.metainfo.xml"
           test -f "$root/$metadata"
           cmp -s "vtorrent-tauri/linux/io.vtorrent.client.metainfo.xml" "$root/$metadata"

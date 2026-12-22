@@ -9,6 +9,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/ensure-release-lock.sh
+source scripts/ensure-release-lock.sh
 
 echo "== advisory scan (release/Cargo.lock) =="
 cargo audit --file release/Cargo.lock
