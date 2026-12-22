@@ -8,9 +8,13 @@ claim more than the shipped code.
 - **Core client** (`vtorrent-torrent`): BEP-3 `.torrent` and magnet parsing,
   BEP-9 metadata fetch, HTTP and UDP tracker announces including compact IPv6
   peers (`peers6`), DHT `get_peers` fallback, TCP peer wire that waits for the
-  remote `Unchoke` and releases unanswered leases on `Choke`, rarest-first block
-  scheduling, SHA-1 piece verification, resume files, disk-failure handling,
-  rate limits, and the seed-ratio target. Tracker peers are converted to
+  remote `Unchoke` and releases unanswered leases on `Choke`. A partial piece
+  held by a choking peer is released for another advertising peer instead of
+  waiting for the stall timeout; when the choking peer is the only source, its
+  partial data is kept until it unchokes or the stall timeout elapses. The
+  client also has rarest-first block scheduling, SHA-1 piece verification,
+  resume files, disk-failure handling, rate limits, and the seed-ratio target.
+  Tracker peers are converted to
   `SocketAddr` so IPv6 addresses are bracketed correctly.
 - **Peer exchange (BEP-11).** The leecher advertises `ut_pex` in its BEP-10
   handshake, learns the peer's `ut_pex` id, and exchanges compact IPv4/IPv6

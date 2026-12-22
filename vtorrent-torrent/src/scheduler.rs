@@ -126,6 +126,13 @@ impl PieceTracker {
             .is_some_and(|bits| Self::bits_have(bits, index, self.piece_count))
     }
 
+    /// Whether any other peer advertised the piece.
+    pub fn another_peer_has_piece(&self, peer: &[u8; 20], index: u32) -> bool {
+        self.peer_pieces
+            .iter()
+            .any(|(id, bits)| id != peer && Self::bits_have(bits, index, self.piece_count))
+    }
+
     pub fn piece_count(&self) -> u32 {
         self.piece_count
     }
@@ -674,15 +681,27 @@ impl SchedulerState {
     }
 
     /// Release unreceived block leases owned by one peer, for example when it
-    /// chokes us. Blocks already accepted into the peer's assembler keep their
-    /// leases so the piece is not handed to another task; a completely
-    /// unreceived piece is released back to the scheduler immediately.
+    /// chokes us. A completely unreceived piece is released back to the
+    /// scheduler immediately. A partially received piece keeps its received
+    /// leases and owner when the choking peer is the only known source, so its
+    /// assembler can resume after an Unchoke. When another peer advertises the
+    /// piece, ownership is handed off immediately instead of waiting for the
+    /// stall timeout; the former owner drains its reclaimed assembler and
+    /// releases its assembly budget.
     pub fn release_in_flight(&mut self, peer: [u8; 20]) {
         let mut released_pieces = Vec::new();
+        let mut reclaimed_pieces = Vec::new();
         for (piece, leases) in self.requested_blocks.iter_mut() {
             leases.retain(|lease| lease.owner != peer || lease.received);
             if leases.is_empty() {
                 released_pieces.push(*piece);
+            } else if self
+                .piece_owner
+                .get(piece)
+                .is_some_and(|owner| owner.task == peer)
+                && self.tracker.another_peer_has_piece(&peer, *piece)
+            {
+                reclaimed_pieces.push(*piece);
             }
         }
         for piece in released_pieces {
@@ -695,6 +714,16 @@ impl SchedulerState {
                 self.piece_owner.remove(&piece);
             }
             self.tracker.clear_requested(piece);
+        }
+        let now = Instant::now();
+        for piece in reclaimed_pieces {
+            self.requested_blocks.remove(&piece);
+            self.piece_owner.remove(&piece);
+            self.tracker.clear_requested(piece);
+            self.reclaimed.push((piece, peer));
+            self.stalled
+                .insert((piece, peer), now + PIECE_STALL_COOLDOWN);
+            tracing::debug!(piece, "Handing a choked partial piece to another peer task");
         }
     }
 
@@ -1035,15 +1064,16 @@ mod tests {
     }
 
     #[test]
-    fn choking_releases_unreceived_leases_and_preserves_received_blocks() {
+    fn choking_preserves_partial_piece_when_the_owner_is_the_only_source() {
         let mut state = SchedulerState::new(2);
         let peer = [1u8; 20];
         let other = [2u8; 20];
         state.tracker.set_peer_bitfield(peer, &[0xC0]);
-        state.tracker.set_peer_bitfield(other, &[0xC0]);
+        state.tracker.set_peer_bitfield(other, &[0x40]);
         let len = |_: u32| 32 * 1024u64;
 
         let (piece, begin, _) = state.next_block(&len, peer).unwrap();
+        assert_eq!(piece, 0);
         assert!(state.mark_received(piece, begin, peer));
         let (_, pending_begin, _) = state.next_block(&len, peer).unwrap();
         assert_eq!(state.outstanding_for(peer), 1);
@@ -1053,7 +1083,7 @@ mod tests {
         assert_eq!(
             state.requested_block_length(piece, begin, peer),
             Some(16 * 1024),
-            "a received block must keep its lease"
+            "a received block must keep its lease when no other peer has the piece"
         );
         assert_eq!(
             state.requested_block_length(piece, pending_begin, peer),
@@ -1061,10 +1091,53 @@ mod tests {
             "an unanswered request must be released"
         );
         assert!(state.tracker.is_requested(piece));
+        assert!(
+            state.piece_owner.contains_key(&piece),
+            "the only source retains ownership so it can resume after Unchoke"
+        );
+        assert_eq!(state.select_piece(&peer), Some(piece));
         let next = state.next_block(&len, other).unwrap();
+        assert_eq!(next.0, 1, "the other peer only owns piece 1");
+    }
+
+    #[test]
+    fn choking_hands_a_partial_piece_to_another_advertising_peer() {
+        let mut state = SchedulerState::new(1);
+        let peer = [1u8; 20];
+        let other = [2u8; 20];
+        state.tracker.set_peer_bitfield(peer, &[0x80]);
+        state.tracker.set_peer_bitfield(other, &[0x80]);
+        let len = |_: u32| 32 * 1024u64;
+
+        let (piece, begin, _) = state.next_block(&len, peer).unwrap();
+        assert_eq!(piece, 0);
+        assert!(state.mark_received(piece, begin, peer));
+        let (_, pending_begin, _) = state.next_block(&len, peer).unwrap();
+        assert_eq!(pending_begin, 16 * 1024);
+        assert_eq!(state.outstanding_for(peer), 1);
+
+        state.release_in_flight(peer);
+        assert_eq!(state.outstanding_for(peer), 0);
+        assert_eq!(state.requested_block_length(piece, begin, peer), None);
         assert_eq!(
-            next.0, 1,
-            "another peer cannot steal a piece holding our received block"
+            state.requested_block_length(piece, pending_begin, peer),
+            None
+        );
+        assert!(!state.piece_owner.contains_key(&piece));
+        assert!(!state.tracker.is_requested(piece));
+        let (_, reclaimed) = state.refresh_outstanding(peer);
+        assert!(reclaimed.contains(&piece));
+        assert_eq!(
+            state.select_piece(&peer),
+            None,
+            "the choking peer is cooled down after handing off the piece"
+        );
+
+        let (next_piece, next_begin, _) = state.next_block(&len, other).unwrap();
+        assert_eq!(next_piece, piece);
+        assert_eq!(
+            next_begin, 0,
+            "the receiving peer fetches the handed-off piece from the first block"
         );
     }
 

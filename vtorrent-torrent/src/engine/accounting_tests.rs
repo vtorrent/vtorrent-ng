@@ -350,3 +350,105 @@ async fn requests_wait_for_unchoke_and_choke_releases_them() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn choke_hands_a_partial_piece_to_a_second_peer() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = transfer(dir.path());
+        let (mut first, first_task) = connect(&ctx, FIRST).await;
+        let (begin, len) = request(&mut first).await;
+        assert_eq!(begin, 0);
+
+        let mut second_ctx = ctx.clone();
+        second_ctx.task_id = [3; 20];
+        let (mut second, second_task) = connect(&second_ctx, SECOND).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if ctx
+                    .scheduler
+                    .lock()
+                    .unwrap()
+                    .tracker
+                    .peer_has_piece(&second_ctx.task_id, 0)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the second peer must advertise the piece before the Choke");
+
+        first
+            .send(&PeerMessage::Piece {
+                index: 0,
+                begin,
+                data: vec![42; len],
+            })
+            .await
+            .unwrap();
+        assert_eq!(request(&mut first).await.0, 16 * 1024);
+
+        first.send(&PeerMessage::Choke).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let released = {
+                    let scheduler = ctx.scheduler.lock().unwrap();
+                    scheduler
+                        .requested_block_length(0, 0, ctx.task_id)
+                        .is_none()
+                        && scheduler
+                            .requested_block_length(0, 16 * 1024, ctx.task_id)
+                            .is_none()
+                };
+                if released {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Choke must hand off the partial piece when another peer has it");
+
+        second.send(&PeerMessage::KeepAlive).await.unwrap();
+        let (handoff_begin, handoff_len) =
+            tokio::time::timeout(Duration::from_secs(2), request(&mut second))
+                .await
+                .expect("the second peer must receive the handed-off piece");
+        assert_eq!(handoff_begin, 0);
+        second
+            .send(&PeerMessage::Piece {
+                index: 0,
+                begin: handoff_begin,
+                data: vec![42; handoff_len],
+            })
+            .await
+            .unwrap();
+        blocks(&mut second, 15, 42).await;
+
+        drop(second);
+        second_task.await.unwrap();
+        drop(first);
+        first_task.await.unwrap();
+        assert!(crate::engine_disk::piece_on_disk_matches(&ctx.metainfo, dir.path(), 0).await);
+        assert_eq!(
+            claim(&ctx, FIRST, 1, 1, 16 * 1024)
+                .await
+                .agreed_owed()
+                .unwrap()
+                .bytes,
+            0
+        );
+        assert_eq!(
+            claim(&ctx, SECOND, 1, 1, PIECE)
+                .await
+                .agreed_owed()
+                .unwrap()
+                .bytes,
+            PIECE
+        );
+    })
+    .await
+    .unwrap();
+}
