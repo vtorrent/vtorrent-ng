@@ -96,7 +96,8 @@ describe('DiscoverPage', () => {
     expect(screen.getByText('beta.show')).toBeInTheDocument()
 
     fireEvent.change(screen.getByTestId('discover-search'), { target: { value: '' } })
-    fireEvent.change(screen.getByTestId('discover-category'), { target: { value: 'tv' } })
+    fireEvent.click(screen.getByTestId('discover-category'))
+    fireEvent.click(screen.getByRole('option', { name: 'tv' }))
     await waitFor(() => expect(screen.queryAllByText('alpha.movie')).toHaveLength(0))
     expect(screen.getByText('beta.show')).toBeInTheDocument()
   })

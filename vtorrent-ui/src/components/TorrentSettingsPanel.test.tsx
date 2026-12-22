@@ -81,9 +81,8 @@ describe('torrent settings panel', () => {
 
   it('saves the peer encryption mode', async () => {
     render(<TorrentSettingsPanel {...settings} />)
-    fireEvent.change(screen.getByTestId('torrent-encryption'), {
-      target: { value: 'require' },
-    })
+    fireEvent.click(screen.getByTestId('torrent-encryption'))
+    fireEvent.click(screen.getByRole('option', { name: 'Require (refuse plaintext)' }))
     fireEvent.click(screen.getByTestId('torrent-settings-save'))
 
     await waitFor(() => expect(backend.set).toHaveBeenCalledWith(

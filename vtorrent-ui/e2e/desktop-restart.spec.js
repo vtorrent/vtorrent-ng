@@ -43,12 +43,12 @@ describe('vTorrent desktop restart journey', () => {
     console.log('restart journey: persisted wallet unlocked, node syncing, torrent tools reached')
   })
 
-  it('keeps the selected Discover category legible in the native dropdown', async () => {
+  it('keeps the selected Discover category legible in the dropdown', async () => {
     await browser.execute(() => document.querySelector('a[href="/discover"]').click())
     const category = await $('[data-testid="discover-category"]')
     await category.waitForDisplayed()
 
-    // WebKitGTK can paint native controls over the computed background color.
+    // Sample the rendered control pixels so custom dropdown styling stays legible.
     const png = await browser.takeElementScreenshot(category.elementId)
     const contrast = await browser.execute(async (image) => {
       const img = new Image()

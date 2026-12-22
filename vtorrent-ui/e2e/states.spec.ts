@@ -168,6 +168,37 @@ for (const theme of ['legacy', 'modern'] as const) {
       offenders.push(...(await controlContrast(page, `${label} (${theme})`)))
       const required = label === 'Staking' ? ['staking-address'] : []
       focus.push(...(await focusRing(page, `${label} (${theme})`, required)))
+      if (label === 'Discover') {
+        const combo = page.getByRole('combobox', { name: 'Category' })
+        await combo.click()
+        await expect(page.getByRole('listbox', { name: 'Category' })).toBeVisible()
+        const options = page.getByRole('option')
+        for (let index = 0; index < await options.count(); index++) {
+          const option = options.nth(index)
+          await option.hover()
+          const measured = await measure(option, 'value')
+          if (measured.ratio < measured.needed) {
+            offenders.push({
+              screen: `Discover options (${theme})`,
+              state: 'hover',
+              text: (await option.innerText()).trim(),
+              ratio: measured.ratio,
+              needed: measured.needed,
+            })
+          }
+        }
+        await combo.focus()
+        await combo.press('Escape')
+        await expect(page.getByRole('listbox', { name: 'Category' })).toBeHidden()
+        await combo.press('ArrowDown')
+        await combo.press('ArrowDown')
+        await combo.press('Enter')
+        await expect(combo).toContainText('other')
+        await combo.click()
+        await combo.press('Home')
+        await combo.press('Enter')
+        await expect(combo).toContainText('All categories')
+      }
       if (label === 'Dashboard') {
         await page.getByRole('button', { name: 'Send VTR', exact: true }).click()
         const close = page.getByRole('button', { name: 'Close send dialog' })

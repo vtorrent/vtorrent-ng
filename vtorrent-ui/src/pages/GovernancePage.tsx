@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { describeError, isTauri } from '../api'
 import { Landmark, RefreshCw } from 'lucide-react'
+import SelectField from '../components/SelectField'
 import { formatVTR } from '../hooks/useWallet'
 import {
   getGovernanceParams,
@@ -189,16 +190,17 @@ export default function GovernancePage() {
             value={coldProposalId}
             onChange={event => setColdProposalId(event.target.value)}
           />
-          <select
+          <SelectField
             aria-label="Cold vote choice"
             className="input-field"
             value={coldChoice}
-            onChange={event => setColdChoice(event.target.value as 'yes' | 'no' | 'abstain')}
-          >
-            <option value="yes">Yes</option>
-            <option value="no">No</option>
-            <option value="abstain">Abstain</option>
-          </select>
+            onChange={value => setColdChoice(value as 'yes' | 'no' | 'abstain')}
+            options={[
+              { value: 'yes', label: 'Yes' },
+              { value: 'no', label: 'No' },
+              { value: 'abstain', label: 'Abstain' },
+            ]}
+          />
           <input
             aria-label="Spending-key file"
             className="input-field"
@@ -254,20 +256,21 @@ export default function GovernancePage() {
       <div className="card space-y-3">
         <h2 className="font-semibold text-white text-sm">New proposal</h2>
         <div className="grid gap-2 md:grid-cols-4">
-          <select
+          <SelectField
             aria-label="Parameter to change"
             className="input-field"
             value={paramName}
-            onChange={event => setParamName(event.target.value)}
-          >
-            <option>TargetBlockTime</option>
-            <option>PosAnnualRateBps</option>
-            <option>RewardAgeCap</option>
-            <option>MinStakeAge</option>
-            <option>MaxStakeAge</option>
-            <option>MinStakeAmount</option>
-            <option>StateRentExpiryBlocks</option>
-          </select>
+            onChange={setParamName}
+            options={[
+              'TargetBlockTime',
+              'PosAnnualRateBps',
+              'RewardAgeCap',
+              'MinStakeAge',
+              'MaxStakeAge',
+              'MinStakeAmount',
+              'StateRentExpiryBlocks',
+            ].map(value => ({ value, label: value }))}
+          />
           <input
             aria-label="New parameter value" className="input-field" value={newValue} onChange={event => setNewValue(event.target.value)} placeholder="New value" />
           <input

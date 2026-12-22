@@ -30,8 +30,17 @@ const seed = {
   catalogPreview: { name: 'demo.bin', tracker: 'https://tracker.example/announce' },
 }
 
-function selectSeed() {
-  fireEvent.change(screen.getByLabelText('Session'), { target: { value: seed.id } })
+function choose(label: string, option: string | RegExp) {
+  fireEvent.click(screen.getByLabelText(label))
+  fireEvent.click(screen.getByRole('option', { name: option }))
+}
+
+function selectSeed(option?: string | RegExp) {
+  fireEvent.click(screen.getByLabelText('Session'))
+  const target = option
+    ? screen.getByRole('option', { name: option })
+    : screen.getAllByRole('option')[1]
+  fireEvent.click(target)
 }
 
 const wallet = vi.hoisted(() => ({ unlock: vi.fn() }))
@@ -100,7 +109,7 @@ describe('TorrentCatalogPanel', () => {
 
   it('announces the selected live session with the passphrase', async () => {
     render(<TorrentCatalogPanel />)
-    expect(screen.getByLabelText('Session')).toHaveValue('')
+    expect(screen.getByLabelText('Session')).toHaveTextContent('Choose a torrent')
     selectSeed()
     const preview = screen.getByTestId('torrent-catalog-preview')
     expect(preview).toHaveTextContent(seed.infoHash)
@@ -108,7 +117,7 @@ describe('TorrentCatalogPanel', () => {
     expect(preview).toHaveTextContent('4194304 bytes')
     expect(preview).toHaveTextContent(/wallet/i)
     expect(preview).toHaveTextContent(/2 sat/i)
-    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'books' } })
+    choose('Category', 'books')
     expect(preview).toHaveTextContent('books')
     fireEvent.change(screen.getByTestId('torrent-catalog-passphrase'), {
       target: { value: 'wallet-pass' },
@@ -145,7 +154,7 @@ describe('TorrentCatalogPanel', () => {
     expect(wallet.unlock).not.toHaveBeenCalled()
     expect(screen.queryByTestId('torrent-catalog-result')).not.toBeInTheDocument()
     expect(screen.getByTestId('torrent-catalog-announce-error')).toHaveTextContent(/unlock.*review/i)
-    expect(screen.getByLabelText('Session')).toHaveValue('')
+    expect(screen.getByLabelText('Session')).toHaveTextContent('Choose a torrent')
     expect(screen.getByLabelText('Wallet passphrase')).toHaveValue('')
     expect(screen.getByLabelText(/2FA code/)).toHaveValue('')
     expect(button).toBeDisabled()
@@ -197,8 +206,8 @@ describe('TorrentCatalogPanel', () => {
     const other = { ...seed, id: 'replacement' }
     backend.sessions.mockReturnValue({ data: [other] })
     rerender(<TorrentCatalogPanel />)
-    expect(screen.getByLabelText('Session')).toHaveValue('')
-    fireEvent.change(screen.getByLabelText('Session'), { target: { value: other.id } })
+    expect(screen.getByLabelText('Session')).toHaveTextContent('Choose a torrent')
+    choose('Session', /demo\.bin/)
     expect(screen.getByLabelText('Wallet passphrase')).toHaveValue('')
     expect(screen.getByLabelText(/2FA code/)).toHaveValue('')
     expect(screen.getByTestId('torrent-catalog-announce')).toBeDisabled()
@@ -215,7 +224,7 @@ describe('TorrentCatalogPanel', () => {
     expect(screen.queryByTestId('torrent-catalog-announce')).not.toBeInTheDocument()
     backend.sessions.mockReturnValue({ data: [seed] })
     rerender(<TorrentCatalogPanel />)
-    expect(screen.getByLabelText('Session')).toHaveValue('')
+    expect(screen.getByLabelText('Session')).toHaveTextContent('Choose a torrent')
   })
 
   it('keeps authorization only while the public fields stay the same', async () => {
@@ -228,7 +237,7 @@ describe('TorrentCatalogPanel', () => {
     expect(screen.getByTestId('torrent-catalog-announce')).toBeEnabled()
     backend.sessions.mockReturnValue({ data: [{ ...seed, catalogPreview: { name: seed.name, tracker: null } }] })
     rerender(<TorrentCatalogPanel />)
-    expect(screen.getByLabelText('Session')).toHaveValue('')
+    expect(screen.getByLabelText('Session')).toHaveTextContent('Choose a torrent')
     expect(screen.getByLabelText('Wallet passphrase')).toHaveValue('')
     expect(screen.getByTestId('torrent-catalog-announce')).toBeDisabled()
   })
@@ -251,7 +260,7 @@ describe('TorrentCatalogPanel', () => {
     expect(screen.getByTestId('torrent-catalog-result')).toHaveTextContent('deadbeef')
     backend.sessions.mockReturnValue({ data: [seed], loading: false, error: null })
     rerender(<TorrentCatalogPanel />)
-    expect(screen.getByLabelText('Session')).toHaveValue('')
+    expect(screen.getByLabelText('Session')).toHaveTextContent('Choose a torrent')
     expect(screen.getByTestId('torrent-catalog-passphrase')).toHaveValue('')
     expect(screen.getByTestId('torrent-catalog-result')).toHaveTextContent('deadbeef')
     expect(screen.getByTestId('torrent-catalog-result')).toHaveTextContent('0.00001 VTR')

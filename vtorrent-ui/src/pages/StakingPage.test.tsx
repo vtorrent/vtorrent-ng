@@ -125,8 +125,9 @@ describe('cold-stake panel', () => {
     backend.addresses.mockReturnValue([{ address: 'VDefaultAddress' }, { address: 'VSecondAddress' }])
     render(<StakingPage />)
     const selector = screen.getByRole('combobox', { name: 'Staking Address' })
-    fireEvent.change(selector, { target: { value: 'VSecondAddress' } })
-    expect(selector).toHaveValue('VSecondAddress')
+    fireEvent.click(selector)
+    fireEvent.click(screen.getByRole('option', { name: 'VSecondAddress' }))
+    expect(selector).toHaveTextContent('VSecondAddress')
     expect(backend.start).not.toHaveBeenCalled()
   })
 

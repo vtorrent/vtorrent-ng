@@ -71,7 +71,8 @@ describe('governance page', () => {
     fireEvent.change(screen.getByLabelText('Cold proposal ID'), {
       target: { value: proposal.id },
     })
-    fireEvent.change(screen.getByLabelText('Cold vote choice'), { target: { value: 'yes' } })
+    fireEvent.click(screen.getByLabelText('Cold vote choice'))
+    fireEvent.click(screen.getByRole('option', { name: 'Yes' }))
     fireEvent.change(screen.getByLabelText('Spending-key file'), {
       target: { value: '/tmp/wallet.pq-spending-key' },
     })

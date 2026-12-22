@@ -11,6 +11,7 @@ import {
   createPqColdStake, importPqColdStake, getPqColdStakeContracts, fundPqColdStake,
   revealPqColdStakePackage, type PqColdStakeKeys,
 } from '../hooks/useNode'
+import SelectField from '../components/SelectField'
 import { stakingStartError } from '../utils/stakingOps'
 import HealthStrip from '../components/staking/HealthStrip'
 import PqWithdrawPanel from '../components/PqWithdrawPanel'
@@ -211,16 +212,13 @@ export default function StakingPage() {
       {!isEnabled && addressOptions.length > 1 && (
         <div className="space-y-2">
           <label className="text-xs font-medium text-gray-400" htmlFor="staking-address">Staking Address</label>
-          <select
+          <SelectField
             id="staking-address"
             value={selectedAddress || addressOptions[0]}
-            onChange={e => setSelectedAddress(e.target.value)}
+            onChange={setSelectedAddress}
             className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:border-vtorrent-500/50"
-          >
-            {addressOptions.map(addr => (
-              <option key={addr} value={addr}>{addr}</option>
-            ))}
-          </select>
+            options={addressOptions.map(addr => ({ value: addr, label: addr }))}
+          />
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { describeError, isTauri } from '../api'
+import SelectField from './SelectField'
 import {
   moveTorrent,
   setTorrentFilePriorities,
@@ -131,24 +132,20 @@ export default function TorrentFilesPanel({
               {file.path}
             </span>
             <span className="font-mono text-gray-400">{formatSize(file.length)}</span>
-            <select
-              className="input-field text-xs py-1"
-              value={priorities[index] ?? file.priority}
-              disabled={saving}
-              aria-label={`Priority for ${file.path}`}
-              onChange={event => {
-                const value = event.target.value
-                if (isTorrentFilePriority(value)) {
-                  void change(index, value)
-                }
-              }}
-            >
-              {PRIORITIES.map(priority => (
-                <option key={priority.value} value={priority.value}>
-                  {priority.label}
-                </option>
-              ))}
-            </select>
+            <div className="w-24 flex-shrink-0">
+              <SelectField
+                className="input-field text-xs py-1"
+                value={priorities[index] ?? file.priority}
+                disabled={saving}
+                aria-label={`Priority for ${file.path}`}
+                options={PRIORITIES}
+                onChange={value => {
+                  if (isTorrentFilePriority(value)) {
+                    void change(index, value)
+                  }
+                }}
+              />
+            </div>
           </li>
         ))}
       </ul>

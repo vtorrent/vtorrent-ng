@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { formatVTR, useWallet } from '../hooks/useWallet'
 import { checkLegacyClaim, submitLegacyClaim } from '../hooks/useNode'
+import SelectField from '../components/SelectField'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -240,16 +241,13 @@ export default function LegacyClaimPage() {
               Recipient Address (new chain)
             </label>
             {keys.length > 0 ? (
-              <select
+              <SelectField
                 id="claim-recipient"
                 value={recipientAddress}
-                onChange={e => setRecipientAddress(e.target.value)}
+                onChange={setRecipientAddress}
                 className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:border-vtorrent-500/50"
-              >
-                {keys.map(k => (
-                  <option key={k.address} value={k.address}>{k.address}</option>
-                ))}
-              </select>
+                options={keys.map(k => ({ value: k.address, label: k.address }))}
+              />
             ) : (
               <input
                 id="claim-recipient"

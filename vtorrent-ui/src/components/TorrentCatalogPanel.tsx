@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Check, Copy, Globe2, RefreshCw } from 'lucide-react'
 import { formatInvokeError } from '../api'
+import SelectField from './SelectField'
 import { addTorrent, useTorrentSessions } from '../hooks/useNode'
 import { formatVTR } from '../hooks/useWallet'
 import {
@@ -253,43 +254,37 @@ export default function TorrentCatalogPanel() {
               <label className="label" htmlFor="torrent-catalog-session">
                 Session
               </label>
-              <select
+              <SelectField
                 id="torrent-catalog-session"
                 data-testid="torrent-catalog-session"
                 className="input-field"
                 value={chosen?.id ?? ''}
-                onChange={event => chooseSession(event.target.value)}
+                onChange={chooseSession}
                 disabled={announcing}
-                required
-              >
-                <option value="">Choose a torrent</option>
-                {seeds.map(session => (
-                  <option key={session.id} value={session.id}>
-                    {session.name} · {shortHash(session.infoHash)}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: 'Choose a torrent' },
+                  ...seeds.map(session => ({
+                    value: session.id,
+                    label: `${session.name} · ${shortHash(session.infoHash)}`,
+                  })),
+                ]}
+              />
             </div>
             <div>
               <label className="label" htmlFor="torrent-catalog-category">
                 Category
               </label>
-              <select
+              <SelectField
                 id="torrent-catalog-category"
                 data-testid="torrent-catalog-category"
                 className="input-field"
                 value={category}
-                onChange={event => setCategory(event.target.value)}
+                onChange={setCategory}
                 disabled={announcing || !chosen}
-              >
-                {['other', 'movies', 'tv', 'music', 'games', 'software', 'books', 'adult'].map(
-                  option => (
-                    <option key={option} value={option}>
-                      {option}
-                    </option>
-                  ),
+                options={['other', 'movies', 'tv', 'music', 'games', 'software', 'books', 'adult'].map(
+                  option => ({ value: option, label: option }),
                 )}
-              </select>
+              />
             </div>
             {chosen && (
               <div id="torrent-catalog-preview" className="space-y-1 text-xs text-gray-300 break-all" data-testid="torrent-catalog-preview">

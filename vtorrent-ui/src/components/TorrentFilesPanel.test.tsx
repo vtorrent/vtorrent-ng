@@ -47,15 +47,18 @@ const torrent: TorrentSession = {
   vtrNextPaymentRetryAt: 0,
 }
 
+function choosePriority(file: string, option: string) {
+  fireEvent.click(screen.getByLabelText(`Priority for ${file}`))
+  fireEvent.click(screen.getByRole('option', { name: option }))
+}
+
 describe('TorrentFilesPanel', () => {
   afterEach(cleanup)
 
   it('saves the whole priority list when one file changes', async () => {
     const onSaved = vi.fn()
     render(<TorrentFilesPanel torrent={torrent} onSaved={onSaved} />)
-    fireEvent.change(screen.getByLabelText('Priority for b.bin'), {
-      target: { value: 'skip' },
-    })
+    choosePriority('b.bin', 'Skip')
     await waitFor(() =>
       expect(setTorrentFilePriorities).toHaveBeenCalledWith('torrent-1', ['normal', 'skip']),
     )
@@ -86,12 +89,9 @@ describe('TorrentFilesPanel', () => {
 
   it('refuses to skip every file', async () => {
     render(<TorrentFilesPanel torrent={torrent} onSaved={vi.fn()} />)
-    fireEvent.change(screen.getByLabelText('Priority for a.bin'), {
-      target: { value: 'skip' },
-    })
-    fireEvent.change(screen.getByLabelText('Priority for b.bin'), {
-      target: { value: 'skip' },
-    })
+    choosePriority('a.bin', 'Skip')
+    await waitFor(() => expect(screen.getByLabelText('Priority for b.bin')).toBeEnabled())
+    choosePriority('b.bin', 'Skip')
     expect(await screen.findByText('Select at least one file')).toBeInTheDocument()
   })
 })

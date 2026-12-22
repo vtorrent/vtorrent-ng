@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { AlertCircle, CheckCircle, Gauge, RefreshCw } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
+import SelectField from './SelectField'
 import { setTorrentSeeding, setTorrentSettings, type useTorrentSettings, type TorrentEncryption, type TorrentSettings } from '../hooks/useNode'
 
 const COIN_SATS = 100_000_000
@@ -265,18 +266,19 @@ export default function TorrentSettingsPanel({
         </div>
         <div>
           <label htmlFor="torrent-encryption" className="label">Peer encryption</label>
-          <select
+          <SelectField
             id="torrent-encryption"
             data-testid="torrent-encryption"
             className="input-field text-xs"
             value={encryptionValue}
-            onChange={event => setEncryptionDraft(event.target.value as TorrentEncryption)}
+            onChange={value => setEncryptionDraft(value as TorrentEncryption)}
             disabled={saving}
-          >
-            <option value="prefer">Prefer (try MSE, fall back)</option>
-            <option value="require">Require (refuse plaintext)</option>
-            <option value="off">Off (plaintext only)</option>
-          </select>
+            options={[
+              { value: 'prefer', label: 'Prefer (try MSE, fall back)' },
+              { value: 'require', label: 'Require (refuse plaintext)' },
+              { value: 'off', label: 'Off (plaintext only)' },
+            ]}
+          />
         </div>
         {desktop ? (
           <>

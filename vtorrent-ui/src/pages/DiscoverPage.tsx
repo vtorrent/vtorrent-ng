@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Check, Compass, Copy, Plus, Search, Users } from 'lucide-react'
 import { formatInvokeError } from '../api'
+import SelectField from '../components/SelectField'
 import { addTorrent } from '../hooks/useNode'
 import {
   getTorrentCatalogAvailability,
@@ -189,33 +190,31 @@ export default function DiscoverPage() {
             data-testid="discover-search"
           />
         </label>
-        <select
+        <SelectField
           className="input-field"
           value={category}
-          onChange={event => setCategory(event.target.value)}
+          onChange={setCategory}
           aria-label="Category"
           data-testid="discover-category"
-        >
-          {CATEGORIES.map(value => (
-            <option key={value} value={value}>
-              {value === 'all' ? 'All categories' : value}
-            </option>
-          ))}
-        </select>
-        <select
+          options={CATEGORIES.map(value => ({
+            value,
+            label: value === 'all' ? 'All categories' : value,
+          }))}
+        />
+        <SelectField
           className="input-field"
           value={sort}
-          onChange={event => {
-            const value = event.target.value
+          onChange={value => {
             if (value === 'newest' || value === 'name' || value === 'size') setSort(value)
           }}
           aria-label="Sort"
           data-testid="discover-sort"
-        >
-          <option value="newest">Newest</option>
-          <option value="name">Name</option>
-          <option value="size">Largest</option>
-        </select>
+          options={[
+            { value: 'newest', label: 'Newest' },
+            { value: 'name', label: 'Name' },
+            { value: 'size', label: 'Largest' },
+          ]}
+        />
       </div>
 
       {error && (
