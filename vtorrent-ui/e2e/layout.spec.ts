@@ -1,5 +1,5 @@
-// Horizontal layout bounds at the narrow exploratory width and the minimum
-// desktop width, in both themes.
+// Horizontal layout bounds at the narrow exploratory width, the minimum
+// desktop width and the standard desktop width, in both themes.
 //
 //   pnpm exec playwright test e2e/layout.spec.ts
 
@@ -21,9 +21,13 @@ async function createWallet(page: Page) {
 async function expectNoOverflow(page: Page, screen: string) {
   const bounds = await page.evaluate(() => {
     const main = document.querySelector('main')
+    const root = document.documentElement
     return {
       width: window.innerWidth,
-      body: document.documentElement.scrollWidth - window.innerWidth,
+      body: Math.max(
+        root.scrollWidth - root.clientWidth,
+        document.body.scrollWidth - document.body.clientWidth,
+      ),
       main: main ? main.scrollWidth - main.clientWidth : 0,
     }
   })
@@ -42,7 +46,7 @@ for (const theme of ['legacy', 'modern'] as const) {
       }
     }, theme)
 
-    for (const width of [375, 900] as const) {
+    for (const width of [375, 900, 1200] as const) {
       await page.setViewportSize({ width, height: 850 })
       for (const route of PUBLIC) {
         await page.goto(route)
@@ -61,12 +65,14 @@ for (const theme of ['legacy', 'modern'] as const) {
       await expectNoOverflow(page, `${label} 375 (${theme})`)
     }
 
-    await page.setViewportSize({ width: 900, height: 850 })
-    for (const label of NAV) {
-      const link = page.getByRole('link', { name: label, exact: true })
-      await link.click()
-      await page.waitForTimeout(450)
-      await expectNoOverflow(page, `${label} 900 (${theme})`)
+    for (const width of [900, 1200] as const) {
+      await page.setViewportSize({ width, height: 850 })
+      for (const label of NAV) {
+        const link = page.getByRole('link', { name: label, exact: true })
+        await link.click()
+        await page.waitForTimeout(450)
+        await expectNoOverflow(page, `${label} ${width} (${theme})`)
+      }
     }
   })
 }

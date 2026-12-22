@@ -6,8 +6,9 @@
 //
 //   pnpm exec playwright test e2e/axe.spec.ts
 //
-// Fails on `serious` and `critical` findings. `moderate` and `minor` are printed
-// but not gated, so the suite reports rather than blocks on judgement calls.
+// Fails on `serious` and `critical` findings and on unresolved `color-contrast`
+// incomplete results. Other `moderate`/`minor` findings are printed but not
+// gated, so the suite reports rather than blocks on judgement calls.
 
 import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'

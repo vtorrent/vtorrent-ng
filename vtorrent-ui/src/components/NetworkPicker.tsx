@@ -42,7 +42,11 @@ export default function NetworkPicker({ network, onChange, seeds, onSeedsChange 
 
   return (
     <div className="space-y-2.5">
-      <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-navy-900/60 border border-vtorrent-900/30">
+      <div
+        role="group"
+        aria-label="Network"
+        className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-navy-900/60 border border-vtorrent-900/30"
+      >
         {(['mainnet', 'testnet'] as Network[]).map(n => (
           <button
             key={n}

@@ -27,13 +27,19 @@ export async function requireTestnet() {
 export async function selectTestnetForCreation() {
   const createCard = await $('#card-create')
   await createCard.waitForDisplayed({ timeout: 30000 })
-  await createCard.click()
+  try {
+    await createCard.click()
+  } catch {
+    /* fall back to the DOM click below */
+  }
 
   // The welcome page has the same picker as the creation form. As with the
   // open-wallet card, a real click can be dropped while WebKit is mapping the
   // window, so fall back to a DOM click before proceeding.
   const passphrase = await $('#wallet-passphrase')
-  if (!(await passphrase.isDisplayed())) {
+  try {
+    await passphrase.waitForDisplayed({ timeout: 1500 })
+  } catch {
     await browser.execute(() => {
       document.getElementById('card-create')?.click()
     })
@@ -42,8 +48,14 @@ export async function selectTestnetForCreation() {
 
   const testnet = await $('[data-testid="network-testnet"]')
   await testnet.waitForDisplayed({ timeout: 5000 })
-  await testnet.click()
-  if (!(await selectedTestnet())) {
+  try {
+    await testnet.click()
+  } catch {
+    /* fall back to the DOM click below */
+  }
+  try {
+    await browser.waitUntil(() => selectedTestnet(), { timeout: 1000 })
+  } catch {
     await browser.execute(() => {
       document.querySelector('[data-testid="network-testnet"]')?.click()
     })

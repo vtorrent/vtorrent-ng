@@ -50,23 +50,26 @@ build without re-running the recovery suites. Note that **cargo runs test binari
 does not shorten a plain `cargo test -p vtorrent-daemon`; the speed-up comes
 from running fewer targets locally and from separate CI jobs.
 
-## UI suites — about 30 seconds
+## UI suites — about 45 seconds
 
 ```bash
 cd vtorrent-ui && pnpm exec playwright test
 ```
 
-Six Playwright suites, all against the browser mock, so no daemon or display is
-needed. They run in the CI `frontend` job on every push.
+Eight Playwright suites, mostly against the browser mock; the live cold-stake
+case skips when no daemon is running. They run in the CI `frontend` job on every
+push.
 
 | Suite | Checks |
 |---|---|
+| `smoke.spec.ts` | Loads the welcome screen without page errors |
 | `journey.spec.ts` | Creates a wallet, walks all eleven screens by sidebar click, captures each |
 | `a11y.spec.ts` | Every button and link has an accessible name; every image has alt text |
 | `axe.spec.ts` | axe-core WCAG 2.1 AA scan, **both themes**, public and protected screens |
 | `labels.spec.ts` | Every form control has a name that survives typing (not just a placeholder) |
 | `states.spec.ts` | Hover-state contrast and keyboard focus rings, **both themes** |
-| `layout.spec.ts` | No horizontal overflow at 375px exploratory and 900px minimum desktop widths, **both themes** |
+| `layout.spec.ts` | No horizontal overflow at 375px exploratory and 900/1200px desktop widths, **both themes** |
+| `cold-stake.spec.ts` | Live cold-staking browser flow; skips without a live daemon |
 
 `axe` and `labels` exist because passing the first two was not enough: axe
 accepts a placeholder as a fallback name, and it only examines the resting DOM,
