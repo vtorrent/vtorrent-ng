@@ -11,6 +11,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/find-python.sh
+source "$ROOT/scripts/find-python.sh"
 WORK="$ROOT/target/interop-qbittorrent"
 TOOLS="$ROOT/tools/torrent-tools/target/release"
 IMAGE="${QBITTORRENT_IMAGE:-lscr.io/linuxserver/qbittorrent:latest}"
@@ -84,7 +86,7 @@ qbt_post() {
 rm -rf "$WORK"
 mkdir -p "$WORK/seed" "$WORK/leech" "$WORK/leech-vtr" "$WORK/config"
 
-python3 - "$WORK/seed/reverse.bin" <<'PY'
+"$PYTHON" - "$WORK/seed/reverse.bin" <<'PY'
 import sys
 path = sys.argv[1]
 data = bytes((i * 7 + 3) % 256 for i in range(4 * 1024 * 1024))
@@ -94,7 +96,7 @@ PY
 
 echo "== build tools =="
 cargo build --release --locked --manifest-path "$ROOT/tools/torrent-tools/Cargo.toml" --bins
-cargo build -p vtorrent-torrent --example interop_seed --example interop_download
+cargo build --locked -p vtorrent-torrent --example interop_seed --example interop_download
 
 echo "== create torrent =="
 torrent_json="$("$TOOLS/vtorrent-create-torrent" "$WORK/seed/reverse.bin" \
@@ -103,8 +105,8 @@ torrent_json="$("$TOOLS/vtorrent-create-torrent" "$WORK/seed/reverse.bin" \
     --output "$WORK/reverse.torrent" \
     --json)"
 echo "$torrent_json"
-info_hash="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["info_hash"])' <<<"$torrent_json")"
-raw_hash="$(python3 -c 'import sys; print("".join(f"%{b:02X}" for b in bytes.fromhex(sys.argv[1])))' "$info_hash")"
+info_hash="$("$PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["info_hash"])' <<<"$torrent_json")"
+raw_hash="$("$PYTHON" -c 'import sys; print("".join(f"%{b:02X}" for b in bytes.fromhex(sys.argv[1])))' "$info_hash")"
 
 echo "== start tracker and vTorrent seeder =="
 "$TOOLS/vtorrent-tracker" --listen "$ADVERTISE_IP:$TRACKER_PORT" >"$WORK/tracker.log" 2>&1 &
@@ -173,7 +175,7 @@ echo "== qBittorrent downloads from vTorrent =="
 finished=0
 for _ in $(seq 1 120); do
     info="$(qbt_get /api/v2/torrents/info)"
-    progress="$(python3 -c 'import json,sys; t=json.load(sys.stdin); print(t[0]["progress"] if t else 0)' <<<"$info")"
+    progress="$("$PYTHON" -c 'import json,sys; t=json.load(sys.stdin); print(t[0]["progress"] if t else 0)' <<<"$info")"
     if [[ "$progress" == "1" ]]; then
         finished=1
         break

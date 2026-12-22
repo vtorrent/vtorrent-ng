@@ -12,6 +12,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TOOLS="$ROOT/tools/torrent-tools"
 DEST="$ROOT/vtorrent-tauri/binaries"
+# shellcheck source=scripts/find-python.sh
+source "$ROOT/scripts/find-python.sh"
 
 if [[ ! -f "$TOOLS/Cargo.lock" ]]; then
     echo "error: tools/torrent-tools/Cargo.lock is missing; restore the reviewed lockfile" >&2
@@ -84,17 +86,6 @@ for bin in vtorrent-create-torrent vtorrent-tracker; do
 done
 stage "$ROOT_TARGET/${target_subdir}release/vtorrent-adopt-torrent$ext" "$DEST/vtorrent-adopt-torrent$ext"
 
-PYTHON="${PYTHON:-}"
-if [[ -z "$PYTHON" ]]; then
-    if command -v python3 >/dev/null 2>&1; then
-        PYTHON=python3
-    elif command -v python >/dev/null 2>&1; then
-        PYTHON=python
-    else
-        echo "error: Python 3 is required to verify staged desktop tools" >&2
-        exit 1
-    fi
-fi
 "$PYTHON" "$ROOT/scripts/verify-desktop-tools.py" --dir "$DEST" --target "$TARGET"
 
 echo "staged desktop torrent tools for $TARGET in $DEST"

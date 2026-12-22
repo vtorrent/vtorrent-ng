@@ -147,7 +147,9 @@ jobs:
             libgtk-3-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
-            patchelf
+            patchelf \
+            appstream \
+            desktop-file-utils
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned to the release toolchain
         with:
@@ -163,7 +165,7 @@ jobs:
       - name: Use release lockfile
         run: cp release/Cargo.lock Cargo.lock
       - name: Run Clippy with warnings denied
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Test seed provisioning
         run: ./deploy/test-provision-seed.sh
       - name: Verify release lockfile
@@ -367,7 +369,9 @@ jobs:
             libgtk-3-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
-            patchelf
+            patchelf \
+            appstream \
+            desktop-file-utils
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned to the release toolchain
         with:
@@ -481,13 +485,12 @@ jobs:
           root="$(pwd)/$work/squashfs-root"
           python3 scripts/verify-desktop-tools.py \
             --dir "$root/usr/lib/vTorrent/binaries" \
-            --target "$CARGO_BUILD_TARGET"
+            --target "$CARGO_BUILD_TARGET" \
+            --match-elf "$PWD/vtorrent-tauri/binaries"
           metadata="usr/share/metainfo/io.vtorrent.client.metainfo.xml"
           test -f "$root/$metadata"
           cmp -s "vtorrent-tauri/linux/io.vtorrent.client.metainfo.xml" "$root/$metadata"
-          if command -v appstreamcli >/dev/null 2>&1; then
-            appstreamcli validate-tree --no-net "$root"
-          fi
+          appstreamcli validate-tree --no-net --strict "$root"
 
       # Archive the exact Cargo.lock used, so the release is reproducible and
       # auditable. Cargo.lock is gitignored (workspace-library pattern); cargo

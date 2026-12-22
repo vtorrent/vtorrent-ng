@@ -17,29 +17,34 @@ label="$1"
 pattern="$2"
 shift 3
 
+temp_dir=""
 if [[ -n "${TEST_LOG:-}" ]]; then
     log="$TEST_LOG"
     : > "$log"
 else
     temp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
     mkdir -p "$temp_root"
-    log="$(mktemp "$temp_root/vtorrent-${label}.XXXXXX.log")"
+    temp_dir="$(mktemp -d "$temp_root/vtorrent-${label}.XXXXXX")"
+    log="$temp_dir/result.log"
 fi
 
+export CARGO_TERM_COLOR=never
 set +e
 cargo "$@" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 if (( status != 0 )); then
-    echo "error: required test command failed with status $status" >&2
+    echo "error: required test command failed with status $status (log: $log)" >&2
     exit "$status"
 fi
-if ! grep -Eq "^test .*(${pattern}).* \.\.\. ok$" "$log"; then
-    echo "error: required test pattern '$pattern' did not execute and pass" >&2
+escape="$(printf '\033')"
+if ! sed -e "s/${escape}\\[[0-9;]*[A-Za-z]//g" -e 's/\r$//' "$log" |
+    grep -Eq "^test .*(${pattern}).* \.\.\. ok$"; then
+    echo "error: required test pattern '$pattern' did not execute and pass (log: $log)" >&2
     tail -30 "$log" >&2
     exit 1
 fi
 if [[ -z "${TEST_LOG:-}" && -z "${KEEP_TEST_LOG:-}" ]]; then
-    rm -f "$log"
+    rm -rf "$temp_dir"
 fi
 echo "required test passed: $label ($pattern)"

@@ -25,6 +25,8 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
+# shellcheck source=scripts/find-python.sh
+source "$ROOT/scripts/find-python.sh"
 
 if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
     TARGET_DIR="$CARGO_TARGET_DIR"
@@ -35,7 +37,16 @@ if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
 else
     TARGET_DIR="$ROOT/target"
 fi
-DEB_DIR="$TARGET_DIR/release/bundle/deb"
+TARGET="${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
+if [[ -z "$TARGET" ]]; then
+    echo "error: could not determine the package target triple" >&2
+    exit 1
+fi
+TARGET_SUBDIR=""
+if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+    TARGET_SUBDIR="$CARGO_BUILD_TARGET/"
+fi
+DEB_DIR="$TARGET_DIR/${TARGET_SUBDIR}release/bundle/deb"
 TOOLS_DEST="$ROOT/vtorrent-tauri/binaries"
 TAURI="$ROOT/vtorrent-ui/node_modules/.bin/tauri"
 
@@ -73,7 +84,7 @@ latest_deb() {
 verify_deb() {
     local deb="$1"
     local listing line mode bin sha bytes package version arch
-    local expected_version metadata_rel desktop_rel tmp target expected_arch target_arch
+    local expected_version metadata_rel desktop_rel tmp expected_arch target_arch
     if [[ ! -f "$deb" ]]; then
         echo "error: package not found: $deb" >&2
         return 1
@@ -82,8 +93,7 @@ verify_deb() {
         echo "error: dpkg-deb not found; install dpkg to verify the package" >&2
         return 1
     fi
-    target="${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
-    target_arch="${target%%-*}"
+    target_arch="${TARGET%%-*}"
     case "$target_arch" in
         x86_64) expected_arch="amd64" ;;
         aarch64) expected_arch="arm64" ;;
@@ -92,11 +102,11 @@ verify_deb() {
         arm*) expected_arch="armel" ;;
         riscv64*) expected_arch="riscv64" ;;
         *)
-            echo "error: unsupported package target architecture: $target" >&2
+            echo "error: unsupported package target architecture: $TARGET" >&2
             return 1
             ;;
     esac
-    expected_version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/vtorrent-tauri/tauri.conf.json")"
+    expected_version="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/vtorrent-tauri/tauri.conf.json")"
     package="$(dpkg-deb -f "$deb" Package)"
     version="$(dpkg-deb -f "$deb" Version)"
     arch="$(dpkg-deb -f "$deb" Architecture)"
@@ -105,7 +115,7 @@ verify_deb() {
         return 1
     fi
     if [[ "$arch" != "$expected_arch" ]]; then
-        echo "error: package architecture '$arch' does not match target '$target' ($expected_arch)" >&2
+        echo "error: package architecture '$arch' does not match target '$TARGET' ($expected_arch)" >&2
         return 1
     fi
     if [[ "$(basename "$deb")" != "vTorrent_${version}_${arch}.deb" ]]; then
@@ -141,8 +151,8 @@ verify_deb() {
         echo "error: could not extract $deb for verification" >&2
         return 1
     fi
-    if ! python3 "$ROOT/scripts/verify-desktop-tools.py" \
-        --dir "$TOOLS_DEST" --target "$target" \
+    if ! "$PYTHON" "$ROOT/scripts/verify-desktop-tools.py" \
+        --dir "$TOOLS_DEST" --target "$TARGET" \
         --match "$tmp/usr/lib/vTorrent/binaries"; then
         rm -rf "$tmp"
         return 1
@@ -158,11 +168,14 @@ verify_deb() {
         rm -rf "$tmp"
         return 1
     fi
-    if command -v appstreamcli >/dev/null 2>&1; then
-        if ! appstreamcli validate --no-net --strict "$tmp/$metadata_rel"; then
-            rm -rf "$tmp"
-            return 1
-        fi
+    if ! command -v appstreamcli >/dev/null 2>&1; then
+        echo "error: appstreamcli not found; install appstream to verify AppStream metadata" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if ! appstreamcli validate --no-net --strict "$tmp/$metadata_rel"; then
+        rm -rf "$tmp"
+        return 1
     fi
     desktop_rel="usr/share/applications/vTorrent.desktop"
     if [[ ! -f "$tmp/$desktop_rel" || -L "$tmp/$desktop_rel" ]]; then
@@ -229,7 +242,11 @@ if [[ ! -x "$TAURI" ]]; then
     echo "error: Tauri CLI not found at $TAURI; run 'pnpm --dir vtorrent-ui install'" >&2
     exit 1
 fi
-(cd "$ROOT/vtorrent-tauri" && "$TAURI" build --bundles deb)
+tauri_args=(build --bundles deb)
+if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+    tauri_args+=(--target "$CARGO_BUILD_TARGET")
+fi
+(cd "$ROOT/vtorrent-tauri" && "$TAURI" "${tauri_args[@]}" -- --locked)
 
 deb="$(latest_deb)"
 if [[ -z "$deb" ]]; then

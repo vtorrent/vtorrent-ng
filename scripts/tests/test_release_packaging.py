@@ -39,13 +39,16 @@ class ReleasePackagingTests(unittest.TestCase):
             destination = f"/usr/share/metainfo/{metadata.name}"
             self.assertEqual(files.get(destination), f"linux/{metadata.name}")
             self.assertTrue((ROOT / "vtorrent-tauri" / files[destination]).is_file())
-        if shutil.which("appstreamcli"):
-            result = subprocess.run(
-                ["appstreamcli", "validate", "--no-net", "--strict", str(metadata)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        appstream = shutil.which("appstreamcli")
+        self.assertIsNotNone(
+            appstream, "appstreamcli is required for strict AppStream validation"
+        )
+        result = subprocess.run(
+            [appstream, "validate", "--no-net", "--strict", str(metadata)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_standalone_tools_lock_and_ci_guards(self):
         lock = ROOT / "tools/torrent-tools/Cargo.lock"
@@ -60,7 +63,12 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertIn("cargo test --locked -p vtorrent-torrent --tests", build)
         self.assertIn("cargo clippy --locked --all-targets", build)
         self.assertIn("cargo test --locked", build)
+        self.assertIn("cargo clippy --locked --workspace", build)
         self.assertIn("cargo audit --file tools/torrent-tools/Cargo.lock", build)
+        self.assertIn("appstreamcli validate-tree --no-net --strict", build)
+        self.assertIn('--match-elf "$PWD/vtorrent-tauri/binaries"', build)
+        self.assertIn("appstream", build)
+        self.assertNotIn("if command -v appstreamcli", build)
         nightly = (ROOT / ".github/workflows/nightly.yml").read_text()
         self.assertIn(
             "--test recovery_governance daemon_proof_quota_expires_and_automatic_retry_completes",
@@ -77,12 +85,29 @@ class ReleasePackagingTests(unittest.TestCase):
             "io.vtorrent.client.metainfo.xml",
             "expected_arch",
             "appstreamcli validate --no-net --strict",
+            "appstreamcli not found",
+            'build --bundles deb',
+            '"${tauri_args[@]}" -- --locked',
+            'tauri_args+=(--target "$CARGO_BUILD_TARGET")',
+            'TARGET_SUBDIR="$CARGO_BUILD_TARGET/"',
+            'DEB_DIR="$TARGET_DIR/${TARGET_SUBDIR}release/bundle/deb"',
             "sha256sum",
         ):
             self.assertIn(expected, package)
+        self.assertNotIn("if command -v appstreamcli", package)
         build_tools = (ROOT / "scripts/build-desktop-torrent-tools.sh").read_text()
         self.assertIn("cargo build --release --locked", build_tools)
         self.assertIn("verify-desktop-tools.py", build_tools)
+        self.assertIn("find-python.sh", build_tools)
+        release_check = (ROOT / "scripts/release-check.sh").read_text()
+        self.assertIn("find-python.sh", release_check)
+        self.assertIn("latest_deb()", release_check)
+        test_fast = (ROOT / "scripts/test-fast.sh").read_text()
+        self.assertNotIn("cargo test -p", test_fast)
+        self.assertNotIn("cargo build -p", test_fast)
+        agents = (ROOT / "AGENTS.md").read_text()
+        self.assertIn("cd tools/torrent-tools && cargo test --locked", agents)
+        self.assertIn("tools/torrent-tools/Cargo.lock", agents)
 
     def _fake_cargo(self, body):
         directory = Path(tempfile.mkdtemp(prefix="vtorrent-fake-cargo-"))
@@ -92,10 +117,13 @@ class ReleasePackagingTests(unittest.TestCase):
         cargo.chmod(0o755)
         return directory
 
-    def _run_required(self, cargo_dir, log):
+    def _run_required(self, cargo_dir, log=None):
         env = dict(os.environ)
-        env["PATH"] = f"{cargo_dir}:{env.get('PATH', '')}"
-        env["TEST_LOG"] = str(log)
+        env["PATH"] = f"{cargo_dir}{os.pathsep}{env.get('PATH', '')}"
+        if log is not None:
+            env["TEST_LOG"] = str(log)
+        else:
+            env.pop("TEST_LOG", None)
         return subprocess.run(
             [
                 str(ROOT / "scripts/run-required-test.sh"),
@@ -109,6 +137,39 @@ class ReleasePackagingTests(unittest.TestCase):
             text=True,
         )
 
+    @unittest.skipIf(os.name == "nt", "find-python.sh requires a POSIX shell")
+    def test_find_python_resolves_python_only_path_and_fails_when_missing(self):
+        directory = Path(tempfile.mkdtemp(prefix="vtorrent-python-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        python = directory / "python"
+        python.write_text("#!/bin/sh\nexit 0\n")
+        python.chmod(0o755)
+        result = subprocess.run(
+            [
+                "/bin/bash",
+                "-c",
+                'source "$1/scripts/find-python.sh"; printf "%s" "$PYTHON"',
+                "bash",
+                str(ROOT),
+            ],
+            env={"PATH": str(directory)},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "python")
+        empty = Path(tempfile.mkdtemp(prefix="vtorrent-no-python-"))
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        result = subprocess.run(
+            ["/bin/bash", "-c", f'source "{ROOT}/scripts/find-python.sh"'],
+            env={"PATH": str(empty)},
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Python 3 is required", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "run-required-test.sh requires a POSIX shell")
     def test_required_test_wrapper_rejects_zero_tests_and_failures(self):
         log_dir = Path(tempfile.mkdtemp(prefix="vtorrent-test-log-"))
         self.addCleanup(shutil.rmtree, log_dir, ignore_errors=True)
@@ -123,8 +184,13 @@ class ReleasePackagingTests(unittest.TestCase):
             "echo 'test module::required_case ... ok'\n"
             "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n"
         )
-        # Keep the full module path in the fixture to catch anchored filters.
         result = self._run_required(passing, log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        ansi = self._fake_cargo(
+            "printf 'test module::required_case ... \\033[32mok\\033[0m\\n'\n"
+            "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n"
+        )
+        result = self._run_required(ansi)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         failed = self._fake_cargo(
             "echo 'test module::required_case ... ok'\n"
@@ -163,6 +229,59 @@ class ReleasePackagingTests(unittest.TestCase):
             path.chmod(mode)
         return directory
 
+    @staticmethod
+    def _elf_with_sections(text, rodata, build_id):
+        names = b"\0.text\0.rodata\0.note.gnu.build-id\0"
+        blob = bytearray(64)
+
+        def append(content):
+            while len(blob) % 8:
+                blob.append(0)
+            offset = len(blob)
+            blob.extend(content)
+            return offset, len(content)
+
+        shstr_off, shstr_size = append(names)
+        text_off, text_size = append(text)
+        rodata_off, rodata_size = append(rodata)
+        build_off, build_size = append(build_id)
+        while len(blob) % 8:
+            blob.append(0)
+        shoff = len(blob)
+        blob.extend(bytes(5 * 64))
+        blob[0:4] = b"\x7fELF"
+        blob[4] = 2
+        blob[5] = 1
+        struct.pack_into("<H", blob, 18, 62)
+        struct.pack_into("<Q", blob, 0x28, shoff)
+        struct.pack_into("<H", blob, 0x3A, 64)
+        struct.pack_into("<H", blob, 0x3C, 5)
+        struct.pack_into("<H", blob, 0x3E, 4)
+        sections = [
+            (1, 1, text_off, text_size),
+            (7, 1, rodata_off, rodata_size),
+            (15, 7, build_off, build_size),
+            (0, 3, shstr_off, shstr_size),
+        ]
+        for index, (name, section_type, offset, size) in enumerate(sections, 1):
+            header = shoff + index * 64
+            struct.pack_into("<I", blob, header, name)
+            struct.pack_into("<I", blob, header + 4, section_type)
+            struct.pack_into("<Q", blob, header + 0x18, offset)
+            struct.pack_into("<Q", blob, header + 0x20, size)
+        return bytes(blob)
+
+    def _elf_tool_dir(self, text=b"text-section", rodata=b"rodata-section"):
+        directory = Path(tempfile.mkdtemp(prefix="vtorrent-elf-tools-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        for name in BINARIES:
+            data = self._elf_with_sections(text, rodata, b"build-id")
+            path = directory / name
+            path.write_bytes(data)
+            path.chmod(0o755)
+        return directory
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable mode checks require Unix")
     def test_verify_desktop_tools_checks_format_mode_and_hashes(self):
         script = str(ROOT / "scripts/verify-desktop-tools.py")
         for target, mode in [
@@ -234,6 +353,44 @@ class ReleasePackagingTests(unittest.TestCase):
                 "x86_64-unknown-linux-gnu",
                 "--match",
                 str(other),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+        staged = self._elf_tool_dir()
+        packaged = self._elf_tool_dir()
+        for path in packaged.iterdir():
+            data = bytearray(path.read_bytes())
+            data.extend(b"rpath-patched")
+            path.write_bytes(bytes(data))
+        result = subprocess.run(
+            [
+                sys.executable,
+                script,
+                "--dir",
+                str(staged),
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--match-elf",
+                str(packaged),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stale = self._elf_tool_dir(text=b"different-text")
+        result = subprocess.run(
+            [
+                sys.executable,
+                script,
+                "--dir",
+                str(staged),
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--match-elf",
+                str(stale),
             ],
             capture_output=True,
             text=True,

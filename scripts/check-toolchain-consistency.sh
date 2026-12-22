@@ -9,6 +9,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/find-python.sh
+source scripts/find-python.sh
 
 # Compare at major.minor: the Dockerfile tags `rust:1.92-slim` while the
 # toolchain file may name a patch (`1.92.0`). They are the same channel.
@@ -53,7 +55,7 @@ done
 # A duplicated YAML key (for example two `with:` blocks on one step) is valid to
 # most parsers but makes GitHub reject the whole workflow, which then schedules
 # no jobs at all. Catch it here.
-if ! python3 - <<'PYCHECK'
+if ! "$PYTHON" - <<'PYCHECK'
 import sys
 import yaml
 

@@ -24,6 +24,8 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
+# shellcheck source=scripts/find-python.sh
+source "$ROOT/scripts/find-python.sh"
 
 if [[ "${ALLOW_DIRTY:-0}" != "1" ]]; then
     dirty="$(git status --porcelain)"
@@ -42,13 +44,17 @@ git status --short
 if [[ ! -e Cargo.lock ]]; then
     cp release/Cargo.lock Cargo.lock
 fi
+if [[ ! -f "$ROOT/tools/torrent-tools/Cargo.lock" ]]; then
+    echo "error: tools/torrent-tools/Cargo.lock is missing; restore the reviewed lockfile" >&2
+    exit 1
+fi
 if ! cmp -s release/Cargo.lock Cargo.lock; then
     echo "error: Cargo.lock differs from release/Cargo.lock; review the diff before running the release check" >&2
     exit 1
 fi
 
 echo "== release packaging configuration =="
-python3 "$ROOT/scripts/tests/test_release_packaging.py"
+"$PYTHON" "$ROOT/scripts/tests/test_release_packaging.py"
 
 echo "== rust format/clippy =="
 cargo fmt --all -- --check
@@ -106,14 +112,25 @@ case "$TARGET_DIR" in
     /*) ;;
     *) TARGET_DIR="$ROOT/$TARGET_DIR" ;;
 esac
-deb="$TARGET_DIR/release/bundle/deb/vTorrent_2.0.0_amd64.deb"
+TARGET="${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
+TARGET_SUBDIR=""
+if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+    TARGET_SUBDIR="$CARGO_BUILD_TARGET/"
+fi
+DEB_DIR="$TARGET_DIR/${TARGET_SUBDIR}release/bundle/deb"
+latest_deb() {
+    ls -1t "$DEB_DIR"/vTorrent_*.deb 2>/dev/null | head -1 || true
+}
 if [[ "${RUN_DESKTOP_E2E:-0}" == "1" || "${RUN_PACKAGE:-0}" == "1" ]]; then
     # Build from the current tree. Verifying a pre-existing .deb lets a stale
     # package pass the gate after the frontend or daemon changed.
     "$ROOT/scripts/package-desktop.sh"
-elif [[ -f "$deb" ]]; then
-    "$ROOT/scripts/package-desktop.sh" --verify-only "$deb"
 else
-    echo "no .deb at $deb; package build skipped (set RUN_PACKAGE=1 or RUN_DESKTOP_E2E=1)"
+    deb="$(latest_deb)"
+    if [[ -n "$deb" ]]; then
+        "$ROOT/scripts/package-desktop.sh" --verify-only "$deb"
+    else
+        echo "no .deb at $DEB_DIR; package build skipped (set RUN_PACKAGE=1 or RUN_DESKTOP_E2E=1)"
+    fi
 fi
 echo "result=ok"

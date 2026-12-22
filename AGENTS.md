@@ -70,7 +70,7 @@ cd vtorrent-ui && pnpm install && pnpm dev
 cd vtorrent-ui && pnpm lint
 
 # Standalone torrent tools (outside the workspace)
-cd tools/torrent-tools && cargo test
+cd tools/torrent-tools && cargo test --locked
 
 # Stage the torrent tools for a desktop bundle (create-torrent + local tracker)
 scripts/build-desktop-torrent-tools.sh
@@ -180,4 +180,6 @@ GitHub Actions (`.github/workflows/build.yml`) runs on every push/PR:
 
 - Wallet/key files (`*.dat`, `*.wallet`, `*.key`, `*.pem`) — gitignored.
 - Snapshot binaries (`*.snapshot`, `*.snap`) — distributed separately.
-- `Cargo.lock` is gitignored (workspace library pattern).
+- `Cargo.lock` is gitignored (workspace library pattern), except the reviewed
+  `release/Cargo.lock` and `tools/torrent-tools/Cargo.lock` files; standalone
+  tool builds and tests use `--locked`.

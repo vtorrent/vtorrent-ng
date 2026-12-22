@@ -19,9 +19,9 @@ if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
     # Use the Tauri CLI so the production frontendDist is embedded (a plain
     # cargo build resolves devUrl and tries to reach localhost:3000).
     if [[ "$FAUCET_FIXTURE" == "1" ]]; then
-        (cd "$ROOT/vtorrent-tauri" && "$ROOT/vtorrent-ui/node_modules/.bin/tauri" build --no-bundle --features e2e-faucet-fixture >/dev/null)
+        (cd "$ROOT/vtorrent-tauri" && "$ROOT/vtorrent-ui/node_modules/.bin/tauri" build --no-bundle --features e2e-faucet-fixture -- --locked >/dev/null)
     else
-        (cd "$ROOT/vtorrent-tauri" && "$ROOT/vtorrent-ui/node_modules/.bin/tauri" build --no-bundle >/dev/null)
+        (cd "$ROOT/vtorrent-tauri" && "$ROOT/vtorrent-ui/node_modules/.bin/tauri" build --no-bundle -- --locked >/dev/null)
     fi
 fi
 

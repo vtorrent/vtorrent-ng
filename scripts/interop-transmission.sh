@@ -14,6 +14,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/find-python.sh
+source "$ROOT/scripts/find-python.sh"
 WORK="$ROOT/target/interop-transmission"
 TOOLS="$ROOT/tools/torrent-tools/target/release"
 TRACKER_PORT="${TRACKER_PORT:-26900}"
@@ -37,7 +39,7 @@ fi
 rm -rf "$WORK"
 mkdir -p "$WORK/seed" "$WORK/torrents" "$WORK/watch" "$WORK/leech" "$WORK/config"
 
-python3 - "$WORK/seed/payload.bin" <<'PY'
+"$PYTHON" - "$WORK/seed/payload.bin" <<'PY'
 import sys
 path = sys.argv[1]
 data = bytes((i * 7 + 13) % 256 for i in range(8 * 1024 * 1024))
@@ -47,7 +49,7 @@ PY
 
 echo "== build tools =="
 cargo build --release --locked --manifest-path "$ROOT/tools/torrent-tools/Cargo.toml" --bins
-cargo build -p vtorrent-torrent --example interop_download
+cargo build --locked -p vtorrent-torrent --example interop_download
 
 echo "== create torrent =="
 "$TOOLS/vtorrent-create-torrent" "$WORK/seed/payload.bin" \

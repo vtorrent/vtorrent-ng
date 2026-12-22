@@ -21,7 +21,7 @@ cargo audit --file release/Cargo.lock
 echo "== consumer check for the ignored advisory =="
 # Direct normal-dependency consumers only: --depth 1 lists the crates that
 # depend on curve25519-dalek itself, not the whole workspace above them.
-consumers=$(cargo tree -i curve25519-dalek --edges normal --depth 1 --prefix none 2>/dev/null \
+consumers=$(cargo tree --locked -i curve25519-dalek --edges normal --depth 1 --prefix none 2>/dev/null \
   | tail -n +2 | grep -oE '^[a-zA-Z0-9_-]+ v[0-9]+' | sort -u || true)
 if [ -z "$consumers" ]; then
   echo "curve25519-dalek is no longer in the graph; drop the ignore from .cargo/audit.toml" >&2

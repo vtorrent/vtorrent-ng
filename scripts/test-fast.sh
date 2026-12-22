@@ -8,10 +8,18 @@
 #   ./scripts/test-fast.sh
 #
 # Full suite (about 27 minutes):
-#   cargo test --workspace --all-features
+#   cargo test --locked --workspace --all-features
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+if [[ ! -f Cargo.lock ]]; then
+    cp release/Cargo.lock Cargo.lock
+fi
+if ! cmp -s release/Cargo.lock Cargo.lock; then
+    echo "error: Cargo.lock differs from release/Cargo.lock; review the diff before testing" >&2
+    exit 1
+fi
 
 # /mnt/temp is the large scratch volume on the development host, where /tmp is
 # a small tmpfs. Everywhere else use the platform default so the lane works on
@@ -27,27 +35,27 @@ fi
 mkdir -p "$TMPDIR"
 
 echo "== unit tests (lib targets) =="
-cargo test --workspace --all-features --lib
+cargo test --locked --workspace --all-features --lib
 
 echo "== unit tests (binary targets) =="
-cargo test -p vtorrent-daemon --features test-util --bins
-cargo test -p vtorrent-cli --bins
+cargo test --locked -p vtorrent-daemon --features test-util --bins
+cargo test --locked -p vtorrent-cli --bins
 
 echo "== daemon integration (fast targets) =="
-cargo test -p vtorrent-daemon --features test-util --test process_recovery
-cargo test -p vtorrent-daemon --features test-util --test integration
-cargo test -p vtorrent-daemon --features test-util --test btc_legacy_guard
-cargo test -p vtorrent-daemon --features test-util --test btc_state_stage
-cargo test -p vtorrent-daemon --features test-util --test torrent_incentive_e2e
-cargo test -p vtorrent-daemon --features test-util --test torrent_seeder_e2e
+cargo test --locked -p vtorrent-daemon --features test-util --test process_recovery
+cargo test --locked -p vtorrent-daemon --features test-util --test integration
+cargo test --locked -p vtorrent-daemon --features test-util --test btc_legacy_guard
+cargo test --locked -p vtorrent-daemon --features test-util --test btc_state_stage
+cargo test --locked -p vtorrent-daemon --features test-util --test torrent_incentive_e2e
+cargo test --locked -p vtorrent-daemon --features test-util --test torrent_seeder_e2e
 
 echo "== crate integration tests =="
-cargo test -p vtorrent-btc --tests
+cargo test --locked -p vtorrent-btc --tests
 
 # The cold-stake attestation E2E and the smoke tests spawn the daemon binary,
 # and the smoke tests mine, so this must be the test-util build.
-cargo build -p vtorrent-daemon --features test-util
-cargo test -p vtorrent-cli --tests
+cargo build --locked -p vtorrent-daemon --features test-util
+cargo test --locked -p vtorrent-cli --tests
 
 echo "== regtest smoke =="
 bash scripts/smoke/two-node.sh

@@ -7,6 +7,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/find-python.sh
+source "$ROOT/scripts/find-python.sh"
 WORK="$ROOT/target/interop-transmission-seed"
 TOOLS="$ROOT/tools/torrent-tools/target/release"
 TRACKER_PORT="${TRACKER_PORT:-26900}"
@@ -41,7 +43,7 @@ fi
 rm -rf "$WORK"
 mkdir -p "$WORK/seed" "$WORK/torrents" "$WORK/watch" "$WORK/leech" "$WORK/config"
 
-python3 - "$WORK/seed/payload.bin" <<'PY'
+"$PYTHON" - "$WORK/seed/payload.bin" <<'PY'
 import sys
 path = sys.argv[1]
 data = bytes((i * 11 + 5) % 256 for i in range(8 * 1024 * 1024))
@@ -51,7 +53,7 @@ PY
 
 echo "== build tools =="
 cargo build --release --locked --manifest-path "$ROOT/tools/torrent-tools/Cargo.toml" --bins
-cargo build -p vtorrent-torrent --example interop_seed
+cargo build --locked -p vtorrent-torrent --example interop_seed
 
 echo "== create torrent =="
 torrent_json="$("$TOOLS/vtorrent-create-torrent" "$WORK/seed/payload.bin" \
@@ -60,9 +62,9 @@ torrent_json="$("$TOOLS/vtorrent-create-torrent" "$WORK/seed/payload.bin" \
     --output "$WORK/torrents/payload.torrent" \
     --json)"
 echo "$torrent_json"
-info_hash="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["info_hash"])' <<<"$torrent_json")"
+info_hash="$("$PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["info_hash"])' <<<"$torrent_json")"
 cp "$WORK/torrents/payload.torrent" "$WORK/payload.torrent"
-raw_hash="$(python3 -c 'import sys; print("".join(f"%{b:02X}" for b in bytes.fromhex(sys.argv[1])))' "$info_hash")"
+raw_hash="$("$PYTHON" -c 'import sys; print("".join(f"%{b:02X}" for b in bytes.fromhex(sys.argv[1])))' "$info_hash")"
 
 echo "== start tracker =="
 "$TOOLS/vtorrent-tracker" --listen "$ADVERTISE_IP:$TRACKER_PORT" >"$WORK/tracker.log" 2>&1 &
