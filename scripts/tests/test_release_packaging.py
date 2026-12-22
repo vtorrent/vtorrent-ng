@@ -131,13 +131,15 @@ class ReleasePackagingTests(unittest.TestCase):
         cargo.chmod(0o755)
         return directory
 
-    def _run_required(self, cargo_dir, log=None):
+    def _run_required(self, cargo_dir, log=None, runner_temp=None):
         env = dict(os.environ)
         env["PATH"] = f"{cargo_dir}{os.pathsep}{env.get('PATH', '')}"
         if log is not None:
             env["TEST_LOG"] = str(log)
         else:
             env.pop("TEST_LOG", None)
+        if runner_temp is not None:
+            env["RUNNER_TEMP"] = str(runner_temp)
         return subprocess.run(
             [
                 str(ROOT / "scripts/run-required-test.sh"),
@@ -243,34 +245,40 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_required_test_wrapper_rejects_zero_tests_and_failures(self):
         log_dir = Path(tempfile.mkdtemp(prefix="vtorrent-test-log-"))
         self.addCleanup(shutil.rmtree, log_dir, ignore_errors=True)
+        runner_temp = Path(tempfile.mkdtemp(prefix="vtorrent-runner-temp-"))
+        self.addCleanup(shutil.rmtree, runner_temp, ignore_errors=True)
         log = log_dir / "required-test-fixture.log"
         zero = self._fake_cargo(
             "echo 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n"
         )
-        result = self._run_required(zero, log)
+        result = self._run_required(zero, log, runner_temp)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not execute and pass", result.stderr)
+        self.assertEqual(list(runner_temp.iterdir()), [])
         passing = self._fake_cargo(
             "echo 'test module::required_case ... ok'\n"
             "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n"
         )
-        result = self._run_required(passing, log)
+        result = self._run_required(passing, log, runner_temp)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(runner_temp.iterdir()), [])
         ansi = self._fake_cargo(
             "printf 'test module::required_case ... \\033[32mok\\033[0m\\n'\n"
             "i=0\n"
             "while [ \"$i\" -lt 5000 ]; do echo 'trailing noise line for pipe buffer test'; i=$((i+1)); done\n"
             "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n"
         )
-        result = self._run_required(ansi)
+        result = self._run_required(ansi, None, runner_temp)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(runner_temp.iterdir()), [])
         failed = self._fake_cargo(
             "echo 'test module::required_case ... ok'\n"
             "echo 'test result: FAILED. 0 passed; 1 failed'\n"
             "exit 101\n"
         )
-        result = self._run_required(failed, log)
+        result = self._run_required(failed, log, runner_temp)
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(runner_temp.iterdir()), [])
 
     def _tool_dir(self, target, mode=0o755):
         directory = Path(tempfile.mkdtemp(prefix="vtorrent-tools-"))

@@ -34,22 +34,25 @@ cargo "$@" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 if (( status != 0 )); then
+    if [[ -n "${TEST_LOG:-}" ]]; then
+        rm -rf "$temp_dir"
+    fi
     echo "error: required test command failed with status $status (log: $log)" >&2
     exit "$status"
 fi
 escape="$(printf '\033')"
 sed -e "s/${escape}\\[[0-9;]*[A-Za-z]//g" -e 's/\r$//' "$log" > "$scan_log"
 if ! grep -Eq "^test .*(${pattern}).* \.\.\. ok$" "$scan_log"; then
+    if [[ -n "${TEST_LOG:-}" ]]; then
+        rm -rf "$temp_dir"
+    fi
     echo "error: required test pattern '$pattern' did not execute and pass (log: $log)" >&2
     tail -30 "$log" >&2
     exit 1
 fi
-if [[ -z "${TEST_LOG:-}" && -z "${KEEP_TEST_LOG:-}" ]]; then
+if [[ -n "${TEST_LOG:-}" || -z "${KEEP_TEST_LOG:-}" ]]; then
     rm -rf "$temp_dir"
 else
     rm -f "$scan_log"
-    if [[ -n "${TEST_LOG:-}" ]]; then
-        rmdir "$temp_dir" 2>/dev/null || true
-    fi
 fi
 echo "required test passed: $label ($pattern)"
