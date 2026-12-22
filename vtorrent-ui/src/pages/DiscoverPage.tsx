@@ -178,7 +178,7 @@ export default function DiscoverPage() {
         </Link>
       </div>
 
-      <div className="card grid gap-3 sm:grid-cols-[1fr_auto_auto]">
+      <div className="card grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem_8rem]">
         <label className="relative block">
           <span className="sr-only">Search torrents</span>
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />

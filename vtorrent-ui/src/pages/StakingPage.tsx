@@ -214,6 +214,7 @@ export default function StakingPage() {
           <label className="text-xs font-medium text-gray-400" htmlFor="staking-address">Staking Address</label>
           <SelectField
             id="staking-address"
+            aria-label="Staking Address"
             value={selectedAddress || addressOptions[0]}
             onChange={setSelectedAddress}
             className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:border-vtorrent-500/50"

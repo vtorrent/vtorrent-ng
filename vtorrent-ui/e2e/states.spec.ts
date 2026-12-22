@@ -68,6 +68,50 @@ function contrastOf(el: Element, state: State) {
   }
 }
 
+async function effectiveBackground(control: Locator): Promise<[number, number, number, number]> {
+  return control.evaluate(el => {
+    const parse = (value: string): [number, number, number, number] => {
+      const match = value.match(/rgba?\(([^)]+)\)/)
+      if (!match) throw new Error(`Unsupported CSS color: ${value}`)
+      const parts = match[1].split(/[ ,/]+/).filter(Boolean).map(Number)
+      return [parts[0], parts[1], parts[2], parts.length > 3 ? parts[3] : 1]
+    }
+    const layers: [number, number, number, number][] = []
+    let node: Element | null = el
+    while (node) {
+      const color = parse(getComputedStyle(node).backgroundColor)
+      if (color[3] > 0) layers.push(color)
+      node = node.parentElement
+    }
+    const out: [number, number, number, number] = [0, 0, 0, 0]
+    for (const [r, g, b, a] of layers.reverse()) {
+      const alpha = a + out[3] * (1 - a)
+      if (alpha === 0) continue
+      out[0] = (r * a + out[0] * out[3] * (1 - a)) / alpha
+      out[1] = (g * a + out[1] * out[3] * (1 - a)) / alpha
+      out[2] = (b * a + out[2] * out[3] * (1 - a)) / alpha
+      out[3] = alpha
+    }
+    return out
+  })
+}
+
+function luminance([r, g, b]: [number, number, number, number]): number {
+  const channel = (value: number) => {
+    const c = value / 255
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+  }
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+function backgroundRatio(
+  first: [number, number, number, number],
+  second: [number, number, number, number],
+): number {
+  const [hi, lo] = [luminance(first), luminance(second)].sort((a, b) => b - a)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
 async function fieldContrast(page: Page, screen: string): Promise<Offender[]> {
   const offenders: Offender[] = []
   for (const field of await page.locator(':placeholder-shown:enabled:visible').all()) {
@@ -170,8 +214,18 @@ for (const theme of ['legacy', 'modern'] as const) {
       focus.push(...(await focusRing(page, `${label} (${theme})`, required)))
       if (label === 'Discover') {
         const combo = page.getByRole('combobox', { name: 'Category' })
+        const widthBefore = (await combo.boundingBox())?.width ?? 0
         await combo.click()
         await expect(page.getByRole('listbox', { name: 'Category' })).toBeVisible()
+        const activeOption = page.locator('[role="option"][data-active="true"]')
+        await expect(activeOption).toHaveCount(1)
+        expect(
+          backgroundRatio(
+            await effectiveBackground(activeOption),
+            await effectiveBackground(page.getByRole('option', { name: 'movies' })),
+          ),
+          `Discover active option lacks a visible indicator (${theme})`,
+        ).toBeGreaterThanOrEqual(3)
         const options = page.getByRole('option')
         for (let index = 0; index < await options.count(); index++) {
           const option = options.nth(index)
@@ -192,8 +246,18 @@ for (const theme of ['legacy', 'modern'] as const) {
         await expect(page.getByRole('listbox', { name: 'Category' })).toBeHidden()
         await combo.press('ArrowDown')
         await combo.press('ArrowDown')
+        await expect(page.locator('[role="option"][data-active="true"]')).toHaveCount(1)
+        expect(
+          backgroundRatio(
+            await effectiveBackground(page.locator('[role="option"][data-active="true"]')),
+            await effectiveBackground(page.getByRole('option', { name: 'All categories' })),
+          ),
+          `Discover arrow-key option lacks a visible indicator (${theme})`,
+        ).toBeGreaterThanOrEqual(3)
         await combo.press('Enter')
         await expect(combo).toContainText('other')
+        const widthAfter = (await combo.boundingBox())?.width ?? 0
+        expect(Math.abs(widthAfter - widthBefore), 'Discover category width shifted').toBeLessThanOrEqual(1)
         await combo.click()
         await combo.press('Home')
         await combo.press('Enter')

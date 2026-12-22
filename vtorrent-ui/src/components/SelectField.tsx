@@ -15,7 +15,8 @@ interface SelectFieldProps {
   className?: string
   disabled?: boolean
   placeholder?: string
-  'aria-label'?: string
+  required?: boolean
+  'aria-label': string
   'data-testid'?: string
 }
 
@@ -30,6 +31,7 @@ export default function SelectField({
   className,
   disabled = false,
   placeholder,
+  required = false,
   'aria-label': ariaLabel,
   'data-testid': testId,
 }: SelectFieldProps) {
@@ -40,11 +42,16 @@ export default function SelectField({
   const buttonRef = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const selectedIndex = Math.max(0, options.findIndex(option => option.value === value))
-  const [activeIndex, setActiveIndex] = useState(selectedIndex)
+  const [rawActiveIndex, setActiveIndex] = useState(selectedIndex)
+  const activeIndex = Math.min(rawActiveIndex, Math.max(0, options.length - 1))
   const selected = options.find(option => option.value === value)
+  const isOpen = open && !disabled && options.length > 0
+  const typeahead = useRef({ query: '', at: 0 })
+
+  if (disabled && open) setOpen(false)
 
   useEffect(() => {
-    if (!open) return
+    if (!isOpen) return
     const closeOutside = (event: PointerEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
         setOpen(false)
@@ -52,15 +59,15 @@ export default function SelectField({
     }
     document.addEventListener('pointerdown', closeOutside)
     return () => document.removeEventListener('pointerdown', closeOutside)
-  }, [open])
+  }, [isOpen])
 
   useEffect(() => {
-    if (!open) return
+    if (!isOpen) return
     const element = document.getElementById(`${listboxId}-option-${activeIndex}`)
     if (element && typeof element.scrollIntoView === 'function') {
       element.scrollIntoView({ block: 'nearest' })
     }
-  }, [open, activeIndex, listboxId])
+  }, [isOpen, activeIndex, listboxId])
 
   const openList = () => {
     if (options.length === 0) return
@@ -80,43 +87,68 @@ export default function SelectField({
     switch (event.key) {
       case 'ArrowDown':
         event.preventDefault()
-        if (!open) openList()
+        if (!isOpen) openList()
         else setActiveIndex(index => Math.min(last, index + 1))
         break
       case 'ArrowUp':
         event.preventDefault()
-        if (!open) openList()
+        if (!isOpen) openList()
         else setActiveIndex(index => Math.max(0, index - 1))
         break
       case 'Home':
-        if (open) {
+        if (isOpen) {
           event.preventDefault()
           setActiveIndex(0)
         }
         break
       case 'End':
-        if (open) {
+        if (isOpen) {
           event.preventDefault()
           setActiveIndex(last)
         }
         break
       case 'Enter':
       case ' ':
-        if (open) {
+        if (isOpen) {
           event.preventDefault()
           const option = options[activeIndex]
           if (option) choose(option)
         }
         break
       case 'Escape':
-        if (open) {
+        if (isOpen) {
           event.preventDefault()
           event.stopPropagation()
           setOpen(false)
         }
         break
       case 'Tab':
-        if (open) setOpen(false)
+        if (isOpen) setOpen(false)
+        break
+      default:
+        if (
+          event.key.length === 1 &&
+          event.key !== ' ' &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey
+        ) {
+          event.preventDefault()
+          const now = Date.now()
+          const query = (now - typeahead.current.at < 500 ? typeahead.current.query : '')
+            + event.key.toLowerCase()
+          typeahead.current = { query, at: now }
+          const start = isOpen ? (activeIndex + 1) % options.length : selectedIndex
+          const match = options.findIndex((option, offset) => {
+            const index = (start + offset) % options.length
+            return options[index].label.toLowerCase().startsWith(query)
+          })
+          if (match >= 0) {
+            const index = (start + match) % options.length
+            setActiveIndex(index)
+            if (!isOpen) setOpen(true)
+          }
+        }
         break
     }
   }
@@ -131,13 +163,14 @@ export default function SelectField({
         data-testid={testId}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={open ? listboxId : undefined}
-        aria-activedescendant={open ? `${listboxId}-option-${activeIndex}` : undefined}
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? listboxId : undefined}
+        aria-activedescendant={isOpen ? `${listboxId}-option-${activeIndex}` : undefined}
+        aria-required={required || undefined}
         disabled={disabled}
         onClick={() => {
           if (disabled) return
-          if (open) setOpen(false)
+          if (isOpen) setOpen(false)
           else openList()
         }}
         onKeyDown={handleKeyDown}
@@ -152,16 +185,15 @@ export default function SelectField({
           aria-hidden="true"
           className={clsx(
             'flex-shrink-0 text-gray-400 transition-transform duration-150',
-            open && 'rotate-180',
+            isOpen && 'rotate-180',
           )}
         />
       </button>
-      {open && !disabled && (
+      {isOpen && (
         <ul
           id={listboxId}
           role="listbox"
           aria-label={ariaLabel}
-          aria-labelledby={ariaLabel ? undefined : controlId}
           className="absolute left-0 right-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded-lg border border-vtorrent-900/60 bg-navy-900 py-1 text-sm shadow-xl"
         >
           {options.map((option, index) => (
@@ -170,14 +202,13 @@ export default function SelectField({
               id={`${listboxId}-option-${index}`}
               role="option"
               aria-selected={option.value === value}
+              data-active={index === activeIndex ? 'true' : undefined}
               className={clsx(
                 'flex cursor-pointer items-center justify-between gap-2 px-3 py-2',
-                option.value === value
-                  ? index === activeIndex
-                    ? 'bg-vtorrent-500/25 text-vtorrent-300'
-                    : 'bg-vtorrent-500/15 text-vtorrent-300'
-                  : index === activeIndex
-                    ? 'bg-navy-800 text-gray-100'
+                index === activeIndex
+                  ? 'bg-vtorrent-400 font-medium text-navy-950'
+                  : option.value === value
+                    ? 'bg-vtorrent-500/15 text-vtorrent-300'
                     : 'text-gray-200 hover:bg-navy-800',
               )}
               onMouseDown={event => event.preventDefault()}

@@ -243,6 +243,7 @@ export default function LegacyClaimPage() {
             {keys.length > 0 ? (
               <SelectField
                 id="claim-recipient"
+                aria-label="Recipient Address (new chain)"
                 value={recipientAddress}
                 onChange={setRecipientAddress}
                 className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:border-vtorrent-500/50"

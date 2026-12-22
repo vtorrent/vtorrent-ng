@@ -13,7 +13,7 @@ type Offender = { screen: string; tag: string; type: string; hint: string }
 async function unlabelledControls(page: Page, screen: string): Promise<Offender[]> {
   return page.evaluate((screenName) => {
     const controls = Array.from(
-      document.querySelectorAll<HTMLElement>('input, select, textarea')
+      document.querySelectorAll<HTMLElement>('input, select, textarea, [role="combobox"]')
     ).filter(el => {
       const input = el as HTMLInputElement
       if (input.type === 'hidden') return false

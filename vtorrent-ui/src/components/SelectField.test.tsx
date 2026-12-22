@@ -18,6 +18,8 @@ function renderChoice(onChange = vi.fn(), value = 'a', disabled = false) {
       <label htmlFor="choice">Choice</label>
       <SelectField
         id="choice"
+        aria-label="Choice"
+        required
         value={value}
         options={options}
         onChange={onChange}
@@ -56,6 +58,38 @@ describe('SelectField', () => {
     fireEvent.click(combo)
     fireEvent.keyDown(combo, { key: 'Escape' })
     expect(combo).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('supports type-ahead matching and exposes required state', () => {
+    const { combo, onChange } = renderChoice()
+    expect(combo).toHaveAttribute('aria-required', 'true')
+    combo.focus()
+    fireEvent.keyDown(combo, { key: 'g' })
+    expect(combo).toHaveAttribute('aria-expanded', 'true')
+    expect(combo).toHaveAttribute('aria-activedescendant', expect.stringContaining('option-2'))
+    fireEvent.keyDown(combo, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledWith('c')
+  })
+
+  it('closes an open listbox when disabled becomes true', () => {
+    const onChange = vi.fn()
+    const { rerender } = render(
+      <>
+        <label htmlFor="choice">Choice</label>
+        <SelectField id="choice" aria-label="Choice" value="a" options={options} onChange={onChange} />
+      </>,
+    )
+    const combo = screen.getByRole('combobox', { name: 'Choice' })
+    fireEvent.click(combo)
+    expect(combo).toHaveAttribute('aria-expanded', 'true')
+    rerender(
+      <>
+        <label htmlFor="choice">Choice</label>
+        <SelectField id="choice" aria-label="Choice" value="a" options={options} onChange={onChange} disabled />
+      </>,
+    )
+    expect(combo).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
 
   it('closes when clicking outside and stays closed while disabled', () => {

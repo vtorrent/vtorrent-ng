@@ -80,5 +80,44 @@ describe('vTorrent desktop restart journey', () => {
     if (!(contrast >= 4.5)) {
       throw new Error(`Discover category contrast: ${contrast}:1, expected at least 4.5:1`)
     }
+
+    await category.click()
+    const listbox = await $('[role="listbox"]')
+    await listbox.waitForDisplayed({ timeout: 5000 })
+    const active = await $('[role="option"][data-active="true"]')
+    await active.waitForDisplayed({ timeout: 5000 })
+    const indicator = await browser.execute(() => {
+      const parse = value => {
+        const match = value.match(/rgba?\(([^)]+)\)/)
+        if (!match) return null
+        return match[1].split(/[ ,/]+/).filter(Boolean).map(Number).slice(0, 3)
+      }
+      const linear = channel => {
+        const value = channel / 255
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+      }
+      const luminance = rgb => 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+      const option = document.querySelector('[role="option"][data-active="true"]')
+      const menu = document.querySelector('[role="listbox"]')
+      const foreground = parse(getComputedStyle(option).backgroundColor)
+      const background = parse(getComputedStyle(menu).backgroundColor)
+      if (!foreground || !background) return 0
+      const [hi, lo] = [luminance(foreground), luminance(background)].sort((a, b) => b - a)
+      return (hi + 0.05) / (lo + 0.05)
+    })
+    if (!(indicator >= 3)) {
+      throw new Error(`Discover active option indicator: ${indicator}:1, expected at least 3:1`)
+    }
+    await browser.execute(() => {
+      document.querySelector('[data-testid="discover-category"]')?.focus()
+    })
+    await browser.keys('Escape')
+    await browser.waitUntil(
+      () => browser.execute(() => document.querySelector('[role="listbox"]') === null),
+      {
+        timeout: 5000,
+        timeoutMsg: 'Escape did not close the Discover category listbox',
+      },
+    )
   })
 })

@@ -257,10 +257,12 @@ export default function TorrentCatalogPanel() {
               <SelectField
                 id="torrent-catalog-session"
                 data-testid="torrent-catalog-session"
+                aria-label="Session"
                 className="input-field"
                 value={chosen?.id ?? ''}
                 onChange={chooseSession}
                 disabled={announcing}
+                required
                 options={[
                   { value: '', label: 'Choose a torrent' },
                   ...seeds.map(session => ({
@@ -277,6 +279,7 @@ export default function TorrentCatalogPanel() {
               <SelectField
                 id="torrent-catalog-category"
                 data-testid="torrent-catalog-category"
+                aria-label="Category"
                 className="input-field"
                 value={category}
                 onChange={setCategory}

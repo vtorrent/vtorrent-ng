@@ -269,6 +269,7 @@ export default function TorrentSettingsPanel({
           <SelectField
             id="torrent-encryption"
             data-testid="torrent-encryption"
+            aria-label="Peer encryption"
             className="input-field text-xs"
             value={encryptionValue}
             onChange={value => setEncryptionDraft(value as TorrentEncryption)}
