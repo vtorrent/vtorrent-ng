@@ -166,10 +166,13 @@ string or header, so keep it out of proxy access logs or prefer the header.
 
 ## Tests
 
+The standalone workspace lockfile is tracked at `tools/torrent-tools/Cargo.lock`.
+All CI, release, and packaging builds use it with `--locked`.
+
 ```bash
 cargo fmt -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
 
 Coverage includes creator round-trips through the node parser, byte/hash
@@ -192,10 +195,11 @@ Stage the binaries before packaging:
 scripts/build-desktop-torrent-tools.sh
 ```
 
-The script copies the three release binaries into `vtorrent-tauri/binaries/`,
-which `tauri.conf.json` bundles as a resource. The app resolves them from
-`$RESOURCE/binaries/` (or `VTORRENT_TORRENT_TOOLS_DIR`), and falls back to
-`tools/torrent-tools/target/{release,debug}/` in debug builds.
+The script copies the three review-locked release binaries into
+`vtorrent-tauri/binaries/`, which `tauri.conf.json` bundles as a resource, and
+verifies their target format, executable modes, and hashes. The app resolves
+them from `$RESOURCE/binaries/` (or `VTORRENT_TORRENT_TOOLS_DIR`), and falls back
+to `tools/torrent-tools/target/{release,debug}/` in debug builds.
 
 ## Residual tracker work
 

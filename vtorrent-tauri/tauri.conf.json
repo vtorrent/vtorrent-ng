@@ -64,16 +64,25 @@
       "deb": {
         "depends": [
           "libssl3 | libssl3t64"
-        ]
+        ],
+        "files": {
+          "/usr/share/metainfo/io.vtorrent.client.metainfo.xml": "linux/io.vtorrent.client.metainfo.xml"
+        }
       },
       "rpm": {
         "depends": [
           "webkit2gtk4.1",
           "openssl-libs"
-        ]
+        ],
+        "files": {
+          "/usr/share/metainfo/io.vtorrent.client.metainfo.xml": "linux/io.vtorrent.client.metainfo.xml"
+        }
       },
       "appimage": {
-        "bundleMediaFramework": true
+        "bundleMediaFramework": true,
+        "files": {
+          "/usr/share/metainfo/io.vtorrent.client.metainfo.xml": "linux/io.vtorrent.client.metainfo.xml"
+        }
       }
     }
   },

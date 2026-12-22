@@ -16,8 +16,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Use release lockfile
+        run: cp release/Cargo.lock Cargo.lock
       - name: Run mainnet-scale retention test
-        run: cargo test -p vtorrent-btc --release test_mainnet_scale_retention_bounds_header_store -- --ignored --nocapture
+        run: "./scripts/run-required-test.sh header-retention 'test_mainnet_scale_retention_bounds_header_store' -- test --locked -p vtorrent-btc --release test_mainnet_scale_retention_bounds_header_store -- --ignored --nocapture"
 
   proof-quota-recovery:
     name: Proof quota recovery
@@ -26,8 +28,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Use release lockfile
+        run: cp release/Cargo.lock Cargo.lock
       - name: Run real-time proof quota recovery test
-        run: cargo test -p vtorrent-daemon --release --features test-util --test process_recovery daemon_proof_quota_expires_and_automatic_retry_completes -- --ignored --nocapture
+        run: "./scripts/run-required-test.sh proof-quota-recovery 'daemon_proof_quota_expires_and_automatic_retry_completes' -- test --locked -p vtorrent-daemon --release --features test-util --test recovery_governance daemon_proof_quota_expires_and_automatic_retry_completes -- --ignored --nocapture"
 
   btc-spv-regtest:
     name: BTC SPV regtest ignored tests
@@ -43,6 +47,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Use release lockfile
+        run: cp release/Cargo.lock Cargo.lock
 
       - name: Start Bitcoin Core regtest
         run: |
@@ -68,9 +75,7 @@ jobs:
           exit 1
 
       - name: Run BTC SPV regtest tests
-        run: |
-          cargo test -p vtorrent-daemon --release --features test-util \
-            --test process_recovery btc_spv:: -- --ignored --test-threads=1
+        run: "./scripts/run-required-test.sh btc-spv-regtest 'btc_spv::.*' -- test --locked -p vtorrent-daemon --release --features test-util --test process_recovery btc_spv:: -- --ignored --test-threads=1"
 
       - name: Stop Bitcoin Core regtest
         if: always()

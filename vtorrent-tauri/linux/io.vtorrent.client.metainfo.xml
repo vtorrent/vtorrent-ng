@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.vtorrent.client</id>
+  <name>vTorrent</name>
+  <summary>Decentralized torrent client with a built-in VTR wallet and atomic swaps</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      vTorrent combines a full VTR wallet, incentivized BitTorrent seeding, and
+      peer-to-peer atomic swap trading without relying on a centralized exchange.
+    </p>
+    <p>
+      The desktop client includes an encrypted local wallet, a built-in torrent
+      engine and local tracker tools, and guided BTC/VTR settlement with
+      independent chain verification.
+    </p>
+  </description>
+  <launchable type="desktop-id">vTorrent.desktop</launchable>
+  <url type="homepage">https://github.com/vtorrent/vtorrent-ng</url>
+  <url type="bugtracker">https://github.com/vtorrent/vtorrent-ng/issues</url>
+  <developer id="io.vtorrent">
+    <name>vTorrent Project</name>
+  </developer>
+  <categories>
+    <category>Finance</category>
+    <category>Network</category>
+    <category>FileTransfer</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="2.0.0" date="2026-12-22"/>
+  </releases>
+</component>

@@ -10,7 +10,8 @@
 #   2. prove `dist` is current and sourcemap-free;
 #   3. rebuild and stage `vtorrent-create-torrent` / `vtorrent-tracker`;
 #   4. build the `.deb` bundle;
-#   5. verify both tools are executable inside the package;
+#   5. verify package metadata, AppStream metadata, target/arch, modes, and
+#      staged-vs-packaged tool hashes;
 #   6. print the package SHA-256 and size.
 #
 # Usage:
@@ -19,13 +20,22 @@
 #
 # SKIP_FRONTEND=1 reuses `vtorrent-ui/dist`; it is still checked against the
 # source, so a stale tree still fails. SKIP_TOOLS=1 reuses the staged tools;
-# they are still checked for existence and the executable bit.
+# they are still checked for existence, target format, modes, and hashes.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 
-DEB_DIR="$ROOT/target/release/bundle/deb"
+if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+    TARGET_DIR="$CARGO_TARGET_DIR"
+    if [[ "$TARGET_DIR" != /* ]]; then
+        TARGET_DIR="$ROOT/$TARGET_DIR"
+    fi
+    export CARGO_TARGET_DIR="$TARGET_DIR"
+else
+    TARGET_DIR="$ROOT/target"
+fi
+DEB_DIR="$TARGET_DIR/release/bundle/deb"
 TOOLS_DEST="$ROOT/vtorrent-tauri/binaries"
 TAURI="$ROOT/vtorrent-ui/node_modules/.bin/tauri"
 
@@ -62,13 +72,44 @@ latest_deb() {
 
 verify_deb() {
     local deb="$1"
-    local listing line mode bin sha bytes
+    local listing line mode bin sha bytes package version arch
+    local expected_version metadata_rel desktop_rel tmp target expected_arch target_arch
     if [[ ! -f "$deb" ]]; then
         echo "error: package not found: $deb" >&2
         return 1
     fi
     if ! command -v dpkg-deb >/dev/null 2>&1; then
         echo "error: dpkg-deb not found; install dpkg to verify the package" >&2
+        return 1
+    fi
+    target="${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
+    target_arch="${target%%-*}"
+    case "$target_arch" in
+        x86_64) expected_arch="amd64" ;;
+        aarch64) expected_arch="arm64" ;;
+        i686) expected_arch="i386" ;;
+        armv7*) expected_arch="armhf" ;;
+        arm*) expected_arch="armel" ;;
+        riscv64*) expected_arch="riscv64" ;;
+        *)
+            echo "error: unsupported package target architecture: $target" >&2
+            return 1
+            ;;
+    esac
+    expected_version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/vtorrent-tauri/tauri.conf.json")"
+    package="$(dpkg-deb -f "$deb" Package)"
+    version="$(dpkg-deb -f "$deb" Version)"
+    arch="$(dpkg-deb -f "$deb" Architecture)"
+    if [[ "$version" != "$expected_version" ]]; then
+        echo "error: package version '$version' does not match Tauri version '$expected_version'" >&2
+        return 1
+    fi
+    if [[ "$arch" != "$expected_arch" ]]; then
+        echo "error: package architecture '$arch' does not match target '$target' ($expected_arch)" >&2
+        return 1
+    fi
+    if [[ "$(basename "$deb")" != "vTorrent_${version}_${arch}.deb" ]]; then
+        echo "error: package filename does not match package/version/architecture metadata" >&2
         return 1
     fi
     if ! listing="$(dpkg-deb -c "$deb")"; then
@@ -83,16 +124,66 @@ verify_deb() {
             return 1
         fi
         mode="${line%% *}"
-        if [[ "${mode:0:1}" != "-" ]]; then
-            echo "error: usr/lib/vTorrent/binaries/$bin is not a regular file (mode $mode)" >&2
+        if [[ "$mode" != "-rwxr-xr-x" ]]; then
+            echo "error: usr/lib/vTorrent/binaries/$bin must be regular mode 0755 (found $mode)" >&2
             return 1
         fi
-        if [[ "${mode:3:1}" != "x" ]]; then
-            echo "error: usr/lib/vTorrent/binaries/$bin is not executable (mode $mode)" >&2
-            return 1
-        fi
-        echo "verified: usr/lib/vTorrent/binaries/$bin (mode $mode)"
     done
+    line="$(awk -v p="usr/bin/vtorrent-tauri" \
+        '$NF == p || $NF == ("./" p) { print; exit }' <<<"$listing")"
+    if [[ -z "$line" || "${line%% *}" != "-rwxr-xr-x" ]]; then
+        echo "error: $deb is missing regular executable mode 0755 usr/bin/vtorrent-tauri" >&2
+        return 1
+    fi
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/vtorrent-deb-verify.XXXXXX")"
+    if ! dpkg-deb -x "$deb" "$tmp"; then
+        rm -rf "$tmp"
+        echo "error: could not extract $deb for verification" >&2
+        return 1
+    fi
+    if ! python3 "$ROOT/scripts/verify-desktop-tools.py" \
+        --dir "$TOOLS_DEST" --target "$target" \
+        --match "$tmp/usr/lib/vTorrent/binaries"; then
+        rm -rf "$tmp"
+        return 1
+    fi
+    metadata_rel="usr/share/metainfo/io.vtorrent.client.metainfo.xml"
+    if [[ ! -f "$tmp/$metadata_rel" || -L "$tmp/$metadata_rel" ]]; then
+        echo "error: $deb is missing $metadata_rel" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if ! cmp -s "$ROOT/vtorrent-tauri/linux/io.vtorrent.client.metainfo.xml" "$tmp/$metadata_rel"; then
+        echo "error: packaged AppStream metadata differs from the source file" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if command -v appstreamcli >/dev/null 2>&1; then
+        if ! appstreamcli validate --no-net --strict "$tmp/$metadata_rel"; then
+            rm -rf "$tmp"
+            return 1
+        fi
+    fi
+    desktop_rel="usr/share/applications/vTorrent.desktop"
+    if [[ ! -f "$tmp/$desktop_rel" || -L "$tmp/$desktop_rel" ]]; then
+        echo "error: $deb is missing $desktop_rel" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+        if ! desktop-file-validate --no-hints "$tmp/$desktop_rel"; then
+            rm -rf "$tmp"
+            return 1
+        fi
+    fi
+    local main_sha
+    main_sha="$(sha256sum "$tmp/usr/bin/vtorrent-tauri" | cut -d' ' -f1)"
+    rm -rf "$tmp"
+    for bin in vtorrent-create-torrent vtorrent-tracker vtorrent-adopt-torrent; do
+        echo "verified: usr/lib/vTorrent/binaries/$bin (package/version $package/$version, $arch)"
+    done
+    echo "verified: usr/bin/vtorrent-tauri (sha256=$main_sha)"
+    echo "verified: $metadata_rel (AppStream metadata matches source)"
     sha="$(sha256sum "$deb" | cut -d' ' -f1)"
     bytes="$(wc -c < "$deb" | tr -d '[:space:]')"
     echo "package: $deb"

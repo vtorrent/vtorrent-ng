@@ -3,6 +3,7 @@
 **/target/
 Cargo.lock
 !release/Cargo.lock
+!tools/torrent-tools/Cargo.lock
 /.ops-backups/
 
 # Node.js / frontend

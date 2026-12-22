@@ -76,10 +76,11 @@ def construct_mapping(loader, node, deep=False):
 Strict.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_mapping
 )
-yaml.load(open(".github/workflows/build.yml"), Loader=Strict)
+for path in (".github/workflows/build.yml", ".github/workflows/nightly.yml"):
+    yaml.load(open(path), Loader=Strict)
 PYCHECK
 then
-    echo "error: .github/workflows/build.yml has a duplicate key" >&2
+    echo "error: a workflow file has invalid YAML or a duplicate key" >&2
     status=1
 fi
 

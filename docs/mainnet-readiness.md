@@ -436,6 +436,9 @@ developing; the release waits for the window, nobody else does.
       (`sha256 8c9993fd…`, 2026-10-08). **Pinned**: `rust-toolchain.toml`
       (1.92.0, guarded by `scripts/check-toolchain-consistency.sh`) + Docker base images by digest. `Cargo.lock` is gitignored
       (workspace-library pattern); release builds should archive the lock used.
+      The standalone `tools/torrent-tools` workspace pins its reviewed
+      `tools/torrent-tools/Cargo.lock` in Git, and its CI, release, and
+      packaging builds pass `--locked`.
 - [x] **Pass-14 candidate reproducibility**: two clean `--no-cache` builds
       from `a0724dd` produced the identical daemon binary
       `d89ba0886eeab563b253c6a66d7512ca1e2d94688736a61816e95f2c08c26e3c`

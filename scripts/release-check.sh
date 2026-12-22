@@ -5,6 +5,7 @@
 #   scripts/release-check.sh
 #   FAST_GATE=1 scripts/release-check.sh
 #   RUN_DESKTOP_E2E=1 IMAGE=vtorrent/node:release-<sha> scripts/release-check.sh
+#   RUN_AUDIT=0 scripts/release-check.sh
 #   RUN_PACKAGE=1 scripts/release-check.sh
 #   ALLOW_DIRTY=1 scripts/release-check.sh
 #
@@ -46,6 +47,9 @@ if ! cmp -s release/Cargo.lock Cargo.lock; then
     exit 1
 fi
 
+echo "== release packaging configuration =="
+python3 "$ROOT/scripts/tests/test_release_packaging.py"
+
 echo "== rust format/clippy =="
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -75,7 +79,11 @@ echo "== frontend =="
 
 if [[ -d "$ROOT/tools/torrent-tools" ]]; then
     echo "== torrent tools =="
-    (cd "$ROOT/tools/torrent-tools" && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test)
+    if [[ ! -f "$ROOT/tools/torrent-tools/Cargo.lock" ]]; then
+        echo "error: tools/torrent-tools/Cargo.lock is missing; restore the reviewed lockfile" >&2
+        exit 1
+    fi
+    (cd "$ROOT/tools/torrent-tools" && cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
     if [[ "${RUN_AUDIT:-1}" == "1" ]]; then
         echo "== torrent tools dependency audit =="
         (cd "$ROOT/tools/torrent-tools" && cargo audit --file Cargo.lock)
@@ -93,7 +101,12 @@ if [[ -n "${IMAGE:-}" ]]; then
 fi
 
 echo "== artifacts =="
-deb="$ROOT/target/release/bundle/deb/vTorrent_2.0.0_amd64.deb"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+case "$TARGET_DIR" in
+    /*) ;;
+    *) TARGET_DIR="$ROOT/$TARGET_DIR" ;;
+esac
+deb="$TARGET_DIR/release/bundle/deb/vTorrent_2.0.0_amd64.deb"
 if [[ "${RUN_DESKTOP_E2E:-0}" == "1" || "${RUN_PACKAGE:-0}" == "1" ]]; then
     # Build from the current tree. Verifying a pre-existing .deb lets a stale
     # package pass the gate after the frontend or daemon changed.

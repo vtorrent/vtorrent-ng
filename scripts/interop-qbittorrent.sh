@@ -93,7 +93,7 @@ with open(path, "wb") as file:
 PY
 
 echo "== build tools =="
-cargo build --release --manifest-path "$ROOT/tools/torrent-tools/Cargo.toml" --bins
+cargo build --release --locked --manifest-path "$ROOT/tools/torrent-tools/Cargo.toml" --bins
 cargo build -p vtorrent-torrent --example interop_seed --example interop_download
 
 echo "== create torrent =="

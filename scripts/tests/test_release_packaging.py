@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Regression checks for release packaging locks, metadata, and test guards."""
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARIES = (
+    "vtorrent-create-torrent",
+    "vtorrent-tracker",
+    "vtorrent-adopt-torrent",
+)
+
+
+class ReleasePackagingTests(unittest.TestCase):
+    def test_appstream_metadata_matches_linux_bundles(self):
+        config_path = ROOT / "vtorrent-tauri/tauri.conf.json"
+        config = json.loads(config_path.read_text())
+        identifier = config["identifier"]
+        product_name = config["productName"]
+        version = config["version"]
+        metadata = ROOT / "vtorrent-tauri/linux" / f"{identifier}.metainfo.xml"
+        self.assertTrue(metadata.is_file(), metadata)
+        root = ET.parse(metadata).getroot()
+        self.assertEqual(root.attrib.get("type"), "desktop-application")
+        self.assertEqual(root.findtext("id"), identifier)
+        self.assertEqual(root.findtext("launchable"), f"{product_name}.desktop")
+        releases = root.findall("releases/release")
+        self.assertIn(version, [release.attrib.get("version") for release in releases])
+        for bundle in ("deb", "appimage", "rpm"):
+            files = config["bundle"]["linux"][bundle].get("files", {})
+            destination = f"/usr/share/metainfo/{metadata.name}"
+            self.assertEqual(files.get(destination), f"linux/{metadata.name}")
+            self.assertTrue((ROOT / "vtorrent-tauri" / files[destination]).is_file())
+        if shutil.which("appstreamcli"):
+            result = subprocess.run(
+                ["appstreamcli", "validate", "--no-net", "--strict", str(metadata)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_standalone_tools_lock_and_ci_guards(self):
+        lock = ROOT / "tools/torrent-tools/Cargo.lock"
+        self.assertTrue(lock.is_file())
+        self.assertIn('name = "vtorrent-torrent-tools"', lock.read_text())
+        gitignore = (ROOT / ".gitignore").read_text()
+        self.assertIn("!tools/torrent-tools/Cargo.lock", gitignore)
+        release_check = (ROOT / "scripts/release-check.sh").read_text()
+        self.assertIn("cargo clippy --locked --all-targets", release_check)
+        self.assertIn("cargo test --locked", release_check)
+        build = (ROOT / ".github/workflows/build.yml").read_text()
+        self.assertIn("cargo test --locked -p vtorrent-torrent --tests", build)
+        self.assertIn("cargo clippy --locked --all-targets", build)
+        self.assertIn("cargo test --locked", build)
+        self.assertIn("cargo audit --file tools/torrent-tools/Cargo.lock", build)
+        nightly = (ROOT / ".github/workflows/nightly.yml").read_text()
+        self.assertIn(
+            "--test recovery_governance daemon_proof_quota_expires_and_automatic_retry_completes",
+            nightly,
+        )
+        self.assertNotIn(
+            "--test process_recovery daemon_proof_quota_expires_and_automatic_retry_completes",
+            nightly,
+        )
+        self.assertGreaterEqual(nightly.count("scripts/run-required-test.sh"), 3)
+        package = (ROOT / "scripts/package-desktop.sh").read_text()
+        for expected in (
+            "verify-desktop-tools.py",
+            "io.vtorrent.client.metainfo.xml",
+            "expected_arch",
+            "appstreamcli validate --no-net --strict",
+            "sha256sum",
+        ):
+            self.assertIn(expected, package)
+        build_tools = (ROOT / "scripts/build-desktop-torrent-tools.sh").read_text()
+        self.assertIn("cargo build --release --locked", build_tools)
+        self.assertIn("verify-desktop-tools.py", build_tools)
+
+    def _fake_cargo(self, body):
+        directory = Path(tempfile.mkdtemp(prefix="vtorrent-fake-cargo-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        cargo = directory / "cargo"
+        cargo.write_text("#!/bin/sh\n" + body)
+        cargo.chmod(0o755)
+        return directory
+
+    def _run_required(self, cargo_dir, log):
+        env = dict(os.environ)
+        env["PATH"] = f"{cargo_dir}:{env.get('PATH', '')}"
+        env["TEST_LOG"] = str(log)
+        return subprocess.run(
+            [
+                str(ROOT / "scripts/run-required-test.sh"),
+                "fixture",
+                "required_case",
+                "--",
+                "test",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_required_test_wrapper_rejects_zero_tests_and_failures(self):
+        log_dir = Path(tempfile.mkdtemp(prefix="vtorrent-test-log-"))
+        self.addCleanup(shutil.rmtree, log_dir, ignore_errors=True)
+        log = log_dir / "required-test-fixture.log"
+        zero = self._fake_cargo(
+            "echo 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n"
+        )
+        result = self._run_required(zero, log)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not execute and pass", result.stderr)
+        passing = self._fake_cargo(
+            "echo 'test module::required_case ... ok'\n"
+            "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n"
+        )
+        # Keep the full module path in the fixture to catch anchored filters.
+        result = self._run_required(passing, log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        failed = self._fake_cargo(
+            "echo 'test module::required_case ... ok'\n"
+            "echo 'test result: FAILED. 0 passed; 1 failed'\n"
+            "exit 101\n"
+        )
+        result = self._run_required(failed, log)
+        self.assertNotEqual(result.returncode, 0)
+
+    def _tool_dir(self, target, mode=0o755):
+        directory = Path(tempfile.mkdtemp(prefix="vtorrent-tools-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        for name in BINARIES:
+            data = bytearray(0x100)
+            arch = target.split("-", 1)[0]
+            if "windows" in target:
+                data[0:2] = b"MZ"
+                struct.pack_into("<I", data, 0x3C, 0x80)
+                data[0x80:0x84] = b"PE\0\0"
+                machine = {"x86_64": 0x8664, "aarch64": 0xAA64, "i686": 0x014C}[arch]
+                struct.pack_into("<H", data, 0x84, machine)
+                path = directory / f"{name}.exe"
+            elif "apple-darwin" in target:
+                data[0:4] = b"\xcf\xfa\xed\xfe"
+                cpu = {"x86_64": 0x01000007, "aarch64": 0x0100000C}[arch]
+                struct.pack_into("<I", data, 4, cpu)
+                path = directory / name
+            else:
+                data[0:4] = b"\x7fELF"
+                data[4] = 2
+                data[5] = 1
+                machine = {"x86_64": 62, "aarch64": 183}[arch]
+                struct.pack_into("<H", data, 18, machine)
+                path = directory / name
+            path.write_bytes(data)
+            path.chmod(mode)
+        return directory
+
+    def test_verify_desktop_tools_checks_format_mode_and_hashes(self):
+        script = str(ROOT / "scripts/verify-desktop-tools.py")
+        for target, mode in [
+            ("x86_64-unknown-linux-gnu", 0o755),
+            ("x86_64-apple-darwin", 0o755),
+            ("aarch64-pc-windows-msvc", 0o644),
+        ]:
+            directory = self._tool_dir(target, mode=mode)
+            result = subprocess.run(
+                [sys.executable, script, "--dir", str(directory), "--target", target],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, target + result.stderr)
+        linux = self._tool_dir("x86_64-unknown-linux-gnu")
+        result = subprocess.run(
+            [
+                sys.executable,
+                script,
+                "--dir",
+                str(linux),
+                "--target",
+                "aarch64-unknown-linux-gnu",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        one = next(linux.iterdir())
+        one.chmod(0o644)
+        result = subprocess.run(
+            [
+                sys.executable,
+                script,
+                "--dir",
+                str(linux),
+                "--target",
+                "x86_64-unknown-linux-gnu",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        one.chmod(0o755)
+        other = self._tool_dir("x86_64-unknown-linux-gnu")
+        result = subprocess.run(
+            [
+                sys.executable,
+                script,
+                "--dir",
+                str(linux),
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--match",
+                str(other),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        next(other.iterdir()).write_bytes(b"changed")
+        result = subprocess.run(
+            [
+                sys.executable,
+                script,
+                "--dir",
+                str(linux),
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--match",
+                str(other),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

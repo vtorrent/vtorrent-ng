@@ -79,6 +79,7 @@ jobs:
             cargo test --locked -p vtorrent-daemon --features test-util --test "$target" || status=1
           done
           cargo test --locked -p vtorrent-btc --tests || status=1
+          cargo test --locked -p vtorrent-torrent --tests || status=1
           cargo test --locked -p vtorrent-tauri --features test-util || status=1
           # The cold-stake attestation E2E spawns the daemon binary.
           cargo build --locked -p vtorrent-daemon --features test-util || status=1
@@ -155,6 +156,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Check toolchain consistency
         run: ./scripts/check-toolchain-consistency.sh
+      - name: Check release packaging configuration and guards
+        run: python3 scripts/tests/test_release_packaging.py
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Use release lockfile
@@ -198,6 +201,8 @@ jobs:
         # Ignore rationale and the consumer guard live in .cargo/audit.toml and
         # scripts/audit-deps.sh; see docs/mainnet-readiness.md "Residual risk".
         run: ./scripts/audit-deps.sh
+      - name: Audit standalone torrent tools dependency graph
+        run: cargo audit --file tools/torrent-tools/Cargo.lock
 
   # ─── Unused dependency detection ────────────────────────────────────────────
   machete:
@@ -225,10 +230,10 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         working-directory: tools/torrent-tools
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         working-directory: tools/torrent-tools
-        run: cargo test
+        run: cargo test --locked
 
   # ─── Benchmark regression gate ──────────────────────────────────────────────
   bench-gate:
@@ -443,6 +448,46 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: --target ${{ matrix.target }} -- --locked
+
+      - name: Verify Linux package contents
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          deb="$(find target -type f -path '*/release/bundle/deb/vTorrent_*.deb' | head -1)"
+          if [[ -z "$deb" ]]; then
+            echo "error: Linux .deb output not found" >&2
+            exit 1
+          fi
+          ./scripts/package-desktop.sh --verify-only "$deb"
+
+      - name: Verify Linux AppImage contents
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          appimage="$(find target -type f -path '*/release/bundle/appimage/vTorrent_*.AppImage' | head -1)"
+          if [[ -z "$appimage" ]]; then
+            echo "error: Linux AppImage output not found" >&2
+            exit 1
+          fi
+          appimage="$(realpath "$appimage")"
+          work="target/appimage-verify"
+          rm -rf "$work"
+          mkdir -p "$work"
+          (cd "$work" && "$appimage" --appimage-extract >/dev/null)
+          root="$(pwd)/$work/squashfs-root"
+          python3 scripts/verify-desktop-tools.py \
+            --dir "$root/usr/lib/vTorrent/binaries" \
+            --target "$CARGO_BUILD_TARGET"
+          metadata="usr/share/metainfo/io.vtorrent.client.metainfo.xml"
+          test -f "$root/$metadata"
+          cmp -s "vtorrent-tauri/linux/io.vtorrent.client.metainfo.xml" "$root/$metadata"
+          if command -v appstreamcli >/dev/null 2>&1; then
+            appstreamcli validate-tree --no-net "$root"
+          fi
 
       # Archive the exact Cargo.lock used, so the release is reproducible and
       # auditable. Cargo.lock is gitignored (workspace-library pattern); cargo

@@ -134,9 +134,12 @@ gh run list --limit 3          # --branch takes branches, not tags
       contains sourcemaps — the failure mode is a bundle built around a stale
       frontend, which nothing else would catch. The one-step path,
       `./scripts/package-desktop.sh`, rebuilds the frontend first, runs this
-      check, restages the torrent tools, builds the `.deb`, verifies
-      `vtorrent-create-torrent` and `vtorrent-tracker` are executable inside
-      it, and prints the package SHA-256 and size.
+      check, restages the locked torrent tools with target/mode/hash
+      verification, builds the `.deb`, verifies package version/architecture,
+      AppStream metadata, all three executable tools and their staged hashes,
+      and prints the package SHA-256 and size. AppImage AppStream metadata is
+      validated from the extracted bundle, and the desktop workflow verifies
+      both Linux package contents after building.
 - [ ] Install at least one artifact from the draft and launch it before
       publishing.
 
