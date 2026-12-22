@@ -32,8 +32,10 @@ settings](rpc-api.md#get-apiv1torrentsettings). A router can grant a mapping
 even when an upstream NAT or firewall blocks inbound traffic. Test with a
 peer outside your network.
 
-Use an HTTP tracker for discovery. The BitTorrent DHT `announce_peer` request
-currently fails to decode. See [torrent status](torrent-status.md).
+HTTP trackers remain the most reliable cross-client discovery path. DHT
+`announce_peer` now encodes a valid BEP-5 query with the TCP listening port,
+but consumer-router exposure and external DHT peers remain untested. See
+[torrent status](torrent-status.md).
 
 Only a fully verified, active seed is registered. Pausing stops serving it.
 Finishing a selection of files does not make missing pieces available.

@@ -27,6 +27,8 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 # shellcheck source=scripts/find-python.sh
 source "$ROOT/scripts/find-python.sh"
+# shellcheck source=scripts/ensure-release-lock.sh
+source "$ROOT/scripts/ensure-release-lock.sh"
 
 if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
     TARGET_DIR="$CARGO_TARGET_DIR"
@@ -183,11 +185,14 @@ verify_deb() {
         rm -rf "$tmp"
         return 1
     fi
-    if command -v desktop-file-validate >/dev/null 2>&1; then
-        if ! desktop-file-validate --no-hints "$tmp/$desktop_rel"; then
-            rm -rf "$tmp"
-            return 1
-        fi
+    if ! command -v desktop-file-validate >/dev/null 2>&1; then
+        echo "error: desktop-file-validate not found; install desktop-file-utils to verify the package" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if ! desktop-file-validate --no-hints "$tmp/$desktop_rel"; then
+        rm -rf "$tmp"
+        return 1
     fi
     local main_sha
     main_sha="$(sha256sum "$tmp/usr/bin/vtorrent-tauri" | cut -d' ' -f1)"

@@ -886,6 +886,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unresolvable_tracker_preview_does_not_block_desktop_session_list_or_lock() {
+        use tauri::Manager;
+        use vtorrent_torrent::metainfo::Metainfo;
+        use vtorrent_torrent::session::{SessionState, TorrentSession};
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let rpc = vtorrent_rpc::state::AppState::new();
+        let tracker = "http://unresolvable-preview.invalid/announce";
+        let meta = Metainfo {
+            info_hash: [0xAB; 20],
+            name: "slow-preview.iso".into(),
+            total_size: 4096,
+            piece_length: 4096,
+            piece_count: 1,
+            pieces: vec![[0x22; 20]],
+            announce: Some(tracker.into()),
+            announce_list: Vec::new(),
+            files: vec![TorrentFile {
+                path: vec!["slow-preview.iso".into()],
+                length: 4096,
+                md5sum: None,
+            }],
+            created_at: None,
+            comment: None,
+            single_file: true,
+            is_private: false,
+        };
+        let mut session = TorrentSession::new(meta.clone(), String::new());
+        session.state = SessionState::Seeding;
+        session.selected_bytes_done = 4096;
+        session.bytes_downloaded = 4096;
+        let id = rpc
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        let registry = Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
+        *rpc.torrent_seeder.write().await = Some(registry.clone());
+        registry
+            .register(id, meta, std::path::PathBuf::new(), None)
+            .await;
+        let cache = rpc.catalog_tracker_cache.clone();
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc,
+            network: "vtorrent-regtest".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            tasks: Default::default(),
+        });
+
+        let started = std::time::Instant::now();
+        let mut list = Box::pin(get_torrent_sessions(state.clone()));
+        let mut completed = None;
+        tokio::select! {
+            biased;
+            result = &mut list => completed = Some(result),
+            _ = tokio::task::yield_now() => {}
+        }
+        let (sessions, locked) = if let Some(result) = completed {
+            let locked = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                crate::commands::wallet::lock_wallet(state.clone()),
+            )
+            .await
+            .expect("desktop lock waited for tracker DNS")
+            .unwrap();
+            (result, locked)
+        } else {
+            let (result, locked) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                let lock = crate::commands::wallet::lock_wallet(state.clone());
+                let (result, lock) = tokio::join!(list, lock);
+                (result, lock)
+            })
+            .await
+            .expect("session listing or desktop lock waited for tracker DNS");
+            (result, locked.unwrap())
+        };
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+        let sessions = sessions.unwrap();
+        assert_eq!(sessions.len(), 1);
+        let preview = sessions[0].catalog_preview.as_ref().unwrap();
+        assert_eq!(preview.name, "slow-preview.iso");
+        assert_eq!(preview.tracker, None);
+        assert!(!locked.recovery_warning);
+        assert!(state.node.lock().await.is_none());
+        assert!(cache
+            .lock()
+            .await
+            .get(tracker)
+            .is_some_and(|(_, valid)| !*valid));
+    }
+
+    #[tokio::test]
     async fn settlement_status_reads_the_ledger_failure_and_retry() {
         use tauri::Manager;
 

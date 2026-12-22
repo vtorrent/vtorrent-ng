@@ -621,9 +621,15 @@ function SwapPanel({ orders, selected, onRefresh, setSelectedId }: SwapWorkspace
             onClick={() => runAction(
               async () => {
                 if (maker) {
-                  await btcClaim(selected.id, passphrase, otpCode || undefined)
-                  setBtcClaimUncertain(false)
-                  setBtcClaimSubmitted(true)
+                  try {
+                    await btcClaim(selected.id, passphrase, otpCode || undefined)
+                    setBtcClaimUncertain(false)
+                    setBtcClaimSubmitted(true)
+                  } catch (err) {
+                    await loadStatus(selected.id)
+                    onRefresh()
+                    throw err
+                  }
                 } else {
                   await vtrClaim({ orderId: selected.id, preimage: '', passphrase, otpCode: otpCode || undefined })
                 }

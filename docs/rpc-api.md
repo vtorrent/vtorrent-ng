@@ -219,7 +219,9 @@ RPC chat can persist new chat secrets; both are cleared on lock.
 ### POST /api/v1/wallet/lock
 
 Lock the wallet immediately. Clears the in-memory chat secrets and unlocked
-passphrase; chat status then reports `locked` and chat operations return 403.
+passphrase, and cancels any unsigned incentive payment preparation (including
+on unlock expiry); already persisted payment intents remain for reconciliation.
+Chat status then reports `locked` and chat operations return 403.
 
 ### POST /api/v1/cold-stake/funding-attestation
 
@@ -531,6 +533,11 @@ limit. For an eligible seed it contains the exact public `name` and `tracker`
 unique tracker URLs can be selected; unsupported, private, and UDP endpoints
 are omitted. Review these fields before authorizing an announcement. The local
 `trackers` list can contain credentials. Keep it private.
+
+Session catalog previews validate public tracker hostnames concurrently with a
+short bounded lookup (750 ms per session) and cache results for 60 seconds, so
+repeated polling does not re-resolve unbounded DNS lookups. Catalog
+announcements perform a fresh bounded policy check.
 
 Each session also includes incentive totals and payment-failure state:
 

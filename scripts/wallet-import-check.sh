@@ -12,12 +12,19 @@
 # is evidence for the import path, not a substitute for independent review.
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/find-python.sh
+source "$ROOT/scripts/find-python.sh"
+# shellcheck source=scripts/ensure-release-lock.sh
+source "$ROOT/scripts/ensure-release-lock.sh"
 wallet=${1:?usage: wallet-import-check.sh <wallet.dat>}
 [[ -f "$wallet" ]] || { echo "not a file: $wallet" >&2; exit 1; }
+wallet="$(cd "$(dirname "$wallet")" && pwd)/$(basename "$wallet")"
 command -v db5.3_dump >/dev/null || { echo "db5.3_dump is required" >&2; exit 1; }
+cd "$ROOT"
 
 target_dir=${CARGO_TARGET_DIR:-target}
-cargo build -p vtorrent-migrate --quiet
+cargo build --locked -p vtorrent-migrate --quiet
 binary="$target_dir/debug/vtorrent-migrate"
 [[ -x "$binary" ]] || { echo "missing migration binary: $binary" >&2; exit 1; }
 
@@ -31,7 +38,7 @@ PATH=/nonexistent "$binary" "$wallet" --json >"$work/native.json" 2>"$work/nativ
   exit 1
 }
 
-python3 - "$wallet" "$work/dump-path.json" "$work/native.json" <<'PY'
+"$PYTHON" - "$wallet" "$work/dump-path.json" "$work/native.json" <<'PY'
 import json
 import subprocess
 import sys

@@ -930,6 +930,7 @@ pub async fn unlock_with_passphrase(
         Some(zeroize::Zeroizing::new(passphrase.to_string()));
     *state.chat_secrets.write().await = chat_secrets;
     *state.wallet_unlock_expiry.write().await = expires_at;
+    state.arm_incentive_preparation().await;
     wallet_chat_guard.take();
 
     resume_staking_if_requested(state).await;
@@ -1991,8 +1992,10 @@ mod chat_wallet_lifecycle_tests {
             );
         }
         assert!(state.is_wallet_unlocked().await);
+        assert!(!state.incentive_lock_cancel.read().await.is_cancelled());
 
         state.lock_wallet().await;
+        assert!(state.incentive_lock_cancel.read().await.is_cancelled());
         assert!(state.wallet_wif.read().await.is_none());
         assert!(state.wallet_pq_key.read().await.is_none());
         assert!(state.wallet_pq_address.read().await.is_none());
@@ -2016,6 +2019,7 @@ mod chat_wallet_lifecycle_tests {
             .await
             .unwrap_err();
         assert!(matches!(err, RpcError::Unauthorized(_)));
+        assert!(state.incentive_lock_cancel.read().await.is_cancelled());
         assert!(state.wallet_wif.read().await.is_none());
         assert!(state.wallet_pq_key.read().await.is_none());
         assert!(state.wallet_pq_address.read().await.is_none());
@@ -2042,6 +2046,7 @@ mod chat_wallet_lifecycle_tests {
         assert!(state.is_wallet_unlocked().await);
         *state.wallet_unlock_expiry.write().await = Some(now);
         assert!(!state.is_wallet_unlocked().await);
+        assert!(state.incentive_lock_cancel.read().await.is_cancelled());
         assert!(state.wallet_wif.read().await.is_none());
         assert!(state.wallet_pq_key.read().await.is_none());
         assert!(state.wallet_pq_address.read().await.is_none());

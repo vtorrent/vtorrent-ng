@@ -83,9 +83,10 @@ intervals. It retains temporary artifacts on success or failure and prints
 their directory before launching the daemons.
 
 ```bash
-TMPDIR=/tmp/opencode cargo test -p vtorrent-daemon --release --features test-util \
-    --test process_recovery daemon_proof_quota_expires_and_automatic_retry_completes \
-    -- --ignored --nocapture
+cp release/Cargo.lock Cargo.lock
+TMPDIR=/tmp/opencode cargo test --locked -p vtorrent-daemon --release --features test-util \
+    --test recovery_governance daemon_proof_quota_expires_and_automatic_retry_completes \
+    -- --ignored
 ```
 
 Allow at least three minutes for compilation and execution. The recorded

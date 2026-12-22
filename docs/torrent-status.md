@@ -22,11 +22,9 @@ claim more than the shipped code.
   opt-in inbound seeder (`--torrent-listen`, default off) that re-hashes pieces
   before serving them and serves the exact raw BEP-9 info dict when the
   original `.torrent` sidecar is registered. The seeder advertises torrents
-  through HTTP trackers. A local decode of the BitTorrent DHT `announce_peer`
-  request failed because the argument dictionary lacks a terminator. The
-  request also sets `implied_port=1` even though the DHT uses a separate UDP
-  socket. Use an HTTP tracker until peers can discover the TCP port via DHT.
-  This issue concerns seeder announcements. The engine uses `get_peers` for
+  through HTTP trackers and DHT `announce_peer` queries now close the argument
+  dictionary and advertise the TCP listening port (without `implied_port`), so
+  DHT peers can discover the seeder port. The engine also uses `get_peers` for
   lookups.
 - **Session and settings persistence**: the RPC daemon and desktop write
   `<data-dir>/torrents.json` with the source, wallet address, per-session
@@ -128,11 +126,14 @@ claim more than the shipped code.
   native IPv6 and IPv4-mapped peers, falling back to IPv4 when the host has
   IPv6 disabled. IPv4-mapped sources are normalized before policies, account
   keys, and receipts, so they match the addresses the engine dials.
-- **Settlement failure visibility.** The desktop settlement worker records the
-  last error, last attempt, and next retry on each ledger debt. The torrent
-  settings panel shows the most recent failure, the failed-debt count, and the
-  next retry time. The headless RPC settings surface does not read the desktop
-  ledger yet, and a debt is not mapped back to its session in the UI.
+- **Shared settlement failure visibility.** The shared settlement worker
+  records the last error, last attempt, and next retry on each active-network
+  ledger debt. The torrent settings panel and RPC settings surface read the
+  active ledger and expose `settlement_last_error`, `settlement_next_attempt_at`,
+  `settlement_failed_debts`, `settlement_review_required`, and
+  `settlement_ledger_unavailable`; per-session responses merge the matching
+  ledger debt failure into the session view. Desktop and daemon paths use the
+  same active-network ledger rules.
 - **Move downloaded data.** A paused, stopped, or errored torrent can move to a
   per-session directory through `POST /api/v1/torrent/:id/move` or the desktop
   file panel. The disk helper checks the ownership marker, moves or copies the

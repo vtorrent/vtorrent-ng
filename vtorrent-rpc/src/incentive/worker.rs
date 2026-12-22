@@ -132,6 +132,7 @@ pub async fn start(
     let payment_mempool = Arc::clone(&rpc_state.mempool);
     let payment_staking_address = Arc::clone(&rpc_state.staking_address);
     let cancel = rpc_state.incentive_cancel.clone();
+    let payment_lock_state = rpc_state.clone();
     let payment_tx_submit = rpc_state.tx_submit.clone();
     let intent_store_for_worker = intent_store.clone();
     let (payment_result_tx, mut payment_result_rx) = mpsc::unbounded_channel::<PaymentResult>();
@@ -162,10 +163,25 @@ pub async fn start(
                 )
                 .await
             };
-            let prepared = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => Err(vtorrent_wallet_service::IncentivePaymentError::WalletLocked),
-                prepared = prepare => prepared,
+            let lock_cancel = payment_lock_state
+                .incentive_lock_cancel
+                .read()
+                .await
+                .clone();
+            tokio::pin!(prepare);
+            let prepared = if lock_cancel.is_cancelled() {
+                Err(vtorrent_wallet_service::IncentivePaymentError::WalletLocked)
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        Err(vtorrent_wallet_service::IncentivePaymentError::WalletLocked)
+                    }
+                    _ = lock_cancel.cancelled() => {
+                        Err(vtorrent_wallet_service::IncentivePaymentError::WalletLocked)
+                    }
+                    prepared = &mut prepare => prepared,
+                }
             };
             let prepared = match prepared {
                 Ok(prepared) => prepared,
@@ -217,7 +233,15 @@ pub async fn start(
                     .unwrap_or_default()
                     .as_secs(),
             };
-            if cancel.is_cancelled() {
+            let lock_cancelled = payment_lock_state
+                .incentive_lock_cancel
+                .read()
+                .await
+                .is_cancelled();
+            let locked = cancel.is_cancelled()
+                || lock_cancelled
+                || payment_lock_state.expire_wallet_unlock_if_due().await;
+            if locked {
                 let _ = payment_result_tx.send(PaymentResult {
                     account_key: payment.account_key,
                     amount_satoshis: payment.amount_satoshis,
@@ -232,6 +256,31 @@ pub async fn start(
                 // An I/O error after rename can leave a recoverable signed intent.
                 // Leave this and queued reservations intact until reconciliation.
                 return Err(error);
+            }
+            if cancel.is_cancelled()
+                || payment_lock_state
+                    .incentive_lock_cancel
+                    .read()
+                    .await
+                    .is_cancelled()
+                || payment_lock_state.expire_wallet_unlock_if_due().await
+            {
+                if let Err(error) = intent_store_for_worker.remove(&payment.account_key) {
+                    tracing::error!(
+                        "Could not retire locked incentive payment before admission: {error:#}"
+                    );
+                    return Err(Error::other(
+                        "Could not retire locked incentive payment before admission",
+                    ));
+                }
+                let _ = payment_result_tx.send(PaymentResult {
+                    account_key: payment.account_key,
+                    amount_satoshis: payment.amount_satoshis,
+                    success: false,
+                    txid: None,
+                    error: Some("Wallet locked".into()),
+                });
+                continue;
             }
             owned.insert(txid);
             match vtorrent_wallet_service::broadcast_incentive_payment(

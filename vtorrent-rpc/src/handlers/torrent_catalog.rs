@@ -108,27 +108,134 @@ fn catalog_session_eligible(session: &TorrentSession) -> bool {
     !meta.is_private && session.can_seed() && session.selected_bytes_total == meta.total_size
 }
 
-async fn catalog_tracker(session: &TorrentSession) -> Option<String> {
-    for url in session
+const TRACKER_VALIDATION_TTL_SECS: u64 = 60;
+const PREVIEW_TRACKER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+const ANNOUNCE_TRACKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+type TrackerValidator = Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
+        + Send
+        + Sync,
+>;
+
+fn tracker_cache_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+async fn catalog_tracker_with_validator(
+    cache: &tokio::sync::Mutex<std::collections::HashMap<String, (u64, bool)>>,
+    session: &TorrentSession,
+    fresh: bool,
+    now: u64,
+    timeout: std::time::Duration,
+    validator: TrackerValidator,
+) -> Option<String> {
+    let urls: Vec<String> = session
         .metainfo
         .all_trackers()
         .into_iter()
         .take(vtorrent_torrent::tracker::SEED_TRACKER_ATTEMPTS)
+        .filter(|url| publishable_tracker(url))
+        .collect();
+    if urls.is_empty() {
+        return None;
+    }
+    let mut statuses = vec![None; urls.len()];
     {
-        if publishable_tracker(&url)
-            && vtorrent_torrent::tracker::validate_public_http_tracker_url(&url)
-                .await
-                .is_ok()
-        {
-            return Some(url);
+        let mut guard = cache.lock().await;
+        guard.retain(|_, (checked, _)| now.saturating_sub(*checked) < TRACKER_VALIDATION_TTL_SECS);
+        if guard.len() > 4096 {
+            guard.clear();
+        }
+        if !fresh {
+            for (index, url) in urls.iter().enumerate() {
+                if let Some((_, valid)) = guard.get(url) {
+                    statuses[index] = Some(*valid);
+                }
+            }
+            if let Some(index) = statuses.iter().position(|status| *status == Some(true)) {
+                return Some(urls[index].clone());
+            }
         }
     }
-    None
+    let pending: Vec<(usize, String)> = urls
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| statuses[*index].is_none())
+        .map(|(index, url)| (index, url.clone()))
+        .collect();
+    if pending.is_empty() {
+        return None;
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, url) in pending.iter().cloned() {
+        let validator = Arc::clone(&validator);
+        tasks.spawn(async move {
+            let valid = validator(url.clone()).await;
+            (index, url, valid)
+        });
+    }
+    let mut resolved = Vec::new();
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match tokio::time::timeout_at(deadline, tasks.join_next()).await {
+            Ok(Some(Ok(item))) => resolved.push(item),
+            Ok(Some(Err(_))) => {}
+            Ok(None) => break,
+            Err(_) => {
+                tasks.abort_all();
+                break;
+            }
+        }
+    }
+    let mut guard = cache.lock().await;
+    for (index, url, valid) in resolved {
+        statuses[index] = Some(valid);
+        guard.insert(url, (now, valid));
+    }
+    for (index, url) in pending {
+        if statuses[index].is_none() {
+            statuses[index] = Some(false);
+            guard.insert(url, (now, false));
+        }
+    }
+    urls.iter()
+        .enumerate()
+        .find_map(|(index, url)| (statuses[index] == Some(true)).then(|| url.clone()))
 }
 
-pub(super) async fn catalog_preview(
+async fn catalog_tracker(
     state: &AppState,
     session: &TorrentSession,
+    fresh: bool,
+    timeout: std::time::Duration,
+) -> Option<String> {
+    let validator: TrackerValidator = Arc::new(|url| {
+        Box::pin(async move {
+            vtorrent_torrent::tracker::validate_public_http_tracker_url(&url)
+                .await
+                .is_ok()
+        })
+    });
+    catalog_tracker_with_validator(
+        &state.catalog_tracker_cache,
+        session,
+        fresh,
+        tracker_cache_now(),
+        timeout,
+        validator,
+    )
+    .await
+}
+
+async fn catalog_preview_mode(
+    state: &AppState,
+    session: &TorrentSession,
+    fresh: bool,
+    timeout: std::time::Duration,
 ) -> Option<CatalogPreview> {
     if !catalog_session_eligible(session) {
         return None;
@@ -154,8 +261,22 @@ pub(super) async fn catalog_preview(
     }
     Some(CatalogPreview {
         name: catalog_name(&meta.name).to_owned(),
-        tracker: catalog_tracker(session).await,
+        tracker: catalog_tracker(state, session, fresh, timeout).await,
     })
+}
+
+pub(super) async fn catalog_preview(
+    state: &AppState,
+    session: &TorrentSession,
+) -> Option<CatalogPreview> {
+    catalog_preview_mode(state, session, false, PREVIEW_TRACKER_TIMEOUT).await
+}
+
+async fn catalog_preview_fresh(
+    state: &AppState,
+    session: &TorrentSession,
+) -> Option<CatalogPreview> {
+    catalog_preview_mode(state, session, true, ANNOUNCE_TRACKER_TIMEOUT).await
 }
 
 /// Encode a catalog announcement, truncating the name at a UTF-8 boundary.
@@ -798,7 +919,7 @@ pub async fn announce_catalog_with_wif(
                 .into(),
         )
     })?;
-    let preview = catalog_preview(state, &candidate)
+    let preview = catalog_preview_fresh(state, &candidate)
         .await
         .filter(|p| selected.tracker == p.tracker)
         .ok_or_else(|| {
@@ -1339,5 +1460,152 @@ mod tests {
             );
         }
         assert_eq!(catalog.entries.len(), 10_005);
+    }
+
+    fn tracker_session_with(urls: &[String]) -> TorrentSession {
+        use vtorrent_torrent::metainfo::Metainfo;
+        let announce_list = urls.iter().skip(1).map(|url| vec![url.clone()]).collect();
+        TorrentSession::new(
+            Metainfo {
+                info_hash: [0x5A; 20],
+                name: "cache-test".into(),
+                total_size: 1,
+                piece_length: 1,
+                piece_count: 1,
+                pieces: Vec::new(),
+                announce: urls.first().cloned(),
+                announce_list,
+                files: Vec::new(),
+                created_at: None,
+                comment: None,
+                single_file: true,
+                is_private: false,
+            },
+            "VWallet".into(),
+        )
+    }
+
+    #[tokio::test]
+    async fn catalog_tracker_validation_is_bounded_cached_and_fresh_on_announcement() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = tokio::sync::Mutex::new(std::collections::HashMap::new());
+        let urls: Vec<String> = (0..8)
+            .map(|index| format!("https://tracker{index}.example/announce"))
+            .collect();
+        let session = tracker_session_with(&urls);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let validator: TrackerValidator = Arc::new(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { std::future::pending::<bool>().await })
+        });
+        let start = std::time::Instant::now();
+        let result = catalog_tracker_with_validator(
+            &cache,
+            &session,
+            false,
+            100,
+            std::time::Duration::from_millis(50),
+            Arc::clone(&validator),
+        )
+        .await;
+        assert!(result.is_none());
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(300),
+            "eight slow trackers must share one bounded lookup window"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+        assert_eq!(cache.lock().await.len(), 8);
+        let start = std::time::Instant::now();
+        let result = catalog_tracker_with_validator(
+            &cache,
+            &session,
+            false,
+            101,
+            std::time::Duration::from_millis(50),
+            Arc::clone(&validator),
+        )
+        .await;
+        assert!(result.is_none());
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            8,
+            "cached validation must not resolve again on every poll"
+        );
+        let result = catalog_tracker_with_validator(
+            &cache,
+            &session,
+            true,
+            101,
+            std::time::Duration::from_millis(50),
+            validator,
+        )
+        .await;
+        assert!(result.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 16);
+    }
+
+    #[tokio::test]
+    async fn catalog_preview_listing_bounds_unresolvable_hostname_and_uses_cache() {
+        use vtorrent_torrent::metainfo::Metainfo;
+        use vtorrent_torrent::session::{SessionState, TorrentSession};
+        let state = AppState::new();
+        let tracker = "http://unresolvable-preview.invalid/announce";
+        let meta = Metainfo {
+            info_hash: [0x5B; 20],
+            name: "slow-preview.bin".into(),
+            total_size: 4096,
+            piece_length: 4096,
+            piece_count: 1,
+            pieces: vec![[0x11; 20]],
+            announce: Some(tracker.into()),
+            announce_list: Vec::new(),
+            files: Vec::new(),
+            created_at: None,
+            comment: None,
+            single_file: true,
+            is_private: false,
+        };
+        let mut session = TorrentSession::new(meta.clone(), "VWallet".into());
+        session.state = SessionState::Seeding;
+        session.selected_bytes_done = 4096;
+        session.bytes_downloaded = 4096;
+        let id = state
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(session)
+            .unwrap();
+        let registry = Arc::new(vtorrent_torrent::seed::SeederRegistry::new());
+        *state.torrent_seeder.write().await = Some(registry.clone());
+        registry
+            .register(id, meta, std::path::PathBuf::new(), None)
+            .await;
+        let start = std::time::Instant::now();
+        let rows = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            crate::handlers::torrent::list_torrent_sessions_data(&state),
+        )
+        .await
+        .expect("session listing must not wait for DNS")
+        .unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_millis(1500));
+        assert_eq!(rows.len(), 1);
+        let preview = rows[0].catalog_preview.as_ref().unwrap();
+        assert_eq!(preview.name, "slow-preview.bin");
+        assert_eq!(preview.tracker, None);
+        assert!(state
+            .catalog_tracker_cache
+            .lock()
+            .await
+            .get(tracker)
+            .is_some_and(|(_, valid)| !*valid));
+        let start = std::time::Instant::now();
+        let rows = crate::handlers::torrent::list_torrent_sessions_data(&state)
+            .await
+            .unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(rows[0].catalog_preview.as_ref().unwrap().tracker, None);
     }
 }

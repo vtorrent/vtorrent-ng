@@ -332,6 +332,10 @@ impl Settlement {
         if stopping.is_cancelled() {
             return Ok(());
         }
+        let _ = self.rpc.expire_wallet_unlock_if_due().await;
+        if self.rpc.incentive_lock_cancel.read().await.is_cancelled() {
+            return Ok(());
+        }
         let (changed, durable) = drain_retry_requests(
             &self.rpc.incentive_retry_requests,
             &self.rpc.torrent_sessions,
@@ -348,7 +352,8 @@ impl Settlement {
         let mut updates = Vec::new();
         {
             let mut sessions = self.rpc.torrent_sessions.write().await;
-            if stopping.is_cancelled() {
+            if stopping.is_cancelled() || self.rpc.incentive_lock_cancel.read().await.is_cancelled()
+            {
                 drop(sessions);
                 if changed {
                     self.ledger.save(&self.path)?;

@@ -91,6 +91,165 @@ async fn wallet_lock_cancels_preparation_after_the_key_was_copied() {
     assert_eq!(saved.debts[0].unpaid_satoshis, MIN_PAYMENT_SATS);
 }
 
+async fn funded_daemon_wallet_fixture() -> (
+    tempfile::TempDir,
+    RpcAppState,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incentive-ledger.json");
+    let intents = dir.path().join("incentive-payment-intents.json");
+    let state = RpcAppState::new();
+    let key = vtorrent_core::keys::PrivateKey::from_bytes(rand::random(), true).unwrap();
+    let address = vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(
+        &key.public_key().unwrap().serialize(),
+    )
+    .unwrap();
+    let wif = key.to_wif(198);
+    let mut chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    chain.mint_to_address(&address, 100_000_000).unwrap();
+    *state.chain.lock().await = chain;
+    *state.wallet_wif.write().await = Some(wif.clone().into());
+    *state.wallet_change_address.write().await = Some(address);
+    *state.wallet_unlock_expiry.write().await = Some(0);
+    let wallet_data = crate::handlers::HotWalletData {
+        version: 3,
+        wif: zeroize::Zeroizing::new(wif.clone()),
+        pq_seed: Some(zeroize::Zeroizing::new(hex::encode(
+            crate::handlers::derive_hot_wallet_pq_seed(&wif),
+        ))),
+        otp_secret: None,
+        last_totp_step: None,
+        chat_secrets: Default::default(),
+    };
+    let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&wallet_data).unwrap());
+    *state.wallet_encrypted.write().await =
+        Some(vtorrent_wallet::encryption::encrypt_wallet(&plaintext, "pass").unwrap());
+    let peer = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+    let mut account = PeerBandwidthAccount::new(peer.into());
+    account.unpaid_satoshis = MIN_PAYMENT_SATS;
+    let mut ledger = IncentiveLedger::default();
+    ledger.add_account(&[23; 20], peer, &account);
+    ledger.save(&path).unwrap();
+    (dir, state, path, intents)
+}
+
+async fn wait_for_reservation_charge(path: &Path, expected: u64) {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if IncentiveLedger::load(path).unwrap().emitted_total == expected {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("payment reservation was not charged");
+}
+
+#[tokio::test]
+async fn daemon_wallet_lock_cancels_unsigned_preparation_and_unlock_resumes() {
+    let (dir, state, path, intents) = funded_daemon_wallet_fixture().await;
+    let chain_guard = state.chain.lock().await;
+    let worker = start(
+        &state,
+        dir.path(),
+        DEFAULT_INCENTIVE_BUDGET_SATS,
+        DEFAULT_INCENTIVE_PAYMENT_CAP_SATS,
+        RetryPolicy::Daemon,
+    )
+    .await
+    .unwrap();
+    wait_for_reservation_charge(&path, MIN_PAYMENT_SATS).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    state.lock_wallet().await;
+    assert!(state.incentive_lock_cancel.read().await.is_cancelled());
+    drop(chain_guard);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        IntentStore::open(&intents).unwrap().list().is_empty(),
+        "locked wallet must cancel unsigned preparation before intent persistence"
+    );
+    assert!(state.mempool.lock().await.get_transactions().is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if IncentiveLedger::load(&path).unwrap().emitted_total == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("cancelled payment reservation was not released");
+    assert!(IntentStore::open(&intents).unwrap().list().is_empty());
+    assert!(state.mempool.lock().await.get_transactions().is_empty());
+    crate::handlers::unlock_with_passphrase(&state, "pass", None, 0)
+        .await
+        .unwrap();
+    assert!(!state.incentive_lock_cancel.read().await.is_cancelled());
+    state
+        .incentive_retry_requests
+        .lock()
+        .unwrap()
+        .push([23; 20]);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if !state.mempool.lock().await.get_transactions().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("unlock did not restore incentive payment preparation");
+    assert_eq!(IntentStore::open(&intents).unwrap().list().len(), 1);
+    state.lock_wallet().await;
+    assert_eq!(
+        IntentStore::open(&intents).unwrap().list().len(),
+        1,
+        "lock must preserve already persisted signed payment intents"
+    );
+    assert!(!state.mempool.lock().await.get_transactions().is_empty());
+    assert!(shutdown(worker).await);
+}
+
+#[tokio::test]
+async fn daemon_wallet_expiry_cancels_unsigned_preparation_before_admission() {
+    let (dir, state, path, intents) = funded_daemon_wallet_fixture().await;
+    let chain_guard = state.chain.lock().await;
+    let worker = start(
+        &state,
+        dir.path(),
+        DEFAULT_INCENTIVE_BUDGET_SATS,
+        DEFAULT_INCENTIVE_PAYMENT_CAP_SATS,
+        RetryPolicy::Daemon,
+    )
+    .await
+    .unwrap();
+    wait_for_reservation_charge(&path, MIN_PAYMENT_SATS).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    *state.wallet_unlock_expiry.write().await = Some(vtorrent_core::time::now_secs());
+    drop(chain_guard);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if IncentiveLedger::load(&path).unwrap().emitted_total == 0
+                && state.wallet_wif.read().await.is_none()
+                && state.incentive_lock_cancel.read().await.is_cancelled()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("expiry did not cancel unsigned preparation and release its reservation");
+    assert!(IntentStore::open(&intents).unwrap().list().is_empty());
+    assert!(state.mempool.lock().await.get_transactions().is_empty());
+    assert!(state.wallet_change_address.read().await.is_none());
+    assert!(shutdown(worker).await);
+}
+
 #[tokio::test]
 async fn pending_payment_survives_restart() {
     use vtorrent_node::chain::Chain;

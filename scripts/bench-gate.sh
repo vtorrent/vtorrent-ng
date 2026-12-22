@@ -18,6 +18,8 @@ TARGET_DIR="$REPO_ROOT/target"
 CRITERION_DIR="$TARGET_DIR/criterion"
 BASELINE_DIR="$REPO_ROOT/vtorrent-node/benches/baselines"
 cd "$REPO_ROOT"
+# shellcheck source=scripts/ensure-release-lock.sh
+source "$REPO_ROOT/scripts/ensure-release-lock.sh"
 
 capture_results() {
     local destination="$1"
@@ -33,7 +35,7 @@ capture_results() {
 if [[ "${1:-}" == "--save" ]]; then
     echo "── Running benchmarks to capture new baseline ──"
     rm -rf "$CRITERION_DIR"
-    CARGO_TARGET_DIR="$TARGET_DIR" cargo bench -p vtorrent-node --bench consensus_hotpath
+    CARGO_TARGET_DIR="$TARGET_DIR" cargo bench --locked -p vtorrent-node --bench consensus_hotpath
     rm -rf "$BASELINE_DIR"
     capture_results "$BASELINE_DIR"
     echo "Baseline refreshed: $(find "$BASELINE_DIR" -name estimates.json | wc -l) benchmarks"
@@ -62,7 +64,7 @@ if [[ "${1:-}" == "--compare-ref" ]]; then
     echo "── Running baseline benchmarks from $2 ──"
     (
         cd "$BASELINE_WORKTREE"
-        CARGO_TARGET_DIR="$TARGET_DIR" cargo bench -p vtorrent-node --bench consensus_hotpath
+        CARGO_TARGET_DIR="$TARGET_DIR" cargo bench --locked -p vtorrent-node --bench consensus_hotpath
     )
     capture_results "$MACHINE_BASELINE"
     BASELINE_DIR="$MACHINE_BASELINE"
@@ -72,7 +74,7 @@ else
 fi
 
 echo "── Running benchmarks for gate comparison ──"
-CARGO_TARGET_DIR="$TARGET_DIR" cargo bench -p vtorrent-node --bench consensus_hotpath
+CARGO_TARGET_DIR="$TARGET_DIR" cargo bench --locked -p vtorrent-node --bench consensus_hotpath
 
 if [[ ! -d "$BASELINE_DIR" ]]; then
     echo "No committed baseline at $BASELINE_DIR — refusing to pass without a comparison."
@@ -139,5 +141,5 @@ fi
 
 echo "── Re-running benchmarks to confirm detected regressions ──"
 rm -rf "$CRITERION_DIR"
-CARGO_TARGET_DIR="$TARGET_DIR" cargo bench -p vtorrent-node --bench consensus_hotpath
+CARGO_TARGET_DIR="$TARGET_DIR" cargo bench --locked -p vtorrent-node --bench consensus_hotpath
 compare_results

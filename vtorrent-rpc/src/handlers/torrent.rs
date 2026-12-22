@@ -31,9 +31,25 @@ pub async fn list_torrent_sessions_data(
         let guard = state.torrent_sessions.read().await;
         guard.list_sessions().into_iter().cloned().collect()
     };
-    let mut previews = Vec::with_capacity(sessions.len());
-    for session in &sessions {
-        previews.push(super::torrent_catalog::catalog_preview(state, session).await);
+    let mut previews: Vec<Option<CatalogPreview>> = std::iter::repeat_with(|| None)
+        .take(sessions.len())
+        .collect();
+    {
+        let mut tasks = tokio::task::JoinSet::new();
+        for (index, session) in sessions.iter().cloned().enumerate() {
+            let state = state.clone();
+            tasks.spawn(async move {
+                (
+                    index,
+                    super::torrent_catalog::catalog_preview(&state, &session).await,
+                )
+            });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok((index, preview)) = joined {
+                previews[index] = preview;
+            }
+        }
     }
     let retries_available = state.incentive_retries_available();
     let result: Vec<TorrentSessionResponse> = sessions

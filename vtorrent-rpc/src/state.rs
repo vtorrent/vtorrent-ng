@@ -205,6 +205,9 @@ pub struct AppState {
     pub incentive_ledger_path: Option<PathBuf>,
     /// Cancel unsigned payments independently of the desktop node mutex.
     pub incentive_cancel: tokio_util::sync::CancellationToken,
+    /// Per-lock generation cancellation for unsigned incentive preparation.
+    /// Cancelled while locked and replaced with a fresh token on unlock.
+    pub incentive_lock_cancel: Arc<RwLock<tokio_util::sync::CancellationToken>>,
     /// Cancelled on stop or when either payment task exits.
     pub incentive_worker_stop: Arc<std::sync::Mutex<tokio_util::sync::CancellationToken>>,
     /// Info hashes queued by the UI for an immediate incentive payment retry.
@@ -214,6 +217,8 @@ pub struct AppState {
     /// Short-lived tracker scrape results, keyed by info hash and tracker.
     pub catalog_availability_cache:
         Arc<Mutex<std::collections::HashMap<String, (u64, CatalogAvailability)>>>,
+    /// Short-lived validated public HTTP tracker results, keyed by tracker URL.
+    pub catalog_tracker_cache: Arc<Mutex<std::collections::HashMap<String, (u64, bool)>>>,
     /// Path used to persist the catalog index.
     pub torrent_catalog_path: Option<PathBuf>,
     /// Fresh-scan window for the on-chain catalog, in blocks.
@@ -451,10 +456,14 @@ impl AppState {
             incentive_ledger_path: None,
             incentive_policy: None,
             incentive_cancel: Default::default(),
+            incentive_lock_cancel: Arc::new(
+                RwLock::new(tokio_util::sync::CancellationToken::new()),
+            ),
             incentive_worker_stop: Default::default(),
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            catalog_tracker_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_catalog_path: None,
             catalog_catchup_blocks: 50_000,
             catalog_max_entries: 50_000,
@@ -568,10 +577,14 @@ impl AppState {
             incentive_ledger_path: None,
             incentive_policy: None,
             incentive_cancel: Default::default(),
+            incentive_lock_cancel: Arc::new(
+                RwLock::new(tokio_util::sync::CancellationToken::new()),
+            ),
             incentive_worker_stop: Default::default(),
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            catalog_tracker_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_catalog_path: None,
             catalog_catchup_blocks: 50_000,
             catalog_max_entries: 50_000,
@@ -694,6 +707,8 @@ impl AppState {
     /// Clear in-memory unlocked wallet state. Caller must hold
     /// `wallet_chat_lock`.
     pub(crate) async fn clear_unlocked_wallet_state(&self) {
+        let cancel = self.incentive_lock_cancel.read().await.clone();
+        cancel.cancel();
         self.chat_sends.lock().await.revoke().await;
         *self.wallet_wif.write().await = None;
         *self.wallet_pq_key.write().await = None;
@@ -702,6 +717,27 @@ impl AppState {
         *self.wallet_unlock_expiry.write().await = None;
         *self.hot_wallet_passphrase.write().await = None;
         self.chat_secrets.write().await.clear();
+    }
+
+    /// Arm a fresh unsigned-payment generation after a successful unlock.
+    pub(crate) async fn arm_incentive_preparation(&self) {
+        *self.incentive_lock_cancel.write().await = tokio_util::sync::CancellationToken::new();
+    }
+
+    /// Clear an expired unlock so unsigned payments cannot continue to sign.
+    pub(crate) async fn expire_wallet_unlock_if_due(&self) -> bool {
+        let _guard = self.wallet_chat_lock.lock().await;
+        let expiry = *self.wallet_unlock_expiry.read().await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if expiry.is_some_and(|exp| exp != 0 && now >= exp) {
+            self.clear_unlocked_wallet_state().await;
+            true
+        } else {
+            false
+        }
     }
 
     /// Lock the wallet, clearing the hot key and change address from memory.

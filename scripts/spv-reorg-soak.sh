@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/find-python.sh
+source "$ROOT/scripts/find-python.sh"
+# shellcheck source=scripts/ensure-release-lock.sh
+source "$ROOT/scripts/ensure-release-lock.sh"
+cd "$ROOT"
 # Spv reorg + staking soak harness — 4 phases per spec §6.4
 # Reuses docker/testnet/docker-compose.yml 3-node mesh + Grafana localhost:3300
 
@@ -13,7 +19,7 @@ docker_container_running() {
 }
 
 echo "[spv-soak] phase A: producer/full-node commitment parity"
-cargo test -p vtorrent-node staking::root_parity_tests -- --nocapture
+cargo test --locked -p vtorrent-node staking::root_parity_tests -- --nocapture
 
 if [ "$SINGLE" -eq 1 ]; then echo "[spv-soak] single-node smoke done"; exit 0; fi
 
@@ -35,10 +41,10 @@ fi
 
 if docker_container_running vtr-node1; then
   echo "[spv-soak] phase C: require all nodes to converge"
-  python3 scripts/check_spv_tip.py --expect-converged
+  "$PYTHON" scripts/check_spv_tip.py --expect-converged
 fi
 
 echo "[spv-soak] phase D: forged SPV state commitment must fail closed"
-cargo test -p vtorrent-spv test_utxo_root_forgery_fails_closed_immediately -- --nocapture
+cargo test --locked -p vtorrent-spv test_utxo_root_forgery_fails_closed_immediately -- --nocapture
 
 echo "[spv-soak] done — check Grafana http://localhost:3300 and scripts/soak-status.sh"

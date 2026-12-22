@@ -122,14 +122,14 @@ pub fn build_announce_peer_query(
     let mut msg = Vec::new();
     msg.extend_from_slice(b"d1:ad2:id20:");
     msg.extend_from_slice(node_id.as_bytes());
-    msg.extend_from_slice(b"12:implied_porti1e9:info_hash20:");
+    msg.extend_from_slice(b"9:info_hash20:");
     msg.extend_from_slice(info_hash);
     msg.extend_from_slice(b"4:porti");
     msg.extend_from_slice(port.to_string().as_bytes());
     msg.extend_from_slice(b"e5:token");
     msg.extend_from_slice(format!("{}:", token.len()).as_bytes());
     msg.extend_from_slice(token);
-    msg.extend_from_slice(b"1:q13:announce_peer1:t2:");
+    msg.extend_from_slice(b"e1:q13:announce_peer1:t2:");
     msg.extend_from_slice(tid);
     msg.extend_from_slice(b"1:y1:qe");
     msg
@@ -549,13 +549,111 @@ mod tests {
     }
 
     #[test]
-    fn test_announce_peer_query_contains_port() {
+    fn test_announce_peer_query_is_valid_bencode_with_tcp_port() {
+        fn dict_get<'a>(entries: &'a [(Vec<u8>, BVal)], key: &[u8]) -> Option<&'a BVal> {
+            entries
+                .iter()
+                .find(|(entry_key, _)| entry_key == key)
+                .map(|(_, value)| value)
+        }
         let node_id = NodeId([0x11; 20]);
         let info_hash = [0xAA; 20];
         let q = build_announce_peer_query(&node_id, &info_hash, 6881, b"token", &[0x01, 0x02]);
-        let q_hex = hex::encode(&q);
-        // The port is bencoded as an integer: "i6881e" -> hex "693638383165".
-        assert!(q_hex.contains("693638383165"));
+        let mut pos = 0;
+        let root = parse_bencode_value(&q, &mut pos, 0).expect("valid KRPC query");
+        assert_eq!(
+            pos,
+            q.len(),
+            "query must be a single complete bencoded value"
+        );
+        let BVal::Dict(root) = root else {
+            panic!("query must be a dictionary");
+        };
+        assert!(matches!(dict_get(&root, b"y"), Some(BVal::Bytes(v)) if v.as_slice() == b"q"));
+        assert!(
+            matches!(dict_get(&root, b"q"), Some(BVal::Bytes(v)) if v.as_slice() == b"announce_peer")
+        );
+        assert!(
+            matches!(dict_get(&root, b"t"), Some(BVal::Bytes(v)) if v.as_slice() == [0x01, 0x02])
+        );
+        let Some(BVal::Dict(args)) = dict_get(&root, b"a") else {
+            panic!("query must contain an arguments dictionary");
+        };
+        assert!(
+            matches!(dict_get(args, b"id"), Some(BVal::Bytes(v)) if v.as_slice() == node_id.as_bytes())
+        );
+        assert!(
+            matches!(dict_get(args, b"info_hash"), Some(BVal::Bytes(v)) if v.as_slice() == info_hash)
+        );
+        assert!(matches!(dict_get(args, b"port"), Some(BVal::Int(6881))));
+        assert!(
+            matches!(dict_get(args, b"token"), Some(BVal::Bytes(v)) if v.as_slice() == b"token")
+        );
+        assert!(
+            dict_get(args, b"implied_port").is_none(),
+            "the UDP socket port must not replace the TCP listen port"
+        );
+    }
+
+    #[test]
+    fn test_announce_peer_query_matches_bep5_bencode_and_standard_decoder() {
+        let node_id = NodeId([0x11; 20]);
+        let info_hash = [0xAA; 20];
+        let query = build_announce_peer_query(&node_id, &info_hash, 6881, b"abcd", &[0x01, 0x02]);
+        let mut expected = b"d1:ad2:id20:".to_vec();
+        expected.extend_from_slice(node_id.as_bytes());
+        expected.extend_from_slice(b"9:info_hash20:");
+        expected.extend_from_slice(&info_hash);
+        expected.extend_from_slice(b"4:porti6881e5:token4:abcde1:q13:announce_peer1:t2:");
+        expected.extend_from_slice(&[0x01, 0x02]);
+        expected.extend_from_slice(b"1:y1:qe");
+        assert_eq!(query, expected);
+
+        let value: serde_bencode::value::Value =
+            serde_bencode::from_bytes(&query).expect("standard bencode decoder");
+        let serde_bencode::value::Value::Dict(root) = value else {
+            panic!("query must be a dictionary");
+        };
+        assert!(matches!(
+            root.get(b"q".as_slice()),
+            Some(serde_bencode::value::Value::Bytes(value)) if value.as_slice() == b"announce_peer"
+        ));
+        let Some(serde_bencode::value::Value::Dict(args)) = root.get(b"a".as_slice()) else {
+            panic!("query must contain arguments");
+        };
+        assert!(matches!(
+            args.get(b"id".as_slice()),
+            Some(serde_bencode::value::Value::Bytes(value)) if value.as_slice() == node_id.as_bytes()
+        ));
+        assert!(matches!(
+            args.get(b"info_hash".as_slice()),
+            Some(serde_bencode::value::Value::Bytes(value)) if value.as_slice() == info_hash
+        ));
+        assert!(matches!(
+            args.get(b"port".as_slice()),
+            Some(serde_bencode::value::Value::Int(6881))
+        ));
+        assert!(matches!(
+            args.get(b"token".as_slice()),
+            Some(serde_bencode::value::Value::Bytes(value)) if value.as_slice() == b"abcd"
+        ));
+        assert!(!args.contains_key(b"implied_port".as_slice()));
+
+        let mut reply = Vec::new();
+        reply.extend_from_slice(b"d1:rd2:id20:");
+        reply.extend_from_slice(&[0x22; 20]);
+        reply.extend_from_slice(b"5:token4:abcde1:t2:aa1:y1:re");
+        let token = extract_token(&reply, &[0x61, 0x61]).expect("KRPC token");
+        assert_eq!(token, b"abcd");
+        assert!(extract_token(&reply, &[0x62, 0x62]).is_none());
+        let announce = build_announce_peer_query(&node_id, &info_hash, 6881, &token, &[0x62, 0x62]);
+        let decoded: serde_bencode::value::Value =
+            serde_bencode::from_bytes(&announce).expect("announce built from KRPC token decodes");
+        assert!(matches!(
+            decoded,
+            serde_bencode::value::Value::Dict(ref root)
+                if root.contains_key(b"q".as_slice()) && root.contains_key(b"a".as_slice())
+        ));
     }
 
     #[test]

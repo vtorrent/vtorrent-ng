@@ -608,6 +608,20 @@ describe('swap workspace', () => {
     expect(backend.claimBtc).toHaveBeenCalledTimes(1)
   })
 
+  it('moves to recorded guidance immediately after a non-timeout claim broadcast error', async () => {
+    backend.status.mockResolvedValue(fundedBoth)
+    backend.claimBtc.mockRejectedValueOnce(new Error('BTC broadcast failed'))
+    render(<SwapWorkspace orders={[{ ...order, makerAddress: 'VMe' }]} onRefresh={vi.fn()} />)
+    const claim = await screen.findByRole('button', { name: 'Claim BTC' })
+    backend.status.mockResolvedValue({ ...fundedBoth, btcClaimRecorded: true })
+    fireEvent.change(screen.getByLabelText('Wallet passphrase'), { target: { value: 'pw' } })
+    fireEvent.click(claim)
+    expect(await screen.findByText('BTC broadcast failed')).toBeVisible()
+    expect(await screen.findByText('BTC claim recorded')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Claim BTC' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Refund VTR' })).toBeNull()
+  })
+
   it('reconciles a timed-out BTC claim back to not recorded and restores valid actions', async () => {
     const timeout = new Error('The node did not answer within 150s.')
     timeout.name = 'RpcTimeoutError'

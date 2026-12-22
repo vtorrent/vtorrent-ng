@@ -81,6 +81,10 @@ class ReleasePackagingTests(unittest.TestCase):
             nightly,
         )
         self.assertGreaterEqual(nightly.count("scripts/run-required-test.sh"), 3)
+        self.assertEqual(nightly.count("cp release/Cargo.lock Cargo.lock"), 3)
+        self.assertEqual(nightly.count("--locked"), 3)
+        self.assertIn("REQUIRED_TEST_COUNT: '7'", nightly)
+        self.assertNotIn("--nocapture", nightly)
         package = (ROOT / "scripts/package-desktop.sh").read_text()
         for expected in (
             "verify-desktop-tools.py",
@@ -88,6 +92,7 @@ class ReleasePackagingTests(unittest.TestCase):
             "expected_arch",
             "appstreamcli validate --no-net --strict",
             "appstreamcli not found",
+            "desktop-file-validate not found",
             'build --bundles deb',
             '"${tauri_args[@]}" -- --locked',
             'tauri_args+=(--target "$CARGO_BUILD_TARGET")',
@@ -97,6 +102,7 @@ class ReleasePackagingTests(unittest.TestCase):
         ):
             self.assertIn(expected, package)
         self.assertNotIn("if command -v appstreamcli", package)
+        self.assertNotIn("if command -v desktop-file-validate", package)
         build_tools = (ROOT / "scripts/build-desktop-torrent-tools.sh").read_text()
         self.assertIn("cargo build --release --locked", build_tools)
         self.assertIn("verify-desktop-tools.py", build_tools)
@@ -113,12 +119,23 @@ class ReleasePackagingTests(unittest.TestCase):
             "scripts/interop-qbittorrent.sh",
             "scripts/interop-transmission-seed.sh",
             "scripts/interop-transmission.sh",
+            "scripts/package-desktop.sh",
+            "scripts/bench-gate.sh",
+            "scripts/wallet-import-check.sh",
+            "scripts/spv-reorg-soak.sh",
         ):
+            text = (ROOT / script).read_text()
             self.assertIn(
                 "ensure-release-lock.sh",
-                (ROOT / script).read_text(),
+                text,
                 f"{script} must bootstrap and validate Cargo.lock",
             )
+        for script in (
+            "scripts/bench-gate.sh",
+            "scripts/wallet-import-check.sh",
+            "scripts/spv-reorg-soak.sh",
+        ):
+            self.assertIn("--locked", (ROOT / script).read_text(), script)
         agents = (ROOT / "AGENTS.md").read_text()
         self.assertIn("cd tools/torrent-tools && cargo test --locked", agents)
         self.assertIn("tools/torrent-tools/Cargo.lock", agents)
@@ -131,7 +148,7 @@ class ReleasePackagingTests(unittest.TestCase):
         cargo.chmod(0o755)
         return directory
 
-    def _run_required(self, cargo_dir, log=None, runner_temp=None):
+    def _run_required(self, cargo_dir, log=None, runner_temp=None, extra_env=None):
         env = dict(os.environ)
         env["PATH"] = f"{cargo_dir}{os.pathsep}{env.get('PATH', '')}"
         if log is not None:
@@ -140,6 +157,9 @@ class ReleasePackagingTests(unittest.TestCase):
             env.pop("TEST_LOG", None)
         if runner_temp is not None:
             env["RUNNER_TEMP"] = str(runner_temp)
+        env.pop("KEEP_TEST_LOG", None)
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
             [
                 str(ROOT / "scripts/run-required-test.sh"),
@@ -262,6 +282,14 @@ class ReleasePackagingTests(unittest.TestCase):
         result = self._run_required(passing, log, runner_temp)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(list(runner_temp.iterdir()), [])
+        split = self._fake_cargo(
+            "echo 'test module::required_case ... diagnostic output'\n"
+            "echo 'ok'\n"
+            "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n"
+        )
+        result = self._run_required(split, log, runner_temp)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(runner_temp.iterdir()), [])
         ansi = self._fake_cargo(
             "printf 'test module::required_case ... \\033[32mok\\033[0m\\n'\n"
             "i=0\n"
@@ -279,6 +307,186 @@ class ReleasePackagingTests(unittest.TestCase):
         result = self._run_required(failed, log, runner_temp)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(list(runner_temp.iterdir()), [])
+        result = self._run_required(failed, None, runner_temp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(runner_temp.iterdir()), [])
+        result = self._run_required(
+            passing, log, runner_temp, extra_env={"REQUIRED_TEST_COUNT": "2"}
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("expected at least 2", result.stderr)
+        self.assertEqual(list(runner_temp.iterdir()), [])
+        result = self._run_required(
+            passing, log_dir / "missing" / "result.log", runner_temp
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(runner_temp.iterdir()), [])
+
+    @unittest.skipIf(os.name == "nt", "package-desktop.sh requires a POSIX shell")
+    def test_package_desktop_verify_behavior_fails_closed(self):
+        repo = Path(tempfile.mkdtemp(prefix="vtorrent-package-fixture-"))
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        (repo / "scripts").mkdir()
+        for name in (
+            "package-desktop.sh",
+            "find-python.sh",
+            "ensure-release-lock.sh",
+            "verify-desktop-tools.py",
+        ):
+            shutil.copy2(ROOT / "scripts" / name, repo / "scripts" / name)
+        (repo / "release").mkdir()
+        (repo / "release/Cargo.lock").write_bytes(b"reviewed-lock")
+        tauri = repo / "vtorrent-tauri"
+        (tauri / "linux").mkdir(parents=True)
+        (tauri / "tauri.conf.json").write_text(
+            json.dumps({"identifier": "io.vtorrent.client", "version": "9.9.9"})
+        )
+        metadata = tauri / "linux/io.vtorrent.client.metainfo.xml"
+        metadata.write_text("<component/>")
+        staged_source = self._tool_dir("x86_64-unknown-linux-gnu")
+        staged = tauri / "binaries"
+        shutil.copytree(staged_source, staged)
+        main = repo / "main-binary"
+        main.write_bytes(b"main")
+        main.chmod(0o755)
+        desktop = repo / "vTorrent.desktop"
+        desktop.write_text("[Desktop Entry]\n")
+        deb = repo / "vTorrent_9.9.9_amd64.deb"
+        deb.write_bytes(b"deb")
+
+        fakebin = repo / "fakebin"
+        fakebin.mkdir()
+        for tool in (
+            "awk",
+            "basename",
+            "cmp",
+            "cp",
+            "cut",
+            "dirname",
+            "mktemp",
+            "mkdir",
+            "rm",
+            "sha256sum",
+            "sh",
+            "tr",
+            "wc",
+        ):
+            target = shutil.which(tool)
+            self.assertIsNotNone(target, tool)
+            (fakebin / tool).symlink_to(target)
+        (fakebin / "python3").symlink_to(sys.executable)
+        dpkg = fakebin / "dpkg-deb"
+        dpkg.write_text(
+            """#!/bin/sh
+set -eu
+case "$1" in
+  -f)
+    case "$3" in
+      Package) echo v-torrent ;;
+      Version) echo "${FAKE_VERSION:-9.9.9}" ;;
+      Architecture) echo "${FAKE_ARCH:-amd64}" ;;
+    esac
+    ;;
+  -c)
+    echo "drwxr-xr-x 0/0 0 2026-01-01 00:00 usr"
+    for bin in vtorrent-create-torrent vtorrent-tracker vtorrent-adopt-torrent; do
+      echo "${FAKE_TOOL_MODE:--rwxr-xr-x} 0/0 1 2026-01-01 00:00 usr/lib/vTorrent/binaries/$bin"
+    done
+    echo "${FAKE_MAIN_MODE:--rwxr-xr-x} 0/0 1 2026-01-01 00:00 usr/bin/vtorrent-tauri"
+    ;;
+  -x)
+    dest="$3"
+    mkdir -p "$dest/usr/lib/vTorrent/binaries" "$dest/usr/bin" \
+      "$dest/usr/share/metainfo" "$dest/usr/share/applications"
+    for bin in vtorrent-create-torrent vtorrent-tracker vtorrent-adopt-torrent; do
+      cp "$FAKE_STAGED/$bin" "$dest/usr/lib/vTorrent/binaries/$bin"
+    done
+    if [ "${FAKE_TAMPER:-0}" = "1" ]; then
+      printf tampered >> "$dest/usr/lib/vTorrent/binaries/vtorrent-create-torrent"
+    fi
+    cp "$FAKE_MAIN" "$dest/usr/bin/vtorrent-tauri"
+    if [ "${FAKE_SKIP_METADATA:-0}" != "1" ]; then
+      cp "$FAKE_METADATA" "$dest/usr/share/metainfo/io.vtorrent.client.metainfo.xml"
+    fi
+    cp "$FAKE_DESKTOP" "$dest/usr/share/applications/vTorrent.desktop"
+    ;;
+esac
+"""
+        )
+        dpkg.chmod(0o755)
+        appstream = fakebin / "appstreamcli"
+        appstream.write_text("#!/bin/sh\nexit \"${FAKE_APPSTREAM_EXIT:-0}\"\n")
+        appstream.chmod(0o755)
+        desktop_validate = fakebin / "desktop-file-validate"
+        desktop_validate.write_text(
+            "#!/bin/sh\nexit \"${FAKE_DESKTOP_VALIDATE_EXIT:-0}\"\n"
+        )
+        desktop_validate.chmod(0o755)
+        base_env = {
+            "PATH": str(fakebin),
+            "CARGO_BUILD_TARGET": "x86_64-unknown-linux-gnu",
+            "TMPDIR": str(repo / "tmp"),
+            "FAKE_STAGED": str(staged),
+            "FAKE_MAIN": str(main),
+            "FAKE_METADATA": str(metadata),
+            "FAKE_DESKTOP": str(desktop),
+            "HOME": str(repo),
+            "LANG": "C.UTF-8",
+        }
+        (repo / "tmp").mkdir()
+
+        def run(overrides=None, path=None, deb_path=deb):
+            env = dict(base_env)
+            if path is not None:
+                env["PATH"] = str(path)
+            if overrides:
+                env.update(overrides)
+            return subprocess.run(
+                [
+                    "/bin/bash",
+                    str(repo / "scripts/package-desktop.sh"),
+                    "--verify-only",
+                    str(deb_path),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+
+        ok = run()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("verified: usr/share/metainfo/io.vtorrent.client.metainfo.xml", ok.stdout)
+        self.assertEqual((repo / "Cargo.lock").read_bytes(), b"reviewed-lock")
+        for label, overrides, deb_path in [
+            ("version", {"FAKE_VERSION": "8.8.8"}, deb),
+            ("arch", {"FAKE_ARCH": "arm64"}, deb),
+            ("tool-mode", {"FAKE_TOOL_MODE": "-rw-r--r--"}, deb),
+            ("hash", {"FAKE_TAMPER": "1"}, deb),
+            ("metadata", {"FAKE_SKIP_METADATA": "1"}, deb),
+            ("appstream", {"FAKE_APPSTREAM_EXIT": "1"}, deb),
+            ("desktop", {"FAKE_DESKTOP_VALIDATE_EXIT": "1"}, deb),
+        ]:
+            bad = run(overrides, deb_path=deb_path)
+            self.assertNotEqual(bad.returncode, 0, label)
+        bad_name = repo / "vTorrent_9.9.9_other.deb"
+        shutil.copyfile(deb, bad_name)
+        bad = run(deb_path=bad_name)
+        self.assertNotEqual(bad.returncode, 0, "filename")
+        (repo / "Cargo.lock").write_bytes(b"different-lock")
+        bad = run()
+        self.assertNotEqual(bad.returncode, 0, "lock-mismatch")
+        self.assertIn("differs from release/Cargo.lock", bad.stderr)
+        (repo / "Cargo.lock").write_bytes(b"reviewed-lock")
+        for missing, label in (
+            ("appstreamcli", "missing-appstream"),
+            ("desktop-file-validate", "missing-desktop-validator"),
+        ):
+            filtered = repo / f"fakebin-{label}"
+            shutil.copytree(fakebin, filtered, symlinks=True)
+            (filtered / missing).unlink()
+            bad = run(path=filtered)
+            self.assertNotEqual(bad.returncode, 0, label)
+            self.assertIn("not found", bad.stderr)
 
     def _tool_dir(self, target, mode=0o755):
         directory = Path(tempfile.mkdtemp(prefix="vtorrent-tools-"))

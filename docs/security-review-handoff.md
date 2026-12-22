@@ -84,9 +84,10 @@ The proof quota recovery test also needs the container and takes about three
 minutes:
 
 ```bash
-TMPDIR=/tmp/opencode cargo test -p vtorrent-daemon --release --features test-util \
-    --test process_recovery daemon_proof_quota_expires_and_automatic_retry_completes \
-    -- --ignored --nocapture
+cp release/Cargo.lock Cargo.lock
+TMPDIR=/tmp/opencode cargo test --locked -p vtorrent-daemon --release --features test-util \
+    --test recovery_governance daemon_proof_quota_expires_and_automatic_retry_completes \
+    -- --ignored
 ```
 
 ## Limitations to disclose
