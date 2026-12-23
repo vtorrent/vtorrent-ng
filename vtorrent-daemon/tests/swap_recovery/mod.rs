@@ -24,7 +24,12 @@ fn hot_wallet_pq_seed(wif: &str) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-async fn historical_funding(maker_dir: &Path, peer_dir: &Path) -> String {
+async fn historical_funding_with(
+    maker_dir: &Path,
+    peer_dir: &Path,
+    expired: bool,
+    confirm_funding: bool,
+) -> String {
     let (wif, maker) = identity(1);
     let now = vtorrent_core::time::now_secs();
     let mut state = AppState::new();
@@ -38,13 +43,17 @@ async fn historical_funding(maker_dir: &Path, peer_dir: &Path) -> String {
     *state.wallet_wif.write().await = Some(wif.clone());
     *state.wallet_change_address.write().await = Some(maker.clone());
     *state.wallet_unlock_expiry.write().await = Some(0);
-    *state.mock_time.write().await = Some(now - 48 * 3600);
+    *state.mock_time.write().await = Some(if expired { now - 48 * 3600 } else { now });
     state.swap_recovery_dir = Some(maker_dir.join("swaps"));
     let secret = AtomicSwap::new();
     let maker_pq = vtorrent_pq::PqKeypair::from_seed(hot_wallet_pq_seed(&wif));
     let taker_pq = vtorrent_pq::PqKeypair::from_seed(hot_wallet_pq_seed(&identity(2).0));
     let mut order = SwapOrder::new(maker.clone(), 1_000_000, "BTC".into(), 100_000, 48 * 3600);
-    order.expiry = u32::try_from(now - 3600).unwrap();
+    order.expiry = if expired {
+        u32::try_from(now - 3600).unwrap()
+    } else {
+        u32::try_from(now + 48 * 3600).unwrap()
+    };
     order.hash_lock = Some(secret.hash_lock);
     order.preimage = Some(secret.preimage);
     order.maker_pq_address = Some(maker_pq.address().encode());
@@ -70,25 +79,29 @@ async fn historical_funding(maker_dir: &Path, peer_dir: &Path) -> String {
         .vtr_funding_tx
         .clone()
         .unwrap();
-    let mut chain = state.chain.lock().await;
-    let mut template = Chain::new_regtest().unwrap();
-    template
-        .add_block(chain.get_block_at_height(1).unwrap().clone())
-        .unwrap();
-    template.mint_to_address(&maker, 1).unwrap();
-    let mut block = template.get_block_at_height(2).unwrap().clone();
-    block.transactions.push(funding);
-    block.header.merkle_root = block.compute_merkle_root();
-    assert!(matches!(
-        chain.add_block(block).unwrap(),
-        BlockAcceptance::MainChain { .. }
-    ));
-    for _ in 0..5 {
-        chain.mint_to_address(&maker, 1).unwrap();
-    }
-    let blocks: Vec<_> = (0..=chain.best_height())
-        .map(|height| chain.get_block_at_height(height).unwrap().clone())
-        .collect();
+    let blocks: Vec<_> = {
+        let mut chain = state.chain.lock().await;
+        if confirm_funding {
+            let mut template = Chain::new_regtest().unwrap();
+            template
+                .add_block(chain.get_block_at_height(1).unwrap().clone())
+                .unwrap();
+            template.mint_to_address(&maker, 1).unwrap();
+            let mut block = template.get_block_at_height(2).unwrap().clone();
+            block.transactions.push(funding);
+            block.header.merkle_root = block.compute_merkle_root();
+            assert!(matches!(
+                chain.add_block(block).unwrap(),
+                BlockAcceptance::MainChain { .. }
+            ));
+            for _ in 0..5 {
+                chain.mint_to_address(&maker, 1).unwrap();
+            }
+        }
+        (0..=chain.best_height())
+            .map(|height| chain.get_block_at_height(height).unwrap().clone())
+            .collect()
+    };
     for directory in [maker_dir, peer_dir] {
         std::fs::create_dir_all(directory).unwrap();
         BlockStore::open(directory.join("chain.db"))
@@ -97,6 +110,41 @@ async fn historical_funding(maker_dir: &Path, peer_dir: &Path) -> String {
             .unwrap();
     }
     id
+}
+
+async fn historical_funding(maker_dir: &Path, peer_dir: &Path) -> String {
+    historical_funding_with(maker_dir, peer_dir, true, true).await
+}
+
+fn taker_pq_address() -> String {
+    vtorrent_pq::PqKeypair::from_seed(hot_wallet_pq_seed(&identity(2).0))
+        .address()
+        .encode()
+}
+
+async fn import_maker(daemon: &Daemon) {
+    let imported = post_ok(
+        daemon,
+        "/api/v1/wallet/import",
+        json!({
+            "wif": identity(1).0.as_str(), "passphrase": PASSPHRASE,
+        }),
+    )
+    .await;
+    assert_eq!(imported["address"], identity(1).1);
+    unlock(daemon).await;
+}
+
+async fn mine_once(daemon: &Daemon) -> u64 {
+    let mined = post_ok(
+        daemon,
+        "/api/v1/blockchain/mine",
+        json!({"address": identity(1).1, "amount_satoshis": 100_000}),
+    )
+    .await;
+    let height = mined["height"].as_u64().unwrap();
+    daemon.persisted(height).await;
+    height
 }
 
 async fn post(daemon: &Daemon, path: &str, body: Value) -> (reqwest::StatusCode, Value) {
@@ -270,5 +318,220 @@ async fn daemon_rpc_refund_bump_survives_restart_and_replaces_peer_mempool() {
     assert_eq!(reconciled["vtr"]["pending_spend_txid"], replacement_id);
     assert!(reconciled["vtr"]["spend"].is_null());
     peer.stop(false).await;
+    maker.stop(false).await;
+}
+
+#[tokio::test]
+async fn daemon_funding_prepared_retry_survives_crash_and_confirmation_restart() {
+    let _scenario = RECOVERY_SCENARIO.lock().await;
+    let directory = tempfile::tempdir().unwrap();
+    let maker_dir = directory.path().join("maker");
+    let peer_dir = directory.path().join("peer");
+    let id = historical_funding_with(&maker_dir, &peer_dir, false, false).await;
+    let status_path = format!("/api/v1/swap/{id}/status");
+    let match_body = json!({
+        "order_id": id,
+        "taker_address": identity(2).1,
+        "taker_pq_address": taker_pq_address(),
+        "passphrase": PASSPHRASE,
+        "otp_code": null,
+    });
+
+    let maker = Daemon::start(&maker_dir, "initial.log", None).await;
+    import_maker(&maker).await;
+    assert_eq!(
+        maker.get(&status_path).await["vtr"]["state"],
+        "funding_prepared"
+    );
+    let first = post_ok(&maker, "/api/v1/dex/match", match_body.clone()).await;
+    let funding_txid = first["funding_txid"].as_str().unwrap().to_string();
+    wait_mempool(&maker, &funding_txid).await;
+    let tx_path = format!("/api/v1/blockchain/tx/{funding_txid}");
+    let signed_pending = maker.get(&tx_path).await;
+    assert!(signed_pending["block_hash"].is_null());
+    maker.stop(true).await;
+
+    let maker = Daemon::start(&maker_dir, "restored-1.log", None).await;
+    unlock(&maker).await;
+    assert_eq!(
+        maker.get(&status_path).await["vtr"]["state"],
+        "funding_prepared"
+    );
+    let retried = post_ok(&maker, "/api/v1/dex/match", match_body.clone()).await;
+    assert_eq!(retried["funding_txid"], funding_txid);
+    wait_mempool(&maker, &funding_txid).await;
+    assert_eq!(maker.get(&tx_path).await, signed_pending);
+    let _ = mine_once(&maker).await;
+    assert_eq!(
+        maker.get(&status_path).await["vtr"]["state"],
+        "funding_confirming"
+    );
+    let signed_confirming = maker.get(&tx_path).await;
+    assert!(!signed_confirming["block_hash"].is_null());
+    maker.stop(true).await;
+
+    let maker = Daemon::start(&maker_dir, "restored-2.log", None).await;
+    unlock(&maker).await;
+    assert_eq!(
+        maker.get(&status_path).await["vtr"]["state"],
+        "funding_confirming"
+    );
+    assert_eq!(maker.get(&tx_path).await, signed_confirming);
+    let retried = post_ok(&maker, "/api/v1/dex/match", match_body.clone()).await;
+    assert_eq!(retried["funding_txid"], funding_txid);
+    for _ in 0..5 {
+        let _ = mine_once(&maker).await;
+    }
+    assert_eq!(maker.get(&status_path).await["vtr"]["state"], "funded");
+    maker.stop(true).await;
+
+    let maker = Daemon::start(&maker_dir, "restored-3.log", None).await;
+    unlock(&maker).await;
+    assert_eq!(maker.get(&status_path).await["vtr"]["state"], "funded");
+    assert_eq!(maker.get(&tx_path).await, signed_confirming);
+    let retried = post_ok(&maker, "/api/v1/dex/match", match_body).await;
+    assert_eq!(retried["funding_txid"], funding_txid);
+    assert_eq!(maker.get("/api/v1/mempool").await["txids"], json!([]));
+    maker.stop(false).await;
+}
+
+#[tokio::test]
+async fn daemon_vtr_claim_retry_survives_crash_and_confirmation_restart() {
+    let _scenario = RECOVERY_SCENARIO.lock().await;
+    let directory = tempfile::tempdir().unwrap();
+    let maker_dir = directory.path().join("maker");
+    let peer_dir = directory.path().join("peer");
+    let id = historical_funding_with(&maker_dir, &peer_dir, false, true).await;
+    let status_path = format!("/api/v1/swap/{id}/status");
+
+    let maker = Daemon::start(&maker_dir, "initial.log", None).await;
+    import_maker(&maker).await;
+    assert_eq!(maker.get(&status_path).await["vtr"]["state"], "funded");
+    let preimage = maker
+        .get(&format!("/api/v1/debug/order/{id}/preimage"))
+        .await["preimage"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let claim_request = json!({
+        "order_id": id,
+        "preimage": preimage,
+        "taker_wif": identity(2).0.as_str(),
+        "passphrase": "",
+        "otp_code": null,
+    });
+    let claim = post_ok(&maker, "/api/v1/swap/vtr-claim", claim_request.clone()).await;
+    let txid = claim["txid"].as_str().unwrap().to_string();
+    wait_mempool(&maker, &txid).await;
+    let tx_path = format!("/api/v1/blockchain/tx/{txid}");
+    let signed_pending = maker.get(&tx_path).await;
+    assert!(signed_pending["block_hash"].is_null());
+    maker.stop(true).await;
+
+    let maker = Daemon::start(&maker_dir, "restored-1.log", None).await;
+    unlock(&maker).await;
+    assert!(maker.get(&status_path).await["vtr"]["spend"].is_null());
+    let retried = post_ok(&maker, "/api/v1/swap/vtr-claim", claim_request.clone()).await;
+    assert_eq!(retried["txid"], txid);
+    wait_mempool(&maker, &txid).await;
+    assert_eq!(maker.get(&tx_path).await, signed_pending);
+    let _ = mine_once(&maker).await;
+    assert_eq!(
+        maker.get(&status_path).await["vtr"]["state"],
+        "claim_confirming"
+    );
+    let signed_confirming = maker.get(&tx_path).await;
+    assert!(!signed_confirming["block_hash"].is_null());
+    maker.stop(true).await;
+
+    let maker = Daemon::start(&maker_dir, "restored-2.log", None).await;
+    unlock(&maker).await;
+    assert_eq!(
+        maker.get(&status_path).await["vtr"]["state"],
+        "claim_confirming"
+    );
+    assert_eq!(maker.get(&tx_path).await, signed_confirming);
+    let retried = post_ok(&maker, "/api/v1/swap/vtr-claim", claim_request.clone()).await;
+    assert_eq!(retried["txid"], txid);
+    for _ in 0..5 {
+        let _ = mine_once(&maker).await;
+    }
+    assert_eq!(maker.get(&status_path).await["vtr"]["state"], "claimed");
+    maker.stop(true).await;
+
+    let maker = Daemon::start(&maker_dir, "restored-3.log", None).await;
+    unlock(&maker).await;
+    assert_eq!(maker.get(&status_path).await["vtr"]["state"], "claimed");
+    assert_eq!(maker.get(&tx_path).await, signed_confirming);
+    let retried = post_ok(&maker, "/api/v1/swap/vtr-claim", claim_request).await;
+    assert_eq!(retried["txid"], txid);
+    assert_eq!(maker.get("/api/v1/mempool").await["txids"], json!([]));
+    maker.stop(false).await;
+}
+
+#[tokio::test]
+async fn daemon_vtr_refund_retry_survives_crash_and_confirmation_restart() {
+    let _scenario = RECOVERY_SCENARIO.lock().await;
+    let directory = tempfile::tempdir().unwrap();
+    let maker_dir = directory.path().join("maker");
+    let peer_dir = directory.path().join("peer");
+    let id = historical_funding_with(&maker_dir, &peer_dir, true, true).await;
+    let status_path = format!("/api/v1/swap/{id}/status");
+    let refund_request = json!({
+        "order_id": id,
+        "leg": "vtr",
+        "passphrase": PASSPHRASE,
+        "otp_code": null,
+    });
+
+    let maker = Daemon::start(&maker_dir, "initial.log", None).await;
+    import_maker(&maker).await;
+    assert_eq!(maker.get(&status_path).await["vtr"]["state"], "funded");
+    let refund = post_ok(&maker, "/api/v1/swap/refund", refund_request.clone()).await;
+    let txid = refund["txid"].as_str().unwrap().to_string();
+    wait_mempool(&maker, &txid).await;
+    let tx_path = format!("/api/v1/blockchain/tx/{txid}");
+    let signed_pending = maker.get(&tx_path).await;
+    assert!(signed_pending["block_hash"].is_null());
+    maker.stop(true).await;
+
+    let maker = Daemon::start(&maker_dir, "restored-1.log", None).await;
+    unlock(&maker).await;
+    assert!(maker.get(&status_path).await["vtr"]["spend"].is_null());
+    let retried = post_ok(&maker, "/api/v1/swap/refund", refund_request.clone()).await;
+    assert_eq!(retried["txid"], txid);
+    wait_mempool(&maker, &txid).await;
+    assert_eq!(maker.get(&tx_path).await, signed_pending);
+    let _ = mine_once(&maker).await;
+    assert_eq!(
+        maker.get(&status_path).await["vtr"]["state"],
+        "refund_confirming"
+    );
+    let signed_confirming = maker.get(&tx_path).await;
+    assert!(!signed_confirming["block_hash"].is_null());
+    maker.stop(true).await;
+
+    let maker = Daemon::start(&maker_dir, "restored-2.log", None).await;
+    unlock(&maker).await;
+    assert_eq!(
+        maker.get(&status_path).await["vtr"]["state"],
+        "refund_confirming"
+    );
+    assert_eq!(maker.get(&tx_path).await, signed_confirming);
+    let retried = post_ok(&maker, "/api/v1/swap/refund", refund_request.clone()).await;
+    assert_eq!(retried["txid"], txid);
+    for _ in 0..5 {
+        let _ = mine_once(&maker).await;
+    }
+    assert_eq!(maker.get(&status_path).await["vtr"]["state"], "refunded");
+    maker.stop(true).await;
+
+    let maker = Daemon::start(&maker_dir, "restored-3.log", None).await;
+    unlock(&maker).await;
+    assert_eq!(maker.get(&status_path).await["vtr"]["state"], "refunded");
+    assert_eq!(maker.get(&tx_path).await, signed_confirming);
+    let retried = post_ok(&maker, "/api/v1/swap/refund", refund_request).await;
+    assert_eq!(retried["txid"], txid);
+    assert_eq!(maker.get("/api/v1/mempool").await["txids"], json!([]));
     maker.stop(false).await;
 }
