@@ -27,6 +27,9 @@ pub struct PieceTracker {
     /// Cached count of peers advertising each piece, so rarest-first selection
     /// does not rescan every peer bitfield for every candidate piece.
     peer_counts: Vec<u32>,
+    /// Cached number of pieces advertised by each peer, for sparse/dense
+    /// selection path choice.
+    peer_piece_totals: HashMap<[u8; 20], usize>,
 }
 
 impl PieceTracker {
@@ -37,6 +40,7 @@ impl PieceTracker {
             requested: vec![false; piece_count as usize],
             peer_pieces: HashMap::new(),
             peer_counts: vec![0; piece_count as usize],
+            peer_piece_totals: HashMap::new(),
         }
     }
 
@@ -96,11 +100,15 @@ impl PieceTracker {
             *dst = *src;
         }
         let old = self.peer_pieces.remove(&peer_id);
+        let mut total = 0usize;
         for index in 0..self.piece_count {
             let had = old
                 .as_deref()
                 .is_some_and(|old| Self::bits_have(old, index, self.piece_count));
             let has = Self::bits_have(&have, index, self.piece_count);
+            if has {
+                total += 1;
+            }
             if had == has {
                 continue;
             }
@@ -112,6 +120,7 @@ impl PieceTracker {
             }
         }
         self.peer_pieces.insert(peer_id, have);
+        self.peer_piece_totals.insert(peer_id, total);
     }
 
     /// Record a peer's `Have` message. Returns true when this newly marked
@@ -138,8 +147,14 @@ impl PieceTracker {
         if newly_set {
             let count = &mut self.peer_counts[index as usize];
             *count = count.saturating_add(1);
+            *self.peer_piece_totals.entry(peer_id).or_insert(0) += 1;
         }
         newly_set
+    }
+
+    /// Number of pieces this peer advertised.
+    pub fn peer_piece_count(&self, peer: &[u8; 20]) -> usize {
+        self.peer_piece_totals.get(peer).copied().unwrap_or(0)
     }
 
     /// Count how many peers have a given piece.
@@ -149,6 +164,7 @@ impl PieceTracker {
 
     /// Forget a peer's availability when its task exits.
     pub fn remove_peer(&mut self, peer: &[u8; 20]) {
+        self.peer_piece_totals.remove(peer);
         let Some(bits) = self.peer_pieces.remove(peer) else {
             return;
         };
@@ -627,6 +643,43 @@ impl SchedulerState {
         }
     }
 
+    /// Visit advertised piece indices in ascending order until `visit` returns
+    /// false.
+    fn for_each_peer_piece(bits: &[u8], piece_count: u32, mut visit: impl FnMut(u32) -> bool) {
+        for (byte_index, &byte) in bits.iter().enumerate() {
+            let mut remaining = byte;
+            while remaining != 0 {
+                let bit = remaining.leading_zeros() as usize;
+                remaining &= !(0x80 >> bit);
+                let index = byte_index * 8 + bit;
+                if index >= piece_count as usize {
+                    return;
+                }
+                if !visit(index as u32) {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn consider_available(&self, index: u32, best: &mut Option<(u8, usize, u32)>) {
+        let count = self.tracker.peer_count_for(index);
+        if count == 0 {
+            return;
+        }
+        let priority = self.piece_priority(index);
+        match *best {
+            None => *best = Some((priority, count, index)),
+            Some((best_priority, best_count, _))
+                if priority > best_priority
+                    || (priority == best_priority && count < best_count) =>
+            {
+                *best = Some((priority, count, index))
+            }
+            _ => {}
+        }
+    }
+
     /// Pick a piece this peer can make progress on.
     ///
     /// Prefer a piece the peer already owns, so its assembler can finish.
@@ -651,6 +704,10 @@ impl SchedulerState {
 
         let peer_bits = self.tracker.peer_pieces.get(peer)?;
         let piece_count = self.tracker.piece_count();
+        let peer_has_count = self.tracker.peer_piece_count(peer);
+        if peer_has_count == 0 {
+            return None;
+        }
         let now = Instant::now();
         let has_stalled = !self.stalled.is_empty();
         let available = |index: u32| {
@@ -674,28 +731,31 @@ impl SchedulerState {
         };
 
         if self.sequential {
-            return (0..piece_count).find(|index| available(*index));
+            let mut found = None;
+            Self::for_each_peer_piece(peer_bits, piece_count, |index| {
+                if available(index) {
+                    found = Some(index);
+                    false
+                } else {
+                    true
+                }
+            });
+            return found;
         }
 
         let mut best: Option<(u8, usize, u32)> = None;
-        for index in 0..piece_count {
-            if !available(index) {
-                continue;
-            }
-            let count = self.tracker.peer_count_for(index);
-            if count == 0 {
-                continue;
-            }
-            let priority = self.piece_priority(index);
-            match best {
-                None => best = Some((priority, count, index)),
-                Some((best_priority, best_count, _))
-                    if priority > best_priority
-                        || (priority == best_priority && count < best_count) =>
-                {
-                    best = Some((priority, count, index))
+        if peer_has_count.saturating_mul(4) < piece_count as usize {
+            Self::for_each_peer_piece(peer_bits, piece_count, |index| {
+                if available(index) {
+                    self.consider_available(index, &mut best);
                 }
-                _ => {}
+                true
+            });
+        } else {
+            for index in 0..piece_count {
+                if available(index) {
+                    self.consider_available(index, &mut best);
+                }
             }
         }
         best.map(|(_, _, index)| index)
@@ -988,22 +1048,28 @@ mod tests {
         assert_eq!(tracker.peer_count_for(1), 2);
         assert_eq!(tracker.peer_count_for(2), 1);
         assert_eq!(tracker.peer_count_for(3), 0);
+        assert_eq!(tracker.peer_piece_count(&first), 2);
+        assert_eq!(tracker.peer_piece_count(&second), 2);
 
         assert!(tracker.set_peer_have(first, 2));
         assert!(!tracker.set_peer_have(first, 2));
         assert!(!tracker.set_peer_have(first, 4));
         assert_eq!(tracker.peer_count_for(2), 2);
+        assert_eq!(tracker.peer_piece_count(&first), 3);
 
         tracker.set_peer_bitfield(first, &[0x80]);
         assert_eq!(tracker.peer_count_for(0), 1);
         assert_eq!(tracker.peer_count_for(1), 1);
         assert_eq!(tracker.peer_count_for(2), 1);
+        assert_eq!(tracker.peer_piece_count(&first), 1);
         tracker.set_peer_bitfield(second, &[0x60]);
         assert_eq!(tracker.peer_count_for(1), 1);
         assert_eq!(tracker.peer_count_for(2), 1);
+        assert_eq!(tracker.peer_piece_count(&second), 2);
 
         tracker.remove_peer(&second);
         tracker.remove_peer(&second);
+        assert_eq!(tracker.peer_piece_count(&second), 0);
         assert_eq!(tracker.peer_count_for(0), 1);
         assert_eq!(tracker.peer_count_for(1), 0);
         assert_eq!(tracker.peer_count_for(2), 0);
@@ -1030,9 +1096,11 @@ mod tests {
         assert_eq!(tracker.peer_count_for(1), 1);
         assert_eq!(tracker.peer_count_for(9), 1);
         assert_eq!(tracker.peer_count_for(10), 0);
+        assert_eq!(tracker.peer_piece_count(&first), 3);
         assert!(!tracker.another_peer_has_piece(&first, 0));
 
         tracker.set_peer_bitfield(second, &[0x80]);
+        assert_eq!(tracker.peer_piece_count(&second), 1);
         assert!(tracker.another_peer_has_piece(&first, 0));
         assert!(!tracker.another_peer_has_piece(&first, 1));
         assert!(tracker.another_peer_has_piece(&second, 0));
@@ -1209,6 +1277,22 @@ mod tests {
         state.release_owned(peer);
         assert!(!state.owned_pieces[piece as usize]);
         assert!(!state.piece_owner.contains_key(&piece));
+    }
+
+    #[test]
+    fn sparse_peer_selection_uses_only_advertised_pieces() {
+        let mut state = SchedulerState::new(20);
+        let peer = [0x33u8; 20];
+        let mut bits = [0u8; 3];
+        bits[0] = 0x08;
+        bits[2] = 0x40;
+        state.tracker.set_peer_bitfield(peer, &bits);
+        let len = |_: u32| 16 * 1024u64;
+        let (piece, _, _) = state.next_block(&len, peer).unwrap();
+        assert_eq!(piece, 4);
+        state.mark_have(piece);
+        let (next, _, _) = state.next_block(&len, peer).unwrap();
+        assert_eq!(next, 17);
     }
 
     #[test]
