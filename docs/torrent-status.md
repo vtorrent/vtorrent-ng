@@ -272,6 +272,12 @@ claim more than the shipped code.
   migration is supported for both the standard and old `name/name` source
   layouts. Automatic unowned adoption refuses a multi-file root containing
   any foreign file; use the guided `--partial` migration there.
+- The 64 MiB shared assembly budget bounds retained accepted block payload;
+  full-piece capacity is committed when a piece starts so saturation cannot
+  strand active pieces. Concurrent verification and disk-write copies are
+  outside that budget, so peak RSS can exceed 64 MiB during simultaneous piece
+  completions; a synthetic 17-peer, 68 MiB saturation run measured roughly
+  221 to 230 MiB above baseline while still releasing capacity in under a second.
 - Native file dialogs cover the creator source/output and adoption paths; the
   add-torrent flow still uses the existing text/magnet inputs.
 - Automatic adoption adds and seeds the session; if the wallet is locked the
@@ -298,14 +304,17 @@ claim more than the shipped code.
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
   limit, MSE/PE, IPv6 peer, PEX, sequential, move, port-mapping, dual-stack
   seeder, IPv6 DHT, choke handoff, work-wakeup, availability-cache,
-  selection-lookup, sparse-peer selection, and per-block assembly-budget
-  changes: **280 library tests and 8 integration tests**, all passing.
-  Scheduler and engine-accounting tests cover immediate and later-advertiser
-  partial-piece handoff, unchoke preservation, stalled-owner reclamation,
-  work-version wakeups, availability-count synchronization, the owned-piece
-  selection mirror, sparse-peer bit iteration, and assembly-budget conservation.
+  selection-lookup, sparse-peer selection, per-block assembly-budget, capacity
+  saturation, pipelined-rejection, and marker-concurrency changes: **288
+  library tests and 8 integration tests**, all passing. Scheduler and
+  engine-accounting tests cover immediate and later-advertiser partial-piece
+  handoff, unchoke preservation, stalled-owner reclamation, work-version
+  wakeups, availability-count synchronization, the owned-piece selection
+  mirror, sparse-peer bit iteration, assembly-budget conservation and
+  saturation recovery, rejected-block credit exclusion, and concurrent marker
+  waiting.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,538 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,546 passed, 0 failed, 15 ignored across 76 targets**.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
