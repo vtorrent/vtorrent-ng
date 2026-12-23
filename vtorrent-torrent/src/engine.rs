@@ -2,7 +2,7 @@
 
 use crate::engine_disk::{
     piece_length, piece_on_disk_matches, read_block_from_disk, resume_file_path,
-    write_piece_to_disk,
+    write_piece_blocks_to_disk,
 };
 use crate::error::{Result, TorrentError};
 use crate::metainfo::{FilePriority, Metainfo, TorrentFile};
@@ -216,17 +216,27 @@ impl PieceAssembler {
         Some(out)
     }
 
-    /// Verify the assembled piece against the expected SHA1 hash.
+    /// Sorted block slices, used to verify and write a complete piece without
+    /// assembling a second full-piece copy.
+    pub fn ordered_blocks(&self) -> Vec<(u32, &[u8])> {
+        let mut offsets: Vec<u32> = self.blocks.keys().copied().collect();
+        offsets.sort_unstable();
+        offsets
+            .into_iter()
+            .map(|offset| (offset, self.blocks[&offset].as_slice()))
+            .collect()
+    }
+
+    /// Verify the piece directly from its blocks against the expected SHA1.
     pub fn verify(&self, expected_hash: &[u8; 20]) -> bool {
-        match self.assemble() {
-            None => false,
-            Some(data) => {
-                let mut hasher = Sha1::new();
-                hasher.update(&data);
-                let digest = hasher.finalize();
-                digest.as_slice() == expected_hash
-            }
+        if !self.is_complete() {
+            return false;
         }
+        let mut hasher = Sha1::new();
+        for (_, block) in self.ordered_blocks() {
+            hasher.update(block);
+        }
+        hasher.finalize().as_slice() == expected_hash
     }
 }
 
@@ -2096,101 +2106,92 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                             .get(&index)
                             .is_some_and(|asm| asm.verify(expected));
                         if verified {
-                            if let Some(piece_data) =
-                                assemblers.get(&index).and_then(|asm| asm.assemble())
+                            let Some(claim) = PieceWriteClaim::acquire(scheduler.clone(), index)
+                            else {
+                                // A replayed piece we already hold must not
+                                // earn another payout.
+                                if assemblers.remove(&index).is_some() {
+                                    assembly.release_piece(index);
+                                }
+                                continue;
+                            };
+                            let written = if let Some(blocks) =
+                                assemblers.get(&index).map(PieceAssembler::ordered_blocks)
                             {
-                                let Some(claim) =
-                                    PieceWriteClaim::acquire(scheduler.clone(), index)
-                                else {
-                                    // A replayed piece we already hold must not
-                                    // earn another payout.
-                                    if assemblers.remove(&index).is_some() {
-                                        assembly.release_piece(index);
-                                    }
-                                    continue;
+                                write_piece_blocks_to_disk(&metainfo, &download_dir, index, &blocks)
+                                    .await
+                            } else {
+                                false
+                            };
+                            // Publish only after the write completes. A failed
+                            // write releases the claim for a later retry.
+                            if written {
+                                claim.finish();
+                                let selected_piece_bytes = scheduler
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .selected_bytes_for_piece(index);
+                                write_failures = 0;
+                                // Deterministic progress: verified_bytes is sum of
+                                // SHA1-verified piece lengths via have_bytes, not
+                                // raw received bytes. Prevents progress inflation
+                                // from unverified/corrupt blocks or duplicates.
+                                let verified_bytes = {
+                                    let sched = scheduler.lock().unwrap_or_else(|e| e.into_inner());
+                                    sched
+                                        .tracker
+                                        .have_bytes(&|idx| piece_length(&metainfo, idx))
                                 };
-                                let written = write_piece_to_disk(
-                                    &metainfo,
-                                    &download_dir,
-                                    index,
-                                    &piece_data,
-                                )
-                                .await;
-                                // Publish only after the write completes. A failed
-                                // write releases the claim for a later retry.
-                                if written {
-                                    claim.finish();
-                                    let selected_piece_bytes = scheduler
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .selected_bytes_for_piece(index);
-                                    write_failures = 0;
-                                    // Deterministic progress: verified_bytes is sum of
-                                    // SHA1-verified piece lengths via have_bytes, not
-                                    // raw received bytes. Prevents progress inflation
-                                    // from unverified/corrupt blocks or duplicates.
-                                    let verified_bytes = {
-                                        let sched =
-                                            scheduler.lock().unwrap_or_else(|e| e.into_inner());
-                                        sched
-                                            .tracker
-                                            .have_bytes(&|idx| piece_length(&metainfo, idx))
-                                    };
-                                    downloaded_window =
-                                        downloaded_window.saturating_add(piece_data.len() as u64);
-                                    // Update session progress deterministically:
-                                    // progress = verified_bytes / total_bytes
-                                    let mut guard = sessions.write().await;
-                                    if let Ok(s) = guard.get_session_mut(&session_id) {
-                                        if let Some(peer_key) = peer_vtr_address.as_deref() {
-                                            s.complete_piece_download(
-                                                peer_key,
-                                                &block_owner,
-                                                piece_data.len() as u64,
-                                            );
-                                        }
-                                        // Overwrite incremental sum with verified count
-                                        // to ensure determinism and avoid double-count.
-                                        s.bytes_downloaded = verified_bytes;
-                                        s.selected_bytes_done = s
-                                            .selected_bytes_done
-                                            .saturating_add(selected_piece_bytes);
-                                        if s.selected_bytes_total > 0 {
-                                            s.selected_bytes_done =
-                                                s.selected_bytes_done.min(s.selected_bytes_total);
-                                        }
-                                    }
-                                    drop(guard);
-                                    limits
-                                        .consume_download(piece_data.len() as u64, &cancel)
-                                        .await;
-                                } else {
-                                    write_failures = write_failures.saturating_add(1);
-                                    tracing::warn!(
-                                        piece = index,
-                                        failures = write_failures,
-                                        "Could not write a verified piece to disk; re-fetching it"
-                                    );
-                                    scheduler
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .clear_piece(index, task_id);
-                                    if write_failures >= MAX_CONSECUTIVE_WRITE_FAILURES {
-                                        tracing::error!(
-                                            failures = write_failures,
-                                            "Persistent disk write failure; pausing the torrent instead of re-downloading"
+                                downloaded_window = downloaded_window.saturating_add(piece_len);
+                                // Update session progress deterministically:
+                                // progress = verified_bytes / total_bytes
+                                let mut guard = sessions.write().await;
+                                if let Ok(s) = guard.get_session_mut(&session_id) {
+                                    if let Some(peer_key) = peer_vtr_address.as_deref() {
+                                        s.complete_piece_download(
+                                            peer_key,
+                                            &block_owner,
+                                            piece_len,
                                         );
-                                        if let Ok(session) =
-                                            sessions.write().await.get_session_mut(&session_id)
-                                        {
-                                            session.error = Some(
-                                                "Disk write failed repeatedly; free space or fix permissions and resume"
-                                                    .into(),
-                                            );
-                                        }
-                                        cancel.cancel();
-                                        break;
                                     }
+                                    // Overwrite incremental sum with verified count
+                                    // to ensure determinism and avoid double-count.
+                                    s.bytes_downloaded = verified_bytes;
+                                    s.selected_bytes_done =
+                                        s.selected_bytes_done.saturating_add(selected_piece_bytes);
+                                    if s.selected_bytes_total > 0 {
+                                        s.selected_bytes_done =
+                                            s.selected_bytes_done.min(s.selected_bytes_total);
+                                    }
+                                }
+                                drop(guard);
+                                limits.consume_download(piece_len, &cancel).await;
+                            } else {
+                                write_failures = write_failures.saturating_add(1);
+                                tracing::warn!(
+                                    piece = index,
+                                    failures = write_failures,
+                                    "Could not write a verified piece to disk; re-fetching it"
+                                );
+                                scheduler
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .clear_piece(index, task_id);
+                                if write_failures >= MAX_CONSECUTIVE_WRITE_FAILURES {
+                                    tracing::error!(
+                                        failures = write_failures,
+                                        "Persistent disk write failure; pausing the torrent instead of re-downloading"
+                                    );
+                                    if let Ok(session) =
+                                        sessions.write().await.get_session_mut(&session_id)
+                                    {
+                                        session.error = Some(
+                                            "Disk write failed repeatedly; free space or fix permissions and resume"
+                                                .into(),
+                                        );
+                                    }
+                                    cancel.cancel();
+                                    break;
                                 }
                             }
                         } else {
@@ -2971,7 +2972,7 @@ mod tests {
         };
         let scheduler = Arc::new(StdMutex::new(SchedulerState::new(1)));
         let claim = PieceWriteClaim::acquire(scheduler.clone(), 0).unwrap();
-        let written = write_piece_to_disk(&metainfo, &dir, 0, b"data").await;
+        let written = crate::engine_disk::write_piece_to_disk(&metainfo, &dir, 0, b"data").await;
         assert!(!written, "write into a file path must fail");
         drop(claim);
         assert!(!scheduler.lock().unwrap().has_piece(0));
@@ -3007,9 +3008,13 @@ mod tests {
         let data = b"hello world, this is a test piece";
         let hash = sha1_of(data);
         let mut asm = PieceAssembler::new(0, data.len() as u64);
-        asm.add_block(0, data[..10].to_vec());
         asm.add_block(10, data[10..].to_vec());
+        asm.add_block(0, data[..10].to_vec());
         assert!(asm.is_complete());
+        assert_eq!(
+            asm.ordered_blocks(),
+            vec![(0, &data[..10]), (10, &data[10..])]
+        );
         assert_eq!(asm.assemble().unwrap(), data);
         assert!(asm.verify(&hash));
     }

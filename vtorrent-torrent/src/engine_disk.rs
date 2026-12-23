@@ -331,17 +331,12 @@ pub fn piece_length(metainfo: &Metainfo, index: u32) -> u64 {
 /// failure — disk full, permissions, IO error). The caller must NOT mark the
 /// piece as had when this fails, otherwise the download is permanently
 /// corrupted: the hole is never re-requested and gets served to peers.
-pub async fn write_piece_to_disk(
+async fn prepare_piece_write(
     metainfo: &Metainfo,
     download_dir: &std::path::Path,
-    piece_index: u32,
-    piece_data: &[u8],
-) -> bool {
-    let layout = FileLayout::new(&metainfo.files, metainfo.piece_length);
+) -> Option<std::path::PathBuf> {
     // The torrent name is also untrusted and must not escape the download dir.
-    let Some(base) = torrent_base(download_dir, metainfo, true).await else {
-        return false;
-    };
+    let base = torrent_base(download_dir, metainfo, true).await?;
     let marker = marker_path(&base, metainfo);
     if metainfo.single_file {
         let target = base.join(&metainfo.name);
@@ -354,12 +349,139 @@ pub async fn write_piece_to_disk(
                 "Refusing to overwrite unowned single-file torrent data {}; explicit verified adoption is required",
                 target.display()
             );
-            return false;
+            return None;
         }
     }
     if !ensure_torrent_marker(&base, &marker, metainfo, !metainfo.single_file).await {
+        return None;
+    }
+    Some(base)
+}
+
+/// Write a verified piece directly from its ordered block slices.
+///
+/// Unlike assembling a contiguous piece buffer and cloning each file segment,
+/// this streams the existing block buffers into one buffered writer per file
+/// segment, so the assembly budget continues to cover the only retained copy
+/// of the piece data while the write is in flight.
+pub async fn write_piece_blocks_to_disk(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+    piece_index: u32,
+    blocks: &[(u32, &[u8])],
+) -> bool {
+    let layout = FileLayout::new(&metainfo.files, metainfo.piece_length);
+    let piece_len = piece_length(metainfo, piece_index);
+    if piece_len == 0 {
         return false;
     }
+    let mut expected_begin = 0u64;
+    for &(begin, data) in blocks {
+        if data.is_empty() || begin as u64 != expected_begin {
+            return false;
+        }
+        let Some(end) = expected_begin.checked_add(data.len() as u64) else {
+            return false;
+        };
+        expected_begin = end;
+    }
+    if expected_begin != piece_len {
+        return false;
+    }
+    let Some(base) = prepare_piece_write(metainfo, download_dir).await else {
+        return false;
+    };
+    let mut block_index = 0usize;
+    let mut data_offset = 0u64;
+    for (file_index, file_offset, byte_count) in layout.piece_segment_ranges(piece_index, piece_len)
+    {
+        let segment_start = data_offset;
+        let segment_end = data_offset.saturating_add(byte_count);
+        data_offset = segment_end;
+        let file = &metainfo.files[file_index];
+        let Some(path) = safe_file_path(&base, &file.path, true).await else {
+            return false;
+        };
+        let write_result = write_block_segment(
+            &path,
+            file_offset,
+            segment_start,
+            segment_end,
+            blocks,
+            &mut block_index,
+        )
+        .await;
+        if let Err(e) = write_result {
+            tracing::error!(
+                "Piece {}: writing {:?} failed: {} — piece will be re-requested",
+                piece_index,
+                path,
+                e
+            );
+            return false;
+        }
+    }
+    data_offset == piece_len
+}
+
+async fn write_block_segment(
+    path: &std::path::Path,
+    file_offset: u64,
+    mut cursor: u64,
+    segment_end: u64,
+    blocks: &[(u32, &[u8])],
+    block_index: &mut usize,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncSeekExt;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(path).await?;
+    file.seek(std::io::SeekFrom::Start(file_offset)).await?;
+    let mut writer = tokio::io::BufWriter::with_capacity(256 * 1024, file);
+    while cursor < segment_end {
+        let Some(&(begin, data)) = blocks.get(*block_index) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "piece blocks ended before the segment",
+            ));
+        };
+        let block_start = begin as u64;
+        let block_end = block_start + data.len() as u64;
+        if cursor < block_start || cursor >= block_end {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "piece blocks do not cover the segment",
+            ));
+        }
+        let start = (cursor - block_start) as usize;
+        let take = ((block_end.min(segment_end) - cursor) as usize).min(data.len() - start);
+        if take == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "zero-length piece block slice",
+            ));
+        }
+        writer.write_all(&data[start..start + take]).await?;
+        cursor += take as u64;
+        if cursor == block_end {
+            *block_index += 1;
+        }
+    }
+    writer.flush().await
+}
+
+pub async fn write_piece_to_disk(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+    piece_index: u32,
+    piece_data: &[u8],
+) -> bool {
+    let layout = FileLayout::new(&metainfo.files, metainfo.piece_length);
+    let Some(base) = prepare_piece_write(metainfo, download_dir).await else {
+        return false;
+    };
     let mut all_ok = true;
     for (file_index, file_offset, bytes) in layout.piece_segments(piece_index, piece_data) {
         let file = &metainfo.files[file_index];
@@ -1433,6 +1555,65 @@ mod adoption_tests {
         assert!(write_piece_to_disk(&torrent, &base, 0, b"good").await);
         assert_eq!(std::fs::read(base.join(&torrent.name)).unwrap(), b"good");
         writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn write_piece_blocks_spans_files_and_single_file() {
+        let root = root();
+        let torrent = Metainfo {
+            info_hash: [0x73; 20],
+            name: "payload".into(),
+            total_size: 8,
+            piece_length: 8,
+            piece_count: 1,
+            pieces: vec![Sha1::digest(b"abcdefgh").into()],
+            announce: None,
+            announce_list: vec![],
+            files: vec![
+                TorrentFile {
+                    path: vec!["a".into()],
+                    length: 5,
+                    md5sum: None,
+                },
+                TorrentFile {
+                    path: vec!["b".into()],
+                    length: 3,
+                    md5sum: None,
+                },
+            ],
+            created_at: None,
+            comment: None,
+            single_file: false,
+            is_private: false,
+        };
+        assert!(
+            write_piece_blocks_to_disk(
+                &torrent,
+                &root,
+                0,
+                &[(0, b"abcd".as_slice()), (4, b"efgh".as_slice())],
+            )
+            .await
+        );
+        assert_eq!(std::fs::read(root.join("payload/a")).unwrap(), b"abcde");
+        assert_eq!(std::fs::read(root.join("payload/b")).unwrap(), b"fgh");
+
+        let single_root = tempfile::tempdir().unwrap();
+        let single = single_fixture(0x74);
+        assert!(
+            write_piece_blocks_to_disk(
+                &single,
+                single_root.path(),
+                0,
+                &[(0, b"go".as_slice()), (2, b"od".as_slice())],
+            )
+            .await
+        );
+        assert_eq!(
+            std::fs::read(single_root.path().join("file.bin")).unwrap(),
+            b"good"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
