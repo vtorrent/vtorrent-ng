@@ -314,6 +314,7 @@ impl FileLayout {
 struct AssemblyBudget {
     scheduler: Arc<StdMutex<SchedulerState>>,
     reserved: usize,
+    pieces: HashMap<u32, usize>,
 }
 
 impl AssemblyBudget {
@@ -321,25 +322,47 @@ impl AssemblyBudget {
         Self {
             scheduler,
             reserved: 0,
+            pieces: HashMap::new(),
         }
     }
 
-    fn reserve(&mut self, piece_len: u64) -> bool {
-        let piece_len = piece_len as usize;
+    fn reserve_block(&mut self, piece: u32, bytes: usize) -> bool {
+        if bytes == 0 {
+            return true;
+        }
         if !self
             .scheduler
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .reserve_assembler(piece_len as u64)
+            .reserve_assembler(bytes as u64)
         {
             return false;
         }
-        self.reserved = self.reserved.saturating_add(piece_len);
+        self.reserved = self.reserved.saturating_add(bytes);
+        *self.pieces.entry(piece).or_insert(0) += bytes;
         true
     }
 
-    fn release(&mut self, piece_len: u64) {
-        let amount = self.reserved.min(piece_len as usize);
+    fn release_block(&mut self, piece: u32, bytes: usize) {
+        let Some(reserved) = self.pieces.get_mut(&piece) else {
+            return;
+        };
+        let amount = (*reserved).min(bytes);
+        *reserved -= amount;
+        if *reserved == 0 {
+            self.pieces.remove(&piece);
+        }
+        self.release_amount(amount);
+    }
+
+    fn release_piece(&mut self, piece: u32) {
+        if let Some(amount) = self.pieces.remove(&piece) {
+            self.release_amount(amount);
+        }
+    }
+
+    fn release_amount(&mut self, bytes: usize) {
+        let amount = self.reserved.min(bytes);
         if amount == 0 {
             return;
         }
@@ -361,6 +384,7 @@ impl Drop for AssemblyBudget {
             .unwrap_or_else(|e| e.into_inner())
             .release_assembler(self.reserved as u64);
         self.reserved = 0;
+        self.pieces.clear();
     }
 }
 
@@ -1602,7 +1626,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
             // the partial assembler so another peer can fetch the piece and
             // release the budget it held.
             if assemblers.remove(&piece).is_some() {
-                assembly.release(piece_length(&metainfo, piece));
+                assembly.release_piece(piece);
             }
         }
 
@@ -1962,7 +1986,8 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         .clear_block(index, begin, task_id);
                     continue;
                 }
-                if !assemblers.contains_key(&index) && !assembly.reserve(piece_len) {
+                let block_len = data.len() as u64;
+                if !assembly.reserve_block(index, data.len()) {
                     tracing::warn!(
                         "Peer sent block for piece {} but the shared assembly budget is full",
                         index
@@ -1973,7 +1998,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         .clear_block(index, begin, task_id);
                     continue;
                 }
-                let block_len = data.len() as u64;
+                let new_assembler = !assemblers.contains_key(&index);
                 let (accepted, block_owner, complete) = {
                     let asm = assemblers
                         .entry(index)
@@ -1988,6 +2013,11 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         if let Ok(session) = guard.get_session_mut(&session_id) {
                             session.accept_piece_block(peer_key, &block_owner, block_len);
                         }
+                    }
+                } else {
+                    assembly.release_block(index, block_len as usize);
+                    if new_assembler {
+                        assemblers.remove(&index);
                     }
                 }
                 let marked = if accepted {
@@ -2017,7 +2047,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                     // A replayed piece we already hold must not
                                     // earn another payout.
                                     if assemblers.remove(&index).is_some() {
-                                        assembly.release(piece_len);
+                                        assembly.release_piece(index);
                                     }
                                     continue;
                                 };
@@ -2126,14 +2156,14 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         }
                     }
                     if assemblers.remove(&index).is_some() {
-                        assembly.release(piece_len);
+                        assembly.release_piece(index);
                     }
                 }
                 if !marked {
                     // The piece was reclaimed and now belongs to another task.
                     // Do not keep an unowned assembler or write its result.
                     if assemblers.remove(&index).is_some() {
-                        assembly.release(piece_len);
+                        assembly.release_piece(index);
                     }
                     continue;
                 }
@@ -2559,6 +2589,27 @@ mod accounting_tests;
 mod tests {
     use super::*;
     use crate::engine_disk::sanitize_path;
+
+    #[test]
+    fn assembly_budget_charges_blocks_and_releases_pieces() {
+        let scheduler = Arc::new(StdMutex::new(SchedulerState::new(1)));
+        let mut budget = AssemblyBudget::new(Arc::clone(&scheduler));
+        let max = crate::scheduler::MAX_ASSEMBLING_BYTES;
+        assert!(budget.reserve_block(0, max));
+        assert!(!budget.reserve_block(1, 1));
+        budget.release_block(0, 1024);
+        assert!(budget.reserve_block(1, 1024));
+        budget.release_piece(0);
+        budget.release_piece(1);
+        assert_eq!(budget.reserved, 0);
+        assert!(budget.pieces.is_empty());
+        assert!(budget.reserve_block(0, max));
+        drop(budget);
+        let mut scheduler = scheduler.lock().unwrap();
+        assert!(scheduler.reserve_assembler(max as u64));
+        assert!(!scheduler.reserve_assembler(1));
+        scheduler.release_assembler(max as u64);
+    }
 
     #[tokio::test]
     async fn pex_supervisor_deduplicates_and_queues_peers() {
