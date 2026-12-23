@@ -1079,7 +1079,8 @@ async fn create_cold_stake_records_the_script() {
     let state = app.state::<AppState>();
     let dir = unique_wallet_dir("cold-stake-records");
     std::fs::create_dir_all(&dir).unwrap();
-    *state.wallet_path.lock().unwrap() = Some(dir.join("wallet.vtr"));
+    let wallet_path = dir.join("wallet.vtr");
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
     *state.wallet.lock().unwrap() = Some(Wallet::create("pw").unwrap());
     let keys = create_cold_stake(state.clone(), 0, None, "test-pass".into(), None)
         .await
@@ -1103,6 +1104,7 @@ async fn create_cold_stake_records_the_script() {
     assert_eq!(keys.script_hash.len(), 40);
     let script = hex::decode(&keys.script_pubkey).unwrap();
     assert!(state.cold_stake_scripts.lock().unwrap().contains(&script));
+    assert!(vtorrent_wallet::cold_stake_registry::load_scripts(&wallet_path).contains(&script));
     assert!(state
         .wallet
         .lock()

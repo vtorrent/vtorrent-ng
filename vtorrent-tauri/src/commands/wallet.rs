@@ -1613,9 +1613,8 @@ pub async fn create_cold_stake(
     }
     let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
     if let Some(wallet_path) = wallet_path {
-        vtorrent_wallet::cold_stake_registry::add(&wallet_path, &script_hash).map_err(|e| {
-            TauriError::Io(format!("Could not persist cold-stake script hash: {e}"))
-        })?;
+        vtorrent_wallet::cold_stake_registry::add_script(&wallet_path, &keys.script_pubkey)
+            .map_err(|e| TauriError::Io(format!("Could not persist cold-stake script: {e}")))?;
     }
     wallet.record_cold_stake(&keys);
     persist_wallet(&state, wallet)?;
@@ -1694,11 +1693,11 @@ pub async fn create_pq_cold_stake(
             "Spending-seed export did not round-trip; no keys were recorded".into(),
         ));
     }
-    let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
     if let Some(wallet_path) = wallet_path {
-        vtorrent_wallet::cold_stake_registry::add(&wallet_path, &script_hash).map_err(|error| {
-            TauriError::Io(format!("Could not persist cold-stake script hash: {error}"))
-        })?;
+        vtorrent_wallet::cold_stake_registry::add_script(&wallet_path, &keys.script_pubkey)
+            .map_err(|error| {
+                TauriError::Io(format!("Could not persist cold-stake script: {error}"))
+            })?;
     }
     wallet.record_pq_cold_stake(&keys);
     persist_wallet(&state, wallet)?;
@@ -1737,12 +1736,12 @@ pub async fn import_pq_cold_stake(
         .find(|keys| keys.spending_address == export.spending_address)
         .cloned()
         .ok_or_else(|| TauriError::Wallet("Restored PQ cold-stake record was not stored".into()))?;
-    let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
     let wallet_path = state.wallet_path.lock().unwrap().clone();
     if let Some(wallet_path) = wallet_path {
-        vtorrent_wallet::cold_stake_registry::add(&wallet_path, &script_hash).map_err(|error| {
-            TauriError::Io(format!("Could not persist cold-stake script hash: {error}"))
-        })?;
+        vtorrent_wallet::cold_stake_registry::add_script(&wallet_path, &keys.script_pubkey)
+            .map_err(|error| {
+                TauriError::Io(format!("Could not persist cold-stake script: {error}"))
+            })?;
     }
     persist_wallet(&state, wallet)?;
     state
@@ -1863,10 +1862,10 @@ pub fn import_cold_stake(
         .map_err(TauriError::from)?;
     let wallet_path = state.wallet_path.lock().unwrap().clone();
     if let Some(wallet_path) = wallet_path {
-        let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
-        vtorrent_wallet::cold_stake_registry::add(&wallet_path, &script_hash).map_err(|error| {
-            TauriError::Io(format!("Could not persist cold-stake script hash: {error}"))
-        })?;
+        vtorrent_wallet::cold_stake_registry::add_script(&wallet_path, &keys.script_pubkey)
+            .map_err(|error| {
+                TauriError::Io(format!("Could not persist cold-stake script: {error}"))
+            })?;
     }
     persist_wallet(&state, wallet)?;
     state
