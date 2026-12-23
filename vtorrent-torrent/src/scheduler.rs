@@ -424,6 +424,12 @@ pub struct SchedulerState {
     /// attacker could otherwise make every peer task hold a maximum-size
     /// partial piece at the same time.
     assembling_bytes: usize,
+    /// Full piece length committed by every active assembler. Reserving the
+    /// entire piece when its first block is accepted guarantees the remaining
+    /// blocks always fit in the accepted-byte budget, so saturation cannot
+    /// strand incomplete pieces.
+    committed_assembler_bytes: usize,
+    assembling_limit: usize,
     /// Monotonic version incremented whenever work may have become available
     /// for an idle peer task, such as a released lease, an exited owner or a
     /// newly advertised piece. Peer tasks wait on this instead of only polling
@@ -459,6 +465,8 @@ impl SchedulerState {
             stalled: HashMap::new(),
             writing_pieces: std::collections::HashSet::new(),
             assembling_bytes: 0,
+            committed_assembler_bytes: 0,
+            assembling_limit: MAX_ASSEMBLING_BYTES,
             work: watch::channel(0).0,
         }
     }
@@ -562,19 +570,60 @@ impl SchedulerState {
             .count()
     }
 
-    /// Reserve assembly budget for a new partial piece.
-    pub fn reserve_assembler(&mut self, piece_len: u64) -> bool {
+    /// Whether a new partial piece of this length fits in the committed
+    /// assembly budget.
+    pub fn can_reserve_assembler_capacity(&self, piece_len: u64) -> bool {
+        self.committed_assembler_bytes
+            .saturating_add(piece_len as usize)
+            <= self.assembling_limit
+    }
+
+    /// Commit full-piece capacity when a new partial piece starts.
+    pub fn reserve_assembler_capacity(&mut self, piece_len: u64) -> bool {
         let piece_len = piece_len as usize;
-        if self.assembling_bytes.saturating_add(piece_len) > MAX_ASSEMBLING_BYTES {
+        if !self.can_reserve_assembler_capacity(piece_len as u64) {
             return false;
         }
-        self.assembling_bytes += piece_len;
+        self.committed_assembler_bytes += piece_len;
         true
     }
 
-    /// Release the assembly budget for a partial piece that was dropped.
-    pub fn release_assembler(&mut self, piece_len: u64) {
-        self.assembling_bytes = self.assembling_bytes.saturating_sub(piece_len as usize);
+    /// Release the committed capacity of a dropped partial piece.
+    pub fn release_assembler_capacity(&mut self, piece_len: u64) {
+        let piece_len = piece_len as usize;
+        if piece_len == 0 {
+            return;
+        }
+        self.committed_assembler_bytes = self.committed_assembler_bytes.saturating_sub(piece_len);
+        self.signal_work();
+    }
+
+    /// Charge bytes actually retained by an accepted block.
+    pub fn reserve_assembler(&mut self, bytes: u64) -> bool {
+        let bytes = bytes as usize;
+        let next = self.assembling_bytes.saturating_add(bytes);
+        if next > self.assembling_limit || next > self.committed_assembler_bytes {
+            return false;
+        }
+        self.assembling_bytes = next;
+        true
+    }
+
+    /// Release bytes charged for a rejected or discarded block.
+    pub fn release_assembler(&mut self, bytes: u64) {
+        self.assembling_bytes = self.assembling_bytes.saturating_sub(bytes as usize);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_assembling_limit(&mut self, limit: usize) {
+        self.assembling_limit = limit;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire_piece_owner_for_test(&mut self, piece: u32) {
+        if let Some(owner) = self.piece_owner.get_mut(&piece) {
+            owner.last_progress = Instant::now() - PIECE_STALL_TIMEOUT - Duration::from_secs(1);
+        }
     }
 
     /// Whether endgame mode is active (few wanted pieces remain).
@@ -773,12 +822,16 @@ impl SchedulerState {
     ) -> Option<(u32, u32, u32)> {
         self.purge_expired_leases();
         let piece = self.select_piece(&peer)?;
-        if !self
+        let owned = self
             .owned_pieces
             .get(piece as usize)
             .copied()
-            .unwrap_or(false)
-        {
+            .unwrap_or(false);
+        let len = piece_len(piece);
+        if !owned && !self.can_reserve_assembler_capacity(len) {
+            return None;
+        }
+        if !owned {
             self.insert_piece_owner(
                 piece,
                 PieceOwner {
@@ -789,7 +842,6 @@ impl SchedulerState {
                 },
             );
         }
-        let len = piece_len(piece);
         let block_size = self.block_size as u64;
         let total_blocks = len.div_ceil(block_size);
         let requested = self.requested_blocks.entry(piece).or_default();
@@ -1026,6 +1078,33 @@ impl SchedulerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assembler_capacity_blocks_new_pieces_until_capacity_is_released() {
+        let mut state = SchedulerState::new(3);
+        state.set_assembling_limit(64 * 1024);
+        let len = |_: u32| 32 * 1024u64;
+        let peers = [[1u8; 20], [2u8; 20], [3u8; 20]];
+        for peer in peers {
+            for index in 0..3 {
+                state.tracker.set_peer_have(peer, index);
+            }
+        }
+        let work = state.subscribe_work();
+        assert_eq!(state.next_block(&len, peers[0]).unwrap().0, 0);
+        assert!(state.reserve_assembler_capacity(32 * 1024));
+        assert_eq!(state.next_block(&len, peers[1]).unwrap().0, 1);
+        assert!(state.reserve_assembler_capacity(32 * 1024));
+
+        assert_eq!(state.next_block(&len, peers[2]), None);
+        let (owned_piece, owned_begin, _) = state.next_block(&len, peers[0]).unwrap();
+        assert_eq!(owned_piece, 0);
+        assert_eq!(owned_begin, 16 * 1024);
+
+        state.release_assembler_capacity(32 * 1024);
+        assert!(work.has_changed().unwrap());
+        assert_eq!(state.next_block(&len, peers[2]).unwrap().0, 2);
+    }
 
     #[test]
     fn test_bitfield_merge() {

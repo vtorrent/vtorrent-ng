@@ -309,12 +309,18 @@ impl FileLayout {
     }
 }
 
+struct PieceReservation {
+    capacity: usize,
+    accepted: usize,
+}
+
 /// Releases every assembly-budget reservation held by one peer task when the
 /// task exits, including on cancellation or error paths.
 struct AssemblyBudget {
     scheduler: Arc<StdMutex<SchedulerState>>,
     reserved: usize,
-    pieces: HashMap<u32, usize>,
+    committed: usize,
+    pieces: HashMap<u32, PieceReservation>,
 }
 
 impl AssemblyBudget {
@@ -322,14 +328,41 @@ impl AssemblyBudget {
         Self {
             scheduler,
             reserved: 0,
+            committed: 0,
             pieces: HashMap::new(),
         }
+    }
+
+    fn reserve_piece(&mut self, piece: u32, piece_len: usize) -> bool {
+        if self.pieces.contains_key(&piece) {
+            return true;
+        }
+        if !self
+            .scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reserve_assembler_capacity(piece_len as u64)
+        {
+            return false;
+        }
+        self.committed = self.committed.saturating_add(piece_len);
+        self.pieces.insert(
+            piece,
+            PieceReservation {
+                capacity: piece_len,
+                accepted: 0,
+            },
+        );
+        true
     }
 
     fn reserve_block(&mut self, piece: u32, bytes: usize) -> bool {
         if bytes == 0 {
             return true;
         }
+        let Some(entry) = self.pieces.get_mut(&piece) else {
+            return false;
+        };
         if !self
             .scheduler
             .lock()
@@ -338,52 +371,57 @@ impl AssemblyBudget {
         {
             return false;
         }
+        entry.accepted = entry.accepted.saturating_add(bytes);
         self.reserved = self.reserved.saturating_add(bytes);
-        *self.pieces.entry(piece).or_insert(0) += bytes;
         true
     }
 
     fn release_block(&mut self, piece: u32, bytes: usize) {
-        let Some(reserved) = self.pieces.get_mut(&piece) else {
+        let Some(entry) = self.pieces.get_mut(&piece) else {
             return;
         };
-        let amount = (*reserved).min(bytes);
-        *reserved -= amount;
-        if *reserved == 0 {
-            self.pieces.remove(&piece);
-        }
-        self.release_amount(amount);
-    }
-
-    fn release_piece(&mut self, piece: u32) {
-        if let Some(amount) = self.pieces.remove(&piece) {
-            self.release_amount(amount);
-        }
-    }
-
-    fn release_amount(&mut self, bytes: usize) {
-        let amount = self.reserved.min(bytes);
+        let amount = entry.accepted.min(bytes);
         if amount == 0 {
             return;
         }
+        entry.accepted -= amount;
+        self.reserved -= amount;
         self.scheduler
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .release_assembler(amount as u64);
-        self.reserved -= amount;
+    }
+
+    fn release_piece(&mut self, piece: u32) {
+        let Some(entry) = self.pieces.remove(&piece) else {
+            return;
+        };
+        self.reserved -= entry.accepted;
+        self.committed -= entry.capacity;
+        let mut scheduler = self.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+        if entry.accepted > 0 {
+            scheduler.release_assembler(entry.accepted as u64);
+        }
+        if entry.capacity > 0 {
+            scheduler.release_assembler_capacity(entry.capacity as u64);
+        }
     }
 }
 
 impl Drop for AssemblyBudget {
     fn drop(&mut self) {
-        if self.reserved == 0 {
+        if self.reserved == 0 && self.committed == 0 {
             return;
         }
-        self.scheduler
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .release_assembler(self.reserved as u64);
+        let mut scheduler = self.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+        if self.reserved > 0 {
+            scheduler.release_assembler(self.reserved as u64);
+        }
+        if self.committed > 0 {
+            scheduler.release_assembler_capacity(self.committed as u64);
+        }
         self.reserved = 0;
+        self.committed = 0;
         self.pieces.clear();
     }
 }
@@ -1986,8 +2024,8 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         .clear_block(index, begin, task_id);
                     continue;
                 }
-                let block_len = data.len() as u64;
-                if !assembly.reserve_block(index, data.len()) {
+                let new_assembler = !assemblers.contains_key(&index);
+                if new_assembler && !assembly.reserve_piece(index, piece_len as usize) {
                     tracing::warn!(
                         "Peer sent block for piece {} but the shared assembly budget is full",
                         index
@@ -1998,7 +2036,21 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         .clear_block(index, begin, task_id);
                     continue;
                 }
-                let new_assembler = !assemblers.contains_key(&index);
+                let block_len = data.len() as u64;
+                if !assembly.reserve_block(index, data.len()) {
+                    tracing::warn!(
+                        "Peer sent block for piece {} but the shared assembly budget is full",
+                        index
+                    );
+                    if new_assembler {
+                        assembly.release_piece(index);
+                    }
+                    scheduler
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear_block(index, begin, task_id);
+                    continue;
+                }
                 let (accepted, block_owner, complete) = {
                     let asm = assemblers
                         .entry(index)
@@ -2017,6 +2069,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 } else {
                     assembly.release_block(index, block_len as usize);
                     if new_assembler {
+                        assembly.release_piece(index);
                         assemblers.remove(&index);
                     }
                 }
@@ -2591,24 +2644,69 @@ mod tests {
     use crate::engine_disk::sanitize_path;
 
     #[test]
-    fn assembly_budget_charges_blocks_and_releases_pieces() {
-        let scheduler = Arc::new(StdMutex::new(SchedulerState::new(1)));
+    fn assembly_budget_commits_capacity_and_charges_blocks() {
+        let scheduler = Arc::new(StdMutex::new(SchedulerState::new(2)));
         let mut budget = AssemblyBudget::new(Arc::clone(&scheduler));
         let max = crate::scheduler::MAX_ASSEMBLING_BYTES;
-        assert!(budget.reserve_block(0, max));
-        assert!(!budget.reserve_block(1, 1));
-        budget.release_block(0, 1024);
-        assert!(budget.reserve_block(1, 1024));
-        budget.release_piece(0);
-        budget.release_piece(1);
+        let piece = 4 * 1024 * 1024;
+        assert!(budget.reserve_piece(0, piece));
+        assert!(budget.reserve_block(0, 16 * 1024));
+        assert_eq!(budget.reserved, 16 * 1024);
+        assert_eq!(budget.committed, piece);
+        budget.release_block(0, 16 * 1024);
         assert_eq!(budget.reserved, 0);
-        assert!(budget.pieces.is_empty());
-        assert!(budget.reserve_block(0, max));
+        assert_eq!(budget.committed, piece);
+        assert!(budget.reserve_block(0, piece));
+        for id in 1..(max / piece) {
+            assert!(budget.reserve_piece(id as u32, piece));
+        }
+        assert!(!budget.reserve_piece(99, piece));
+        assert!(budget.reserve_block(1, 1024));
+        assert_eq!(budget.reserved, piece + 1024);
+        budget.release_piece(1);
+        assert!(budget.reserve_piece(99, piece));
         drop(budget);
         let mut scheduler = scheduler.lock().unwrap();
+        assert!(scheduler.can_reserve_assembler_capacity(max as u64));
+        assert!(!scheduler.reserve_assembler(1));
+        assert!(scheduler.reserve_assembler_capacity(max as u64));
         assert!(scheduler.reserve_assembler(max as u64));
         assert!(!scheduler.reserve_assembler(1));
         scheduler.release_assembler(max as u64);
+        scheduler.release_assembler_capacity(max as u64);
+    }
+
+    #[test]
+    fn assembly_budget_saturation_keeps_room_to_finish_active_pieces() {
+        let scheduler = Arc::new(StdMutex::new(SchedulerState::new(4)));
+        {
+            let mut state = scheduler.lock().unwrap();
+            state.set_assembling_limit(64 * 1024);
+        }
+        let piece = 32 * 1024;
+        let block = 16 * 1024;
+        let mut first = AssemblyBudget::new(Arc::clone(&scheduler));
+        let mut second = AssemblyBudget::new(Arc::clone(&scheduler));
+        assert!(first.reserve_piece(0, piece));
+        assert!(second.reserve_piece(1, piece));
+        assert!(!first.reserve_piece(2, piece));
+        assert!(first.reserve_block(0, block));
+        assert!(second.reserve_block(1, block));
+        assert!(first.reserve_block(0, piece - block));
+        assert!(second.reserve_block(1, piece - block));
+        assert_eq!(first.reserved, piece);
+        assert_eq!(second.reserved, piece);
+        first.release_piece(0);
+        assert!(second.reserve_piece(2, piece));
+        assert!(second.reserve_block(2, piece));
+        second.release_piece(1);
+        second.release_piece(2);
+        assert_eq!(second.reserved, 0);
+        assert_eq!(second.committed, 0);
+        drop(first);
+        drop(second);
+        let scheduler = scheduler.lock().unwrap();
+        assert!(scheduler.can_reserve_assembler_capacity(64 * 1024));
     }
 
     #[tokio::test]
