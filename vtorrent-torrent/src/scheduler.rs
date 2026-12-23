@@ -394,6 +394,8 @@ pub struct SchedulerState {
     /// may own a piece. Leasing blocks of one piece to two tasks would leave
     /// each assembler with a subset and the piece would never complete.
     piece_owner: HashMap<u32, PieceOwner>,
+    /// Whether each piece currently has an owner, for O(1) selection checks.
+    owned_pieces: Vec<bool>,
     /// Pieces reclaimed from a stalled owner. The owning task drains its own
     /// entries so it drops the local assembler and releases the assembly
     /// budget; otherwise a choked peer could pin both forever.
@@ -436,6 +438,7 @@ impl SchedulerState {
             selection: None,
             requested_blocks: HashMap::new(),
             piece_owner: HashMap::new(),
+            owned_pieces: vec![false; piece_count as usize],
             reclaimed: Vec::new(),
             stalled: HashMap::new(),
             writing_pieces: std::collections::HashSet::new(),
@@ -460,6 +463,20 @@ impl SchedulerState {
 
     pub fn selection(&self) -> Option<&PieceSelection> {
         self.selection.as_ref()
+    }
+
+    fn insert_piece_owner(&mut self, piece: u32, owner: PieceOwner) {
+        if let Some(owned) = self.owned_pieces.get_mut(piece as usize) {
+            *owned = true;
+        }
+        self.piece_owner.insert(piece, owner);
+    }
+
+    fn remove_piece_owner(&mut self, piece: u32) {
+        self.piece_owner.remove(&piece);
+        if let Some(owned) = self.owned_pieces.get_mut(piece as usize) {
+            *owned = false;
+        }
     }
 
     fn is_wanted(&self, index: u32) -> bool {
@@ -572,7 +589,7 @@ impl SchedulerState {
         self.requested_blocks.retain(|_, leases| !leases.is_empty());
         let released_work = !released_pieces.is_empty();
         for piece in released_pieces {
-            self.piece_owner.remove(&piece);
+            self.remove_piece_owner(piece);
             self.tracker.clear_requested(piece);
         }
 
@@ -594,7 +611,7 @@ impl SchedulerState {
             .collect();
         let stalled_work = !stalled.is_empty();
         for (piece, task) in stalled {
-            self.piece_owner.remove(&piece);
+            self.remove_piece_owner(piece);
             self.requested_blocks.remove(&piece);
             self.tracker.clear_requested(piece);
             self.reclaimed.push((piece, task));
@@ -617,18 +634,6 @@ impl SchedulerState {
     /// advertised. Never lease a block of a piece the calling peer did not
     /// advertise: a well-behaved peer would ignore it and the block would be
     /// stuck until its lease expired.
-    fn piece_available(&self, peer: &[u8; 20], index: u32) -> bool {
-        !self.tracker.has_piece(index)
-            && !self.tracker.is_requested(index)
-            && !self.piece_owner.contains_key(&index)
-            && self.is_wanted(index)
-            && self.tracker.peer_has_piece(peer, index)
-            && self
-                .stalled
-                .get(&(index, *peer))
-                .is_none_or(|until| *until <= Instant::now())
-    }
-
     fn select_piece(&self, peer: &[u8; 20]) -> Option<u32> {
         let mut owned: Option<(usize, u32)> = None;
         for (index, owner) in &self.piece_owner {
@@ -644,14 +649,37 @@ impl SchedulerState {
             return Some(index);
         }
 
+        let peer_bits = self.tracker.peer_pieces.get(peer)?;
+        let piece_count = self.tracker.piece_count();
+        let now = Instant::now();
+        let has_stalled = !self.stalled.is_empty();
+        let available = |index: u32| {
+            let byte = peer_bits.get(index as usize / 8);
+            if byte.is_none_or(|byte| byte & (0x80 >> (index % 8)) == 0) {
+                return false;
+            }
+            !self.tracker.has_piece(index)
+                && !self.tracker.is_requested(index)
+                && !self
+                    .owned_pieces
+                    .get(index as usize)
+                    .copied()
+                    .unwrap_or(false)
+                && self.is_wanted(index)
+                && (!has_stalled
+                    || self
+                        .stalled
+                        .get(&(index, *peer))
+                        .is_none_or(|until| *until <= now))
+        };
+
         if self.sequential {
-            return (0..self.tracker.piece_count())
-                .find(|index| self.piece_available(peer, *index));
+            return (0..piece_count).find(|index| available(*index));
         }
 
         let mut best: Option<(u8, usize, u32)> = None;
-        for index in 0..self.tracker.piece_count() {
-            if !self.piece_available(peer, index) {
+        for index in 0..piece_count {
+            if !available(index) {
                 continue;
             }
             let count = self.tracker.peer_count_for(index);
@@ -685,12 +713,22 @@ impl SchedulerState {
     ) -> Option<(u32, u32, u32)> {
         self.purge_expired_leases();
         let piece = self.select_piece(&peer)?;
-        self.piece_owner.entry(piece).or_insert(PieceOwner {
-            task: peer,
-            last_progress: Instant::now(),
-            first_leased: Instant::now(),
-            choked: false,
-        });
+        if !self
+            .owned_pieces
+            .get(piece as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            self.insert_piece_owner(
+                piece,
+                PieceOwner {
+                    task: peer,
+                    last_progress: Instant::now(),
+                    first_leased: Instant::now(),
+                    choked: false,
+                },
+            );
+        }
         let len = piece_len(piece);
         let block_size = self.block_size as u64;
         let total_blocks = len.div_ceil(block_size);
@@ -792,14 +830,14 @@ impl SchedulerState {
                 .get(&piece)
                 .is_some_and(|owner| owner.task == peer)
             {
-                self.piece_owner.remove(&piece);
+                self.remove_piece_owner(piece);
             }
             self.tracker.clear_requested(piece);
         }
         let now = Instant::now();
         for piece in reclaimed_pieces {
             self.requested_blocks.remove(&piece);
-            self.piece_owner.remove(&piece);
+            self.remove_piece_owner(piece);
             self.tracker.clear_requested(piece);
             self.reclaimed.push((piece, peer));
             self.stalled
@@ -836,7 +874,7 @@ impl SchedulerState {
         let work_changed = !owned.is_empty();
         for piece in owned {
             self.requested_blocks.remove(&piece);
-            self.piece_owner.remove(&piece);
+            self.remove_piece_owner(piece);
             self.tracker.clear_requested(piece);
         }
         if work_changed {
@@ -855,7 +893,7 @@ impl SchedulerState {
             return;
         }
         self.requested_blocks.remove(&piece);
-        self.piece_owner.remove(&piece);
+        self.remove_piece_owner(piece);
         self.tracker.clear_requested(piece);
         self.stalled.retain(|(index, _), _| *index != piece);
         self.signal_work();
@@ -876,7 +914,7 @@ impl SchedulerState {
         }
         if remove_piece {
             self.requested_blocks.remove(&piece);
-            self.piece_owner.remove(&piece);
+            self.remove_piece_owner(piece);
             self.tracker.clear_requested(piece);
         }
         if work_changed {
@@ -903,7 +941,7 @@ impl SchedulerState {
         let was_have = self.tracker.has_piece(index);
         self.tracker.mark_have(index);
         self.requested_blocks.remove(&index);
-        self.piece_owner.remove(&index);
+        self.remove_piece_owner(index);
         self.stalled.retain(|(piece, _), _| *piece != index);
         if !was_have {
             self.signal_work();
@@ -1156,6 +1194,21 @@ mod tests {
         // Releasing peer 1's ownership lets peer 2 take the piece.
         state.release_owned([1u8; 20]);
         assert!(!state.piece_owner.contains_key(&0));
+    }
+
+    #[test]
+    fn owned_pieces_tracks_piece_owner_changes() {
+        let mut state = SchedulerState::new(1);
+        let peer = [7u8; 20];
+        state.tracker.set_peer_bitfield(peer, &[0x80]);
+        let len = |_: u32| 32 * 1024u64;
+        let (piece, _, _) = state.next_block(&len, peer).unwrap();
+        assert!(state.owned_pieces[piece as usize]);
+        assert!(state.piece_owner.contains_key(&piece));
+
+        state.release_owned(peer);
+        assert!(!state.owned_pieces[piece as usize]);
+        assert!(!state.piece_owner.contains_key(&piece));
     }
 
     #[test]
