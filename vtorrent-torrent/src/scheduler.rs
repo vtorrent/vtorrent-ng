@@ -169,9 +169,8 @@ impl PieceTracker {
 
     /// Whether any other peer advertised the piece.
     pub fn another_peer_has_piece(&self, peer: &[u8; 20], index: u32) -> bool {
-        self.peer_pieces
-            .iter()
-            .any(|(id, bits)| id != peer && Self::bits_have(bits, index, self.piece_count))
+        let own = usize::from(self.peer_has_piece(peer, index));
+        self.peer_count_for(index) > own
     }
 
     pub fn piece_count(&self) -> u32 {
@@ -972,6 +971,35 @@ mod tests {
         assert_eq!(tracker.peer_count_for(2), 0);
         assert_eq!(tracker.peer_count_for(3), 0);
         assert_eq!(tracker.peer_count_for(99), 0);
+    }
+
+    #[test]
+    fn availability_cache_handles_bounds_and_other_peer_lookup() {
+        let mut empty = PieceTracker::new(0);
+        assert_eq!(empty.peer_count_for(0), 0);
+        empty.set_peer_bitfield([1u8; 20], &[0xFF]);
+        empty.remove_peer(&[1u8; 20]);
+        assert_eq!(empty.peer_count_for(0), 0);
+
+        let default = PieceTracker::default();
+        assert_eq!(default.peer_count_for(0), 0);
+
+        let mut tracker = PieceTracker::new(10);
+        let first = [1u8; 20];
+        let second = [2u8; 20];
+        tracker.set_peer_bitfield(first, &[0xC0, 0x40]);
+        assert_eq!(tracker.peer_count_for(0), 1);
+        assert_eq!(tracker.peer_count_for(1), 1);
+        assert_eq!(tracker.peer_count_for(9), 1);
+        assert_eq!(tracker.peer_count_for(10), 0);
+        assert!(!tracker.another_peer_has_piece(&first, 0));
+
+        tracker.set_peer_bitfield(second, &[0x80]);
+        assert!(tracker.another_peer_has_piece(&first, 0));
+        assert!(!tracker.another_peer_has_piece(&first, 1));
+        assert!(tracker.another_peer_has_piece(&second, 0));
+        assert!(tracker.another_peer_has_piece(&second, 1));
+        assert!(!tracker.another_peer_has_piece(&second, 2));
     }
 
     #[test]
