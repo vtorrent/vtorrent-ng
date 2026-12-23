@@ -72,7 +72,12 @@ Checksums (SHA-256) are printed at release time and appended here:
 
 ## Wallets
 
-Wallet backups are the user's responsibility by design — the encrypted
-`wallet.json` (Argon2id + ChaCha20-Poly1305) plus the passphrase is the only
-recovery path. The desktop app surfaces this during import; seed operators
+Wallet backups are the user's responsibility by design. The encrypted wallet
+file (Argon2id + ChaCha20-Poly1305) plus the passphrase is the recovery path;
+the desktop app creates and verifies encrypted `.vtrbackup` files containing
+only the encrypted wallet. BTC state, swap recovery records, cold-stake
+registries and keys, and activity history are preserved separately. Restoring
+over an existing wallet requires overwrite confirmation and, for 2FA, locked,
+or mismatched active wallet paths, the current wallet credentials. A successful
+restore keeps a private rollback copy of the previous wallet. Seed operators
 follow the cron policy above.

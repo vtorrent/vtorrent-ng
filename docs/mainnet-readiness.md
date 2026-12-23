@@ -78,12 +78,16 @@ not enable it for content you are not entitled to distribute.
 **Desktop backup restriction:** A backup contains the encrypted wallet only.
 BTC state, swap recovery records, cold-stake registries and keys, and activity
 history are excluded; the user must preserve those files separately. Restore
-writes only `wallet.vtr` and leaves recovery files untouched. Restore also refuses a destination with an
-existing swap directory or cold-stake registry, to avoid pairing it with a
-different wallet. Preserve such data for reviewed recovery. Wallet-only bundles
-remain restorable to a destination without those records. These locks are
-advisory and do not protect against non-cooperating writers or state copies on
-other hosts.
+writes only `wallet.vtr` and leaves recovery files untouched. Restoring over an
+existing wallet requires confirmation and, for a 2FA wallet, locked wallet, or
+mismatched active wallet path, the current wallet passphrase and 2FA code if
+enabled. A successful overwrite keeps a private rollback copy of the previous
+wallet under `backups/pre-restore-*.vtr`. Restore also refuses a destination
+with an existing swap directory or cold-stake registry, to avoid pairing it
+with a different wallet. Preserve such data for reviewed recovery. Wallet-only
+bundles remain restorable to a destination without those records. These locks
+are advisory and do not protect against non-cooperating writers or state copies
+on other hosts.
 
 Manual recovery of those records follows `docs/desktop-recovery-runbook.md`.
 There is no in-app override: the runbook requires a stopped node, a full
