@@ -345,9 +345,10 @@ pub async fn write_piece_to_disk(
     let marker = marker_path(&base, metainfo);
     if metainfo.single_file {
         let target = base.join(&metainfo.name);
-        let owned = read_marker(&marker)
+        let expected = marker_value(&metainfo.info_hash);
+        let owned = marker_matches_or_absent(&marker, &expected)
             .await
-            .is_ok_and(|value| value == marker_value(&metainfo.info_hash));
+            .unwrap_or(false);
         if !owned && tokio::fs::symlink_metadata(&target).await.is_ok() {
             tracing::warn!(
                 "Refusing to overwrite unowned single-file torrent data {}; explicit verified adoption is required",
@@ -853,6 +854,34 @@ fn marker_path(base: &std::path::Path, metainfo: &Metainfo) -> std::path::PathBu
     }
 }
 
+/// Read an existing ownership marker, waiting briefly for a concurrent writer
+/// that created the file but has not finished writing and syncing its value.
+/// Returns `None` only when the marker is absent.
+async fn marker_matches_or_absent(marker: &std::path::Path, expected: &str) -> Option<bool> {
+    let mut existed = false;
+    for attempt in 0..40 {
+        match read_marker(marker).await {
+            Ok(value) => {
+                existed = true;
+                if value == expected {
+                    return Some(true);
+                }
+                if !value.is_empty() && !expected.starts_with(&value) {
+                    return Some(false);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !existed => {
+                return None;
+            }
+            Err(_) => return Some(false),
+        }
+        if attempt < 39 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+    existed.then_some(false)
+}
+
 async fn ensure_torrent_marker(
     base: &std::path::Path,
     marker: &std::path::Path,
@@ -860,10 +889,8 @@ async fn ensure_torrent_marker(
     refuse_nonempty: bool,
 ) -> bool {
     let expected = marker_value(&metainfo.info_hash);
-    match read_marker(marker).await {
-        Ok(value) => return value == expected,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return false,
+    if let Some(matched) = marker_matches_or_absent(marker, &expected).await {
+        return matched;
     }
     if refuse_nonempty
         && base
@@ -885,9 +912,11 @@ async fn ensure_torrent_marker(
         Ok(mut file) => {
             file.write_all(expected.as_bytes()).await.is_ok() && file.sync_all().await.is_ok()
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => read_marker(marker)
-            .await
-            .is_ok_and(|value| value == expected),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            marker_matches_or_absent(marker, &expected)
+                .await
+                .unwrap_or(false)
+        }
         Err(_) => false,
     }
 }
@@ -1341,6 +1370,69 @@ mod adoption_tests {
         assert!(write_piece_to_disk(&torrent, &root, 0, b"good").await);
         assert!(!write_piece_to_disk(&fixture(2), &root, 0, b"evil").await);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn marker_creation_waits_for_a_concurrent_writer_to_finish() {
+        let root = root();
+        let torrent = fixture(0x71);
+        let base = root.join("payload");
+        let marker = marker_path(&base, &torrent);
+        let expected = marker_value(&torrent.info_hash);
+        let writer_marker = marker.clone();
+        let writer = tokio::spawn(async move {
+            let mut options = tokio::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            let mut file = options.open(&writer_marker).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            file.write_all(expected.as_bytes()).await.unwrap();
+            file.sync_all().await.unwrap();
+        });
+        for _ in 0..10 {
+            if marker.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert!(
+            marker.exists(),
+            "the concurrent writer must create the marker"
+        );
+        assert!(ensure_torrent_marker(&base, &marker, &torrent, false).await);
+        writer.await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn single_file_write_waits_for_concurrent_owner_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let torrent = single_fixture(0x72);
+        let marker = marker_path(&base, &torrent);
+        let expected = marker_value(&torrent.info_hash);
+        let writer_marker = marker.clone();
+        let writer = tokio::spawn(async move {
+            let mut options = tokio::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            let mut file = options.open(&writer_marker).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            file.write_all(expected.as_bytes()).await.unwrap();
+            file.sync_all().await.unwrap();
+        });
+        for _ in 0..10 {
+            if marker.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert!(
+            marker.exists(),
+            "the concurrent writer must create the marker"
+        );
+        std::fs::write(base.join(&torrent.name), b"evil").unwrap();
+        assert!(write_piece_to_disk(&torrent, &base, 0, b"good").await);
+        assert_eq!(std::fs::read(base.join(&torrent.name)).unwrap(), b"good");
+        writer.await.unwrap();
     }
 
     #[tokio::test]
