@@ -305,7 +305,7 @@ claim more than the shipped code.
   availability-count synchronization, the owned-piece selection mirror, and
   sparse-peer bit iteration.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,532 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,537 passed, 0 failed, 15 ignored across 76 targets**.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
