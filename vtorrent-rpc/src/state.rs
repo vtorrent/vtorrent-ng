@@ -714,6 +714,7 @@ impl AppState {
         *self.wallet_pq_key.write().await = None;
         *self.wallet_pq_address.write().await = None;
         *self.wallet_change_address.write().await = None;
+        self.cold_stake_scripts.write().await.clear();
         *self.wallet_unlock_expiry.write().await = None;
         *self.hot_wallet_passphrase.write().await = None;
         self.chat_secrets.write().await.clear();
@@ -774,6 +775,20 @@ pub fn chat_network_for_profile(
 mod tests {
     use super::*;
     use vtorrent_chat::ChatNetwork;
+
+    #[tokio::test]
+    async fn lock_wallet_clears_session_cold_stake_scripts() {
+        let state = AppState::new();
+        *state.wallet_change_address.write().await = Some("Vtest".into());
+        state
+            .cold_stake_scripts
+            .write()
+            .await
+            .insert(vec![0x51, 0x52]);
+        state.lock_wallet().await;
+        assert!(state.wallet_change_address.read().await.is_none());
+        assert!(state.cold_stake_scripts.read().await.is_empty());
+    }
 
     #[test]
     fn incentive_state_defaults_and_shares_retry_queue() {
