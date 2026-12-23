@@ -297,14 +297,15 @@ claim more than the shipped code.
   scheduler, peer-wire, tracker, DHT, seeder, and incentive tests. After the
   private-isolation, disk-space, recheck, file-selection, holding, scrape, queue,
   limit, MSE/PE, IPv6 peer, PEX, sequential, move, port-mapping, dual-stack
-  seeder, IPv6 DHT, choke handoff, work-wakeup, availability-cache, and
-  selection-lookup changes: **278 library tests and 8 integration tests**, all
-  passing. Scheduler and engine-accounting tests cover immediate and
-  later-advertiser partial-piece handoff, unchoke preservation, stalled-owner
-  reclamation, work-version wakeups, availability-count synchronization, and
-  the owned-piece selection mirror.
+  seeder, IPv6 DHT, choke handoff, work-wakeup, availability-cache,
+  selection-lookup, and sparse-peer selection changes: **279 library tests and
+  8 integration tests**, all passing. Scheduler and engine-accounting tests
+  cover immediate and later-advertiser partial-piece handoff, unchoke
+  preservation, stalled-owner reclamation, work-version wakeups,
+  availability-count synchronization, the owned-piece selection mirror, and
+  sparse-peer bit iteration.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,531 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,532 passed, 0 failed, 15 ignored across 76 targets**.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
