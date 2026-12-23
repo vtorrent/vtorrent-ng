@@ -14,7 +14,8 @@ interface RestoreBackupFormProps {
 }
 
 export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps) {
-  const { verifyBackup, restoreBackup, has2FA } = useWallet()
+  const { verifyBackup, restoreBackup, has2FA, isUnlocked } = useWallet()
+  const needsCurrentCredentials = has2FA || !isUnlocked
   const [fileName, setFileName] = useState('')
   const [backupBase64, setBackupBase64] = useState('')
   const [passphrase, setPassphrase] = useState('')
@@ -30,7 +31,7 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
   const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
-    if (file.size > 32 * 1024 * 1024) {
+    if (file.size > 48 * 1024 * 1024) {
       setError('Backup file is too large')
       return
     }
@@ -71,8 +72,8 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
         passphrase,
         otpCode || undefined,
         true,
-        has2FA ? currentPassphrase : undefined,
-        has2FA && currentOtpCode ? currentOtpCode : undefined
+        needsCurrentCredentials && currentPassphrase ? currentPassphrase : undefined,
+        needsCurrentCredentials && currentOtpCode ? currentOtpCode : undefined
       )
       setMessage('Backup restored.')
       await onRestored({
@@ -101,12 +102,12 @@ export default function RestoreBackupForm({ onRestored }: RestoreBackupFormProps
         </p>
       </div>
 
-      {has2FA && (
+      {needsCurrentCredentials && (
         <div className="space-y-2 rounded-lg border border-amber-700/40 bg-amber-900/10 p-3">
           <p className="text-amber-300 text-sm">
-            This device has 2FA enabled. Enter the current wallet passphrase and code to
-            confirm the restore. A backup made before 2FA was enabled would otherwise
-            remove the second factor.
+            {has2FA
+              ? 'This device has 2FA enabled. Enter the current wallet passphrase and code to confirm the restore. A backup made before 2FA was enabled would otherwise remove the second factor.'
+              : 'If this device already has a wallet, enter its current passphrase and 2FA code if enabled. A locked wallet or a 2FA wallet requires these credentials before it can be replaced.'}
           </p>
           <input
             aria-label="Current wallet passphrase"

@@ -19,6 +19,11 @@ use crate::state::AppState;
 
 const BACKUP_FORMAT_VERSION: u32 = 1;
 const MAX_BACKUP_BYTES: usize = 16 * 1024 * 1024;
+// A maximum-size wallet entry is base64 encoded inside the encrypted bundle,
+// whose ciphertext is hex encoded in the outer JSON file, then base64 encoded
+// again by the UI before reaching the command.
+const MAX_BACKUP_FILE_BYTES: usize = MAX_BACKUP_BYTES * 3;
+const MAX_BACKUP_ENCODED_BYTES: usize = (MAX_BACKUP_FILE_BYTES / 3 + 1) * 4;
 const WALLET_ENTRY: &str = "wallet.vtr";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -112,10 +117,33 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = options
         .open(path)
         .map_err(|e| TauriError::Io(e.to_string()))?;
-    file.write_all(bytes)
-        .map_err(|e| TauriError::Io(e.to_string()))?;
-    file.sync_all().map_err(|e| TauriError::Io(e.to_string()))?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(TauriError::Io(error.to_string()));
+    }
     Ok(())
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn add_entry(entries: &mut Vec<BackupEntry>, name: &str, path: &Path) -> Result<()> {
@@ -159,13 +187,13 @@ fn decode_and_verify(
     otp_code: Option<&str>,
     consume_otp: bool,
 ) -> Result<(BackupBundle, Wallet, Vec<String>)> {
-    if backup_base64.len() > MAX_BACKUP_BYTES * 2 {
+    if backup_base64.len() > MAX_BACKUP_ENCODED_BYTES {
         return Err(TauriError::InvalidInput("Backup file is too large".into()));
     }
     let raw = base64::engine::general_purpose::STANDARD
         .decode(backup_base64)
         .map_err(|_| TauriError::InvalidInput("Backup is not valid base64".into()))?;
-    if raw.len() > MAX_BACKUP_BYTES * 2 {
+    if raw.len() > MAX_BACKUP_FILE_BYTES {
         return Err(TauriError::InvalidInput("Backup file is too large".into()));
     }
     let backup: BackupFile = serde_json::from_slice(&raw)
@@ -226,16 +254,15 @@ fn decode_and_verify(
         rand::random::<u32>()
     ));
     write_private(&temp_path, &wallet_bytes)?;
+    let _temp_guard = TempFileGuard(temp_path.clone());
     let wallet = if consume_otp {
         Wallet::load(&temp_path, passphrase, otp_code)
     } else {
         Wallet::load_verify_only(&temp_path, passphrase, otp_code)
     }
     .map_err(|error| {
-        let _ = std::fs::remove_file(&temp_path);
         TauriError::InvalidInput(format!("Backup wallet could not be opened: {error}"))
     })?;
-    let _ = std::fs::remove_file(&temp_path);
 
     Ok((bundle, wallet, files))
 }
@@ -352,29 +379,50 @@ pub fn restore_backup(
         otp_code.as_ref().map(|code| code.as_str()),
         true,
     )?;
+    let app_data_dir =
+        state.app_data_dir.lock().unwrap().clone().ok_or_else(|| {
+            TauriError::InvalidInput("Wallet directory is not initialized".into())
+        })?;
+    let target_wallet = app_data_dir.join(WALLET_ENTRY);
+    let target_exists = path_entry_exists(&target_wallet)?;
+    if target_exists && !confirm_overwrite {
+        return Err(TauriError::InvalidInput(
+            "A wallet already exists; confirm overwrite to restore this backup".into(),
+        ));
+    }
     // Restoring a pre-2FA backup over a wallet that has 2FA would silently
-    // remove the second factor. Require the current wallet's credentials.
-    let current_wallet_path = state
-        .wallet_path
-        .lock()
-        .map_err(|_| TauriError::WalletLocked)?
-        .clone();
-    if let Some(path) = current_wallet_path.filter(|path| path.exists()) {
-        let has_2fa = state
-            .wallet
+    // remove the second factor. A locked wallet may also have 2FA that cannot
+    // be inspected without its credentials, so both cases require the current
+    // wallet's passphrase and code.
+    if target_exists {
+        let current_wallet_path = state
+            .wallet_path
             .lock()
             .map_err(|_| TauriError::WalletLocked)?
-            .as_ref()
-            .map(|wallet| wallet.has_2fa())
-            .unwrap_or(false);
-        if has_2fa {
+            .clone();
+        let (has_2fa, locked, same_wallet) = {
+            let guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
+            match guard.as_ref() {
+                Some(wallet) => {
+                    let same_wallet = current_wallet_path
+                        .as_deref()
+                        .and_then(|path| std::fs::canonicalize(path).ok())
+                        .zip(std::fs::canonicalize(&target_wallet).ok())
+                        .is_some_and(|(path, target)| path == target);
+                    (wallet.has_2fa(), false, same_wallet)
+                }
+                None => (false, true, false),
+            }
+        };
+        if has_2fa || locked || !same_wallet {
             let Some(current_passphrase) = current_passphrase.as_deref() else {
                 return Err(TauriError::Unauthorized(
-                    "Restoring over a 2FA wallet requires the current wallet passphrase".into(),
+                    "Restoring over an existing wallet requires the current wallet passphrase and 2FA code if enabled"
+                        .into(),
                 ));
             };
-            Wallet::load(
-                &path,
+            Wallet::load_verify_only(
+                &target_wallet,
                 current_passphrase,
                 current_otp_code.as_deref().map(|code| code.as_str()),
             )
@@ -384,17 +432,6 @@ pub fn restore_backup(
                 )
             })?;
         }
-    }
-
-    let app_data_dir =
-        state.app_data_dir.lock().unwrap().clone().ok_or_else(|| {
-            TauriError::InvalidInput("Wallet directory is not initialized".into())
-        })?;
-    let target_wallet = app_data_dir.join(WALLET_ENTRY);
-    if target_wallet.exists() && !confirm_overwrite {
-        return Err(TauriError::InvalidInput(
-            "A wallet already exists; confirm overwrite to restore this backup".into(),
-        ));
     }
 
     let backup_names: std::collections::HashSet<&str> = bundle
@@ -506,6 +543,7 @@ pub fn restore_backup(
     let temp_dir = app_data_dir.join(format!(".restore-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp_dir);
     std::fs::create_dir_all(&temp_dir).map_err(|e| TauriError::Io(e.to_string()))?;
+    let _temp_guard = TempDirGuard(temp_dir.clone());
     for entry in &bundle.files {
         let safe = safe_relative_path(&entry.name)?;
         let bytes = base64::engine::general_purpose::STANDARD
@@ -519,24 +557,17 @@ pub fn restore_backup(
     // Save the verified wallet so the advanced step is embedded in the
     // restored file.
     wallet.save(&temp_wallet).map_err(|error| {
-        let _ = std::fs::remove_dir_all(&temp_dir);
         TauriError::InvalidInput(format!("Backup wallet could not be saved: {error}"))
     })?;
 
     if target_wallet.exists() {
-        let rollback_dir = app_data_dir.join("backups");
-        let rollback = rollback_dir.join(format!(
+        let rollback = app_data_dir.join("backups").join(format!(
             "pre-restore-{}-{:08x}.vtr",
             unix_now(),
             rand::random::<u32>()
         ));
-        std::fs::create_dir_all(&rollback_dir).map_err(|e| TauriError::Io(e.to_string()))?;
-        std::fs::copy(&target_wallet, &rollback).map_err(|e| TauriError::Io(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&rollback, std::fs::Permissions::from_mode(0o600));
-        }
+        let bytes = std::fs::read(&target_wallet).map_err(|e| TauriError::Io(e.to_string()))?;
+        write_private(&rollback, &bytes)?;
     }
 
     let mut ordered: Vec<&BackupEntry> = bundle.files.iter().collect();
@@ -550,7 +581,6 @@ pub fn restore_backup(
         }
         std::fs::rename(&source, &target).map_err(|e| TauriError::Io(e.to_string()))?;
     }
-    let _ = std::fs::remove_dir_all(&temp_dir);
 
     *state.wallet.lock().unwrap() = None;
     *state.wallet_path.lock().unwrap() = None;
