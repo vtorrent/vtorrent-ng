@@ -2033,7 +2033,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                     scheduler
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .clear_block(index, begin, task_id);
+                        .clear_piece(index, task_id);
                     continue;
                 }
                 let block_len = data.len() as u64;
@@ -2044,11 +2044,16 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                     );
                     if new_assembler {
                         assembly.release_piece(index);
+                        scheduler
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear_piece(index, task_id);
+                    } else {
+                        scheduler
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear_block(index, begin, task_id);
                     }
-                    scheduler
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear_block(index, begin, task_id);
                     continue;
                 }
                 let (accepted, block_owner, complete) = {

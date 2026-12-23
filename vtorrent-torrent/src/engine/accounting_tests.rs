@@ -1030,3 +1030,132 @@ async fn stalled_owner_reclaim_releases_shared_budget_without_credit() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn saturated_piece_rejection_clears_all_pipelined_leases() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = tiny_transfer(dir.path(), 3);
+        ctx.scheduler.lock().unwrap().max_pipelined_blocks = 5;
+
+        let mut first_ctx = ctx.clone();
+        first_ctx.task_id = [2; 20];
+        let (mut first, first_task) =
+            connect_with_bitfield(&first_ctx, FIRST, single_piece_bitfield(0, 3), true).await;
+        let mut second_ctx = ctx.clone();
+        second_ctx.task_id = [3; 20];
+        let (mut second, second_task) =
+            connect_with_bitfield(&second_ctx, SECOND, single_piece_bitfield(1, 3), true).await;
+        let mut third_ctx = ctx.clone();
+        third_ctx.task_id = [4; 20];
+        let (mut third, third_task) =
+            connect_with_bitfield(&third_ctx, THIRD, single_piece_bitfield(2, 3), true).await;
+
+        let first_request = next_request(&mut first).await;
+        let second_request = next_request(&mut second).await;
+        let third_request = next_request(&mut third).await;
+
+        send_tiny_block(
+            &mut first,
+            first_request.0,
+            first_request.1,
+            first_request.2,
+        )
+        .await;
+        send_tiny_block(
+            &mut second,
+            second_request.0,
+            second_request.1,
+            second_request.2,
+        )
+        .await;
+        wait_until(
+            || {
+                !ctx.scheduler
+                    .lock()
+                    .unwrap()
+                    .can_reserve_assembler_capacity(TINY_PIECE)
+            },
+            "the first two peers must saturate the assembly budget",
+        )
+        .await;
+        send_tiny_block(
+            &mut third,
+            third_request.0,
+            third_request.1,
+            third_request.2,
+        )
+        .await;
+
+        let third_piece = third_request.0;
+        let third_task_id = third_ctx.task_id;
+        wait_until(
+            || {
+                let scheduler = ctx.scheduler.lock().unwrap();
+                scheduler.outstanding_for(third_task_id) == 0
+                    && scheduler
+                        .requested_block_length(third_piece, 0, third_task_id)
+                        .is_none()
+                    && scheduler
+                        .requested_block_length(third_piece, 16 * 1024, third_task_id)
+                        .is_none()
+            },
+            "saturated rejection must clear the third peer's pipelined leases",
+        )
+        .await;
+        let responder = tokio::spawn(async move {
+            let mut requests = 0usize;
+            loop {
+                match tokio::time::timeout(Duration::from_millis(120), third.recv()).await {
+                    Ok(Ok(PeerMessage::Request {
+                        index,
+                        begin,
+                        length,
+                    })) => {
+                        requests += 1;
+                        if requests >= 50 {
+                            break;
+                        }
+                        if third
+                            .send(&PeerMessage::Piece {
+                                index,
+                                begin,
+                                data: vec![tiny_piece_byte(index); length as usize],
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(Ok(_)) => continue,
+                    Ok(Err(_)) | Err(_) => break,
+                }
+            }
+            (requests, third)
+        });
+        let (requests, third) = responder.await.unwrap();
+        assert!(
+            requests <= 2,
+            "saturated rejection must stop request churn after initial leases, saw {requests}"
+        );
+        {
+            let scheduler = ctx.scheduler.lock().unwrap();
+            assert_eq!(scheduler.outstanding_for(third_task_id), 0);
+            assert!(scheduler
+                .requested_block_length(third_piece, 0, third_task_id)
+                .is_none());
+            assert!(scheduler
+                .requested_block_length(third_piece, 16 * 1024, third_task_id)
+                .is_none());
+        }
+        drop(first);
+        drop(second);
+        drop(third);
+        first_task.await.unwrap();
+        second_task.await.unwrap();
+        third_task.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
