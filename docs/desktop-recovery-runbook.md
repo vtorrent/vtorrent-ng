@@ -22,6 +22,7 @@ is not met, stop.
 | `btc_utxos-<network>-<id>.initialized` | Record that this seed's BTC state was created | Must travel with its state file; never restore alone |
 | `wallet.swaps/*.json` | Swap recovery records | Can drop an in-flight swap or its signed refund |
 | `wallet.cold_stake.json` | Script hashes authorized for cold-stake funding | Can remove or re-add funding authorization |
+| `wallet.cold_stake.d/` | Append-only script hash entries and optional public `*.script` scriptPubKey sidecars | Can drop persisted history matching; never contains spending keys |
 | `backups/pre-restore-*.vtr` | Previous wallet file kept by a restore | Wallet only; not a recovery-data backup |
 
 Do not copy `*.lock` files. Locks are host-local and must be recreated by the

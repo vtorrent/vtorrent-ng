@@ -1,8 +1,9 @@
-//! Durable registry of cold-stake script hashes.
+//! Durable registry of cold-stake script hashes and public scriptPubKeys.
 //!
-//! Only the script hash is persisted, never the spending key. The registry
-//! lets `fund_cold_stake` accept a script generated before a node restart
-//! without keeping the cold key on the node.
+//! Only the public script hash and optional scriptPubKey bytes are persisted,
+//! never the spending key. The registry lets `fund_cold_stake` and wallet
+//! history recognize a script generated before a node restart without keeping
+//! the cold key on the node.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,6 +11,7 @@ use std::sync::Mutex;
 
 static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+const MAX_SCRIPT_LEN: u64 = 1024;
 
 /// Registry file next to the encrypted wallet.
 pub fn registry_path(wallet_path: &Path) -> PathBuf {
@@ -184,10 +186,10 @@ fn add_locked(wallet_path: &Path, script_hash: &str) -> std::io::Result<()> {
 /// Register a script hash and persist its scriptPubKey bytes in the
 /// append-only registry directory as `<hash>.script`.
 pub fn add_script(wallet_path: &Path, script_pubkey: &[u8]) -> std::io::Result<()> {
-    if script_pubkey.is_empty() {
+    if script_pubkey.is_empty() || script_pubkey.len() as u64 > MAX_SCRIPT_LEN {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "cold-stake script is empty",
+            "cold-stake script length is out of bounds",
         ));
     }
     let script_hash = hex::encode(vtorrent_core::crypto::hash160(script_pubkey));
@@ -197,6 +199,12 @@ pub fn add_script(wallet_path: &Path, script_pubkey: &[u8]) -> std::io::Result<(
     add_locked(wallet_path, &script_hash)?;
     let dir = ensure_registry_dir(wallet_path)?;
     let path = dir.join(format!("{script_hash}.script"));
+    let tmp = dir.join(format!(
+        ".script-tmp-{}-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed),
+        script_hash
+    ));
     let write_result: std::io::Result<()> = {
         #[cfg(unix)]
         {
@@ -206,7 +214,7 @@ pub fn add_script(wallet_path: &Path, script_pubkey: &[u8]) -> std::io::Result<(
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(&path)
+                .open(&tmp)
                 .and_then(|mut file| {
                     file.write_all(script_pubkey)?;
                     file.sync_all()
@@ -218,16 +226,29 @@ pub fn add_script(wallet_path: &Path, script_pubkey: &[u8]) -> std::io::Result<(
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&path)
+                .open(&tmp)
                 .and_then(|mut file| {
                     file.write_all(script_pubkey)?;
                     file.sync_all()
                 })
         }
     };
-    match write_result {
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    let link_result = std::fs::hard_link(&tmp, &path);
+    let _ = std::fs::remove_file(&tmp);
+    match link_result {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = std::fs::symlink_metadata(&path)?;
+            if !metadata.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "existing cold-stake script is not a regular file",
+                ));
+            }
             let existing = std::fs::read(&path)?;
             if existing != script_pubkey {
                 return Err(std::io::Error::new(
@@ -254,7 +275,8 @@ pub fn load_scripts(wallet_path: &Path) -> Vec<Vec<u8>> {
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if !metadata.file_type().is_file() || metadata.len() == 0 || metadata.len() > 1024 {
+        if !metadata.file_type().is_file() || metadata.len() == 0 || metadata.len() > MAX_SCRIPT_LEN
+        {
             continue;
         }
         let Ok(bytes) = std::fs::read(&path) else {
@@ -386,6 +408,60 @@ mod tests {
             super::add_script(&wallet, &[]).unwrap_err().kind(),
             std::io::ErrorKind::InvalidInput
         );
+        assert_eq!(
+            super::add_script(&wallet, &vec![1u8; 1025])
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn add_script_rejects_symlinked_sidecar() {
+        let dir = temp_dir("script-symlink");
+        let wallet = dir.join("wallet.json");
+        let script = vtorrent_script::standard::build_p2cs(&[7u8; 20], &[8u8; 20], 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let hash = hex::encode(vtorrent_core::crypto::hash160(&script));
+        super::add_script(&wallet, &script).unwrap();
+        let path = super::registry_dir(&wallet).join(format!("{hash}.script"));
+        let target = dir.join("target-script");
+        std::fs::write(&target, &script).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert_eq!(
+            super::add_script(&wallet, &script).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert!(super::load_scripts(&wallet).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_add_script_is_idempotent() {
+        let dir = temp_dir("script-concurrent");
+        let wallet = dir.join("wallet.json");
+        let script = vtorrent_script::standard::build_p2cs(&[9u8; 20], &[10u8; 20], 0)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let wallet = wallet.clone();
+                let script = script.clone();
+                std::thread::spawn(move || {
+                    super::add_script(&wallet, &script).unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(super::load_scripts(&wallet), vec![script]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
