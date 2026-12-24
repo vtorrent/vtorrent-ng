@@ -63,9 +63,26 @@ fn store_path(wallet_path: &Path) -> PathBuf {
 
 fn load_store(path: &Path) -> RpcResult<Store> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-            RpcError::Internal(format!("payment request store is corrupt: {error}"))
-        }),
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(store) => Ok(store),
+            Err(error) => {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let quarantine = path.with_extension(format!("json.corrupt.{stamp}"));
+                if let Err(rename_error) = std::fs::rename(path, &quarantine) {
+                    return Err(RpcError::Internal(format!(
+                        "payment request store is corrupt ({error}) and could not be quarantined: {rename_error}"
+                    )));
+                }
+                tracing::warn!(
+                    path = %quarantine.display(),
+                    "Quarantined corrupt payment request store; starting empty"
+                );
+                Ok(Store::default())
+            }
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
         Err(error) => Err(RpcError::Internal(format!(
             "could not read payment request store: {error}"
@@ -393,6 +410,25 @@ mod tests {
         assert!(validate_id("").is_err());
         assert!(validate_id("../bad").is_err());
         assert!(validate_id(&"a".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn corrupt_store_is_quarantined_and_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("payment_requests.json");
+        std::fs::write(&path, b"not json").unwrap();
+        let store = load_store(&path).unwrap();
+        assert!(store.requests.is_empty());
+        assert!(!path.exists());
+        let quarantined: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert_eq!(quarantined.len(), 1);
+        assert_eq!(std::fs::read(quarantined[0].path()).unwrap(), b"not json");
+        save_store(&path, &Store::default()).unwrap();
+        assert!(load_store(&path).unwrap().requests.is_empty());
     }
 
     #[test]
