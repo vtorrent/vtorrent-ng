@@ -17,7 +17,7 @@ const MAX_REQUESTS: usize = 256;
 const DEFAULT_TTL_SECS: u64 = 24 * 3600;
 const MIN_TTL_SECS: u64 = 60;
 const MAX_TTL_SECS: u64 = 7 * 24 * 3600;
-const MATCH_LOOKBACK_TXS: usize = 200;
+const MATCH_LOOKBACK_TXS: usize = 1000;
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 static STORE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 
@@ -150,7 +150,7 @@ fn match_pending_requests(store: &mut Store, chain: &vtorrent_node::chain::Chain
         .iter()
         .filter_map(|request| request.matched_txid.clone())
         .collect();
-    let addresses: Vec<String> = store
+    let mut addresses: Vec<String> = store
         .requests
         .iter()
         .filter(|request| {
@@ -162,6 +162,8 @@ fn match_pending_requests(store: &mut Store, chain: &vtorrent_node::chain::Chain
         })
         .map(|request| request.address.clone())
         .collect();
+    addresses.sort();
+    addresses.dedup();
     let mut incoming: Vec<(String, String, u64, u64)> = Vec::new();
     for address in addresses {
         for (txid, _height, timestamp, tx_type, amount, _fee) in chain
@@ -177,39 +179,50 @@ fn match_pending_requests(store: &mut Store, chain: &vtorrent_node::chain::Chain
     }
     let mut ordered: Vec<usize> = (0..store.requests.len()).collect();
     ordered.sort_by_key(|index| store.requests[*index].created_at);
-    for index in ordered {
-        let request = &mut store.requests[index];
-        if request.matched_txid.is_some()
-            || !matches!(
-                request.status,
-                PaymentRequestStatus::Pending | PaymentRequestStatus::Expired
-            )
-        {
-            continue;
-        }
-        let Some((txid, amount)) =
-            incoming
-                .iter()
-                .find_map(|(address, txid, timestamp, amount)| {
-                    (*address == request.address
-                        && !used_txids.contains(txid)
-                        && *timestamp >= request.created_at
-                        && *timestamp <= request.expires_at)
+    // Allocate exact-amount matches first so an open-amount or mismatched
+    // request for the same address cannot consume a payment reserved by a more
+    // specific request.
+    for exact_pass in [true, false] {
+        for &index in &ordered {
+            let request = &mut store.requests[index];
+            if request.matched_txid.is_some()
+                || !matches!(
+                    request.status,
+                    PaymentRequestStatus::Pending | PaymentRequestStatus::Expired
+                )
+                || (exact_pass && request.amount_sats.is_none())
+            {
+                continue;
+            }
+            let Some((txid, amount)) =
+                incoming
+                    .iter()
+                    .find_map(|(address, txid, timestamp, amount)| {
+                        (*address == request.address
+                            && !used_txids.contains(txid)
+                            && *timestamp >= request.created_at
+                            && *timestamp <= request.expires_at
+                            && if exact_pass {
+                                request.amount_sats == Some(*amount)
+                            } else {
+                                true
+                            })
                         .then(|| (txid.clone(), *amount))
-                })
-        else {
-            continue;
-        };
-        request.received_sats = amount;
-        request.matched_txid = Some(txid.clone());
-        request.status = match request.amount_sats {
-            None => PaymentRequestStatus::Paid,
-            Some(expected) if amount == expected => PaymentRequestStatus::Paid,
-            Some(expected) if amount < expected => PaymentRequestStatus::Underpaid,
-            Some(_) => PaymentRequestStatus::Overpaid,
-        };
-        used_txids.insert(txid);
-        changed = true;
+                    })
+            else {
+                continue;
+            };
+            request.received_sats = amount;
+            request.matched_txid = Some(txid.clone());
+            request.status = match request.amount_sats {
+                None => PaymentRequestStatus::Paid,
+                Some(expected) if amount == expected => PaymentRequestStatus::Paid,
+                Some(expected) if amount < expected => PaymentRequestStatus::Underpaid,
+                Some(_) => PaymentRequestStatus::Overpaid,
+            };
+            used_txids.insert(txid);
+            changed = true;
+        }
     }
     changed
 }
