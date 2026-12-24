@@ -316,6 +316,13 @@ remains open. Locking does not yet wipe every in-memory preimage copy. Existing
 swaps do not gain secrets lost before journaling. Do not delete recovery
 records to retry an ambiguous broadcast.
 
+Daemon crash/restart tests cover prepared VTR funding, VTR claims, and VTR
+refunds across `SIGKILL`, one-confirmation states, and six-confirmation
+settled states. Restart retries reuse the exact saved transaction, preserve
+confirmation anchors and status, and do not add already-confirmed transactions
+back to the mempool. These local tests do not replace adversarial multi-node
+validation.
+
 ### VTR settlement observations
 
 `GET /api/v1/swap/{order_id}/status` recomputes VTR state from the active local
