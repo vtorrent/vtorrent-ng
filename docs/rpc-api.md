@@ -216,6 +216,23 @@ RPC chat can persist new chat secrets; both are cleared on lock.
 }
 ```
 
+### POST /api/v1/wallet/payment-request
+Build and persist a local payment request beside the wallet. The response URI
+includes the request id. Requests are bounded to 256, default to 24-hour expiry
+(clamped 60 seconds to 7 days), reject zero or excessive amounts, and store only
+public request terms in a `0600` sidecar.
+
+### GET /api/v1/wallet/payment-requests
+List stored requests and refresh their status. Confirmed receive transactions
+for the request address within `[created_at, expires_at]` are matched once by
+txid; exact amounts become `paid`, lower amounts `underpaid`, higher amounts
+`overpaid`, and unmatched requests past expiry become `expired`. An on-time
+payment still matches an already-expired unmatched request.
+
+### POST /api/v1/wallet/payment-requests/match
+Explicitly refresh expiry and confirmed-payment matching, returning the same
+list as the GET endpoint.
+
 ### POST /api/v1/wallet/change-passphrase
 
 Re-encrypt the hot wallet with a new passphrase using a fresh Argon2id salt and
