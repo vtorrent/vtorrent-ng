@@ -155,6 +155,10 @@ pub fn build_router(state: AppState) -> Router {
             post(crate::payment_requests::create_payment_request),
         )
         .route(
+            "/api/v1/wallet/payment-uri/parse",
+            post(crate::payment_requests::parse_payment_uri),
+        )
+        .route(
             "/api/v1/wallet/payment-requests",
             get(crate::payment_requests::list_payment_requests),
         )

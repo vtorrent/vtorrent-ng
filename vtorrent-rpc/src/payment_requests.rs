@@ -467,3 +467,53 @@ mod tests {
         assert_eq!(store.requests[1].status, PaymentRequestStatus::Paid);
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub struct ParsePaymentUriReq {
+    pub uri: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ParsePaymentUriResp {
+    pub address: String,
+    pub amount_sats: Option<u64>,
+    pub label: Option<String>,
+    pub message: Option<String>,
+    pub req: Option<String>,
+}
+
+/// POST /api/v1/wallet/payment-uri/parse
+pub async fn parse_payment_uri(
+    Json(req): Json<ParsePaymentUriReq>,
+) -> RpcResult<Json<ParsePaymentUriResp>> {
+    let parsed = vtorrent_core::payment_uri::PaymentUri::parse(req.uri.trim())
+        .map_err(|error| RpcError::BadRequest(format!("invalid payment URI: {error}")))?;
+    Ok(Json(ParsePaymentUriResp {
+        address: parsed.address,
+        amount_sats: parsed.amount_sats,
+        label: parsed.label,
+        message: parsed.message,
+        req: parsed.req,
+    }))
+}
+
+#[cfg(test)]
+mod payment_uri_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn parse_uri_uses_shared_core_validation() {
+        let ok = parse_payment_uri(Json(ParsePaymentUriReq {
+            uri: "vtorrent:VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k?amount=1.5&label=Rent".into(),
+        }))
+        .await
+        .unwrap();
+        assert_eq!(ok.amount_sats, Some(150_000_000));
+        assert_eq!(ok.label.as_deref(), Some("Rent"));
+        assert!(parse_payment_uri(Json(ParsePaymentUriReq {
+            uri: "vtorrent:not-an-address?amount=1.5".into(),
+        }))
+        .await
+        .is_err());
+    }
+}
