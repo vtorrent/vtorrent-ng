@@ -149,4 +149,33 @@ describe('staking status card', () => {
     expect(screen.getByText('Staking Status')).toBeInTheDocument()
     expect(screen.queryByText('Active')).not.toBeInTheDocument()
   })
+
+  it('prefills the send form from a vtorrent payment URI and warns to confirm the address', () => {
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: 'Send VTR' }))
+    fireEvent.change(screen.getByLabelText('Recipient Address'), {
+      target: { value: 'vtorrent:VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k?amount=1.5&label=Rent' },
+    })
+    expect(screen.getByLabelText('Recipient Address')).toHaveValue('VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k')
+    expect(screen.getByLabelText('Amount (VTR)')).toHaveValue('1.5')
+    expect(screen.getByTestId('payment-uri-notice')).toHaveTextContent('Rent')
+  })
+
+  it('clears stale URI amount and notice on manual edits and shows notice for address-only URIs', () => {
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: 'Send VTR' }))
+    const recipient = screen.getByLabelText('Recipient Address')
+    fireEvent.change(recipient, {
+      target: { value: 'vtorrent:VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k?amount=1.5&label=Rent' },
+    })
+    expect(screen.getByLabelText('Amount (VTR)')).toHaveValue('1.5')
+    expect(screen.getByTestId('payment-uri-notice')).toHaveTextContent('Rent')
+    fireEvent.change(recipient, {
+      target: { value: 'vtorrent:VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k' },
+    })
+    expect(screen.getByLabelText('Amount (VTR)')).toHaveValue('')
+    expect(screen.getByTestId('payment-uri-notice')).toHaveTextContent('Confirm the resolved address')
+    fireEvent.change(recipient, { target: { value: 'VMANUALADDRESS1234567890' } })
+    expect(screen.queryByTestId('payment-uri-notice')).not.toBeInTheDocument()
+  })
 })
