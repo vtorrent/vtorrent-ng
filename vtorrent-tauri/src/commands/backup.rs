@@ -185,7 +185,6 @@ fn decode_and_verify(
     backup_base64: &str,
     passphrase: &str,
     otp_code: Option<&str>,
-    consume_otp: bool,
 ) -> Result<(BackupBundle, Wallet, Vec<String>)> {
     if backup_base64.len() > MAX_BACKUP_ENCODED_BYTES {
         return Err(TauriError::InvalidInput("Backup file is too large".into()));
@@ -255,12 +254,7 @@ fn decode_and_verify(
     ));
     write_private(&temp_path, &wallet_bytes)?;
     let _temp_guard = TempFileGuard(temp_path.clone());
-    let wallet = if consume_otp {
-        Wallet::load(&temp_path, passphrase, otp_code)
-    } else {
-        Wallet::load_verify_only(&temp_path, passphrase, otp_code)
-    }
-    .map_err(|error| {
+    let wallet = Wallet::load_verify_only(&temp_path, passphrase, otp_code).map_err(|error| {
         TauriError::InvalidInput(format!("Backup wallet could not be opened: {error}"))
     })?;
 
@@ -347,7 +341,6 @@ pub fn verify_backup(
         &backup_base64,
         passphrase.as_str(),
         otp_code.as_ref().map(|code| code.as_str()),
-        false,
     )?;
     Ok(preview(&bundle, &wallet, files))
 }
@@ -377,7 +370,6 @@ pub fn restore_backup(
         &backup_base64,
         passphrase.as_str(),
         otp_code.as_ref().map(|code| code.as_str()),
-        true,
     )?;
     let app_data_dir =
         state.app_data_dir.lock().unwrap().clone().ok_or_else(|| {
@@ -552,14 +544,6 @@ pub fn restore_backup(
         write_private(&temp_dir.join(safe), &bytes)?;
     }
     let temp_wallet = temp_dir.join(WALLET_ENTRY);
-    // `decode_and_verify` already decrypted this wallet and consumed the OTP
-    // step. Re-loading it with the same code would hit replay protection.
-    // Save the verified wallet so the advanced step is embedded in the
-    // restored file.
-    wallet.save(&temp_wallet).map_err(|error| {
-        TauriError::InvalidInput(format!("Backup wallet could not be saved: {error}"))
-    })?;
-
     if target_wallet.exists() {
         let rollback = app_data_dir.join("backups").join(format!(
             "pre-restore-{}-{:08x}.vtr",
@@ -569,6 +553,24 @@ pub fn restore_backup(
         let bytes = std::fs::read(&target_wallet).map_err(|e| TauriError::Io(e.to_string()))?;
         write_private(&rollback, &bytes)?;
     }
+    // Consume the backup wallet's OTP step only after every target and bundle
+    // validation has succeeded. Failed validation retries can reuse the same
+    // code instead of waiting for the next TOTP window.
+    let wallet = if wallet.has_2fa() {
+        Wallet::load(
+            &temp_wallet,
+            passphrase.as_str(),
+            otp_code.as_ref().map(|code| code.as_str()),
+        )
+        .map_err(|error| {
+            TauriError::InvalidInput(format!("Backup wallet could not be opened: {error}"))
+        })?
+    } else {
+        wallet
+    };
+    wallet.save(&temp_wallet).map_err(|error| {
+        TauriError::InvalidInput(format!("Backup wallet could not be saved: {error}"))
+    })?;
 
     let mut ordered: Vec<&BackupEntry> = bundle.files.iter().collect();
     ordered.sort_by_key(|entry| entry.name == WALLET_ENTRY);

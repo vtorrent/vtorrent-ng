@@ -444,9 +444,9 @@ fn backup_decode_rejects_malformed_tampered_and_wrong_passphrase_payloads() {
     let wallet = Wallet::create(passphrase).unwrap();
     let bytes = wallet_bytes(&wallet);
     let valid = encode_entries(vec![backup_entry(WALLET_ENTRY, &bytes)], passphrase);
-    assert!(decode_and_verify(&valid, passphrase, None, false).is_ok());
+    assert!(decode_and_verify(&valid, passphrase, None).is_ok());
 
-    let error = decode_and_verify(&valid, "wrong-pass", None, false)
+    let error = decode_and_verify(&valid, "wrong-pass", None)
         .err()
         .expect("expected backup decode failure");
     assert!(
@@ -454,21 +454,21 @@ fn backup_decode_rejects_malformed_tampered_and_wrong_passphrase_payloads() {
         "{error}"
     );
 
-    let error = decode_and_verify("not base64!!!", passphrase, None, false)
+    let error = decode_and_verify("not base64!!!", passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(error.to_string().contains("not valid base64"), "{error}");
 
     let malformed = base64::engine::general_purpose::STANDARD
         .encode(serde_json::to_vec(&serde_json::json!({"not": "a backup"})).unwrap());
-    let error = decode_and_verify(&malformed, passphrase, None, false)
+    let error = decode_and_verify(&malformed, passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(error.to_string().contains("malformed"), "{error}");
 
     let wrong_file_version =
         encode_entries_with_versions(vec![backup_entry(WALLET_ENTRY, &bytes)], 99, 1, passphrase);
-    let error = decode_and_verify(&wrong_file_version, passphrase, None, false)
+    let error = decode_and_verify(&wrong_file_version, passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(
@@ -480,7 +480,7 @@ fn backup_decode_rejects_malformed_tampered_and_wrong_passphrase_payloads() {
 
     let wrong_payload_version =
         encode_entries_with_versions(vec![backup_entry(WALLET_ENTRY, &bytes)], 1, 99, passphrase);
-    let error = decode_and_verify(&wrong_payload_version, passphrase, None, false)
+    let error = decode_and_verify(&wrong_payload_version, passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(
@@ -498,7 +498,7 @@ fn backup_decode_rejects_malformed_tampered_and_wrong_passphrase_payloads() {
         }],
         passphrase,
     );
-    let error = decode_and_verify(&tampered, passphrase, None, false)
+    let error = decode_and_verify(&tampered, passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(
@@ -513,13 +513,13 @@ fn backup_decode_rejects_malformed_tampered_and_wrong_passphrase_payloads() {
         ],
         passphrase,
     );
-    let error = decode_and_verify(&duplicate, passphrase, None, false)
+    let error = decode_and_verify(&duplicate, passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(error.to_string().contains("duplicate entry"), "{error}");
 
     let missing_wallet = encode_entries(vec![backup_entry("other.vtr", b"x")], passphrase);
-    let error = decode_and_verify(&missing_wallet, passphrase, None, false)
+    let error = decode_and_verify(&missing_wallet, passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(
@@ -528,7 +528,7 @@ fn backup_decode_rejects_malformed_tampered_and_wrong_passphrase_payloads() {
     );
 
     let unsafe_path = encode_entries(vec![backup_entry("../wallet.vtr", &bytes)], passphrase);
-    let error = decode_and_verify(&unsafe_path, passphrase, None, false)
+    let error = decode_and_verify(&unsafe_path, passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(error.to_string().contains("unsafe path"), "{error}");
@@ -541,7 +541,7 @@ fn backup_decode_rejects_malformed_tampered_and_wrong_passphrase_payloads() {
         }],
         passphrase,
     );
-    let error = decode_and_verify(&bad_entry, passphrase, None, false)
+    let error = decode_and_verify(&bad_entry, passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(
@@ -553,7 +553,7 @@ fn backup_decode_rejects_malformed_tampered_and_wrong_passphrase_payloads() {
         vec![backup_entry(WALLET_ENTRY, b"not a wallet")],
         passphrase,
     );
-    let error = decode_and_verify(&bad_wallet, passphrase, None, false)
+    let error = decode_and_verify(&bad_wallet, passphrase, None)
         .err()
         .expect("expected backup decode failure");
     assert!(
@@ -921,4 +921,76 @@ fn restore_over_existing_wallet_from_a_different_active_path_requires_credential
         "{error}"
     );
     assert_eq!(std::fs::read(&target_path).unwrap(), target_bytes);
+}
+
+#[test]
+fn failed_restore_does_not_consume_backup_otp_and_retry_succeeds() {
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path();
+    let old_wallet = Wallet::create("old-pass").unwrap();
+    let old_path = target.join(WALLET_ENTRY);
+    old_wallet.save(&old_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(Wallet::load(&old_path, "old-pass", None).unwrap());
+    *state.wallet_path.lock().unwrap() = Some(old_path.clone());
+    state.set_app_data_dir(target.to_path_buf());
+
+    let passphrase = "otp-pass";
+    let mut backup_wallet = Wallet::create(passphrase).unwrap();
+    let pending = backup_wallet.enable_2fa().unwrap();
+    let code = vtorrent_wallet::otp::TotpSecret::from_base32(&pending.secret_base32)
+        .unwrap()
+        .current_code()
+        .unwrap();
+    assert!(backup_wallet.confirm_pending_2fa(&code).unwrap());
+    let backup_file = dir.path().join("backup-source.vtr");
+    backup_wallet.save(&backup_file).unwrap();
+    let mut file: vtorrent_wallet::wallet::WalletFile =
+        serde_json::from_slice(&std::fs::read(&backup_file).unwrap()).unwrap();
+    let plaintext = decrypt_wallet(&file.encrypted, passphrase).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("last_totp_step".into(), serde_json::Value::Null);
+    file.encrypted = encrypt_wallet(&serde_json::to_vec(&value).unwrap(), passphrase).unwrap();
+    let encoded = encode_entries(
+        vec![backup_entry(
+            WALLET_ENTRY,
+            &serde_json::to_vec(&file).unwrap(),
+        )],
+        passphrase,
+    );
+
+    let error = restore_backup(
+        state.clone(),
+        encoded.clone(),
+        passphrase.into(),
+        Some(code.clone()),
+        false,
+        None,
+        None,
+    )
+    .expect_err("existing wallet requires confirmation");
+    assert!(error.to_string().contains("confirm overwrite"), "{error}");
+    assert!(Wallet::load(&old_path, "old-pass", None).is_ok());
+
+    let preview = restore_backup(
+        state.clone(),
+        encoded,
+        passphrase.into(),
+        Some(code),
+        true,
+        None,
+        None,
+    )
+    .expect("same OTP code must remain usable after a failed restore");
+    assert!(preview.has_2fa);
+    assert!(old_path.exists());
 }
