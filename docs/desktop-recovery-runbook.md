@@ -68,10 +68,13 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 tar -C "$DATA" -czf "/secure/$STAMP-data.tgz" .
 sha256sum "$DATA"/wallet.vtr "$DATA"/btc_utxos-* "$DATA"/wallet.cold_stake.json 2>/dev/null
 find "$DATA/wallet.swaps" -type f -maxdepth 1 -print -exec sha256sum {} \;
+find "$DATA/wallet.cold_stake.d" -type f -maxdepth 2 -print -exec sha256sum {} \; 2>/dev/null
 ```
 
 Write the file list and hashes into the incident record before changing
-anything. If a file is missing, record that explicitly.
+anything. Inventory both the JSON snapshot and every append-only hash or
+script sidecar under `wallet.cold_stake.d/`. If a file is missing, record that
+explicitly.
 
 ### 2. Restore the wallet file
 
@@ -116,13 +119,32 @@ back from the snapshot.
 
 ### 5. Decide on the cold-stake registry
 
-The registry is an authorization list, not key material. Prefer the live file.
-Replacing it removes funding authorization for scripts generated since the
-backup. Adding old hashes re-authorizes older scripts; only do that if the
+The registry is an authorization list, not key material. It has two parts:
+`wallet.cold_stake.json` is the JSON hash list, and `wallet.cold_stake.d/`
+contains append-only 40-hex hash entries plus optional public
+`<hash>.script` scriptPubKey sidecars. Readers merge both parts; sidecars are
+used only when their bytes hash to a registered entry. Prefer the live JSON
+snapshot and directory.
+
+Replace or delete live entries only when every newer registration is accounted
+for, because doing so removes funding authorization for scripts generated since
+the backup. Adding old hashes re-authorizes older scripts; only do that if the
 corresponding spending keys are still under control and the funding is intended.
 
-If a merge is needed, edit a copy, validate it as JSON, show the diff to the
-second reviewer, then install it with mode `0600`.
+If a merge is needed, work on a staging copy of the live JSON and directory,
+show the diff to the second reviewer, then install changed files with mode
+`0600`:
+
+- Validate the merged JSON as a deduplicated array of 40-hex hashes and keep
+  every live hash.
+- Add a missing backup hash entry only if its filename is a valid 40-hex hash
+  and its public script sidecar, when present, is at most 1024 bytes and
+  `hash160(script)` matches the filename.
+- If live and backup sidecars for the same hash differ, stop and escalate;
+  do not overwrite the live sidecar.
+- Never place a spending key or spending-key export inside the registry.
+- After installing, confirm every intended script hash and public sidecar
+  loads and appears in wallet history before discarding the snapshot.
 
 ### 6. Start and verify
 

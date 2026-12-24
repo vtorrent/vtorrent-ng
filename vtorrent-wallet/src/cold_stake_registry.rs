@@ -5,6 +5,7 @@
 //! history recognize a script generated before a node restart without keeping
 //! the cold key on the node.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -25,8 +26,32 @@ pub fn registry_dir(wallet_path: &Path) -> PathBuf {
     wallet_path.with_extension("cold_stake.d")
 }
 
+fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+fn read_regular_nofollow(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = open_nofollow(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "cold-stake registry file is not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn load_strict(wallet_path: &Path) -> std::io::Result<Vec<String>> {
-    let mut hashes = match std::fs::read(registry_path(wallet_path)) {
+    let mut hashes = match read_regular_nofollow(&registry_path(wallet_path)) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -249,7 +274,7 @@ pub fn add_script(wallet_path: &Path, script_pubkey: &[u8]) -> std::io::Result<(
                     "existing cold-stake script is not a regular file",
                 ));
             }
-            let existing = std::fs::read(&path)?;
+            let existing = read_regular_nofollow(&path)?;
             if existing != script_pubkey {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -272,16 +297,25 @@ pub fn load_scripts(wallet_path: &Path) -> Vec<Vec<u8>> {
             continue;
         }
         let path = registry_dir(wallet_path).join(format!("{script_hash}.script"));
-        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        let Ok(mut file) = open_nofollow(&path) else {
             continue;
         };
-        if !metadata.file_type().is_file() || metadata.len() == 0 || metadata.len() > MAX_SCRIPT_LEN
+        let Ok(metadata) = file.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_SCRIPT_LEN {
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        if file
+            .by_ref()
+            .take(MAX_SCRIPT_LEN + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > MAX_SCRIPT_LEN
         {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
         if hex::encode(vtorrent_core::crypto::hash160(&bytes)).eq_ignore_ascii_case(&script_hash) {
             scripts.push(bytes);
         }
@@ -438,6 +472,34 @@ mod tests {
             std::io::ErrorKind::InvalidData
         );
         assert!(super::load_scripts(&wallet).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn script_boundary_allows_exactly_1024_bytes() {
+        let dir = temp_dir("script-boundary");
+        let wallet = dir.join("wallet.json");
+        let script = vec![0x51u8; 1024];
+        super::add_script(&wallet, &script).unwrap();
+        assert_eq!(super::load_scripts(&wallet), vec![script]);
+        let error = super::add_script(&wallet, &vec![0x52u8; 1025]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registry_snapshot_symlink_is_not_followed() {
+        let dir = temp_dir("snapshot-symlink");
+        let wallet = dir.join("wallet.json");
+        let target = dir.join("target.json");
+        let hash = "ef".repeat(20);
+        std::fs::write(&target, serde_json::to_vec(&vec![hash.clone()]).unwrap()).unwrap();
+        let before = std::fs::read(&target).unwrap();
+        std::os::unix::fs::symlink(&target, super::registry_path(&wallet)).unwrap();
+        assert!(super::load(&wallet).is_empty());
+        assert!(super::add(&wallet, &"ab".repeat(20)).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

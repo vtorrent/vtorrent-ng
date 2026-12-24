@@ -740,9 +740,16 @@ pub async fn fund_cold_stake(
         )));
     }
     let script_hash = hex::encode(vtorrent_core::crypto::hash160(&script));
-    let durable = state.wallet_path.as_ref().is_some_and(|wallet_path| {
-        vtorrent_wallet::cold_stake_registry::contains(wallet_path, &script_hash)
-    });
+    let durable = if let Some(wallet_path) = state.wallet_path.clone() {
+        let script_hash = script_hash.clone();
+        tokio::task::spawn_blocking(move || {
+            vtorrent_wallet::cold_stake_registry::contains(&wallet_path, &script_hash)
+        })
+        .await
+        .unwrap_or(false)
+    } else {
+        false
+    };
     let in_memory = state.cold_stake_scripts.read().await.contains(&script);
     if !durable && !in_memory {
         return Err(RpcError::BadRequest(
@@ -1038,8 +1045,13 @@ async fn wallet_history_scripts(state: &AppState) -> Vec<Vec<u8>> {
         .cloned()
         .collect();
     if unlocked {
-        if let Some(wallet_path) = state.wallet_path.as_ref() {
-            for script in vtorrent_wallet::cold_stake_registry::load_scripts(wallet_path) {
+        if let Some(wallet_path) = state.wallet_path.clone() {
+            let stored = tokio::task::spawn_blocking(move || {
+                vtorrent_wallet::cold_stake_registry::load_scripts(&wallet_path)
+            })
+            .await
+            .unwrap_or_default();
+            for script in stored {
                 if !scripts.contains(&script) {
                     scripts.push(script);
                 }
@@ -1760,9 +1772,14 @@ pub async fn create_cold_stake(
     )
     .map_err(|e| RpcError::BadRequest(e.to_string()))?;
     let script_hash = hex::encode(vtorrent_core::crypto::hash160(&keys.script_pubkey));
-    if let Some(wallet_path) = &state.wallet_path {
-        vtorrent_wallet::cold_stake_registry::add_script(wallet_path, &keys.script_pubkey)
-            .map_err(|e| RpcError::Internal(format!("Could not persist cold-stake script: {e}")))?;
+    if let Some(wallet_path) = state.wallet_path.clone() {
+        let script_pubkey = keys.script_pubkey.clone();
+        tokio::task::spawn_blocking(move || {
+            vtorrent_wallet::cold_stake_registry::add_script(&wallet_path, &script_pubkey)
+        })
+        .await
+        .map_err(|error| RpcError::Internal(format!("Cold-stake registry task failed: {error}")))?
+        .map_err(|e| RpcError::Internal(format!("Could not persist cold-stake script: {e}")))?;
     }
     state
         .cold_stake_scripts
