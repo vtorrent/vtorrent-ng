@@ -606,6 +606,21 @@ pub async fn create_payment_request(
 }
 
 #[tauri::command]
+pub fn parse_payment_uri(
+    uri: String,
+) -> Result<vtorrent_rpc::payment_requests::ParsePaymentUriResp> {
+    let parsed = vtorrent_core::payment_uri::PaymentUri::parse(uri.trim())
+        .map_err(|error| TauriError::InvalidInput(format!("invalid payment URI: {error}")))?;
+    Ok(vtorrent_rpc::payment_requests::ParsePaymentUriResp {
+        address: parsed.address,
+        amount_sats: parsed.amount_sats,
+        label: parsed.label,
+        message: parsed.message,
+        req: parsed.req,
+    })
+}
+
+#[tauri::command]
 pub async fn list_payment_requests(
     state: State<'_, AppState>,
 ) -> Result<Vec<vtorrent_rpc::payment_requests::StoredPaymentRequest>> {
