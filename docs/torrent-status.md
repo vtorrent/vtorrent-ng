@@ -316,7 +316,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,570 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,571 passed, 0 failed, 15 ignored across 76 targets**.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -360,7 +360,7 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **355 tests**, including the earnings summary/CSV helper, export
+- Frontend: **357 tests**, including the earnings summary/CSV helper, export
   action, settlement-failure notice, port-mapping notices and preference,
   sequential toggle, move action, SelectField reset/viewport placement/live
   repositioning, and the full desktop session shape.
@@ -381,7 +381,7 @@ claim more than the shipped code.
   journal/ledger/intents/worker, startup reconciliation, the removal guard,
   the stop/app-exit flush, creator/tracker/adopt command validation, stale
   tracker cleanup, and persisted settlement limits.
-- UI: **355 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+- UI: **357 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
   chunk warnings only), including the creator, adoption, tracker, catalog,
   SelectField and settings panels.
 - Torrent tools: **38 tests** in `tools/torrent-tools`, including real HTTP
