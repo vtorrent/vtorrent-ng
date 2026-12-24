@@ -194,126 +194,135 @@ impl Daemon {
     ) -> Self {
         let started = Instant::now();
         std::fs::create_dir_all(directory).unwrap();
-        let rpc_port = TcpListener::bind("127.0.0.1:0").unwrap();
-        let p2p_port = TcpListener::bind("127.0.0.1:0").unwrap();
-        let rpc = rpc_port.local_addr().unwrap().to_string();
-        let p2p = p2p_port.local_addr().unwrap().to_string();
-        let log = directory.join(log_name);
-        let output = std::fs::File::create(&log).unwrap();
-        let fallback = daemon_executable();
-        let mut command = Command::new(executable.unwrap_or(fallback.as_path()));
-        command
-            .args([
-                "--regtest",
-                "--testnet",
-                "--isolated",
-                "--no-dht",
-                "--rpc-addr",
-                &rpc,
-                "--listen",
-                &p2p,
-                "--public-addr",
-                &p2p,
-                "--log-level",
-                if btc.is_some() {
-                    "vtorrent_daemon=debug,vtorrent_node=warn,vtorrent_store=info,vtorrent_btc=debug"
-                } else if activation.is_some() {
-                    "vtorrent_daemon=debug,vtorrent_node=info,vtorrent_store=info"
-                } else {
-                    "vtorrent_daemon=debug,vtorrent_node=warn,vtorrent_store=info"
-                },
-            ])
-            .arg("--data-dir")
-            .arg(directory)
-            .env_remove("VTORRENT_BTC_SEED")
-            .env_remove("VTORRENT_STAKING_WIF")
-            .env_remove("VTORRENT_RPC_API_KEY")
-            .env_remove("RUST_LOG")
-            .env_remove("VTR_GOVERNANCE_TEST_ACTIVATION")
-            .env_remove("VTR_TEST_REORG_PAUSE_AFTER")
-            .stdout(Stdio::from(output.try_clone().unwrap()))
-            .stderr(Stdio::from(output))
-            .kill_on_drop(true);
-        if let Some(seed) = seed {
-            command.args(["--seed", seed]);
-        }
-        // const blocks: the feature set is fixed at compile time, so these are
-        // compile-time checks rather than runtime assertions.
-        if let Some(height) = activation {
-            if !cfg!(feature = "test-util") {
-                panic!("governance recovery tests require test-util");
+        for attempt in 0..5 {
+            let rpc_port = TcpListener::bind("127.0.0.1:0").unwrap();
+            let p2p_port = TcpListener::bind("127.0.0.1:0").unwrap();
+            let rpc = rpc_port.local_addr().unwrap().to_string();
+            let p2p = p2p_port.local_addr().unwrap().to_string();
+            let log = directory.join(log_name);
+            let output = std::fs::File::create(&log).unwrap();
+            let fallback = daemon_executable();
+            let mut command = Command::new(executable.unwrap_or(fallback.as_path()));
+            command
+                .args([
+                    "--regtest",
+                    "--testnet",
+                    "--isolated",
+                    "--no-dht",
+                    "--rpc-addr",
+                    &rpc,
+                    "--listen",
+                    &p2p,
+                    "--public-addr",
+                    &p2p,
+                    "--log-level",
+                    if btc.is_some() {
+                        "vtorrent_daemon=debug,vtorrent_node=warn,vtorrent_store=info,vtorrent_btc=debug"
+                    } else if activation.is_some() {
+                        "vtorrent_daemon=debug,vtorrent_node=info,vtorrent_store=info"
+                    } else {
+                        "vtorrent_daemon=debug,vtorrent_node=warn,vtorrent_store=info"
+                    },
+                ])
+                .arg("--data-dir")
+                .arg(directory)
+                .env_remove("VTORRENT_BTC_SEED")
+                .env_remove("VTORRENT_STAKING_WIF")
+                .env_remove("VTORRENT_RPC_API_KEY")
+                .env_remove("RUST_LOG")
+                .env_remove("VTR_GOVERNANCE_TEST_ACTIVATION")
+                .env_remove("VTR_TEST_REORG_PAUSE_AFTER")
+                .stdout(Stdio::from(output.try_clone().unwrap()))
+                .stderr(Stdio::from(output))
+                .kill_on_drop(true);
+            if let Some(seed) = seed {
+                command.args(["--seed", seed]);
             }
-            command.env("VTR_GOVERNANCE_TEST_ACTIVATION", height.to_string());
-        }
-        if let Some(boundary) = reorg_pause {
-            if !cfg!(feature = "test-util") {
-                panic!("governance recovery tests require test-util");
-            }
-            command.env("VTR_TEST_REORG_PAUSE_AFTER", boundary.to_string());
-        }
-        if let Some((btc_seed, btc_peer)) = btc {
-            let seed_path = directory.join("btc-seed.hex");
-            std::fs::write(&seed_path, format!("{btc_seed}\n")).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&seed_path, std::fs::Permissions::from_mode(0o600))
-                    .unwrap();
-            }
-            command.args([
-                "--btc-regtest",
-                "--btc-seed-file",
-                seed_path.to_str().unwrap(),
-                "--btc-peer",
-                btc_peer,
-            ]);
-        }
-        drop(rpc_port);
-        drop(p2p_port);
-        let mut daemon = Self {
-            child: command.spawn().unwrap(),
-            rpc: format!("http://{rpc}"),
-            p2p,
-            log,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(3))
-                .build()
-                .unwrap(),
-        };
-        tokio::time::timeout(STARTUP_TIMEOUT, async {
-            loop {
-                assert!(
-                    daemon.child.try_wait().unwrap().is_none(),
-                    "daemon exited: {}",
-                    daemon.logs()
-                );
-                if daemon
-                    .client
-                    .get(format!("{}/api/v1/info", daemon.rpc))
-                    .send()
-                    .await
-                    .is_ok_and(|r| r.status().is_success())
-                {
-                    break;
+            if let Some(height) = activation {
+                if !cfg!(feature = "test-util") {
+                    panic!("governance recovery tests require test-util");
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                command.env("VTR_GOVERNANCE_TEST_ACTIVATION", height.to_string());
             }
-        })
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "daemon startup timed out after {:?}: {}",
-                started.elapsed(),
-                daemon.logs()
-            )
-        });
-        eprintln!(
-            "Daemon ready in {:?}: {}",
-            started.elapsed(),
-            daemon.log.display()
-        );
-        daemon
+            if let Some(boundary) = reorg_pause {
+                if !cfg!(feature = "test-util") {
+                    panic!("governance recovery tests require test-util");
+                }
+                command.env("VTR_TEST_REORG_PAUSE_AFTER", boundary.to_string());
+            }
+            if let Some((btc_seed, btc_peer)) = btc {
+                let seed_path = directory.join("btc-seed.hex");
+                std::fs::write(&seed_path, format!("{btc_seed}\n")).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&seed_path, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                }
+                command.args([
+                    "--btc-regtest",
+                    "--btc-seed-file",
+                    seed_path.to_str().unwrap(),
+                    "--btc-peer",
+                    btc_peer,
+                ]);
+            }
+            drop(rpc_port);
+            drop(p2p_port);
+            let mut daemon = Self {
+                child: command.spawn().unwrap(),
+                rpc: format!("http://{rpc}"),
+                p2p,
+                log,
+                client: reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(3))
+                    .build()
+                    .unwrap(),
+            };
+            let ready = tokio::time::timeout(STARTUP_TIMEOUT, async {
+                loop {
+                    if let Some(status) = daemon.child.try_wait().unwrap() {
+                        return Err(format!("daemon exited with {status}: {}", daemon.logs()));
+                    }
+                    if daemon
+                        .client
+                        .get(format!("{}/api/v1/info", daemon.rpc))
+                        .send()
+                        .await
+                        .is_ok_and(|r| r.status().is_success())
+                    {
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            match ready {
+                Ok(Ok(())) => {
+                    eprintln!(
+                        "Daemon ready in {:?}: {}",
+                        started.elapsed(),
+                        daemon.log.display()
+                    );
+                    return daemon;
+                }
+                Ok(Err(error)) if attempt < 4 => {
+                    eprintln!(
+                        "Daemon startup attempt {} failed, retrying with new ports: {error}",
+                        attempt + 1
+                    );
+                    continue;
+                }
+                Ok(Err(error)) => panic!("{error}"),
+                Err(_) => panic!(
+                    "daemon startup timed out after {:?}: {}",
+                    started.elapsed(),
+                    daemon.logs()
+                ),
+            }
+        }
+        unreachable!("daemon startup attempts exhausted")
     }
 
     pub fn logs(&self) -> String {
