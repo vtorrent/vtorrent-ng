@@ -9,7 +9,7 @@ import { useNetwork } from '../hooks/useNetwork'
 import { useTestnetConfig } from '../hooks/useTestnetConfig'
 import TestnetStatusCard from '../components/TestnetStatusCard'
 import { formatInvokeError, describeError } from '../api'
-import { useTransactions, useNodeInfo, useStakingStatus, createPaymentRequest, getWalletUtxos, type TxRecord, type WalletUtxo } from '../hooks/useNode'
+import { useTransactions, useNodeInfo, useStakingStatus, createPaymentRequest, listPaymentRequests, getWalletUtxos, type StoredPaymentRequest, type TxRecord, type WalletUtxo } from '../hooks/useNode'
 import { useEffect } from 'react'
 import QRCode from 'qrcode.react'
 
@@ -694,6 +694,11 @@ function ReceiveCard() {
   const [usePq, setUsePq] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [requests, setRequests] = useState<StoredPaymentRequest[]>([])
+
+  useEffect(() => {
+    void Promise.resolve(listPaymentRequests()).then(value => setRequests(Array.isArray(value) ? value : [])).catch(() => {})
+  }, [])
 
   const build = async () => {
     setBusy(true)
@@ -716,6 +721,7 @@ function ReceiveCard() {
       })
       setUri(r.uri)
       setAddress(r.address)
+      void Promise.resolve(listPaymentRequests()).then(value => setRequests(Array.isArray(value) ? value : [])).catch(() => {})
     } catch (e) {
       setError(describeError(e, 'Request failed'))
     } finally {
@@ -760,6 +766,17 @@ function ReceiveCard() {
         </button>
       </div>
       {error && <p className="text-xs text-red-400 mt-2">{error}</p>}
+      {requests.length > 0 && (
+        <div className="mt-3 space-y-1 text-xs">
+          <p className="text-gray-400">Recent requests</p>
+          {requests.slice(0, 5).map(request => (
+            <div key={request.id} className="flex justify-between gap-2 text-gray-400">
+              <span className="font-mono truncate">{request.id}</span>
+              <span className={request.status === 'paid' ? 'text-emerald-400' : ''}>{request.status}</span>
+            </div>
+          ))}
+        </div>
+      )}
       {uri && (
         <div className="mt-3 flex items-center gap-4">
           <QRCode value={uri} size={120} />

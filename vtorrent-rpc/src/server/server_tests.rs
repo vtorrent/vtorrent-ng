@@ -2995,3 +2995,81 @@ async fn wallet_change_passphrase_reencrypts_persisted_wallet_and_requires_curre
     assert_eq!(status, StatusCode::OK);
     assert_eq!(addresses["addresses"][0]["address"], address);
 }
+
+#[tokio::test]
+async fn payment_requests_persist_and_match_confirmed_payments_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new();
+    state.wallet_path = Some(dir.path().join("wallet.json"));
+    *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    let app = build_router(state.clone());
+    let address = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+
+    let (status, created) = post_json(
+        app.clone(),
+        "/api/v1/wallet/payment-request",
+        serde_json::json!({"address": address, "amount_sats": 5_000_000}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["request"]["status"], "pending");
+    assert!(created["uri"].as_str().unwrap().contains("req=req-"));
+    let first_id = created["request"]["id"].as_str().unwrap().to_string();
+
+    let (status, listed) = get(app.clone(), "/api/v1/wallet/payment-requests").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed[0]["id"], first_id);
+    assert_eq!(listed[0]["status"], "pending");
+
+    let script = vtorrent_wallet::tx_builder::output_script_for_address(address).unwrap();
+    {
+        let mut chain = state.chain.lock().await;
+        let mut mempool = state.mempool.lock().await;
+        vtorrent_node::testnet::build_testnet_block(&mut chain, &mut mempool, &script, 5_000_000)
+            .unwrap();
+    }
+    let (status, listed) = get(app.clone(), "/api/v1/wallet/payment-requests").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed[0]["status"], "paid");
+    assert_eq!(listed[0]["received_sats"], 5_000_000);
+    assert!(listed[0]["matched_txid"].is_string());
+
+    let (status, created) = post_json(
+        app.clone(),
+        "/api/v1/wallet/payment-request",
+        serde_json::json!({"address": address, "amount_sats": 7_000_000}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let second_id = created["request"]["id"].as_str().unwrap().to_string();
+    {
+        let mut chain = state.chain.lock().await;
+        let mut mempool = state.mempool.lock().await;
+        vtorrent_node::testnet::build_testnet_block(&mut chain, &mut mempool, &script, 6_000_000)
+            .unwrap();
+    }
+    let (status, listed) = get(app.clone(), "/api/v1/wallet/payment-requests").await;
+    assert_eq!(status, StatusCode::OK);
+    let second = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|request| request["id"] == second_id)
+        .unwrap();
+    assert_eq!(second["status"], "underpaid");
+    assert_eq!(second["received_sats"], 6_000_000);
+    let first = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|request| request["id"] == first_id)
+        .unwrap();
+    assert_eq!(first["status"], "paid");
+    let (status, _) = post_json(
+        app,
+        "/api/v1/wallet/payment-request",
+        serde_json::json!({"address": address, "req": first_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

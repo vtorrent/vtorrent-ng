@@ -50,6 +50,7 @@ vi.mock('../hooks/useNode', () => ({
     refresh: vi.fn(),
   }),
   createPaymentRequest: vi.fn(),
+  listPaymentRequests: vi.fn().mockResolvedValue([]),
   useStakingStatus: () => ({
     data: null,
     loading: false,

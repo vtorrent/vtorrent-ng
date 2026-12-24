@@ -595,12 +595,24 @@ pub async fn create_payment_request(
         label,
         message,
         req: None,
+        expires_in_secs: None,
     };
     let response = vtorrent_rpc::handlers::wallet::create_payment_request(
         axum::extract::State(rpc),
         axum::Json(request),
     )
     .await?;
+    Ok(response.0)
+}
+
+#[tauri::command]
+pub async fn list_payment_requests(
+    state: State<'_, AppState>,
+) -> Result<Vec<vtorrent_rpc::payment_requests::StoredPaymentRequest>> {
+    let guard = state.node.lock().await;
+    let rpc = rpc_state(guard.as_ref())?;
+    let response =
+        vtorrent_rpc::payment_requests::list_payment_requests(axum::extract::State(rpc)).await?;
     Ok(response.0)
 }
 

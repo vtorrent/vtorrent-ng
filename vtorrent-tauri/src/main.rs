@@ -159,6 +159,7 @@ fn main() {
             commands::submit_pqcs_governance_vote,
             commands::get_earnings_summary,
             commands::create_payment_request,
+            commands::list_payment_requests,
             commands::get_swap_deadlines,
         ]))
         .build(tauri::generate_context!())

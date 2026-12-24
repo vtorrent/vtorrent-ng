@@ -45,6 +45,7 @@ vi.mock('../hooks/useNode', () => ({
   fetchNotifications: vi.fn().mockResolvedValue([]),
   markNotificationsRead: vi.fn(),
   createPaymentRequest: vi.fn(),
+  listPaymentRequests: vi.fn().mockResolvedValue([]),
   getWalletUtxos: vi.fn().mockResolvedValue([]),
 }))
 

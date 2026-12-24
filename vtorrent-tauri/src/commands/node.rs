@@ -648,6 +648,11 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     // to the local mempool but never relayed to peers.
     rpc_state.tx_submit = Some(node.tx_submit_sender());
     rpc_state.order_submit = Some(node.order_submit_sender());
+    rpc_state.wallet_path = state
+        .wallet_path
+        .lock()
+        .map_err(|_| TauriError::WalletLocked)?
+        .clone();
     rpc_state.swap_recovery_dir = Some({
         let path = state
             .wallet_path

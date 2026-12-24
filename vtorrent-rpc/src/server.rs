@@ -152,7 +152,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/wallet/notes", get(list_notes).post(set_note))
         .route(
             "/api/v1/wallet/payment-request",
-            post(create_payment_request),
+            post(crate::payment_requests::create_payment_request),
+        )
+        .route(
+            "/api/v1/wallet/payment-requests",
+            get(crate::payment_requests::list_payment_requests),
+        )
+        .route(
+            "/api/v1/wallet/payment-requests/match",
+            post(crate::payment_requests::match_payment_requests),
         )
         .route("/api/v1/wallet/preview", post(preview_payment))
         .route("/api/v1/wallet/export", get(export_transactions))

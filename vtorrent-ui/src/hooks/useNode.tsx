@@ -1262,6 +1262,26 @@ export async function createPaymentRequest(req: {
   ) as PaymentRequest
 }
 
+export interface StoredPaymentRequest {
+  id: string
+  address: string
+  amountSats: number | null
+  label: string | null
+  message: string | null
+  createdAt: number
+  expiresAt: number
+  status: 'pending' | 'paid' | 'underpaid' | 'overpaid' | 'expired'
+  matchedTxid: string | null
+  receivedSats: number
+}
+
+export async function listPaymentRequests(): Promise<StoredPaymentRequest[]> {
+  if (isTauri()) {
+    return camel(await tauriInvoke<unknown>('list_payment_requests')) as StoredPaymentRequest[]
+  }
+  return camel(await rpcGet<unknown>('/api/v1/wallet/payment-requests')) as StoredPaymentRequest[]
+}
+
 // ─── Cold staking (P2CS) ──────────────────────────────────────────────────────
 
 export interface ColdStakeKeys {
