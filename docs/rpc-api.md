@@ -216,6 +216,24 @@ RPC chat can persist new chat secrets; both are cleared on lock.
 }
 ```
 
+### POST /api/v1/wallet/change-passphrase
+
+Re-encrypt the hot wallet with a new passphrase using a fresh Argon2id salt and
+ChaCha20-Poly1305 nonce. Requires the current passphrase and, when 2FA is
+enabled, a fresh TOTP code. Rejects weak or unchanged passphrases, preserves
+the wallet keys and address, verifies the new ciphertext, and rolls back the
+in-memory ciphertext if persistence fails. The route is protected like other
+wallet endpoints.
+
+**Request:**
+```json
+{
+  "current_passphrase": "old-secret",
+  "new_passphrase": "new-secret",
+  "otp_code": null
+}
+```
+
 ### POST /api/v1/wallet/lock
 
 Lock the wallet immediately. Clears the in-memory chat secrets and unlocked

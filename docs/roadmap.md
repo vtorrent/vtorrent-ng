@@ -51,7 +51,7 @@ capability gaps and their priorities.
 | `hardware-wallet-signing-design.md` | watch-only | Signer trait + PSBT-lite |
 | `multisig-wallets-design.md` | hardware-signing | P2SH P2MS; partial signing |
 | `wallet-backup-recovery-design.md` | — | seed vs file; verify; OTP hygiene |
-| `passphrase-rotation-design.md` | backup-recovery | fresh salt/nonce; key rotation |
+| `passphrase-rotation-design.md` | backup-recovery | **PARTIAL**: passphrase re-encryption shipped (wallet/RPC/desktop/UI); key rotation sweep pending |
 | `message-signing-design.md` | — | **SHIPPED** (`961710d`): sign/verify-message RPC |
 | `hd-discovery-design.md` | backup-recovery | gap-limit scan (restore correctness) |
 | `transaction-preview-design.md` | — | **SHIPPED** (`1ce1fe3`): `POST /wallet/preview` dry-run |
