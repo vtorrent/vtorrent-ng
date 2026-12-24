@@ -355,12 +355,16 @@ pub(crate) fn build_chat_service_for_access(
 }
 
 async fn worker_sender(state: &AppState) -> Option<tokio::sync::mpsc::Sender<ChatCommand>> {
-    state
-        .chat_worker
-        .lock()
-        .await
-        .as_ref()
-        .map(|handle| handle.sender())
+    let mut worker = state.chat_worker.lock().await;
+    let sender = worker.as_ref().map(|handle| handle.sender());
+    match sender {
+        Some(sender) if !sender.is_closed() => Some(sender),
+        Some(_) => {
+            *worker = None;
+            None
+        }
+        None => None,
+    }
 }
 
 fn worker_stopped() -> TauriError {
@@ -1848,5 +1852,78 @@ mod tests {
         disable_chat(state.clone()).await.unwrap();
         let error = list_chat_threads(state, key).await.unwrap_err();
         assert!(error.to_string().contains("disabled"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod stale_worker_tests {
+    use super::*;
+    use tauri::Manager;
+
+    #[tokio::test]
+    async fn stopped_worker_handle_clears_and_local_commands_fall_back() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let dir = tempfile::tempdir().unwrap();
+        let state = app.state::<AppState>();
+        state.set_app_data_dir(dir.path().to_path_buf());
+        let path = dir.path().join("wallet.json");
+        let wallet = vtorrent_wallet::wallet::Wallet::create("test-passphrase").unwrap();
+        wallet.save(&path).unwrap();
+        *state.wallet.lock().unwrap() = Some(wallet);
+        *state.wallet_path.lock().unwrap() = Some(path);
+        let mut rpc = vtorrent_rpc::state::AppState::new();
+        rpc.vtr_min_holding_sats = 0;
+        rpc.vtr_min_holding_age_secs = 0;
+        rpc.public_testnet = true;
+        rpc.regtest = true;
+        rpc.chat_data_dir = Some(dir.path().to_path_buf());
+        rpc.chat_network = Some(vtorrent_rpc::state::chat_network_for_profile(
+            rpc.public_testnet,
+            false,
+            rpc.regtest,
+        ));
+        *rpc.wallet_unlock_expiry.write().await = Some(0);
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc,
+            network: "vtorrent-testnet".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            tasks: Default::default(),
+        });
+
+        let profile = enable_chat(state.clone()).await.unwrap();
+        assert!(profile.enabled);
+        let (chat_tx, chat_rx) = tokio::sync::mpsc::channel(4);
+        let (_transport_tx, transport_rx) = tokio::sync::watch::channel(None);
+        let handle =
+            crate::chat_runtime::spawn_chat_worker(app.handle().clone(), chat_rx, transport_rx);
+        *state.chat_worker.lock().await = Some(handle.clone());
+        handle
+            .sender()
+            .send(vtorrent_chat_runtime::ChatCommand::Stop)
+            .await
+            .unwrap();
+        handle.sender().closed().await;
+        assert!(state.chat_worker.lock().await.is_some());
+
+        let profile = get_chat_profile(state.clone()).await.unwrap();
+        assert!(profile.enabled);
+        assert!(
+            state.chat_worker.lock().await.is_none(),
+            "a closed worker handle must be cleared on detection"
+        );
+
+        let error = send_chat_message(state.clone(), "00".repeat(33), "hello".into(), None, None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("offline") || error.to_string().contains("unavailable"),
+            "{error}"
+        );
+        drop(chat_tx);
     }
 }

@@ -112,4 +112,41 @@ describe('useChatEvents', () => {
     expect(onAddressProof).toHaveBeenCalledTimes(1)
     unmount()
   })
+
+  it('cleans up listeners and ignores events when unsubscribed before listen resolves', async () => {
+    ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    const pending: Array<{
+      name: string
+      resolve: (unlisten: () => void) => void
+    }> = []
+    listenMock.mockImplementation(
+      (name: string) =>
+        new Promise<() => void>(resolve => {
+          pending.push({ name, resolve })
+        }),
+    )
+    const onUnread = vi.fn()
+    const { unmount } = renderHook(() => useChatEvents({ onUnread }))
+    await waitFor(() => expect(pending).toHaveLength(2))
+    unmount()
+    const unlistenUnread = vi.fn()
+    const unlistenChat = vi.fn()
+    for (const item of pending) {
+      if (item.name === 'chat-unread') item.resolve(unlistenUnread)
+      else item.resolve(unlistenChat)
+    }
+    await waitFor(() => expect(unlistenUnread).toHaveBeenCalled())
+    expect(unlistenChat).toHaveBeenCalled()
+    expect(onUnread).not.toHaveBeenCalled()
+  })
+
+  it('keeps the page usable when the event bridge rejects', async () => {
+    ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    listenMock.mockRejectedValue(new Error('event bridge unavailable'))
+    const onUnread = vi.fn()
+    const { unmount } = renderHook(() => useChatEvents({ onUnread }))
+    await waitFor(() => expect(listenMock).toHaveBeenCalledTimes(2))
+    expect(onUnread).not.toHaveBeenCalled()
+    unmount()
+  })
 })

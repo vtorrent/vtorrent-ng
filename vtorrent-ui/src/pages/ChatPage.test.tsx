@@ -336,6 +336,17 @@ describe('ChatPage', () => {
     expect(await screen.findByTestId('chat-qr-value')).toHaveTextContent('vtrchat1:')
   })
 
+  it('recovers after the initial status request fails', async () => {
+    chat.status
+      .mockRejectedValueOnce('status unavailable')
+      .mockResolvedValueOnce(enabledStatus)
+    chat.profile.mockResolvedValue(profile)
+    renderChatPage()
+    expect(await screen.findByText('status unavailable')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-retry'))
+    expect(await screen.findByTestId('chat-qr-value')).toHaveTextContent('vtrchat1:')
+  })
+
   it('disables chat and hides the QR', async () => {
     chat.status.mockResolvedValue(enabledStatus)
     chat.profile.mockResolvedValue(profile)
