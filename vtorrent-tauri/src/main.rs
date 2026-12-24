@@ -35,6 +35,7 @@ fn main() {
             commands::enable_2fa,
             commands::verify_2fa,
             commands::disable_2fa,
+            commands::change_passphrase,
             // Node lifecycle
             commands::start_node,
             commands::get_node_info,

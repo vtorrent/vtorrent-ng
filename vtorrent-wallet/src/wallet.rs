@@ -407,6 +407,51 @@ fn pq_seed_from_hex(value: &str) -> Result<[u8; 32]> {
         .map_err(|_| WalletError::Serialization("PQ seed must be 32 bytes".into()))
 }
 
+fn write_wallet_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| WalletError::Io(e.to_string()))?;
+    }
+    // A unique temp name plus O_EXCL: a predictable name could be
+    // pre-created as a symlink by a local attacker, and a stale temp from
+    // one failed save must not block every later save in this process.
+    let tmp = crate::atomic_file::temp_path(path, "json.tmp");
+    let write_result = (|| -> Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&tmp)
+            .map_err(|e| WalletError::Io(e.to_string()))?;
+        use std::io::Write as _;
+        file.write_all(bytes)
+            .map_err(|e| WalletError::Io(e.to_string()))?;
+        file.sync_all()
+            .map_err(|e| WalletError::Io(e.to_string()))?;
+        drop(file);
+        std::fs::rename(&tmp, path).map_err(|e| WalletError::Io(e.to_string()))?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        write_result?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        if let Some(parent) = path.parent() {
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Wallet {
     // ─── Construction ─────────────────────────────────────────────────────────
 
@@ -560,63 +605,120 @@ impl Wallet {
     /// cannot leave a truncated wallet and the key material is never
     /// world-readable — matches the RPC persistence path's guarantees.
     pub fn save(&self, path: &std::path::Path) -> Result<()> {
+        let json = self.serialize_wallet_file(&self.passphrase)?;
+        write_wallet_file(path, json.as_bytes())
+    }
+
+    fn serialize_wallet_file(&self, passphrase: &str) -> Result<String> {
         let capacity = 1024 + self.data.keys.len().saturating_mul(512);
         let mut plaintext = zeroize::Zeroizing::new(Vec::with_capacity(capacity));
         serde_json::to_writer(&mut *plaintext, &self.data)
             .map_err(|e| WalletError::Serialization(e.to_string()))?;
-        let encrypted = encrypt_wallet(&plaintext, &self.passphrase)?;
+        let encrypted = encrypt_wallet(&plaintext, passphrase)?;
         let wallet_file = WalletFile {
             format_version: WALLET_FORMAT_VERSION,
             encrypted,
         };
-        let json = serde_json::to_string_pretty(&wallet_file)
-            .map_err(|e| WalletError::Serialization(e.to_string()))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| WalletError::Io(e.to_string()))?;
+        serde_json::to_string_pretty(&wallet_file)
+            .map_err(|e| WalletError::Serialization(e.to_string()))
+    }
+
+    /// Change the wallet encryption passphrase with a fresh salt and nonce.
+    ///
+    /// Requires the current passphrase and, when 2FA is enabled, a fresh TOTP
+    /// code. The old wallet file is restored if writing or verifying the new
+    /// file fails.
+    pub fn change_passphrase(
+        &mut self,
+        path: &std::path::Path,
+        old_passphrase: &str,
+        new_passphrase: &str,
+        otp_code: Option<&str>,
+    ) -> Result<()> {
+        validate_new_passphrase(new_passphrase)?;
+        if old_passphrase == new_passphrase {
+            return Err(WalletError::EncryptionError(
+                "New passphrase must differ from the current passphrase".into(),
+            ));
         }
-        // A unique temp name plus O_EXCL: a predictable name could be
-        // pre-created as a symlink by a local attacker, and a stale temp from
-        // one failed save must not block every later save in this process.
-        let tmp = crate::atomic_file::temp_path(path, "json.tmp");
-        let write_result = (|| -> Result<()> {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
+        if !self.verify_passphrase(old_passphrase) {
+            return Err(WalletError::IncorrectPassphrase);
+        }
+        let old_file = match std::fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(WalletError::Io(error.to_string())),
+        };
+        let old_step = self.data.last_totp_step;
+        let mut next_step = old_step;
+        let mut replay_guard = None;
+        if let Some(config) = &self.data.otp_config {
+            if config.enabled {
+                let code = otp_code.ok_or(WalletError::OtpRequired)?;
+                let step = config
+                    .verify_step(code)?
+                    .ok_or(WalletError::OtpInvalidCode)?;
+                replay_guard = Some(config.consume_step(path, step, old_step)?);
+                next_step = Some(step);
             }
-            let mut file = options
-                .open(&tmp)
-                .map_err(|e| WalletError::Io(e.to_string()))?;
-            use std::io::Write as _;
-            file.write_all(json.as_bytes())
-                .map_err(|e| WalletError::Io(e.to_string()))?;
-            // Flush to disk before the rename so a crash cannot leave an empty
-            // or truncated wallet despite the "atomic" rename.
-            file.sync_all()
-                .map_err(|e| WalletError::Io(e.to_string()))?;
-            drop(file);
-            std::fs::rename(&tmp, path).map_err(|e| WalletError::Io(e.to_string()))?;
+        }
+        self.data.last_totp_step = next_step;
+        let result = (|| -> Result<()> {
+            let json = self.serialize_wallet_file(new_passphrase)?;
+            let candidate: WalletFile = serde_json::from_str(&json)
+                .map_err(|error| WalletError::Serialization(error.to_string()))?;
+            if decrypt_wallet(&candidate.encrypted, old_passphrase).is_ok() {
+                return Err(WalletError::EncryptionError(
+                    "New wallet encryption reused the old passphrase".into(),
+                ));
+            }
+            let plaintext = decrypt_wallet(&candidate.encrypted, new_passphrase)?;
+            let data: WalletData = serde_json::from_slice(&plaintext)
+                .map_err(|error| WalletError::Serialization(error.to_string()))?;
+            if serde_json::to_value(&data).map_err(|error| WalletError::Json(error.to_string()))?
+                != serde_json::to_value(&self.data)
+                    .map_err(|error| WalletError::Json(error.to_string()))?
+            {
+                return Err(WalletError::EncryptionError(
+                    "Wallet verification failed after passphrase change".into(),
+                ));
+            }
+            write_wallet_file(path, json.as_bytes())?;
+            let on_disk = std::fs::read_to_string(path)
+                .map_err(|error| WalletError::Io(error.to_string()))?;
+            let disk_file: WalletFile = serde_json::from_str(&on_disk)
+                .map_err(|error| WalletError::Serialization(error.to_string()))?;
+            if decrypt_wallet(&disk_file.encrypted, old_passphrase).is_ok() {
+                return Err(WalletError::EncryptionError(
+                    "Restored wallet file still decrypts with the old passphrase".into(),
+                ));
+            }
+            let disk_plaintext = decrypt_wallet(&disk_file.encrypted, new_passphrase)?;
+            let disk_data: WalletData = serde_json::from_slice(&disk_plaintext)
+                .map_err(|error| WalletError::Serialization(error.to_string()))?;
+            if serde_json::to_value(&disk_data)
+                .map_err(|error| WalletError::Json(error.to_string()))?
+                != serde_json::to_value(&self.data)
+                    .map_err(|error| WalletError::Json(error.to_string()))?
+            {
+                return Err(WalletError::EncryptionError(
+                    "Restored wallet verification failed after passphrase change".into(),
+                ));
+            }
             Ok(())
         })();
-        if write_result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            write_result?;
-        }
-        // Re-assert 0600 on Unix: rename preserves the source mode, but
-        // pre-existing files keep their old permissions.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-            // fsync the directory so the rename itself is durable.
-            if let Some(parent) = path.parent() {
-                if let Ok(dir) = std::fs::File::open(parent) {
-                    let _ = dir.sync_all();
-                }
+        if let Err(error) = result {
+            self.data.last_totp_step = old_step;
+            if let Some(bytes) = old_file {
+                let _ = write_wallet_file(path, &bytes);
+            } else {
+                let _ = std::fs::remove_file(path);
             }
+            drop(replay_guard);
+            return Err(error);
         }
+        self.passphrase = zeroize::Zeroizing::new(new_passphrase.to_string());
+        drop(replay_guard);
         Ok(())
     }
 
@@ -2168,5 +2270,75 @@ mod tests {
         w.restore_pq_cold_stake_from_export(&export, Some("Delegated"))
             .unwrap();
         assert_eq!(w.data.pq_cold_stake[0].label.as_deref(), Some("Delegated"));
+    }
+
+    #[test]
+    fn change_passphrase_reencrypts_with_fresh_salt_and_preserves_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "vtr-change-passphrase-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallet.vtr");
+        let mut wallet = Wallet::create("old-passphrase").unwrap();
+        wallet.save(&path).unwrap();
+        let old_file: WalletFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let address = wallet.default_address().unwrap().to_string();
+        wallet
+            .change_passphrase(&path, "old-passphrase", "new-passphrase", None)
+            .unwrap();
+        let new_file: WalletFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_ne!(old_file.encrypted.salt, new_file.encrypted.salt);
+        assert_ne!(old_file.encrypted.nonce, new_file.encrypted.nonce);
+        assert!(Wallet::load(&path, "old-passphrase", None).is_err());
+        let loaded = Wallet::load(&path, "new-passphrase", None).unwrap();
+        assert_eq!(loaded.default_address().unwrap().to_string(), address);
+        assert!(wallet
+            .change_passphrase(&path, "old-passphrase", "third-passphrase", None)
+            .is_err());
+        assert!(wallet
+            .change_passphrase(&path, "new-passphrase", "new-passphrase", None)
+            .is_err());
+        assert!(wallet
+            .change_passphrase(&path, "new-passphrase", "short", None)
+            .is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn change_passphrase_requires_otp_when_two_factor_is_enabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "vtr-change-passphrase-otp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallet.vtr");
+        let mut wallet = Wallet::create("old-passphrase").unwrap();
+        let pending = wallet.enable_2fa().unwrap();
+        let code = TotpSecret::from_base32(&pending.secret_base32)
+            .unwrap()
+            .current_code()
+            .unwrap();
+        assert!(wallet.confirm_pending_2fa(&code).unwrap());
+        wallet.save(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            wallet.change_passphrase(&path, "old-passphrase", "new-passphrase", None),
+            Err(WalletError::OtpRequired)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(wallet
+            .change_passphrase(&path, "old-passphrase", "new-passphrase", Some("000000"))
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

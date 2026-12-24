@@ -102,6 +102,7 @@ interface WalletContextType extends WalletState {
   enable2FA: (passphrase: string) => Promise<{ uri: string; secret: string }>
   verify2FA: (code: string, passphrase: string) => Promise<boolean>
   disable2FA: (otpCode: string, passphrase: string) => Promise<void>
+  changePassphrase: (currentPassphrase: string, newPassphrase: string, otpCode?: string) => Promise<void>
   generateAddress: (label?: string) => Promise<string>
   quoteVtr: (toAddress: string, amountSatoshis: number) => Promise<VtrQuote>
   sendVtr: (
@@ -241,6 +242,8 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
     case 'verify_2fa':
       return true as T
     case 'disable_2fa':
+      return undefined as T
+    case 'change_passphrase':
       return undefined as T
     case 'quote_vtr': {
       const amount = Number(args?.amountSatoshis ?? 0)
@@ -568,6 +571,14 @@ function WalletSession({ children, lock }: { children: React.ReactNode, lock: ()
     setState(prev => ({ ...prev, has2FA: false }))
   }, [invoke])
 
+  const changePassphrase = useCallback(async (currentPassphrase: string, newPassphrase: string, otpCode?: string) => {
+    await invoke('change_passphrase', {
+      currentPassphrase,
+      newPassphrase,
+      otpCode: otpCode ?? null,
+    })
+  }, [invoke])
+
   const generateAddress = useCallback(async (label?: string) => {
     const info = await invoke<TauriAddressInfo>('generate_address', {
       label: label ?? null,
@@ -671,6 +682,7 @@ function WalletSession({ children, lock }: { children: React.ReactNode, lock: ()
       enable2FA,
       verify2FA,
       disable2FA,
+      changePassphrase,
       generateAddress,
       quoteVtr,
       sendVtr,

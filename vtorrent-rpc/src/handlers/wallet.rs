@@ -1014,6 +1014,63 @@ pub async fn resume_staking_if_requested(state: &AppState) {
     }
 }
 
+pub async fn change_passphrase(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ChangePassphraseRequest>,
+) -> RpcResult<Json<Value>> {
+    vtorrent_wallet::wallet::validate_new_passphrase(&req.new_passphrase)
+        .map_err(|error| RpcError::BadRequest(error.to_string()))?;
+    if req.current_passphrase.as_str() == req.new_passphrase.as_str() {
+        return Err(RpcError::BadRequest(
+            "New passphrase must differ from the current passphrase".into(),
+        ));
+    }
+    let _wallet_operation = state.wallet_operation_lock.lock().await;
+    let _wallet_chat = state.wallet_chat_lock.lock().await;
+    super::verify_wallet_auth_details(&state, &req.current_passphrase, req.otp_code.as_deref())
+        .await?;
+    let before = state
+        .wallet_encrypted
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| RpcError::BadRequest("No wallet imported".into()))?;
+    let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&before, &req.current_passphrase)
+        .map_err(|_| RpcError::Unauthorized("Incorrect passphrase".into()))?;
+    let updated = vtorrent_wallet::encryption::encrypt_wallet(&plaintext, &req.new_passphrase)
+        .map_err(|error| RpcError::Internal(format!("Wallet encryption failed: {error}")))?;
+    if vtorrent_wallet::encryption::decrypt_wallet(&updated, &req.current_passphrase).is_ok() {
+        return Err(RpcError::Internal(
+            "New wallet encryption unexpectedly accepts the old passphrase".into(),
+        ));
+    }
+    let check = vtorrent_wallet::encryption::decrypt_wallet(&updated, &req.new_passphrase)
+        .map_err(|_| RpcError::Internal("Could not verify the re-encrypted wallet".into()))?;
+    if check.as_slice() != plaintext.as_slice() {
+        return Err(RpcError::Internal(
+            "Re-encrypted wallet does not match the original payload".into(),
+        ));
+    }
+    *state.wallet_encrypted.write().await = Some(updated.clone());
+    if let Err(error) = persist_wallet(&state).await {
+        let mut current = state.wallet_encrypted.write().await;
+        if current.as_ref().is_some_and(|wallet| {
+            wallet.version == updated.version
+                && wallet.salt == updated.salt
+                && wallet.nonce == updated.nonce
+                && wallet.ciphertext == updated.ciphertext
+        }) {
+            *current = Some(before);
+        }
+        return Err(error);
+    }
+    if state.hot_wallet_passphrase.read().await.is_some() {
+        *state.hot_wallet_passphrase.write().await =
+            Some(zeroize::Zeroizing::new(req.new_passphrase.to_string()));
+    }
+    Ok(Json(serde_json::json!({"success": true})))
+}
+
 pub async fn lock_wallet(State(state): State<Arc<AppState>>) -> RpcResult<Json<Value>> {
     // Clear the hot wallet key on lock for security.
     state.lock_wallet().await;

@@ -3603,3 +3603,48 @@ async fn pq_cold_stake_quote_reports_available_fee_and_change() {
     assert_eq!(state.prepared_pq_spends.lock().unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn change_passphrase_reencrypts_desktop_wallet_and_updates_session() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = unique_wallet_dir("change-passphrase");
+    std::fs::create_dir_all(&dir).unwrap();
+    state.set_app_data_dir(dir.clone());
+    let path = dir.join("wallet.vtr");
+    let wallet = Wallet::create("old-passphrase").unwrap();
+    wallet.save(&path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(path.clone());
+
+    let error = change_passphrase(
+        state.clone(),
+        "wrong-passphrase".into(),
+        "new-passphrase".into(),
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(error, TauriError::Unauthorized(_)));
+    assert!(Wallet::load(&path, "old-passphrase", None).is_ok());
+
+    change_passphrase(
+        state.clone(),
+        "old-passphrase".into(),
+        "new-passphrase".into(),
+        None,
+    )
+    .unwrap();
+    assert!(state
+        .wallet
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .verify_passphrase("new-passphrase"));
+    assert!(Wallet::load(&path, "old-passphrase", None).is_err());
+    assert!(Wallet::load(&path, "new-passphrase", None).is_ok());
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -830,6 +830,49 @@ pub fn disable_2fa(state: State<AppState>, code: String, passphrase: String) -> 
     Ok(())
 }
 
+#[tauri::command]
+pub fn change_passphrase(
+    state: State<AppState>,
+    current_passphrase: String,
+    new_passphrase: String,
+    otp_code: Option<String>,
+) -> Result<()> {
+    let current_passphrase = zeroize::Zeroizing::new(current_passphrase);
+    let new_passphrase = zeroize::Zeroizing::new(new_passphrase);
+    let otp_code = otp_code.map(zeroize::Zeroizing::new);
+    let _selection = state.lock_wallet_selection()?;
+    let path = state
+        .wallet_path
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or(TauriError::WalletNotInitialized)?;
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    wallet
+        .change_passphrase(
+            &path,
+            current_passphrase.as_str(),
+            new_passphrase.as_str(),
+            otp_code.as_ref().map(|code| code.as_str()),
+        )
+        .map_err(|error| match error {
+            vtorrent_wallet::error::WalletError::IncorrectPassphrase => {
+                TauriError::Unauthorized("Incorrect wallet passphrase".into())
+            }
+            vtorrent_wallet::error::WalletError::WeakPassphrase
+            | vtorrent_wallet::error::WalletError::EncryptionError(_) => {
+                TauriError::InvalidInput(error.to_string())
+            }
+            vtorrent_wallet::error::WalletError::OtpRequired
+            | vtorrent_wallet::error::WalletError::OtpInvalidCode
+            | vtorrent_wallet::error::WalletError::OtpReplay
+            | vtorrent_wallet::error::WalletError::IncorrectOtp
+            | vtorrent_wallet::error::WalletError::OtpInvalid => TauriError::TwoFAFailed,
+            other => TauriError::from(other),
+        })
+}
+
 // ─── Send VTR ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize)]

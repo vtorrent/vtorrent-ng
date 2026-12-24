@@ -205,6 +205,14 @@ pub struct UnlockRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct ChangePassphraseRequest {
+    pub current_passphrase: zeroize::Zeroizing<String>,
+    pub new_passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct UnlockResponse {
     pub success: bool,
     pub expires_at: Option<u64>,

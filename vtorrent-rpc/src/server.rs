@@ -111,6 +111,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/ws-token", post(create_ws_token))
         .route("/api/v1/wallet/unlock", post(unlock_wallet))
         .route("/api/v1/wallet/lock", post(lock_wallet))
+        .route(
+            "/api/v1/wallet/change-passphrase",
+            post(crate::handlers::wallet::change_passphrase),
+        )
         .route("/api/v1/wallet/balance", get(get_balance))
         .route("/api/v1/wallet/addresses", get(get_addresses))
         .route("/api/v1/wallet/utxos", get(get_wallet_utxos))

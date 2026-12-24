@@ -2908,3 +2908,90 @@ async fn swap_import_btc_funding_route_requires_api_key_when_configured() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn wallet_change_passphrase_reencrypts_persisted_wallet_and_requires_current_auth() {
+    let dir = tempfile::tempdir().unwrap();
+    let wallet_path = dir.path().join("wallet.json");
+    let mut state = AppState::new();
+    state.wallet_path = Some(wallet_path.clone());
+    let app = build_router(state.clone());
+    let wif = vtorrent_core::keys::PrivateKey::from_bytes([6u8; 32], true)
+        .unwrap()
+        .to_wif(198);
+    let (status, imported) = post_json(
+        app.clone(),
+        "/api/v1/wallet/import",
+        serde_json::json!({"wif": wif, "passphrase": "old-passphrase"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let address = imported["address"].as_str().unwrap().to_string();
+
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/change-passphrase",
+        serde_json::json!({
+            "current_passphrase": "wrong-passphrase",
+            "new_passphrase": "new-passphrase",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/change-passphrase",
+        serde_json::json!({
+            "current_passphrase": "old-passphrase",
+            "new_passphrase": "short",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/unlock",
+        serde_json::json!({"passphrase": "old-passphrase", "timeout_secs": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/wallet/change-passphrase",
+        serde_json::json!({
+            "current_passphrase": "old-passphrase",
+            "new_passphrase": "new-passphrase",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["success"], true);
+
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&wallet_path).unwrap()).unwrap();
+    let encrypted: vtorrent_wallet::encryption::EncryptedWallet =
+        serde_json::from_value(persisted["wallet"].clone()).unwrap();
+    assert!(vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "old-passphrase").is_err());
+    let plaintext =
+        vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "new-passphrase").unwrap();
+    assert!(!plaintext.is_empty());
+
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/unlock",
+        serde_json::json!({"passphrase": "old-passphrase", "timeout_secs": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/wallet/unlock",
+        serde_json::json!({"passphrase": "new-passphrase", "timeout_secs": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, addresses) = get(app, "/api/v1/wallet/addresses").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(addresses["addresses"][0]["address"], address);
+}

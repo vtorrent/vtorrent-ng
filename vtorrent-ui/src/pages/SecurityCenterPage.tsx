@@ -7,7 +7,7 @@ import QRCode from 'qrcode.react'
 type TwoFAStep = 'idle' | 'setup' | 'verify' | 'done'
 
 export default function SecurityCenterPage() {
-  const { has2FA, enable2FA, verify2FA, disable2FA } = useWallet()
+  const { has2FA, enable2FA, verify2FA, disable2FA, changePassphrase } = useWallet()
 
   const [twoFAStep, setTwoFAStep] = useState<TwoFAStep>('idle')
   const [totpUri, setTotpUri] = useState('')
@@ -20,6 +20,13 @@ export default function SecurityCenterPage() {
   const [copied, setCopied] = useState(false)
   const [showDisable, setShowDisable] = useState(false)
   const [twoFAPassphrase, setTwoFAPassphrase] = useState('')
+  const [currentPassphrase, setCurrentPassphrase] = useState('')
+  const [newPassphrase, setNewPassphrase] = useState('')
+  const [confirmPassphrase, setConfirmPassphrase] = useState('')
+  const [changeOtp, setChangeOtp] = useState('')
+  const [changingPassphrase, setChangingPassphrase] = useState(false)
+  const [passphraseError, setPassphraseError] = useState('')
+  const [passphraseMessage, setPassphraseMessage] = useState('')
   const clipboardTimer = useRef<number | null>(null)
 
   useEffect(() => {
@@ -307,6 +314,101 @@ export default function SecurityCenterPage() {
             )}
           </div>
         )}
+      </div>
+
+      <div className="card space-y-4">
+        <div>
+          <h2 className="font-semibold text-white flex items-center gap-2">
+            <Key size={16} className="text-vtorrent-400" />
+            Change passphrase
+          </h2>
+          <p className="text-gray-400 text-sm mt-1">
+            Re-encrypts the wallet with a fresh salt and nonce. Your addresses and keys do not change.
+          </p>
+        </div>
+        <form
+          className="space-y-3"
+          onSubmit={async event => {
+            event.preventDefault()
+            setPassphraseError('')
+            setPassphraseMessage('')
+            if (!currentPassphrase) {
+              setPassphraseError('Enter your current wallet passphrase')
+              return
+            }
+            if (newPassphrase.length < 8) {
+              setPassphraseError('New passphrase must be at least 8 characters')
+              return
+            }
+            if (newPassphrase !== confirmPassphrase) {
+              setPassphraseError('New passphrase confirmation does not match')
+              return
+            }
+            if (has2FA && changeOtp.length !== 6) {
+              setPassphraseError('Enter the current 6-digit 2FA code')
+              return
+            }
+            setChangingPassphrase(true)
+            try {
+              await changePassphrase(currentPassphrase, newPassphrase, changeOtp || undefined)
+              setCurrentPassphrase('')
+              setNewPassphrase('')
+              setConfirmPassphrase('')
+              setChangeOtp('')
+              setPassphraseMessage('Wallet passphrase changed.')
+            } catch (err) {
+              setPassphraseError(err instanceof Error ? err.message : 'Could not change passphrase')
+            } finally {
+              setChangingPassphrase(false)
+            }
+          }}
+        >
+          <input
+            aria-label="Current passphrase"
+            type="password"
+            className="input-field"
+            placeholder="Current wallet passphrase"
+            value={currentPassphrase}
+            onChange={e => setCurrentPassphrase(e.target.value)}
+            disabled={changingPassphrase}
+          />
+          <input
+            aria-label="New passphrase"
+            type="password"
+            className="input-field"
+            placeholder="New passphrase (at least 8 characters)"
+            value={newPassphrase}
+            onChange={e => setNewPassphrase(e.target.value)}
+            disabled={changingPassphrase}
+          />
+          <input
+            aria-label="Confirm new passphrase"
+            type="password"
+            className="input-field"
+            placeholder="Confirm new passphrase"
+            value={confirmPassphrase}
+            onChange={e => setConfirmPassphrase(e.target.value)}
+            disabled={changingPassphrase}
+          />
+          {has2FA && (
+            <input
+              aria-label="Current 2FA code for passphrase change"
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              className="input-field font-mono tracking-widest text-center"
+              placeholder="Current 000000"
+              value={changeOtp}
+              onChange={e => setChangeOtp(e.target.value.replace(/\D/g, ''))}
+              disabled={changingPassphrase}
+            />
+          )}
+          {passphraseError && <p className="text-red-400 text-sm">{passphraseError}</p>}
+          {passphraseMessage && <p className="text-emerald-400 text-sm">{passphraseMessage}</p>}
+          <button type="submit" disabled={changingPassphrase} className="btn-primary">
+            {changingPassphrase ? 'Changing...' : 'Change passphrase'}
+          </button>
+        </form>
       </div>
 
       <BackupRestorePanel />
