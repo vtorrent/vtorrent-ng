@@ -233,6 +233,30 @@ payment still matches an already-expired unmatched request.
 Explicitly refresh expiry and confirmed-payment matching, returning the same
 list as the GET endpoint.
 
+### POST /api/v1/wallet/payment-uri/parse
+Validate and parse a `vtorrent:` payment URI with the shared Rust parser. The
+response contains the resolved address plus optional amount, label, message, and
+request id fields. Invalid addresses, amounts, or URI syntax return `400 Bad
+Request`.
+
+**Request:**
+```json
+{
+  "uri": "vtorrent:VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k?amount=1.5&label=Rent"
+}
+```
+
+**Response:**
+```json
+{
+  "address": "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k",
+  "amount_sats": 150000000,
+  "label": "Rent",
+  "message": null,
+  "req": null
+}
+```
+
 ### POST /api/v1/wallet/change-passphrase
 
 Re-encrypt the hot wallet with a new passphrase using a fresh Argon2id salt and

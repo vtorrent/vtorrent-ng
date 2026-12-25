@@ -316,7 +316,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,571 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,572 passed, 0 failed, 15 ignored across 76 targets**.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -361,8 +361,9 @@ claim more than the shipped code.
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
 - Frontend: **357 tests**, including the earnings summary/CSV helper, export
-  action, settlement-failure notice, port-mapping notices and preference,
-  sequential toggle, move action, SelectField reset/viewport placement/live
+  action, payment URI prefill with shared-parser race/error handling,
+  settlement-failure notice, port-mapping notices and preference, sequential
+  toggle, move action, SelectField reset/viewport placement/live
   repositioning, and the full desktop session shape.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
