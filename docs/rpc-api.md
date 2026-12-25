@@ -186,6 +186,11 @@ The accounting identity is `opening_balance_sats + total_in_sats -
 total_out_sats - total_fees_sats = closing_balance_sats`. CSV format uses the
 header `date,txid,direction,counterparty,amount_vtr,fee_vtr,confirmations,block_height,category,note`
 with 8-decimal VTR amounts. Statement responses include `Cache-Control: no-store`.
+The desktop UI saves exports through a save dialog and Tauri
+`save_wallet_statement_file`, which writes atomically with `0600` permissions;
+browser mode downloads backend-rendered text and warns that exports contain the
+full financial history. Activity also offers full-history CSV/JSON exports
+through the same warning and save flow.
 
 ### POST /api/v1/wallet/import
 
