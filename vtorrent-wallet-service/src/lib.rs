@@ -74,11 +74,12 @@ pub fn build_consolidation(
     utxos: &[vtorrent_node::chain::Utxo],
     destination: &str,
     fee_rate: u64,
+    min_stake_amount: u64,
     wifs: &[&str],
     pq_keys: Vec<PqKeypair>,
 ) -> Result<vtorrent_node::block::Transaction, vtorrent_wallet::error::WalletError> {
     let mut builder = TxBuilder::new()
-        .consolidate_to(destination)
+        .consolidate_dust_below(destination, min_stake_amount)
         .fee_rate(fee_rate)
         .min_absolute_fee(MIN_ABSOLUTE_FEE_SATS);
     for wif in wifs {

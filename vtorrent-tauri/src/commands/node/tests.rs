@@ -451,14 +451,37 @@ async fn consolidation_command_sweeps_dust_utxos() {
     assert_eq!(quote.input_count, 2);
     assert_eq!(quote.input_sats, 120_000_000);
     assert!(quote.meets_minimum);
-    let wrong =
-        crate::commands::wallet::consolidate_dust(state.clone(), "wrong-pass".into(), None, true)
-            .await
-            .unwrap_err();
+    assert!(!quote.quote_id.is_empty());
+    assert!(quote.expires_at > vtorrent_core::time::now_secs());
+    let no_confirm = crate::commands::wallet::consolidate_dust(
+        state.clone(),
+        quote.quote_id.clone(),
+        "test-pass".into(),
+        None,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(no_confirm, TauriError::InvalidInput(_)));
+    let wrong = crate::commands::wallet::consolidate_dust(
+        state.clone(),
+        quote.quote_id.clone(),
+        "wrong-pass".into(),
+        None,
+        true,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(wrong, TauriError::Unauthorized(_)));
-    let result = crate::commands::wallet::consolidate_dust(state, "test-pass".into(), None, true)
-        .await
-        .unwrap();
+    let result = crate::commands::wallet::consolidate_dust(
+        state,
+        quote.quote_id,
+        "test-pass".into(),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
     assert_eq!(result.input_count, 2);
     assert_eq!(result.output_sats, quote.output_sats);
     let txid: [u8; 32] = hex::decode(&result.txid).unwrap().try_into().unwrap();
@@ -468,6 +491,130 @@ async fn consolidation_command_sweeps_dust_utxos() {
         .await
         .get_transaction(&txid)
         .is_some());
+}
+
+#[tokio::test]
+async fn consolidation_command_rejects_below_minimum_quote() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let address = wallet.default_address().unwrap().to_string();
+    *state.wallet.lock().unwrap() = Some(wallet);
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+    }
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+    let quote = crate::commands::wallet::quote_consolidation(state.clone())
+        .await
+        .unwrap();
+    assert!(!quote.meets_minimum);
+    let error = crate::commands::wallet::consolidate_dust(
+        state,
+        quote.quote_id,
+        "test-pass".into(),
+        None,
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, TauriError::InvalidInput(_)));
+    assert!(error.to_string().contains("minimum stake amount"));
+}
+
+#[tokio::test]
+async fn consolidation_command_requires_and_accepts_2fa() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let mut wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let address = wallet.default_address().unwrap().to_string();
+    let config = wallet.enable_2fa().unwrap();
+    let secret = vtorrent_wallet::otp::TotpSecret::from_base32(&config.secret_base32()).unwrap();
+    let code = secret.current_code().unwrap();
+    assert!(wallet.confirm_pending_2fa(&code).unwrap());
+    let totp = totp_rs::TOTP::new(
+        totp_rs::Algorithm::SHA1,
+        6,
+        1,
+        30,
+        secret.as_bytes().to_vec(),
+        Some("vTorrent".into()),
+        "test".into(),
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let next_code = totp.generate(now + 30);
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path);
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+    }
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+    let quote = crate::commands::wallet::quote_consolidation(state.clone())
+        .await
+        .unwrap();
+    let missing = crate::commands::wallet::consolidate_dust(
+        state.clone(),
+        quote.quote_id.clone(),
+        "test-pass".into(),
+        None,
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(missing, TauriError::TwoFAFailed));
+    let result = crate::commands::wallet::consolidate_dust(
+        state,
+        quote.quote_id,
+        "test-pass".into(),
+        Some(next_code),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.input_count, 2);
 }
 
 #[tokio::test]

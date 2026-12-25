@@ -1554,41 +1554,35 @@ pub async fn quote_consolidation(
     let (utxos, fee_rate, min_stake_amount) = {
         let chain = handle.rpc_state.chain.lock().await;
         let mempool = handle.rpc_state.mempool.lock().await;
-        let mut utxos = Vec::new();
-        for address in &addresses {
-            utxos.extend(
-                chain
-                    .get_utxos_for_address(address)
-                    .into_iter()
-                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)),
-            );
-        }
-        for script in &pq_scripts {
-            utxos.extend(
-                chain
-                    .get_utxos_for_script(script)
-                    .into_iter()
-                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
-                    .cloned(),
-            );
-        }
+        let utxos = vtorrent_rpc::consolidation::collect_consolidatable_utxos(
+            &chain,
+            &mempool,
+            &addresses,
+            &pq_scripts,
+        );
         (
             utxos,
             mempool.recommended_fee_rate().max(1),
             chain.params().min_stake_amount,
         )
     };
-    Ok(vtorrent_rpc::consolidation::quote_dust_consolidation(
+    let quote = vtorrent_rpc::consolidation::quote_dust_consolidation(
         &utxos,
         &destination,
         fee_rate,
         min_stake_amount,
+    )?;
+    Ok(vtorrent_rpc::consolidation::record_consolidation_quote(
+        &handle.rpc_state.consolidation_quotes,
+        quote,
+        vtorrent_core::time::now_secs(),
     )?)
 }
 
 #[tauri::command]
 pub async fn consolidate_dust(
     state: State<'_, AppState>,
+    quote_id: String,
     passphrase: String,
     otp_code: Option<String>,
     confirm: bool,
@@ -1596,6 +1590,11 @@ pub async fn consolidate_dust(
     if !confirm {
         return Err(TauriError::InvalidInput(
             "confirm must be true to consolidate dust UTXOs".into(),
+        ));
+    }
+    if quote_id.trim().is_empty() {
+        return Err(TauriError::InvalidInput(
+            "quote_id is required; preview consolidation first".into(),
         ));
     }
     let passphrase = zeroize::Zeroizing::new(passphrase);
@@ -1643,30 +1642,30 @@ pub async fn consolidate_dust(
     let (utxos, fee_rate, min_stake_amount) = {
         let chain = handle.rpc_state.chain.lock().await;
         let mempool = handle.rpc_state.mempool.lock().await;
-        let mut utxos = Vec::new();
-        for address in &addresses {
-            utxos.extend(
-                chain
-                    .get_utxos_for_address(address)
-                    .into_iter()
-                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)),
-            );
-        }
-        for script in &pq_scripts {
-            utxos.extend(
-                chain
-                    .get_utxos_for_script(script)
-                    .into_iter()
-                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
-                    .cloned(),
-            );
-        }
+        let utxos = vtorrent_rpc::consolidation::collect_consolidatable_utxos(
+            &chain,
+            &mempool,
+            &addresses,
+            &pq_scripts,
+        );
         (
             utxos,
             mempool.recommended_fee_rate().max(1),
             chain.params().min_stake_amount,
         )
     };
+    let fresh_quote = vtorrent_rpc::consolidation::quote_dust_consolidation(
+        &utxos,
+        &destination,
+        fee_rate,
+        min_stake_amount,
+    )?;
+    vtorrent_rpc::consolidation::validate_consolidation_quote(
+        &handle.rpc_state.consolidation_quotes,
+        quote_id.trim(),
+        &fresh_quote,
+        vtorrent_core::time::now_secs(),
+    )?;
     let wif_refs: Vec<&str> = wifs.iter().map(|wif| wif.as_str()).collect();
     let (tx, quote) = vtorrent_rpc::consolidation::build_dust_consolidation(
         &utxos,

@@ -107,6 +107,9 @@ pub fn select_coins_with_output_size(
     )
 }
 
+/// Maximum inputs accepted in one consolidation transaction.
+pub const MAX_CONSOLIDATION_INPUTS: usize = 256;
+
 /// Deterministic consolidation plan for spending a fixed set of inputs into a
 /// single destination output. The fee is calculated from the exact input
 /// witness sizes and removes any change output.
@@ -120,19 +123,29 @@ pub struct ConsolidationPlan {
 }
 
 /// Build the fee/output plan for a consolidation self-send. UTXOs below the
-/// dust threshold are ignored; input order is deterministic by outpoint.
+/// dust threshold or at/above `max_input_value` are ignored; input order is
+/// deterministic by outpoint.
 pub fn plan_consolidation(
     utxos: &[Utxo],
     destination: &str,
     fee_rate: u64,
     min_absolute_fee: u64,
+    max_input_value: Option<u64>,
 ) -> Result<ConsolidationPlan> {
     let destination_script = output_script_for_address(destination)?;
     let mut inputs: Vec<Utxo> = utxos
         .iter()
-        .filter(|utxo| utxo.value >= DUST_SATOSHIS)
+        .filter(|utxo| {
+            utxo.value >= DUST_SATOSHIS
+                && max_input_value.is_none_or(|maximum| utxo.value < maximum)
+        })
         .cloned()
         .collect();
+    if inputs.len() > MAX_CONSOLIDATION_INPUTS {
+        return Err(WalletError::BuildError(format!(
+            "Consolidation accepts at most {MAX_CONSOLIDATION_INPUTS} inputs"
+        )));
+    }
     inputs.sort_by_key(|utxo| (utxo.txid, utxo.vout));
     if inputs.is_empty() {
         return Err(WalletError::BuildError(
@@ -319,6 +332,7 @@ pub struct TxBuilder {
     signal_rbf: bool,
     lock_time: u32,
     consolidate: bool,
+    consolidation_max_value: Option<u64>,
 }
 
 impl TxBuilder {
@@ -336,6 +350,7 @@ impl TxBuilder {
             signal_rbf: false,
             lock_time: 0,
             consolidate: false,
+            consolidation_max_value: None,
         }
     }
 
@@ -345,6 +360,16 @@ impl TxBuilder {
     pub fn consolidate_to(mut self, address: &str) -> Self {
         self.consolidate = true;
         self.recipients = vec![(address.to_string(), 0)];
+        self.consolidation_max_value = None;
+        self
+    }
+
+    /// Build a dust-sweep self-send that only spends outputs below
+    /// `min_stake_amount` into one output at `address`.
+    pub fn consolidate_dust_below(mut self, address: &str, min_stake_amount: u64) -> Self {
+        self.consolidate = true;
+        self.recipients = vec![(address.to_string(), 0)];
+        self.consolidation_max_value = Some(min_stake_amount);
         self
     }
 
@@ -462,6 +487,7 @@ impl TxBuilder {
                 &self.recipients[0].0,
                 self.fee_rate,
                 self.min_absolute_fee,
+                self.consolidation_max_value,
             )?;
             let outputs = vec![TxOutput {
                 value: plan.output_sats,

@@ -3214,11 +3214,27 @@ async fn wallet_consolidation_quote_and_confirm_sweep_dust() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    {
+    let locked_txid = {
         let mut chain = state.chain.lock().await;
         chain.mint_to_address(&address, 60_000_000).unwrap();
         chain.mint_to_address(&address, 60_000_000).unwrap();
-    }
+        let locked_txid = chain.mint_to_address(&address, 60_000_000).unwrap();
+        chain.set_governance_test_activation(0);
+        chain.governance.locked_utxos.insert(
+            (locked_txid, 0),
+            vtorrent_node::governance::VoteLock {
+                txid: locked_txid,
+                vout: 0,
+                unlock_height: 100,
+                voter: address.clone(),
+                proposal_id: [0u8; 8],
+                voting_origin: ([0u8; 32], 0),
+                voting_value: 60_000_000,
+                voting_origin_height: 0,
+            },
+        );
+        locked_txid
+    };
 
     let (status, quote) = post_json(
         app.clone(),
@@ -3228,9 +3244,12 @@ async fn wallet_consolidation_quote_and_confirm_sweep_dust() {
     .await;
     assert_eq!(status, StatusCode::OK, "{quote}");
     assert_eq!(quote["destination"], address);
-    assert_eq!(quote["input_count"], 2);
+    assert_eq!(quote["input_count"], 2, "locked dust is excluded");
     assert_eq!(quote["input_sats"], 120_000_000);
     assert_eq!(quote["meets_minimum"], true);
+    assert!(quote["quote_id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert!(quote["expires_at"].as_u64().unwrap() > vtorrent_core::time::now_secs());
+    let quote_id = quote["quote_id"].as_str().unwrap().to_string();
     let output_sats = quote["output_sats"].as_u64().unwrap();
     assert!(output_sats >= 100_000_000);
     assert!(output_sats < 120_000_000);
@@ -3239,14 +3258,21 @@ async fn wallet_consolidation_quote_and_confirm_sweep_dust() {
     let (status, _) = post_json(
         app.clone(),
         "/api/v1/wallet/consolidation",
-        serde_json::json!({"passphrase": "consolidation-passphrase", "confirm": false}),
+        serde_json::json!({"quote_id": quote_id, "passphrase": "consolidation-passphrase", "confirm": false}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = post_json(
         app.clone(),
         "/api/v1/wallet/consolidation",
-        serde_json::json!({"passphrase": "wrong-passphrase", "confirm": true}),
+        serde_json::json!({"quote_id": "wrong-quote", "passphrase": "consolidation-passphrase", "confirm": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/consolidation",
+        serde_json::json!({"quote_id": quote_id, "passphrase": "wrong-passphrase", "confirm": true}),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -3254,7 +3280,7 @@ async fn wallet_consolidation_quote_and_confirm_sweep_dust() {
     let (status, result) = post_json(
         app.clone(),
         "/api/v1/wallet/consolidation",
-        serde_json::json!({"passphrase": "consolidation-passphrase", "confirm": true}),
+        serde_json::json!({"quote_id": quote_id, "passphrase": "consolidation-passphrase", "confirm": true}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{result}");
@@ -3266,6 +3292,10 @@ async fn wallet_consolidation_quote_and_confirm_sweep_dust() {
         let mempool = state.mempool.lock().await;
         let tx = mempool.get_transaction(&txid_bytes).unwrap();
         assert_eq!(tx.inputs.len(), 2);
+        assert!(!tx
+            .inputs
+            .iter()
+            .any(|input| input.prev_txid == locked_txid && input.prev_vout == 0));
         assert_eq!(tx.outputs.len(), 1);
         assert_eq!(tx.outputs[0].value, output_sats);
         assert_eq!(
@@ -3274,12 +3304,94 @@ async fn wallet_consolidation_quote_and_confirm_sweep_dust() {
         );
     }
     let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/consolidation",
+        serde_json::json!({"quote_id": quote_id, "passphrase": "consolidation-passphrase", "confirm": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "quote is single-use");
+    let (status, _) = post_json(
         app,
         "/api/v1/wallet/consolidation/quote",
         serde_json::json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn wallet_consolidation_rejects_stale_quote() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new();
+    state.wallet_path = Some(dir.path().join("wallet.json"));
+    *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    let app = build_router(state.clone());
+    let wif = vtorrent_core::keys::PrivateKey::from_bytes([13u8; 32], true)
+        .unwrap()
+        .to_wif(198);
+    let (status, imported) = post_json(
+        app.clone(),
+        "/api/v1/wallet/import",
+        serde_json::json!({"wif": wif, "passphrase": "stale-quote-passphrase"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let address = imported["address"].as_str().unwrap().to_string();
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/unlock",
+        serde_json::json!({"passphrase": "stale-quote-passphrase", "timeout_secs": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let mut chain = state.chain.lock().await;
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+    }
+    let (status, quote) = post_json(
+        app.clone(),
+        "/api/v1/wallet/consolidation/quote",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let old_quote_id = quote["quote_id"].as_str().unwrap().to_string();
+    {
+        let mut chain = state.chain.lock().await;
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+    }
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/consolidation",
+        serde_json::json!({
+            "quote_id": old_quote_id,
+            "passphrase": "stale-quote-passphrase",
+            "confirm": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, fresh) = post_json(
+        app.clone(),
+        "/api/v1/wallet/consolidation/quote",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fresh["input_count"], 3);
+    let (status, result) = post_json(
+        app,
+        "/api/v1/wallet/consolidation",
+        serde_json::json!({
+            "quote_id": fresh["quote_id"],
+            "passphrase": "stale-quote-passphrase",
+            "confirm": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["input_count"], 3);
 }
 
 #[tokio::test]

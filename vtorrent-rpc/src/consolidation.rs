@@ -3,13 +3,25 @@
 
 use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::error::{RpcError, RpcResult};
 use crate::handlers::verify_wallet_auth;
 use crate::state::AppState;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+pub const CONSOLIDATION_QUOTE_TTL_SECS: u64 = 300;
+const MAX_PENDING_CONSOLIDATION_QUOTES: usize = 64;
+static CONSOLIDATION_QUOTE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub type ConsolidationQuoteStore = Arc<Mutex<HashMap<String, ConsolidationQuote>>>;
+
+pub fn new_consolidation_quote_store() -> ConsolidationQuoteStore {
+    Arc::new(Mutex::new(HashMap::new()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsolidationInput {
     pub txid: String,
     pub vout: u32,
@@ -28,6 +40,8 @@ pub struct ConsolidationQuote {
     pub min_stake_amount_sats: u64,
     pub meets_minimum: bool,
     pub warning: Option<String>,
+    pub quote_id: String,
+    pub expires_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,11 +56,44 @@ pub struct ConsolidationResult {
 
 #[derive(Debug, Deserialize)]
 pub struct ConsolidateDustRequest {
+    pub quote_id: String,
     pub passphrase: zeroize::Zeroizing<String>,
     #[serde(default)]
     pub otp_code: Option<String>,
     #[serde(default)]
     pub confirm: bool,
+}
+
+pub fn collect_consolidatable_utxos(
+    chain: &vtorrent_node::chain::Chain,
+    mempool: &vtorrent_node::mempool::Mempool,
+    addresses: &[String],
+    pq_scripts: &[Vec<u8>],
+) -> Vec<vtorrent_node::chain::Utxo> {
+    let height = chain.best_height();
+    let mut seen = HashSet::new();
+    let mut utxos = Vec::new();
+    for address in addresses {
+        for utxo in chain.get_utxos_for_address(address) {
+            if !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)
+                && !chain.is_vote_locked(&utxo.txid, utxo.vout, height)
+                && seen.insert((utxo.txid, utxo.vout))
+            {
+                utxos.push(utxo);
+            }
+        }
+    }
+    for script in pq_scripts {
+        for utxo in chain.get_utxos_for_script(script) {
+            if !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)
+                && !chain.is_vote_locked(&utxo.txid, utxo.vout, height)
+                && seen.insert((utxo.txid, utxo.vout))
+            {
+                utxos.push(utxo.clone());
+            }
+        }
+    }
+    utxos
 }
 
 pub fn dust_utxos_for_consolidation(
@@ -80,6 +127,7 @@ pub fn quote_dust_consolidation(
         destination,
         fee_rate,
         vtorrent_wallet::tx_builder::MIN_ABSOLUTE_FEE_SATS,
+        Some(min_stake_amount),
     )
     .map_err(|error| RpcError::BadRequest(format!("consolidation plan failed: {error}")))?;
     let meets_minimum = plan.output_sats >= min_stake_amount;
@@ -108,7 +156,71 @@ pub fn quote_dust_consolidation(
         min_stake_amount_sats: min_stake_amount,
         meets_minimum,
         warning,
+        quote_id: String::new(),
+        expires_at: 0,
     })
+}
+
+pub fn record_consolidation_quote(
+    store: &ConsolidationQuoteStore,
+    mut quote: ConsolidationQuote,
+    now: u64,
+) -> RpcResult<ConsolidationQuote> {
+    let mut quotes = store
+        .lock()
+        .map_err(|_| RpcError::Internal("consolidation quote store is poisoned".into()))?;
+    quotes.retain(|_, stored| stored.expires_at > now);
+    if quotes.len() >= MAX_PENDING_CONSOLIDATION_QUOTES {
+        if let Some(oldest) = quotes
+            .iter()
+            .min_by_key(|(_, stored)| stored.expires_at)
+            .map(|(id, _)| id.clone())
+        {
+            quotes.remove(&oldest);
+        }
+    }
+    let counter = CONSOLIDATION_QUOTE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let quote_id = format!("cons-{now:x}-{counter:x}");
+    quote.quote_id = quote_id.clone();
+    quote.expires_at = now.saturating_add(CONSOLIDATION_QUOTE_TTL_SECS);
+    quotes.insert(quote_id, quote.clone());
+    Ok(quote)
+}
+
+fn quotes_match(expected: &ConsolidationQuote, fresh: &ConsolidationQuote) -> bool {
+    expected.destination == fresh.destination
+        && expected.inputs == fresh.inputs
+        && expected.input_count == fresh.input_count
+        && expected.input_sats == fresh.input_sats
+        && expected.fee_sats == fresh.fee_sats
+        && expected.output_sats == fresh.output_sats
+        && expected.min_stake_amount_sats == fresh.min_stake_amount_sats
+        && expected.meets_minimum == fresh.meets_minimum
+}
+
+pub fn validate_consolidation_quote(
+    store: &ConsolidationQuoteStore,
+    quote_id: &str,
+    fresh: &ConsolidationQuote,
+    now: u64,
+) -> RpcResult<()> {
+    let mut quotes = store
+        .lock()
+        .map_err(|_| RpcError::Internal("consolidation quote store is poisoned".into()))?;
+    let expected = quotes.remove(quote_id).ok_or_else(|| {
+        RpcError::BadRequest("consolidation quote expired or not found; preview again".into())
+    })?;
+    if expected.expires_at <= now {
+        return Err(RpcError::BadRequest(
+            "consolidation quote expired; preview again".into(),
+        ));
+    }
+    if !quotes_match(&expected, fresh) {
+        return Err(RpcError::BadRequest(
+            "dust UTXOs or fees changed since the quote; preview again".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn build_dust_consolidation(
@@ -126,9 +238,15 @@ pub fn build_dust_consolidation(
         )));
     }
     let dust = dust_utxos_for_consolidation(utxos, min_stake_amount);
-    let tx =
-        vtorrent_wallet_service::build_consolidation(&dust, destination, fee_rate, wifs, pq_keys)
-            .map_err(|error| RpcError::BadRequest(format!("consolidation build failed: {error}")))?;
+    let tx = vtorrent_wallet_service::build_consolidation(
+        &dust,
+        destination,
+        fee_rate,
+        min_stake_amount,
+        wifs,
+        pq_keys,
+    )
+    .map_err(|error| RpcError::BadRequest(format!("consolidation build failed: {error}")))?;
     let destination_script = vtorrent_wallet::tx_builder::output_script_for_address(destination)
         .map_err(|error| RpcError::BadRequest(format!("invalid destination address: {error}")))?;
     if tx.outputs.len() != 1
@@ -157,26 +275,20 @@ async fn rpc_dust_context(state: &AppState) -> RpcResult<RpcDustContext> {
         .clone()
         .ok_or(RpcError::WalletLocked)?;
     let pq_address = state.wallet_pq_address.read().await.clone();
-    let pq_script = pq_address
+    let pq_scripts: Vec<Vec<u8>> = pq_address
         .as_deref()
-        .and_then(|address| vtorrent_wallet::tx_builder::output_script_for_address(address).ok());
+        .and_then(|address| vtorrent_wallet::tx_builder::output_script_for_address(address).ok())
+        .into_iter()
+        .collect();
     let chain = state.chain.lock().await;
     let min_stake_amount = chain.params().min_stake_amount;
     let mempool = state.mempool.lock().await;
-    let mut utxos: Vec<vtorrent_node::chain::Utxo> = chain
-        .get_utxos_for_address(&destination)
-        .into_iter()
-        .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
-        .collect();
-    if let Some(script) = pq_script {
-        utxos.extend(
-            chain
-                .get_utxos_for_script(&script)
-                .into_iter()
-                .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
-                .cloned(),
-        );
-    }
+    let utxos = collect_consolidatable_utxos(
+        &chain,
+        &mempool,
+        std::slice::from_ref(&destination),
+        &pq_scripts,
+    );
     let fee_rate = mempool.recommended_fee_rate().max(1);
     Ok(RpcDustContext {
         destination,
@@ -194,11 +306,17 @@ pub async fn quote_consolidation(
         return Err(RpcError::WalletLocked);
     }
     let context = rpc_dust_context(&state).await?;
-    Ok(Json(quote_dust_consolidation(
+    let quote = quote_dust_consolidation(
         &context.utxos,
         &context.destination,
         context.fee_rate,
         context.min_stake_amount,
+    )?;
+    let now = vtorrent_core::time::now_secs();
+    Ok(Json(record_consolidation_quote(
+        &state.consolidation_quotes,
+        quote,
+        now,
     )?))
 }
 
@@ -212,12 +330,29 @@ pub async fn consolidate_dust(
             "confirm must be true to consolidate dust UTXOs".into(),
         ));
     }
+    if req.quote_id.trim().is_empty() {
+        return Err(RpcError::BadRequest(
+            "quote_id is required; preview consolidation first".into(),
+        ));
+    }
     if !state.is_wallet_unlocked().await {
         return Err(RpcError::WalletLocked);
     }
     let wif = verify_wallet_auth(&state, req.passphrase.as_str(), req.otp_code.as_deref()).await?;
     let pq_key = state.wallet_pq_key.read().await.clone();
     let context = rpc_dust_context(&state).await?;
+    let fresh_quote = quote_dust_consolidation(
+        &context.utxos,
+        &context.destination,
+        context.fee_rate,
+        context.min_stake_amount,
+    )?;
+    validate_consolidation_quote(
+        &state.consolidation_quotes,
+        req.quote_id.trim(),
+        &fresh_quote,
+        vtorrent_core::time::now_secs(),
+    )?;
     let (tx, quote) = build_dust_consolidation(
         &context.utxos,
         &context.destination,
@@ -306,5 +441,38 @@ mod tests {
         assert_eq!(enough.input_sats, 120_000_000);
         assert!(enough.output_sats >= min_stake);
         assert!(enough.output_sats < enough.input_sats);
+    }
+
+    #[test]
+    fn quote_binding_is_single_use_and_expires() {
+        let destination = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+        let utxos = [dust_utxo(60_000_000, 1), dust_utxo(60_000_000, 2)];
+        let fresh = quote_dust_consolidation(&utxos, destination, 1, 100_000_000).unwrap();
+        let store = new_consolidation_quote_store();
+        let issued = record_consolidation_quote(&store, fresh.clone(), 100).unwrap();
+        assert!(!issued.quote_id.is_empty());
+        assert_eq!(issued.expires_at, 100 + CONSOLIDATION_QUOTE_TTL_SECS);
+
+        assert!(validate_consolidation_quote(&store, "missing", &fresh, 101).is_err());
+        let mut changed = fresh.clone();
+        changed.output_sats = changed.output_sats.saturating_sub(1);
+        let changed_issued = record_consolidation_quote(&store, fresh.clone(), 100).unwrap();
+        assert!(
+            validate_consolidation_quote(&store, &changed_issued.quote_id, &changed, 101).is_err()
+        );
+        let valid = record_consolidation_quote(&store, fresh.clone(), 100).unwrap();
+        validate_consolidation_quote(&store, &valid.quote_id, &fresh, 101).unwrap();
+        assert!(
+            validate_consolidation_quote(&store, &valid.quote_id, &fresh, 102).is_err(),
+            "quotes are single-use"
+        );
+        let expiring = record_consolidation_quote(&store, fresh.clone(), 200).unwrap();
+        assert!(validate_consolidation_quote(
+            &store,
+            &expiring.quote_id,
+            &fresh,
+            200 + CONSOLIDATION_QUOTE_TTL_SECS
+        )
+        .is_err());
     }
 }
