@@ -47,13 +47,13 @@ capability gaps and their priorities.
 
 | Design | Depends on | Notes |
 |---|---|---|
-| `watch-only-wallets-design.md` | — | track without keys; pairs with cold staking |
+| `watch-only-wallets-design.md` | — | **PARTIAL** (`a37c4df0`, `d4a2cdc1`, `86e72855`): encrypted v6 single-address watch-only entries, separate watched balance, no-sign isolation, desktop management/scan UI shipped; xpub derivation and RPC hot-wallet parity pending |
 | `hardware-wallet-signing-design.md` | watch-only | Signer trait + PSBT-lite |
 | `multisig-wallets-design.md` | hardware-signing | P2SH P2MS; partial signing |
 | `wallet-backup-recovery-design.md` | — | seed vs file; verify; OTP hygiene |
 | `passphrase-rotation-design.md` | backup-recovery | **PARTIAL**: passphrase re-encryption shipped (wallet/RPC/desktop/UI); key rotation sweep pending |
 | `message-signing-design.md` | — | **SHIPPED** (`961710d`): sign/verify-message RPC |
-| `hd-discovery-design.md` | backup-recovery | gap-limit scan (restore correctness) |
+| `hd-discovery-design.md` | backup-recovery | **PARTIAL** (`a37c4df0`, `d4a2cdc1`, `86e72855`): encrypted v6 HD indices, BIP44 VTR derivation, gap-limit receive/change scan, next-index persistence, and desktop Settings scan control shipped; mnemonic restore/enable UI, fixed vectors, and scan-cost optimization pending |
 | `transaction-preview-design.md` | — | **SHIPPED** (`1ce1fe3`): `POST /wallet/preview` dry-run |
 
 ## 5. Wallet & UX (Tier 1)

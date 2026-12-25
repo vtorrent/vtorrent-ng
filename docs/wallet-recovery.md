@@ -75,12 +75,14 @@ The migration tool:
 4. Extracts the pool/stealth key pairs
 5. **Note**: Does NOT extract actual deposit addresses (stealth addresses are one-time)
 
-### Method 3: Seed phrase (BTC SPV only)
+### Method 3: Seed phrase (HD wallets)
 
 The BIP39 mnemonic stored in the wallet is the seed for the **Bitcoin SPV**
-wallet. It does not derive VTR addresses; VTR keys are random and must be
-backed up as a WIF or a legacy `wallet.dat`. Do not rely on the mnemonic to
-recover VTR funds.
+wallet and, for wallet format v6 HD accounts, derives VTR receive/change keys at
+`m/44'/198'/0'/{0,1}/i` with gap-limit discovery. Legacy-imported keys and
+non-HD keys are not derived from the mnemonic and must still be backed up as a
+WIF or a legacy `wallet.dat`. Do not rely on the mnemonic to recover legacy
+keys.
 
 ## Encrypted Wallet Recovery
 
