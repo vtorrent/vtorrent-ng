@@ -231,6 +231,28 @@ must be imported and unlocked first.
 A send that spends a `P2PQH` output carries an ML-DSA auth entry; the ML-DSA
 key is derived from the imported WIF and installed on unlock.
 
+### POST /api/v1/wallet/consolidation/quote
+
+Requires an unlocked wallet. Selects spendable dust UTXOs (above the dust
+threshold and below the minimum stake amount) across the hot wallet's `V…` and
+`Q…` addresses, excluding mempool-spent outputs, and returns a read-only quote:
+`destination` (the hot-wallet change address), `inputs`, `input_count`,
+`input_sats`, `fee_sats`, `fee_rate`, `output_sats`, `min_stake_amount_sats`,
+`meets_minimum`, and `warning`. No transaction is signed or broadcast. If the
+post-fee output is below the minimum stake amount, `meets_minimum` is false and
+confirmation is rejected.
+
+### POST /api/v1/wallet/consolidation
+
+Requires an unlocked wallet and an explicit `confirm: true`, plus `passphrase`
+and `otp_code` when 2FA is enabled. Re-selects fresh dust UTXOs, rejects an
+output below the minimum stake amount, builds and signs one self-send output to
+the destination with no change, verifies the transaction matches the quote,
+admits it to the mempool, and relays it. Response: `txid`, `destination`,
+`input_count`, `input_sats`, `fee_sats`, `output_sats`. Consolidation is never
+automatic; the desktop app exposes `quote_consolidation` and `consolidate_dust`
+with the same contract.
+
 ### POST /api/v1/wallet/unlock
 
 Unlock the wallet with passphrase. Unlocking a v3 hot wallet installs its

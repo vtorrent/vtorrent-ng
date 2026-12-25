@@ -316,7 +316,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,589 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,592 passed, 0 failed, 15 ignored across 76 targets**.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -360,11 +360,11 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **368 tests**, including the earnings summary/CSV helper, period
-  statement panel and export helper, stake-health UTXO table and consolidation
-  guidance, payment URI prefill with shared-parser race/error handling,
-  settlement-failure notice, port-mapping notices and preference, sequential
-  toggle, move action, SelectField reset/viewport placement/live
+- Frontend: **370 tests**, including the earnings summary/CSV helper, period
+  statement panel and export helper, stake-health UTXO table and confirmed
+  dust-consolidation flow, payment URI prefill with shared-parser race/error
+  handling, settlement-failure notice, port-mapping notices and preference,
+  sequential toggle, move action, SelectField reset/viewport placement/live
   repositioning, and the full desktop session shape.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
@@ -379,14 +379,16 @@ claim more than the shipped code.
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
   and restored the index after a restart.
-- Desktop settlement and tools: **210 Tauri tests**, including the
-  journal/ledger/intents/worker, period statement/export, stake-health, and
-  payment-request persistence commands, startup reconciliation, the removal
-  guard, the stop/app-exit flush, creator/tracker/adopt command validation,
-  stale tracker cleanup, and persisted settlement limits.
-- UI: **368 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
-  chunk warnings only), including the period statement and stake-health panels,
-  creator, adoption, tracker, catalog, SelectField and settings panels.
+- Desktop settlement and tools: **211 Tauri tests**, including the
+  journal/ledger/intents/worker, period statement/export, stake-health,
+  dust-consolidation, and payment-request persistence commands, startup
+  reconciliation, the removal guard, the stop/app-exit flush,
+  creator/tracker/adopt command validation, stale tracker cleanup, and
+  persisted settlement limits.
+- UI: **370 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+  chunk warnings only), including the period statement, stake-health, and
+  dust-consolidation panels, creator, adoption, tracker, catalog, SelectField
+  and settings panels.
 - Torrent tools: **38 tests** in `tools/torrent-tools`, including real HTTP
   tracker security tests, TLS and certificate reload, per-label rate limits,
   token validation, and the 2-seeder/1-leecher swarm.
