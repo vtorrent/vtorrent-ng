@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Check, Compass, Copy, Plus, Search, Users } from 'lucide-react'
+import { Bookmark, Check, Compass, Copy, Plus, Search, Star, Users } from 'lucide-react'
 import { formatInvokeError } from '../api'
 import SelectField from '../components/SelectField'
 import { addTorrent } from '../hooks/useNode'
+import {
+  readDiscoverList,
+  toggleDiscoverList,
+  type DiscoverListName,
+} from '../utils/discoverLists'
 import {
   getTorrentCatalogAvailability,
   listTorrentCatalog,
@@ -86,6 +91,17 @@ export default function DiscoverPage() {
   const [adding, setAdding] = useState('')
   const [added, setAdded] = useState('')
   const [copied, setCopied] = useState('')
+  const [favorites, setFavorites] = useState<string[]>(() => readDiscoverList('favorites'))
+  const [watchlist, setWatchlist] = useState<string[]>(() => readDiscoverList('watchlist'))
+  const [listFilter, setListFilter] = useState<'all' | DiscoverListName>('all')
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites])
+  const watchlistSet = useMemo(() => new Set(watchlist), [watchlist])
+
+  const toggleList = (list: DiscoverListName, infoHash: string) => {
+    const next = toggleDiscoverList(list, infoHash)
+    if (list === 'favorites') setFavorites(next)
+    else setWatchlist(next)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -121,6 +137,9 @@ export default function DiscoverPage() {
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase()
     const filtered = entries.filter(entry => {
+      const hash = entry.infoHash.toLowerCase()
+      if (listFilter === 'favorites' && !favoriteSet.has(hash)) return false
+      if (listFilter === 'watchlist' && !watchlistSet.has(hash)) return false
       if (category !== 'all' && entry.category !== category) return false
       if (!needle) return true
       return (
@@ -136,7 +155,7 @@ export default function DiscoverPage() {
       default:
         return filtered.sort((a, b) => b.announcedAt - a.announcedAt)
     }
-  }, [entries, query, category, sort])
+  }, [entries, query, category, sort, listFilter, favoriteSet, watchlistSet])
 
   const copyMagnet = async (entry: TorrentCatalogEntry) => {
     try {
@@ -217,6 +236,33 @@ export default function DiscoverPage() {
         />
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-700 p-1">
+          {([
+            { value: 'all', label: 'All' },
+            { value: 'favorites', label: `Favorites (${favorites.length})` },
+            { value: 'watchlist', label: `Watchlist (${watchlist.length})` },
+          ] as const).map(item => (
+            <button
+              key={item.value}
+              type="button"
+              aria-pressed={listFilter === item.value}
+              onClick={() => setListFilter(item.value)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                listFilter === item.value
+                  ? 'bg-vtorrent-500/15 text-vtorrent-300'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <span className="text-[11px] text-gray-400">
+          Favorites and watchlist are saved locally on this device.
+        </span>
+      </div>
+
       {error && (
         <p className="text-xs text-red-400" data-testid="discover-error">
           {error}
@@ -273,6 +319,50 @@ export default function DiscoverPage() {
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="p-2 rounded-lg text-gray-400 hover:text-amber-300 hover:bg-navy-800/60 transition-colors"
+                    data-testid={`discover-favorite-${entry.txid}`}
+                    aria-label={
+                      favoriteSet.has(entry.infoHash.toLowerCase())
+                        ? `Remove ${entry.name} from favorites`
+                        : `Add ${entry.name} to favorites`
+                    }
+                    aria-pressed={favoriteSet.has(entry.infoHash.toLowerCase())}
+                    title="Favorite (saved locally)"
+                    onClick={() => toggleList('favorites', entry.infoHash)}
+                  >
+                    <Star
+                      size={14}
+                      className={
+                        favoriteSet.has(entry.infoHash.toLowerCase())
+                          ? 'fill-amber-400 text-amber-400'
+                          : ''
+                      }
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    className="p-2 rounded-lg text-gray-400 hover:text-sky-300 hover:bg-navy-800/60 transition-colors"
+                    data-testid={`discover-watchlist-${entry.txid}`}
+                    aria-label={
+                      watchlistSet.has(entry.infoHash.toLowerCase())
+                        ? `Remove ${entry.name} from watchlist`
+                        : `Add ${entry.name} to watchlist`
+                    }
+                    aria-pressed={watchlistSet.has(entry.infoHash.toLowerCase())}
+                    title="Watchlist (saved locally)"
+                    onClick={() => toggleList('watchlist', entry.infoHash)}
+                  >
+                    <Bookmark
+                      size={14}
+                      className={
+                        watchlistSet.has(entry.infoHash.toLowerCase())
+                          ? 'fill-sky-400 text-sky-400'
+                          : ''
+                      }
+                    />
+                  </button>
                   <button
                     type="button"
                     className="btn-secondary text-xs flex items-center gap-1"
