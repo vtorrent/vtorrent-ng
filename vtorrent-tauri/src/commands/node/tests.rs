@@ -356,6 +356,20 @@ async fn wallet_statement_command_uses_desktop_wallet_addresses() {
         Some("desktop note")
     );
     assert_eq!(statement.total_in_sats, 5 * vtorrent_node::consensus::COIN);
+
+    let csv = export_wallet_statement(state.clone(), None, None, Some(true), "csv".into())
+        .await
+        .unwrap();
+    assert!(csv.starts_with(
+        "date,txid,direction,counterparty,amount_vtr,fee_vtr,confirmations,block_height,category,note\n"
+    ));
+    assert!(csv.contains("desktop note"));
+    let json = export_wallet_statement(state, None, None, Some(false), "json".into())
+        .await
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["transactions"][0]["txid"], hex::encode(txid));
+    assert!(parsed["transactions"][0].get("note").is_none());
 }
 
 #[tokio::test]

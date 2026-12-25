@@ -1533,6 +1533,25 @@ pub async fn get_activity(
         .collect())
 }
 
+fn wallet_statement_inputs(
+    state: &AppState,
+) -> Result<(Vec<String>, Vec<Vec<u8>>, Option<std::path::PathBuf>)> {
+    let wallet_guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
+    let wallet = wallet_guard
+        .as_ref()
+        .ok_or(TauriError::WalletNotInitialized)?;
+    let wallet_path = state
+        .wallet_path
+        .lock()
+        .map_err(|_| TauriError::WalletLocked)?
+        .clone();
+    Ok((
+        wallet_history_addresses(wallet),
+        wallet_history_scripts(wallet),
+        wallet_path,
+    ))
+}
+
 #[tauri::command]
 pub async fn get_wallet_statement(
     state: tauri::State<'_, AppState>,
@@ -1540,22 +1559,7 @@ pub async fn get_wallet_statement(
     to: Option<u64>,
     include_notes: Option<bool>,
 ) -> Result<vtorrent_rpc::handlers::statement::WalletStatement> {
-    let (addresses, scripts, wallet_path) = {
-        let wallet_guard = state.wallet.lock().map_err(|_| TauriError::WalletLocked)?;
-        let wallet = wallet_guard
-            .as_ref()
-            .ok_or(TauriError::WalletNotInitialized)?;
-        let wallet_path = state
-            .wallet_path
-            .lock()
-            .map_err(|_| TauriError::WalletLocked)?
-            .clone();
-        (
-            wallet_history_addresses(wallet),
-            wallet_history_scripts(wallet),
-            wallet_path,
-        )
-    };
+    let (addresses, scripts, wallet_path) = wallet_statement_inputs(state.inner())?;
     let guard = state.node.lock().await;
     let handle = guard
         .as_ref()
@@ -1572,6 +1576,35 @@ pub async fn get_wallet_statement(
     )
     .await?;
     Ok(statement.0)
+}
+
+#[tauri::command]
+pub async fn export_wallet_statement(
+    state: tauri::State<'_, AppState>,
+    from: Option<u64>,
+    to: Option<u64>,
+    include_notes: Option<bool>,
+    format: String,
+) -> Result<String> {
+    let (addresses, scripts, wallet_path) = wallet_statement_inputs(state.inner())?;
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    let rpc = std::sync::Arc::new(handle.rpc_state.clone());
+    Ok(
+        vtorrent_rpc::handlers::statement::build_wallet_statement_export(
+            &rpc,
+            &addresses,
+            &scripts,
+            wallet_path.as_deref(),
+            from,
+            to,
+            include_notes.unwrap_or(false),
+            &format,
+        )
+        .await?,
+    )
 }
 
 #[tauri::command]

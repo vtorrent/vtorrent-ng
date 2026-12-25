@@ -42,15 +42,7 @@ impl StatementOptions {
         let from = parse_timestamp(params.get("from"), "from")?;
         let to = parse_timestamp(params.get("to"), "to")?;
         validate_range(from, to)?;
-        let format = match params.get("format").map(String::as_str) {
-            None | Some("") | Some("json") => StatementFormat::Json,
-            Some("csv") => StatementFormat::Csv,
-            Some(other) => {
-                return Err(RpcError::BadRequest(format!(
-                    "unsupported statement format '{other}' (use json or csv)"
-                )))
-            }
-        };
+        let format = parse_format(params.get("format").map(String::as_str).unwrap_or("json"))?;
         let include_notes = parse_bool_flag(params.get("include_notes"), "include_notes")?;
         Ok(Self {
             from,
@@ -68,6 +60,16 @@ impl StatementOptions {
             include_notes,
             format: StatementFormat::Json,
         })
+    }
+}
+
+fn parse_format(raw: &str) -> RpcResult<StatementFormat> {
+    match raw {
+        "" | "json" => Ok(StatementFormat::Json),
+        "csv" => Ok(StatementFormat::Csv),
+        other => Err(RpcError::BadRequest(format!(
+            "unsupported statement format '{other}' (use json or csv)"
+        ))),
     }
 }
 
@@ -309,6 +311,38 @@ pub fn render_statement_csv(statement: &WalletStatement) -> String {
     csv
 }
 
+fn render_statement(statement: &WalletStatement, format: StatementFormat) -> RpcResult<String> {
+    match format {
+        StatementFormat::Csv => Ok(render_statement_csv(statement)),
+        StatementFormat::Json => serde_json::to_string_pretty(statement)
+            .map_err(|error| RpcError::Internal(format!("statement serialize failed: {error}"))),
+    }
+}
+
+/// Build a deterministic backend-rendered statement export for RPC/Tauri.
+pub async fn build_wallet_statement_export(
+    state: &AppState,
+    addresses: &[String],
+    scripts: &[Vec<u8>],
+    wallet_path: Option<&Path>,
+    from: Option<u64>,
+    to: Option<u64>,
+    include_notes: bool,
+    format: &str,
+) -> RpcResult<String> {
+    validate_range(from, to)?;
+    let format = parse_format(format.trim())?;
+    let options = StatementOptions {
+        from,
+        to,
+        include_notes,
+        format,
+    };
+    let statement =
+        build_wallet_statement(state, addresses, scripts, wallet_path, &options).await?;
+    render_statement(&statement, format)
+}
+
 /// GET /api/v1/wallet/statement
 pub async fn get_wallet_statement(
     State(state): State<Arc<AppState>>,
@@ -336,19 +370,17 @@ pub async fn get_wallet_statement(
                 ),
                 (header::CACHE_CONTROL, "no-store".to_string()),
             ],
-            render_statement_csv(&statement),
+            render_statement(&statement, StatementFormat::Csv)?,
         )
             .into_response());
     }
 
-    let body = serde_json::to_string_pretty(&statement)
-        .map_err(|error| RpcError::Internal(format!("statement serialize failed: {error}")))?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/json".to_string()),
             (header::CACHE_CONTROL, "no-store".to_string()),
         ],
-        body,
+        render_statement(&statement, StatementFormat::Json)?,
     )
         .into_response())
 }
