@@ -2336,6 +2336,29 @@ fn get_recent_transactions_by_address_scans_once_with_per_address_limits() {
 }
 
 #[test]
+fn find_addresses_with_outputs_scans_history_once_and_ignores_unused() {
+    let mut chain = Chain::new_regtest().unwrap();
+    let first = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+    let second = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+    let unused = "VGvDMCxJRh6spAZzZKnBZ4RRf1AANBhaHH";
+    chain.mint_to_address(first, 100).unwrap();
+    chain.mint_to_address(second, 200).unwrap();
+    chain.mint_to_address(first, 300).unwrap();
+
+    let found = chain.find_addresses_with_outputs(&[
+        first.to_string(),
+        first.to_string(),
+        second.to_string(),
+        unused.to_string(),
+        "not-an-address".to_string(),
+    ]);
+    assert_eq!(found.len(), 2);
+    assert!(found.contains(first));
+    assert!(found.contains(second));
+    assert!(!found.contains(unused));
+}
+
+#[test]
 fn test_wallet_statement_rows_and_coinstake_reward_resolve_pruned_bodies() {
     let mut chain = Chain::new().unwrap();
     chain.set_max_reorg_depth(4);

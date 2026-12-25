@@ -1381,6 +1381,49 @@ impl Chain {
         result
     }
 
+    /// Return the subset of `addresses` that appear in any transaction output
+    /// on the main chain, scanning full history from genesis to tip once.
+    ///
+    /// Outputs are enough to detect address use even after they are spent,
+    /// unlike a UTXO-only query. Missing pruned block bodies are skipped.
+    pub fn find_addresses_with_outputs(&self, addresses: &[String]) -> HashSet<String> {
+        if addresses.is_empty() {
+            return HashSet::new();
+        }
+        let mut seen = HashSet::new();
+        let mut candidates: HashMap<Vec<u8>, String> = HashMap::new();
+        for address in addresses {
+            if !seen.insert(address.clone()) {
+                continue;
+            }
+            let script = self.address_to_script(address);
+            if !script.is_empty() {
+                candidates.insert(script, address.clone());
+            }
+        }
+        if candidates.is_empty() {
+            return HashSet::new();
+        }
+        let mut found = HashSet::new();
+        let tip = self.best_height();
+        for height in (0..=tip).rev() {
+            let Some(block) = self.block_at_height_with_source(height) else {
+                continue;
+            };
+            for tx in &block.transactions {
+                for output in &tx.outputs {
+                    if let Some(address) = candidates.get(&output.script_pubkey) {
+                        found.insert(address.clone());
+                        if found.len() == candidates.len() {
+                            return found;
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// Return recent transactions for multiple addresses in one chain scan,
     /// newest first, with up to `limit_per_address` matched rows per address.
     /// Each tuple is `(address, txid, height, timestamp, direction, amount, fee)`.

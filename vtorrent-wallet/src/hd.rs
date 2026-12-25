@@ -1,14 +1,20 @@
-use secp256k1::{PublicKey, Scalar, Secp256k1, SecretKey};
+use std::sync::LazyLock;
+
+use secp256k1::{All, PublicKey, Scalar, Secp256k1, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{Result, WalletError};
+
+static SECP256K1: LazyLock<Secp256k1<All>> = LazyLock::new(Secp256k1::new);
 
 /// BIP44 coin type used for VTR HD derivation.
 pub const VTR_HD_COIN_TYPE: u32 = 198;
 /// Default consecutive-unused gap for HD discovery.
 pub const HD_GAP_LIMIT: u32 = 20;
+/// Largest configurable consecutive-unused gap.
+pub const HD_MAX_GAP_LIMIT: u32 = 1_000;
 /// Hard cap on derived indices per chain during discovery.
 pub const HD_MAX_SCAN_INDEX: u32 = 10_000;
 
@@ -49,7 +55,7 @@ pub struct HdAccount {
 
 impl HdAccount {
     pub fn derive_vtr_key(&self, chain: HdChain, index: u32) -> Result<DerivedHdKey> {
-        Mnemonic::from_phrase(&self.mnemonic)?.derive_vtr_key(chain, index)
+        HdKeyDeriver::from_account(self)?.derive_vtr_key(chain, index)
     }
 
     pub fn next_index(&self, chain: HdChain) -> u32 {
@@ -86,6 +92,24 @@ pub struct HdScanResult {
     pub change_next: u32,
 }
 
+/// Non-secret HD account status exposed to the desktop UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HdWalletStatus {
+    pub enabled: bool,
+    pub receive_next: u32,
+    pub change_next: u32,
+}
+
+impl HdWalletStatus {
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            receive_next: 0,
+            change_next: 0,
+        }
+    }
+}
+
 /// A key derived from the HD mnemonic. Debug output intentionally omits the WIF.
 #[derive(Clone)]
 pub struct DerivedHdKey {
@@ -111,8 +135,15 @@ struct ExtendedKey {
     chain_code: [u8; 32],
 }
 
-fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
-    let mut key_block = [0u8; 128];
+impl Drop for ExtendedKey {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+        self.chain_code.zeroize();
+    }
+}
+
+fn hmac_sha512(key: &[u8], data: &[u8]) -> Zeroizing<[u8; 64]> {
+    let mut key_block = Zeroizing::new([0u8; 128]);
     if key.len() > 128 {
         let digest = Sha512::digest(key);
         key_block[..64].copy_from_slice(&digest);
@@ -131,12 +162,12 @@ fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
     }
     outer.update(inner_hash);
     let result = outer.finalize();
-    let mut out = [0u8; 64];
+    let mut out = Zeroizing::new([0u8; 64]);
     out.copy_from_slice(&result);
     out
 }
 
-fn master_key(seed: &[u8; 64]) -> Result<ExtendedKey> {
+fn master_key(seed: &[u8]) -> Result<ExtendedKey> {
     let digest = hmac_sha512(b"Bitcoin seed", seed);
     SecretKey::from_slice(&digest[..32])
         .map_err(|error| WalletError::HdError(format!("invalid master key: {error}")))?;
@@ -148,22 +179,24 @@ fn master_key(seed: &[u8; 64]) -> Result<ExtendedKey> {
 }
 
 fn derive_child(parent: &ExtendedKey, index: u32) -> Result<ExtendedKey> {
-    let mut data = [0u8; 37];
+    let mut data = Zeroizing::new([0u8; 37]);
     if index & 0x8000_0000 != 0 {
         data[0] = 0;
         data[1..33].copy_from_slice(&parent.secret);
     } else {
         let secret = SecretKey::from_slice(&parent.secret)
             .map_err(|error| WalletError::HdError(error.to_string()))?;
-        let public = PublicKey::from_secret_key(&Secp256k1::new(), &secret);
+        let public = PublicKey::from_secret_key(&SECP256K1, &secret);
         data[..33].copy_from_slice(&public.serialize());
     }
     data[33..].copy_from_slice(&index.to_be_bytes());
-    let digest = hmac_sha512(&parent.chain_code, &data);
-    let tweak_bytes: [u8; 32] = digest[..32]
-        .try_into()
-        .map_err(|_| WalletError::HdError("invalid tweak length".into()))?;
-    let tweak = Scalar::from_be_bytes(tweak_bytes)
+    let digest = hmac_sha512(&parent.chain_code, &data[..]);
+    let tweak_bytes = Zeroizing::new(
+        digest[..32]
+            .try_into()
+            .map_err(|_| WalletError::HdError("invalid tweak length".into()))?,
+    );
+    let tweak = Scalar::from_be_bytes(*tweak_bytes)
         .map_err(|error| WalletError::HdError(format!("invalid child tweak: {error}")))?;
     let parent_secret = SecretKey::from_slice(&parent.secret)
         .map_err(|error| WalletError::HdError(error.to_string()))?;
@@ -177,44 +210,80 @@ fn derive_child(parent: &ExtendedKey, index: u32) -> Result<ExtendedKey> {
     Ok(ExtendedKey { secret, chain_code })
 }
 
-fn derive_path(seed: &[u8; 64], chain: HdChain, index: u32) -> Result<ExtendedKey> {
+fn derive_account_key(seed: &[u8]) -> Result<ExtendedKey> {
     let mut key = master_key(seed)?;
-    let change = match chain {
-        HdChain::Receive => 0,
-        HdChain::Change => 1,
-    };
     for component in [
         44 | 0x8000_0000,
         VTR_HD_COIN_TYPE | 0x8000_0000,
         0x8000_0000,
-        change,
-        index,
     ] {
         key = derive_child(&key, component)?;
     }
     Ok(key)
 }
 
+fn derived_from_extended(chain: HdChain, index: u32, key: &ExtendedKey) -> Result<DerivedHdKey> {
+    let secret = SecretKey::from_slice(&key.secret)
+        .map_err(|error| WalletError::HdError(error.to_string()))?;
+    let public = PublicKey::from_secret_key(&SECP256K1, &secret);
+    let address = vtorrent_core::address::Address::from_pubkey(
+        &public,
+        true,
+        vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
+    )
+    .to_string();
+    let private = vtorrent_core::keys::PrivateKey::from_bytes(key.secret, true)?;
+    let wif = private.to_wif(vtorrent_core::network::mainnet::SECRET_KEY_PREFIX);
+    Ok(DerivedHdKey {
+        chain,
+        index,
+        address,
+        wif: zeroize::Zeroizing::new(wif),
+    })
+}
+
+/// Caches the BIP39 seed and account/chain roots so scans derive each index
+/// without repeating PBKDF2 or hardened derivation.
+pub(crate) struct HdKeyDeriver {
+    receive_parent: ExtendedKey,
+    change_parent: ExtendedKey,
+}
+
+impl HdKeyDeriver {
+    pub(crate) fn from_mnemonic(mnemonic: &Mnemonic) -> Result<Self> {
+        let seed = mnemonic.to_seed()?;
+        Self::from_seed(&seed[..])
+    }
+
+    pub(crate) fn from_account(account: &HdAccount) -> Result<Self> {
+        let mnemonic = Mnemonic::from_phrase(&account.mnemonic)?;
+        Self::from_mnemonic(&mnemonic)
+    }
+
+    fn from_seed(seed: &[u8]) -> Result<Self> {
+        let account = derive_account_key(seed)?;
+        let receive_parent = derive_child(&account, 0)?;
+        let change_parent = derive_child(&account, 1)?;
+        Ok(Self {
+            receive_parent,
+            change_parent,
+        })
+    }
+
+    pub(crate) fn derive_vtr_key(&self, chain: HdChain, index: u32) -> Result<DerivedHdKey> {
+        let parent = match chain {
+            HdChain::Receive => &self.receive_parent,
+            HdChain::Change => &self.change_parent,
+        };
+        let key = derive_child(parent, index)?;
+        derived_from_extended(chain, index, &key)
+    }
+}
+
 impl Mnemonic {
     /// Derive a VTR key at `m/44'/198'/0'/<change>/<index>`.
     pub fn derive_vtr_key(&self, chain: HdChain, index: u32) -> Result<DerivedHdKey> {
-        let seed = self.to_seed()?;
-        let key = derive_path(&seed, chain, index)?;
-        let private = vtorrent_core::keys::PrivateKey::from_bytes(key.secret, true)?;
-        let public = private.public_key().map_err(WalletError::Core)?;
-        let address = vtorrent_core::address::Address::from_pubkey(
-            &public,
-            true,
-            vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
-        )
-        .to_string();
-        let wif = private.to_wif(vtorrent_core::network::mainnet::SECRET_KEY_PREFIX);
-        Ok(DerivedHdKey {
-            chain,
-            index,
-            address,
-            wif: zeroize::Zeroizing::new(wif),
-        })
+        HdKeyDeriver::from_mnemonic(self)?.derive_vtr_key(chain, index)
     }
 
     /// Generate a new 24-word mnemonic.
@@ -246,7 +315,7 @@ impl Mnemonic {
     ///
     /// Returned in a `Zeroizing` buffer: the seed is the root of all derived
     /// key material and must not be left in freed heap memory.
-    pub fn to_seed(&self) -> crate::error::Result<zeroize::Zeroizing<[u8; 64]>> {
+    pub fn to_seed(&self) -> crate::error::Result<Zeroizing<[u8; 64]>> {
         use bip39::Mnemonic as Bip39Mnemonic;
         let m = Bip39Mnemonic::parse_in_normalized(bip39::Language::English, &self.words)
             .map_err(|e| crate::error::WalletError::MnemonicError(e.to_string()))?;
@@ -308,5 +377,87 @@ mod tests {
         let account: HdAccount = serde_json::from_str(old).unwrap();
         assert_eq!(account.receive_next, 0);
         assert_eq!(account.change_next, 0);
+    }
+
+    #[test]
+    fn bip32_vector_one_matches_known_keys() {
+        let seed = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
+        ];
+        let master = master_key(&seed).unwrap();
+        assert_eq!(
+            hex::encode(master.secret),
+            "e8f32e723decf4051aefac8e2c93c9c5b214313817cdb01a1494b917c8436b35"
+        );
+        assert_eq!(
+            hex::encode(master.chain_code),
+            "873dff81c02f525623fd1fe5167eac3a55a049de3d314bb42ee227ffed37d508"
+        );
+        let hardened = derive_child(&master, 0x8000_0000).unwrap();
+        assert_eq!(
+            hex::encode(hardened.secret),
+            "edb2e14f9ee77d26dd93b4ecede8d16ed408ce149b6cd80b0715a2d911a0afea"
+        );
+        assert_eq!(
+            hex::encode(hardened.chain_code),
+            "47fdacbd0f1097043b78c63c20c34ef4ed9a111d980047ad16282c7ae6236141"
+        );
+        let next = derive_child(&hardened, 1).unwrap();
+        assert_eq!(
+            hex::encode(next.secret),
+            "3c6cb8d0f6a264c91ea8b5030fadaa8e538b020f0a387421a12de9319dc93368"
+        );
+        assert_eq!(
+            hex::encode(next.chain_code),
+            "2a7857631386ba23dacac34180dd1983734e444fdbf774041578e9b6adb37c19"
+        );
+    }
+
+    #[test]
+    fn bip44_fixed_vectors_match_independent_reference() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mnemonic = Mnemonic::from_phrase(phrase).unwrap();
+        let deriver = HdKeyDeriver::from_mnemonic(&mnemonic).unwrap();
+        let expected = [
+            (
+                HdChain::Receive,
+                0,
+                "VGvDMCxJRh6spAZzZKnBZ4RRf1AANBhaHH",
+                "WJCbktPpjqxixF9ftLwpJbHHWJFGayuC5iYAkzaH8rDKSBrfAcG5",
+            ),
+            (
+                HdChain::Receive,
+                1,
+                "VHZ1Qtgtk2MYD5s5s2Lg5ec5JgpvaH5peH",
+                "WLwxjKrBWJScTNWpFtB5x43q96asGPgDuTgPrDBNmzZHKCRiyk8w",
+            ),
+            (
+                HdChain::Receive,
+                25,
+                "VQkWPw2aYR6R1dsX5hvwCZr8GuK5tVZdtt",
+                "WJAaYKUDXVFWBN6g5K6KxqTUixShLZHWT6niFcZ3J6deG66wJohk",
+            ),
+            (
+                HdChain::Change,
+                0,
+                "VMZwM6dBSHJynyZNpnrkZcFRGzawbrBB4f",
+                "WSL9VR8ecYEqUPiypa57jTYChjAGPQRe1ExBprKEe7WvoZJ4WLqQ",
+            ),
+            (
+                HdChain::Change,
+                1,
+                "VVvf7yNt7wpHRFdhz9N8a5y7YYJ1jAhnZg",
+                "WRtzf4TYX3VeiwA5CCZFVV98GFnHGLE9N1PnKVwNkGivNJfxaSaD",
+            ),
+        ];
+        for (chain, index, address, wif) in expected {
+            let from_deriver = deriver.derive_vtr_key(chain, index).unwrap();
+            let from_mnemonic = mnemonic.derive_vtr_key(chain, index).unwrap();
+            assert_eq!(from_deriver.address, address);
+            assert_eq!(from_deriver.wif.as_str(), wif);
+            assert_eq!(from_mnemonic.address, address);
+            assert_eq!(from_mnemonic.wif.as_str(), wif);
+        }
     }
 }
