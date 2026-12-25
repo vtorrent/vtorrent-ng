@@ -84,6 +84,12 @@ non-HD keys are not derived from the mnemonic and must still be backed up as a
 WIF or a legacy `wallet.dat`. Do not rely on the mnemonic to recover legacy
 keys.
 
+In the desktop wallet, enabling or restoring HD requires the node to be stopped
+because it changes the BTC SPV seed. It is refused when the wallet has legacy,
+missing, unverifiable, or recorded BTC state history; use a new wallet for HD
+instead of switching the seed of an existing BTC wallet. The recovery phrase is
+shown once on enable and is never logged.
+
 ## Encrypted Wallet Recovery
 
 The legacy wallet uses:

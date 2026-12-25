@@ -1,7 +1,10 @@
 # HD Account Discovery (Gap-Limit Scan) — Design
 
-Status: DRAFT (no consensus change; wallet + RPC)
-Scope: `vtorrent-wallet` (`hd.rs`, wallet), `vtorrent-rpc`.
+Status: PARTIAL IMPLEMENTATION (`86e72855`, `631ae9ee`, `c0a3eb37`,
+`2958099a`, `f83867aa`; no consensus change; desktop wallet shipped, RPC
+hot-wallet pending)
+Scope: `vtorrent-wallet` (`hd.rs`, wallet), `vtorrent-node` (read-only history
+query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc` (pending).
 Motivation: `HdAccount` (`hd.rs:16`) stores only the **mnemonic + word count** —
 there is **no derivation index and no gap-limit scan**. So a restored HD wallet
 cannot find the addresses it previously used (it doesn't know how far the chain
@@ -11,12 +14,22 @@ import (`docs/watch-only-wallets-design.md`).
 
 ## 1. What exists
 
-- `HdAccount { mnemonic, word_count, created_at }` (`hd.rs:16`) — no index, no
-  address list, no scan.
-- `Mnemonic::generate/from_phrase` (`:37,47`), `to_seed` (`:65`).
-- Address derivation exists (`pubkey_to_vtorrent_address`); BIP84 derivation on
-  the BTC side (`vtorrent-btc/src/keys.rs`).
-- No gap-limit logic anywhere.
+- Wallet format v6 `HdAccount` stores the mnemonic, word count, `created_at`,
+  `receive_next`, and `change_next` (v1-v5 migrate with serde defaults).
+- BIP44 VTR derivation is `m/44'/198'/0'/{0,1}/i` using cached account/chain
+  roots and a static secp256k1 context; fixed BIP32 vector 1 and BIP44 VTR
+  address/WIF vectors are tested.
+- Gap-limit discovery scans both receive and change chains through
+  `Chain::find_addresses_with_outputs`, a single full-history output pass, and
+  imports only used keys within the configured gap (default 20, allowed 1-1000,
+  max index 10,000). Candidate scans derive addresses first and WIFs only for
+  imported keys. Next indices persist in the encrypted wallet.
+- The desktop Settings HD card supports enable, restore phrase + scan, generate
+  receive/change addresses, one-time phrase backup display, and scan. Enable or
+  restore stops the node, refuses wallets with legacy/missing/unverifiable or
+  recorded BTC state history, and creates initial BTC states for the new seed.
+- Watch-only xpub derivation, RPC hot-wallet adoption, and long-scan lock
+  yielding/an address index remain pending.
 
 ## 2. Design
 

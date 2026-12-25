@@ -1,11 +1,26 @@
 # Watch-Only Wallets — Design
 
-Status: DRAFT (no consensus change; wallet + RPC + UI)
-Scope: `vtorrent-wallet` (key model), `vtorrent-rpc` (import/query), `vtorrent-ui`.
+Status: PARTIAL IMPLEMENTATION (`86e72855`, `2958099a`, `f83867aa`; no
+consensus change; desktop single-address tracking shipped, xpub import and RPC
+hot-wallet parity pending)
+Scope: `vtorrent-wallet` (key model), `vtorrent-node` (read-only history
+query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc` (pending).
 Motivation: monitor balances without holding keys — for cold-staking setups
 (the hot node watches the cold wallet), for an accountant/observer, and for
 importing an external address. Pairs directly with
 `docs/cold-staking-p2cs-design.md`.
+
+## 0. Current implementation
+
+Wallet format v6 stores public-only `WatchOnlyEntry` records in the encrypted
+`WalletData.watch_only` list, separate from spendable `keys`. The desktop
+`get_addresses` command marks entries `watch_only`, the UI reports watched
+balances and address counts separately, hides Send, and excludes watched
+addresses from staking/legacy-claim selectors. Wallet APIs reject spendable
+duplicates, keep watched entries out of `all_wifs`/signing, remove a matching
+watched entry when HD discovery imports the same key, and reject non-empty
+xpub input with an explicit unsupported error. Xpub import/derivation and RPC
+hot-wallet parity remain pending.
 
 ## 1. Problem
 
