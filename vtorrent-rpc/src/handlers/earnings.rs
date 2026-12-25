@@ -127,11 +127,11 @@ pub(crate) async fn compute_earnings(
         // Bound the scan; a full address index is the proper long-term fix.
         const MAX_SCAN_BLOCKS: u32 = 200_000;
         while scanned < MAX_SCAN_BLOCKS {
-            let Some(block) = chain.get_block_at_height(height) else {
+            let Some(header) = chain.get_header_at_height(height) else {
                 break;
             };
             scanned += 1;
-            let ts = u64::from(block.header.timestamp);
+            let ts = u64::from(header.timestamp);
             if to_ts.is_some_and(|to| ts > to) {
                 if height == 0 {
                     break;
@@ -142,6 +142,13 @@ pub(crate) async fn compute_earnings(
             if from_ts.is_some_and(|from| ts < from) {
                 break;
             }
+            let Some(block) = chain.block_at_height_with_source(height) else {
+                if height == 0 {
+                    break;
+                }
+                height -= 1;
+                continue;
+            };
             if let Some(coinstake) = block
                 .transactions
                 .iter()

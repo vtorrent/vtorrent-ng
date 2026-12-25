@@ -230,8 +230,8 @@ export default function StatementPanel() {
 
           {statement.historyTruncated && (
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-              History scan starts at block {statement.scanFromHeight}; older transactions are not
-              included in this statement.
+              History is incomplete: this statement covers the available block bodies from height{' '}
+              {statement.scanFromHeight}; older or unavailable blocks are not included.
             </div>
           )}
 

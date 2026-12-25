@@ -2308,6 +2308,57 @@ fn test_get_transaction_owned_falls_back_for_a_pruned_transaction() {
 }
 
 #[test]
+fn test_wallet_statement_rows_and_coinstake_reward_resolve_pruned_bodies() {
+    let mut chain = Chain::new().unwrap();
+    chain.set_max_reorg_depth(4);
+    chain.set_block_body_cache(8);
+    let (hashes, blocks) = build_coinbase_chain(&mut chain, 30);
+    let script = blocks.get(&hashes[1]).unwrap().transactions[0].outputs[0]
+        .script_pubkey
+        .clone();
+
+    let unavailable = chain.get_wallet_statement_rows(&[], std::slice::from_ref(&script));
+    assert!(
+        unavailable.missing_block_bodies > 0,
+        "pruned bodies must be reported when no body source is attached"
+    );
+
+    chain.set_body_source(Arc::new(MapBodySource {
+        blocks: blocks.clone(),
+    }));
+    let scan = chain.get_wallet_statement_rows(&[], &[script.clone()]);
+    assert_eq!(scan.missing_block_bodies, 0);
+    assert_eq!(scan.rows.len(), 30);
+    assert_eq!(scan.rows.first().unwrap().height, 1);
+    assert_eq!(scan.rows.last().unwrap().height, 30);
+    assert!(scan.rows.windows(2).all(|pair| {
+        (pair[0].height, pair[0].txid.as_str()) < (pair[1].height, pair[1].txid.as_str())
+    }));
+
+    let parent = &blocks.get(&hashes[5]).unwrap().transactions[0];
+    let staked = parent.outputs[0].value;
+    let coinstake = Transaction {
+        version: 1,
+        tx_type: TxType::Coinstake,
+        inputs: vec![TxInput {
+            prev_txid: parent.txid(),
+            prev_vout: 0,
+            script_sig: vec![],
+            sequence: u32::MAX,
+        }],
+        outputs: vec![TxOutput {
+            value: staked + 123,
+            script_pubkey: script,
+        }],
+        lock_time: 0,
+        claim_address: None,
+        claim_signature: None,
+        auth: Vec::new(),
+    };
+    assert_eq!(chain.coinstake_reward(&coinstake), Some(123));
+}
+
+#[test]
 fn test_duplicate_after_prune_is_still_duplicate() {
     let mut chain = Chain::new().unwrap();
     // Cache must exceed max_reorg_depth (100), which pins journals.

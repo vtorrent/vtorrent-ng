@@ -19,7 +19,7 @@ use crate::handlers::wallet::{
 };
 use crate::handlers::wallet_meta::{load_meta_for_wallet, WalletMeta};
 use crate::state::AppState;
-use vtorrent_node::chain::WalletStatementTx;
+use vtorrent_node::chain::{WalletStatementScan, WalletStatementTx};
 
 const COIN: u64 = 100_000_000;
 
@@ -183,10 +183,9 @@ fn category_for(row: &WalletStatementTx) -> &'static str {
 }
 
 pub(crate) fn assemble_statement(
-    rows: Vec<WalletStatementTx>,
+    scan: WalletStatementScan,
     tip_height: u32,
     tip_timestamp: u32,
-    scan_floor: u32,
     options: &StatementOptions,
     meta: &WalletMeta,
     earnings: EarningsSummary,
@@ -202,8 +201,10 @@ pub(crate) fn assemble_statement(
     let mut total_out_sats: u64 = 0;
     let mut total_fees_sats: u64 = 0;
     let mut transactions = Vec::new();
+    let scan_floor = scan.scan_floor;
+    let history_truncated = scan_floor > 0 || scan.missing_block_bodies > 0;
 
-    for row in rows {
+    for row in scan.rows {
         let timestamp = u64::from(row.timestamp);
         let net = row.received as i64 - row.sent as i64;
         if options.from.is_some_and(|from| timestamp < from) {
@@ -258,7 +259,7 @@ pub(crate) fn assemble_statement(
         as_of_height: tip_height,
         as_of_timestamp: tip_timestamp,
         scan_from_height: scan_floor,
-        history_truncated: scan_floor > 0,
+        history_truncated,
         opening_balance_sats,
         closing_balance_sats: opening_balance_sats + period_net_sats,
         total_in_sats,
@@ -291,21 +292,20 @@ pub async fn build_wallet_statement(
         Some(scripts),
     )
     .await;
-    let (rows, tip_height, tip_timestamp, scan_floor) = {
+    let (scan, tip_height, tip_timestamp) = {
         let chain = state.chain.lock().await;
         let tip = chain.best_height();
         let timestamp = chain
             .get_header_at_height(tip)
             .map(|header| header.timestamp)
             .unwrap_or(0);
-        let (rows, floor) = chain.get_wallet_statement_rows(addresses, scripts);
-        (rows, tip, timestamp, floor)
+        let scan = chain.get_wallet_statement_rows(addresses, scripts);
+        (scan, tip, timestamp)
     };
     Ok(assemble_statement(
-        rows,
+        scan,
         tip_height,
         tip_timestamp,
-        scan_floor,
         options,
         &meta,
         earnings,
@@ -443,6 +443,14 @@ mod tests {
         }
     }
 
+    fn scan(rows: Vec<WalletStatementTx>) -> WalletStatementScan {
+        WalletStatementScan {
+            rows,
+            scan_floor: 0,
+            missing_block_bodies: 0,
+        }
+    }
+
     fn empty_earnings() -> EarningsSummary {
         EarningsSummary {
             window: "custom".into(),
@@ -487,10 +495,9 @@ mod tests {
                 .collect(),
         };
         let statement = assemble_statement(
-            vec![receive, send, stake, after],
+            scan(vec![receive, send, stake, after]),
             4,
             400,
-            0,
             &options,
             &meta,
             empty_earnings(),
@@ -535,19 +542,17 @@ mod tests {
         };
 
         let hidden = assemble_statement(
-            vec![receive.clone()],
+            scan(vec![receive.clone()]),
             1,
             100,
-            0,
             &StatementOptions::json(None, None, false).unwrap(),
             &meta,
             empty_earnings(),
         );
         let shown = assemble_statement(
-            vec![receive],
+            scan(vec![receive]),
             1,
             100,
-            0,
             &StatementOptions::json(None, None, true).unwrap(),
             &meta,
             empty_earnings(),
@@ -568,6 +573,23 @@ mod tests {
         assert!(csv.contains("\"Alice, Inc\""));
         assert!(csv.contains("\"invoice \"\"42\"\"\""));
         assert!(csv.contains("0.00010000"));
+    }
+
+    #[test]
+    fn missing_block_bodies_mark_history_truncated() {
+        let statement = assemble_statement(
+            WalletStatementScan {
+                rows: Vec::new(),
+                scan_floor: 0,
+                missing_block_bodies: 1,
+            },
+            10,
+            100,
+            &StatementOptions::json(None, None, false).unwrap(),
+            &WalletMeta::default(),
+            empty_earnings(),
+        );
+        assert!(statement.history_truncated);
     }
 
     #[test]

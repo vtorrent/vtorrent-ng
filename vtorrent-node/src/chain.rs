@@ -48,6 +48,32 @@ pub struct WalletStatementTx {
     pub counterparty: Option<String>,
 }
 
+/// Result of scanning the bounded wallet statement history window.
+#[derive(Debug, Clone, Default)]
+pub struct WalletStatementScan {
+    pub rows: Vec<WalletStatementTx>,
+    pub scan_floor: u32,
+    pub missing_block_bodies: u32,
+}
+
+/// A block body either borrowed from the in-memory cache or loaded from the
+/// persistent `BlockBodySource`.
+pub enum BlockAtHeight<'a> {
+    Borrowed(&'a Block),
+    Stored(Block),
+}
+
+impl std::ops::Deref for BlockAtHeight<'_> {
+    type Target = Block;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            BlockAtHeight::Borrowed(block) => block,
+            BlockAtHeight::Stored(block) => block,
+        }
+    }
+}
+
 fn statement_script_address(script: &[u8]) -> Option<String> {
     let parsed = vtorrent_script::Script::from_bytes(script.to_vec()).ok()?;
     let version = vtorrent_core::network::legacy::PUBKEY_ADDRESS_PREFIX;
@@ -871,6 +897,21 @@ impl Chain {
             .and_then(|source| source.block_body_at_height(height))
     }
 
+    /// Get a main-chain block at a height, borrowing the cached body or loading
+    /// it from the persistent body source (falling back to lookup by hash for
+    /// sources that only implement hash lookup).
+    pub fn block_at_height_with_source(&self, height: u32) -> Option<BlockAtHeight<'_>> {
+        if let Some(block) = self.get_block_at_height(height) {
+            return Some(BlockAtHeight::Borrowed(block));
+        }
+        let hash = self.block_hash_at_height(height)?;
+        let source = self.body_source.as_ref()?;
+        let block = source
+            .block_body_at_height(height)
+            .or_else(|| source.block_body(&hash))?;
+        Some(BlockAtHeight::Stored(block))
+    }
+
     /// Set how many recent block bodies to retain in memory (`usize::MAX` =
     /// keep all). Takes effect on the next accepted block.
     pub fn set_block_body_cache(&mut self, cache: usize) {
@@ -1009,8 +1050,9 @@ impl Chain {
         }
         let total_output: u64 = tx.outputs.iter().map(|o| o.value).sum();
         let input = tx.inputs.first()?;
-        let (parent, _, _) = self.get_transaction(&input.prev_txid)?;
-        let staked = parent.outputs.get(input.prev_vout as usize)?.value;
+        let staked = self
+            .resolve_output_owned(&input.prev_txid, input.prev_vout)?
+            .value;
         total_output.checked_sub(staked)
     }
 
@@ -1289,7 +1331,7 @@ impl Chain {
         const MAX_SCAN_BLOCKS: u32 = 200_000;
         let floor = self.best_height().saturating_sub(MAX_SCAN_BLOCKS);
         for height in (floor..=self.best_height()).rev() {
-            let Some(block) = self.get_block_at_height(height) else {
+            let Some(block) = self.block_at_height_with_source(height) else {
                 continue;
             };
             for tx in block.transactions.iter().rev() {
@@ -1303,9 +1345,11 @@ impl Chain {
                     .inputs
                     .iter()
                     .filter_map(|input| {
-                        self.resolve_output(&input.prev_txid, input.prev_vout)
-                            .filter(|output| scripts.contains(&output.script_pubkey))
-                            .map(|output| output.value)
+                        let output =
+                            self.resolve_output_owned(&input.prev_txid, input.prev_vout)?;
+                        scripts
+                            .contains(&output.script_pubkey)
+                            .then_some(output.value)
                     })
                     .sum();
                 if received == 0 && sent == 0 {
@@ -1339,12 +1383,12 @@ impl Chain {
 
     /// Collect every confirmed transaction matching the wallet's addresses and
     /// scripts within the bounded history scan window, sorted deterministically
-    /// by `(block_height, txid)`. Returns the rows together with the scan floor.
+    /// by `(block_height, txid)`.
     pub fn get_wallet_statement_rows(
         &self,
         addresses: &[String],
         extra_scripts: &[Vec<u8>],
-    ) -> (Vec<WalletStatementTx>, u32) {
+    ) -> WalletStatementScan {
         const MAX_SCAN_BLOCKS: u32 = 200_000;
         let tip = self.best_height();
         let floor = tip.saturating_sub(MAX_SCAN_BLOCKS);
@@ -1360,15 +1404,26 @@ impl Chain {
                 .cloned(),
         );
         if own_scripts.is_empty() {
-            return (Vec::new(), floor);
+            return WalletStatementScan {
+                rows: Vec::new(),
+                scan_floor: floor,
+                missing_block_bodies: 0,
+            };
         }
 
-        let mut rows = Vec::new();
+        let mut scan = WalletStatementScan {
+            rows: Vec::new(),
+            scan_floor: floor,
+            missing_block_bodies: 0,
+        };
         for height in floor..=tip {
-            let Some(block) = self.get_block_at_height(height) else {
+            let Some(block) = self.block_at_height_with_source(height) else {
+                if self.get_header_at_height(height).is_some() {
+                    scan.missing_block_bodies = scan.missing_block_bodies.saturating_add(1);
+                }
                 continue;
             };
-            for tx in &block.transactions {
+            for tx in block.transactions.iter() {
                 let received: u64 = tx
                     .outputs
                     .iter()
@@ -1379,9 +1434,11 @@ impl Chain {
                     .inputs
                     .iter()
                     .filter_map(|input| {
-                        self.resolve_output(&input.prev_txid, input.prev_vout)
-                            .filter(|output| own_scripts.contains(&output.script_pubkey))
-                            .map(|output| output.value)
+                        let output =
+                            self.resolve_output_owned(&input.prev_txid, input.prev_vout)?;
+                        own_scripts
+                            .contains(&output.script_pubkey)
+                            .then_some(output.value)
                     })
                     .sum();
                 if received == 0 && sent == 0 {
@@ -1406,14 +1463,15 @@ impl Chain {
                         .and_then(|output| statement_script_address(&output.script_pubkey))
                 } else {
                     tx.inputs.iter().find_map(|input| {
-                        let output = self.resolve_output(&input.prev_txid, input.prev_vout)?;
+                        let output =
+                            self.resolve_output_owned(&input.prev_txid, input.prev_vout)?;
                         if own_scripts.contains(&output.script_pubkey) {
                             return None;
                         }
                         statement_script_address(&output.script_pubkey)
                     })
                 };
-                rows.push(WalletStatementTx {
+                scan.rows.push(WalletStatementTx {
                     txid: hex::encode(tx.txid()),
                     height,
                     timestamp: block.header.timestamp,
@@ -1427,8 +1485,9 @@ impl Chain {
                 });
             }
         }
-        rows.sort_by(|a, b| (a.height, &a.txid).cmp(&(b.height, &b.txid)));
-        (rows, floor)
+        scan.rows
+            .sort_by(|a, b| (a.height, &a.txid).cmp(&(b.height, &b.txid)));
+        scan
     }
 
     /// Compute the fee for a transaction as (sum of spent input values) - (sum
@@ -1441,20 +1500,37 @@ impl Chain {
         let input_sum: u64 = tx
             .inputs
             .iter()
-            .filter_map(|inp| self.resolve_output_value(&inp.prev_txid, inp.prev_vout))
+            .filter_map(|inp| {
+                self.resolve_output_owned(&inp.prev_txid, inp.prev_vout)
+                    .map(|output| output.value)
+            })
             .sum();
         input_sum.saturating_sub(total_out)
     }
 
-    /// Resolve the value of a previous output (txid, vout) from the main chain.
-    fn resolve_output_value(&self, txid: &[u8; 32], vout: u32) -> Option<u64> {
-        self.resolve_output(txid, vout).map(|output| output.value)
-    }
-
-    fn resolve_output(&self, txid: &[u8; 32], vout: u32) -> Option<&crate::block::TxOutput> {
-        let (block_hash, offset) = self.tx_index.get(txid)?;
-        let block = self.blocks.get(block_hash)?;
-        block.transactions.get(*offset)?.outputs.get(vout as usize)
+    /// Resolve a previous output by txid/vout, falling back to the persistent
+    /// body source when its block body has been pruned from memory.
+    fn resolve_output_owned(&self, txid: &[u8; 32], vout: u32) -> Option<crate::block::TxOutput> {
+        let (block_hash, offset) = self.tx_index.get(txid).copied()?;
+        if let Some(block) = self.blocks.get(&block_hash) {
+            return block
+                .transactions
+                .get(offset)?
+                .outputs
+                .get(vout as usize)
+                .cloned();
+        }
+        let source = self.body_source.as_ref()?;
+        let block = source.block_body(&block_hash).or_else(|| {
+            let height = *self.block_heights.get(&block_hash)?;
+            source.block_body_at_height(height)
+        })?;
+        block
+            .transactions
+            .get(offset)?
+            .outputs
+            .get(vout as usize)
+            .cloned()
     }
 
     /// Add a new block to the chain, handling forks and reorgs automatically.
