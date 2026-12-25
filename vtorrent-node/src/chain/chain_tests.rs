@@ -2326,7 +2326,7 @@ fn test_wallet_statement_rows_and_coinstake_reward_resolve_pruned_bodies() {
     chain.set_body_source(Arc::new(MapBodySource {
         blocks: blocks.clone(),
     }));
-    let scan = chain.get_wallet_statement_rows(&[], &[script.clone()]);
+    let scan = chain.get_wallet_statement_rows(&[], std::slice::from_ref(&script));
     assert_eq!(scan.missing_block_bodies, 0);
     assert_eq!(scan.rows.len(), 30);
     assert_eq!(scan.rows.first().unwrap().height, 1);
