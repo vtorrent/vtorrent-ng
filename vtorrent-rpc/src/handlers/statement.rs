@@ -61,6 +61,21 @@ impl StatementOptions {
             format: StatementFormat::Json,
         })
     }
+
+    pub fn export(
+        from: Option<u64>,
+        to: Option<u64>,
+        include_notes: bool,
+        format: &str,
+    ) -> RpcResult<Self> {
+        validate_range(from, to)?;
+        Ok(Self {
+            from,
+            to,
+            include_notes,
+            format: parse_format(format.trim())?,
+        })
+    }
 }
 
 fn parse_format(raw: &str) -> RpcResult<StatementFormat> {
@@ -325,22 +340,10 @@ pub async fn build_wallet_statement_export(
     addresses: &[String],
     scripts: &[Vec<u8>],
     wallet_path: Option<&Path>,
-    from: Option<u64>,
-    to: Option<u64>,
-    include_notes: bool,
-    format: &str,
+    options: &StatementOptions,
 ) -> RpcResult<String> {
-    validate_range(from, to)?;
-    let format = parse_format(format.trim())?;
-    let options = StatementOptions {
-        from,
-        to,
-        include_notes,
-        format,
-    };
-    let statement =
-        build_wallet_statement(state, addresses, scripts, wallet_path, &options).await?;
-    render_statement(&statement, format)
+    let statement = build_wallet_statement(state, addresses, scripts, wallet_path, options).await?;
+    render_statement(&statement, options.format)
 }
 
 /// GET /api/v1/wallet/statement
@@ -409,10 +412,8 @@ mod tests {
         txid: &str,
         height: u32,
         timestamp: u32,
-        tx_type: &str,
         direction: &str,
         amount: u64,
-        fee: u64,
         received: u64,
         sent: u64,
     ) -> WalletStatementTx {
@@ -420,10 +421,14 @@ mod tests {
             txid: txid.into(),
             height,
             timestamp,
-            tx_type: tx_type.into(),
+            tx_type: if direction == "stake" {
+                "coinstake".into()
+            } else {
+                "transfer".into()
+            },
             direction: direction.into(),
             amount,
-            fee,
+            fee: sent.saturating_sub(received).saturating_sub(amount),
             received,
             sent,
             counterparty: None,
@@ -456,11 +461,11 @@ mod tests {
 
     #[test]
     fn period_statement_balances_and_categories_are_consistent() {
-        let mut receive = row("aa", 1, 100, "transfer", "receive", 10_000, 0, 10_000, 0);
+        let mut receive = row("aa", 1, 100, "receive", 10_000, 10_000, 0);
         receive.counterparty = Some("Vsource".into());
-        let send = row("bb", 2, 200, "transfer", "send", 4_000, 500, 5_500, 10_000);
-        let stake = row("cc", 3, 300, "coinstake", "stake", 250, 0, 10_000, 9_750);
-        let after = row("dd", 4, 400, "transfer", "receive", 1_000, 0, 1_000, 0);
+        let send = row("bb", 2, 200, "send", 4_000, 5_500, 10_000);
+        let stake = row("cc", 3, 300, "stake", 250, 10_000, 9_750);
+        let after = row("dd", 4, 400, "receive", 1_000, 1_000, 0);
         let options = StatementOptions::json(Some(150), Some(350), false).unwrap();
         let meta = WalletMeta {
             contacts: vec![crate::handlers::wallet_meta::Contact {
@@ -507,7 +512,7 @@ mod tests {
 
     #[test]
     fn notes_are_opt_in_and_counterparty_uses_contact_name() {
-        let mut receive = row("aa", 1, 100, "transfer", "receive", 10_000, 0, 10_000, 0);
+        let mut receive = row("aa", 1, 100, "receive", 10_000, 10_000, 0);
         receive.counterparty = Some("Vsource".into());
         let meta = WalletMeta {
             contacts: vec![crate::handlers::wallet_meta::Contact {
