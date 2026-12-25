@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Copy, Plus, RefreshCw, TrendingUp, Coins, ArrowUpRight,
@@ -76,6 +76,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
   const [quote, setQuote] = useState<VtrQuote | null>(null)
   const [quoting, setQuoting] = useState(false)
   const [uriNotice, setUriNotice] = useState<string | null>(null)
+  const uriParseSeq = useRef(0)
 
   const amountSats = parseVtrAmount(amount)
   const isValid = toAddress.trim().length > 10 && amountSats > 0
@@ -288,6 +289,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
                   value={toAddress}
                   onChange={e => {
                     const value = e.target.value
+                    const sequence = ++uriParseSeq.current
                     setToAddress(value)
                     if (!value.startsWith('vtorrent:')) {
                       setUriNotice(null)
@@ -295,6 +297,7 @@ function SendModal({ onClose, onSent }: SendModalProps) {
                     }
                     void parsePaymentUri(value)
                       .then(parsed => {
+                        if (sequence !== uriParseSeq.current) return
                         setToAddress(parsed.address)
                         setAmount(parsed.amountSats == null ? '' : satsToVtr(parsed.amountSats))
                         setUriNotice(
@@ -305,7 +308,11 @@ function SendModal({ onClose, onSent }: SendModalProps) {
                         setStatus('idle')
                         setErrorMsg('')
                       })
-                      .catch(error => setErrorMsg(describeError(error, 'Invalid payment URI')))
+                      .catch(error => {
+                        if (sequence !== uriParseSeq.current) return
+                        setStatus('error')
+                        setErrorMsg(describeError(error, 'Invalid payment URI'))
+                      })
                   }}
                   placeholder="V… or Q…"
                   className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-400 focus:border-vtorrent-600 transition-colors"
