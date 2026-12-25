@@ -515,6 +515,25 @@ Returns current staking status.
 }
 ```
 
+### GET /api/v1/staking/health
+
+Read-only wallet stake-health view. Optional `?address=` overrides the
+default address, which is the active staking address when set and otherwise
+the hot-wallet change address. UTXOs are classified with the active chain
+consensus parameters (`eligible`, `immature`, `expired`, or `dust` below the
+minimum stake amount) and include coin age and next-eligible timing for
+immature outputs. Headline fields include total staked sats, eligible stake
+sats, `effective_stake_weight_sats` (equal to eligible stake weight),
+`eligible_fraction`, per-status counts/sats, dust count/sats, next maturity,
+and an expected daily reward estimate.
+
+`consolidation` carries read-only guidance: `recommended`,
+`dust_can_form_stakeable`, `min_output_sats`, a reason, post-stake timing
+guidance (including the coin-age reset warning), fee guidance, and
+common-input-ownership privacy guidance. It never sends or signs a
+transaction. The desktop app exposes the same read via Tauri
+`get_stake_health`.
+
 ### POST /api/v1/staking/start
 
 Start staking with the wallet.
