@@ -914,6 +914,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_payment_requests_persist_beside_wallet_path() {
+        let app = mock_app();
+        let state = app.state::<AppState>();
+        let dir = wallet_dir("payment-requests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wallet_path = dir.join("wallet.json");
+        let address = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+
+        let mut rpc = RpcAppState::new();
+        rpc.wallet_path = Some(wallet_path.clone());
+        *rpc.wallet_change_address.write().await = Some(address.to_string());
+        let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc,
+            network: "vtorrent-regtest".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop,
+            tasks: Default::default(),
+        });
+
+        let created = create_payment_request(
+            state.clone(),
+            Some(5_000_000),
+            Some("Rent".into()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let request_id = created.request.id.clone();
+        let file = wallet_path.with_file_name("payment_requests.json");
+        assert!(file.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        // A fresh RPC state pointing at the same wallet path reloads the sidecar.
+        let mut restarted = RpcAppState::new();
+        restarted.wallet_path = Some(wallet_path.clone());
+        *restarted.wallet_change_address.write().await = Some(address.to_string());
+        let (stop2, _stop_rx2) = tokio::sync::watch::channel(false);
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: restarted,
+            network: "vtorrent-regtest".into(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: stop2,
+            tasks: Default::default(),
+        });
+        let listed = list_payment_requests(state.clone()).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, request_id);
+    }
+
+    #[tokio::test]
     async fn submit_pqcs_governance_vote_builds_a_cold_key_vote() {
         let app = mock_app();
         let state = app.state::<AppState>();
