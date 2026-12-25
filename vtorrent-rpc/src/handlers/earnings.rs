@@ -5,6 +5,7 @@
 
 use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::error::RpcResult;
@@ -72,23 +73,53 @@ pub async fn get_earnings_summary(
     let window = query.window.unwrap_or_else(|| "30d".to_string());
     let now = vtorrent_core::time::now_secs();
     let from_ts = window_secs(&window).map(|age| now.saturating_sub(age));
-    let summary = compute_earnings(&state, window, from_ts, None).await;
+    let addresses = super::wallet::wallet_history_addresses(&state).await;
+    let scripts = super::wallet::wallet_history_scripts(&state).await;
+    let summary = compute_earnings(
+        &state,
+        window,
+        from_ts,
+        None,
+        Some(&addresses),
+        Some(&scripts),
+    )
+    .await;
     Ok(Json(summary))
 }
 
 /// Aggregate earnings for an explicit timestamp window. Used by the earnings
 /// endpoint and by period statements so both surfaces share one aggregation
-/// path.
+/// path. Staking rewards are scoped to the wallet's addresses/scripts.
 pub(crate) async fn compute_earnings(
     state: &AppState,
     window: String,
     from_ts: Option<u64>,
     to_ts: Option<u64>,
+    wallet_addresses: Option<&[String]>,
+    wallet_scripts: Option<&[Vec<u8>]>,
 ) -> EarningsSummary {
     // ── Staking: reuse the same coinstake scan as /staking/rewards ────────────
     let (staking, as_of_height) = {
         let chain = state.chain.lock().await;
         let tip = chain.best_height();
+        let staking_scope: Option<HashSet<Vec<u8>>> =
+            if wallet_addresses.is_some() || wallet_scripts.is_some() {
+                let mut scripts = HashSet::new();
+                for address in wallet_addresses.unwrap_or(&[]) {
+                    let script = chain.address_to_script(address);
+                    if !script.is_empty() {
+                        scripts.insert(script);
+                    }
+                }
+                for script in wallet_scripts.unwrap_or(&[]) {
+                    if !script.is_empty() {
+                        scripts.insert(script.clone());
+                    }
+                }
+                Some(scripts)
+            } else {
+                None
+            };
         let mut rewards_sats: u64 = 0;
         let mut blocks: u64 = 0;
         let mut height = tip;
@@ -116,9 +147,17 @@ pub(crate) async fn compute_earnings(
                 .iter()
                 .find(|tx| tx.tx_type == vtorrent_node::block::TxType::Coinstake)
             {
-                if let Some(reward_sats) = super::staking::coinstake_reward(&chain, coinstake) {
-                    rewards_sats = rewards_sats.saturating_add(reward_sats);
-                    blocks += 1;
+                let owned = staking_scope.as_ref().is_none_or(|scripts| {
+                    coinstake
+                        .outputs
+                        .iter()
+                        .any(|output| scripts.contains(&output.script_pubkey))
+                });
+                if owned {
+                    if let Some(reward_sats) = super::staking::coinstake_reward(&chain, coinstake) {
+                        rewards_sats = rewards_sats.saturating_add(reward_sats);
+                        blocks += 1;
+                    }
                 }
             }
             if height == 0 {
@@ -389,15 +428,17 @@ mod tests {
             book.add_order(order(1, 100));
             book.add_order(order(2, 500));
         }
-        let in_range = compute_earnings(&state, "custom".into(), Some(50), Some(200)).await;
+        let in_range =
+            compute_earnings(&state, "custom".into(), Some(50), Some(200), None, None).await;
         assert_eq!(in_range.torrents.sessions, 1);
         assert_eq!(in_range.torrents.earned_sats, 500);
         assert_eq!(in_range.torrents.paid_sats, 100);
         assert_eq!(in_range.swaps.open, 1);
-        let later = compute_earnings(&state, "custom".into(), Some(300), Some(600)).await;
+        let later =
+            compute_earnings(&state, "custom".into(), Some(300), Some(600), None, None).await;
         assert_eq!(later.torrents.sessions, 0);
         assert_eq!(later.swaps.open, 1);
-        let all = compute_earnings(&state, "all".into(), None, None).await;
+        let all = compute_earnings(&state, "all".into(), None, None, None, None).await;
         assert_eq!(all.torrents.sessions, 1);
         assert_eq!(all.swaps.open, 2);
     }

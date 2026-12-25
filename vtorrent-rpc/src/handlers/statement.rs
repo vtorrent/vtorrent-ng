@@ -282,7 +282,15 @@ pub async fn build_wallet_statement(
     } else {
         "all".to_string()
     };
-    let earnings = compute_earnings(state, window, options.from, options.to).await;
+    let earnings = compute_earnings(
+        state,
+        window,
+        options.from,
+        options.to,
+        Some(addresses),
+        Some(scripts),
+    )
+    .await;
     let (rows, tip_height, tip_timestamp, scan_floor) = {
         let chain = state.chain.lock().await;
         let tip = chain.best_height();
