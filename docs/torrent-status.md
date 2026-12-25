@@ -94,9 +94,10 @@ claim more than the shipped code.
   `other`. The indexer derives the publisher from the first input's public key
   and stores it with the listing. The desktop Discover page supports search,
   category filters, newest/name/size sorting, publisher filtering, duplicate
-  warnings, one-click add, and tracker scrape availability. Availability covers
-  HTTP and HTTPS trackers; UDP trackers show unknown. The availability result is
-  cached for one minute.
+  warnings, one-click add, tracker scrape availability, and locally saved
+  favorites/watchlist filters (device-local, public info hashes only). Availability
+  covers HTTP and HTTPS trackers; UDP trackers show unknown. The availability
+  result is cached for one minute.
 - **Download queue and per-torrent limits.** `AppState.max_active_downloads`
   (default 3) bounds concurrent engines. Waiting sessions use the `Waiting` state
   and a FIFO queue; the daemon and desktop run a supervisor that fills free slots
@@ -360,13 +361,14 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **376 tests**, including the earnings summary/CSV helper, period
+- Frontend: **381 tests**, including the earnings summary/CSV helper, period
   statement panel, Activity full-history exports, browser/desktop private save
-  flow, stake-health UTXO table and quote-bound dust-consolidation flow,
-  payment URI prefill with shared-parser race/error handling,
-  settlement-failure notice, port-mapping notices and preference, sequential
-  toggle, move action, SelectField reset/viewport placement/live
-  repositioning, and the full desktop session shape.
+  flow, Discover local favorites/watchlist persistence and filters, stake-health
+  UTXO table and quote-bound dust-consolidation flow, payment URI prefill with
+  shared-parser race/error handling, settlement-failure notice, port-mapping
+  notices and preference, sequential toggle, move action, SelectField
+  reset/viewport placement/live repositioning, and the full desktop session
+  shape.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`
@@ -387,10 +389,10 @@ claim more than the shipped code.
   startup reconciliation, the removal guard, the stop/app-exit flush,
   creator/tracker/adopt command validation, stale tracker cleanup, and
   persisted settlement limits.
-- UI: **376 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+- UI: **381 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
   chunk warnings only), including the period statement, Activity export,
-  stake-health, and quote-bound dust-consolidation panels, creator, adoption,
-  tracker, catalog, SelectField and settings panels.
+  Discover favorites/watchlist, stake-health, and quote-bound dust-consolidation
+  panels, creator, adoption, tracker, catalog, SelectField and settings panels.
 - Torrent tools: **38 tests** in `tools/torrent-tools`, including real HTTP
   tracker security tests, TLS and certificate reload, per-label rate limits,
   token validation, and the 2-seeder/1-leecher swarm.
