@@ -2308,6 +2308,34 @@ fn test_get_transaction_owned_falls_back_for_a_pruned_transaction() {
 }
 
 #[test]
+fn get_recent_transactions_by_address_scans_once_with_per_address_limits() {
+    let mut chain = Chain::new_regtest().unwrap();
+    let first = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+    let second = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+    chain.mint_to_address(first, 100).unwrap();
+    chain.mint_to_address(second, 200).unwrap();
+    chain.mint_to_address(first, 300).unwrap();
+
+    let rows = chain.get_recent_transactions_by_address(
+        &[first.to_string(), second.to_string(), first.to_string()],
+        2,
+    );
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].0, first);
+    assert_eq!(rows[0].4, "receive");
+    assert_eq!(rows[0].5, 300);
+    assert_eq!(rows[1].0, second);
+    assert_eq!(rows[1].5, 200);
+    assert_eq!(rows[2].0, first);
+    assert_eq!(rows[2].5, 100);
+
+    let limited = chain.get_recent_transactions_by_address(&[second.to_string()], 1);
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].0, second);
+    assert_eq!(limited[0].5, 200);
+}
+
+#[test]
 fn test_wallet_statement_rows_and_coinstake_reward_resolve_pruned_bodies() {
     let mut chain = Chain::new().unwrap();
     chain.set_max_reorg_depth(4);

@@ -3053,6 +3053,141 @@ async fn wallet_statement_reports_period_flows_and_deterministic_exports() {
 }
 
 #[tokio::test]
+async fn payment_requests_prefer_exact_amount_attribution() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new();
+    state.wallet_path = Some(dir.path().join("wallet.json"));
+    *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    let app = build_router(state.clone());
+    let address = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+
+    let (status, open) = post_json(
+        app.clone(),
+        "/api/v1/wallet/payment-request",
+        serde_json::json!({"address": address}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{open}");
+    let open_id = open["request"]["id"].as_str().unwrap().to_string();
+    let (status, exact) = post_json(
+        app.clone(),
+        "/api/v1/wallet/payment-request",
+        serde_json::json!({"address": address, "amount_sats": 5_000_000}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{exact}");
+    let exact_id = exact["request"]["id"].as_str().unwrap().to_string();
+
+    let script = vtorrent_wallet::tx_builder::output_script_for_address(address).unwrap();
+    {
+        let mut chain = state.chain.lock().await;
+        let mut mempool = state.mempool.lock().await;
+        vtorrent_node::testnet::build_testnet_block(&mut chain, &mut mempool, &script, 5_000_000)
+            .unwrap();
+    }
+    let (status, listed) = get(app.clone(), "/api/v1/wallet/payment-requests").await;
+    assert_eq!(status, StatusCode::OK);
+    let requests = listed.as_array().unwrap();
+    let exact_row = requests.iter().find(|row| row["id"] == exact_id).unwrap();
+    let open_row = requests.iter().find(|row| row["id"] == open_id).unwrap();
+    assert_eq!(exact_row["status"], "paid");
+    assert_eq!(exact_row["received_sats"], 5_000_000);
+    assert_eq!(open_row["status"], "pending");
+    assert_eq!(open_row["received_sats"], 0);
+    assert!(open_row["matched_txid"].is_null());
+}
+
+#[tokio::test]
+async fn payment_requests_match_on_time_payment_after_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let wallet_path = dir.path().join("wallet.json");
+    let mut state = AppState::new();
+    state.wallet_path = Some(wallet_path.clone());
+    *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    let app = build_router(state.clone());
+    let address = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+    let now = vtorrent_core::time::now_secs();
+    let store = serde_json::json!({
+        "version": 1,
+        "requests": [{
+            "id": "req-expired",
+            "address": address,
+            "amount_sats": 5_000_000,
+            "label": null,
+            "message": null,
+            "created_at": now - 100,
+            "expires_at": now - 10,
+            "status": "pending",
+            "matched_txid": null,
+            "received_sats": 0
+        }]
+    });
+    std::fs::write(
+        wallet_path.with_file_name("payment_requests.json"),
+        serde_json::to_vec(&store).unwrap(),
+    )
+    .unwrap();
+
+    let (status, listed) = get(app.clone(), "/api/v1/wallet/payment-requests").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed[0]["status"], "expired");
+
+    let script = vtorrent_wallet::tx_builder::output_script_for_address(address).unwrap();
+    {
+        use vtorrent_node::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
+        let mut chain = state.chain.lock().await;
+        let prev_hash = chain.best_hash().unwrap();
+        let prev_header = chain
+            .get_header_at_height(chain.best_height())
+            .unwrap()
+            .clone();
+        let height = chain.best_height() + 1;
+        let coinbase = Transaction {
+            version: 1,
+            tx_type: TxType::Coinbase,
+            inputs: vec![TxInput {
+                prev_txid: [0; 32],
+                prev_vout: u32::MAX,
+                script_sig: vec![height as u8],
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOutput {
+                value: 5_000_000,
+                script_pubkey: script,
+            }],
+            lock_time: height,
+            claim_address: None,
+            claim_signature: None,
+            auth: Vec::new(),
+        };
+        let mut block = Block {
+            header: BlockHeader {
+                version: 1,
+                prev_block_hash: prev_hash,
+                merkle_root: [0; 32],
+                utxo_root: [0; 32],
+                timestamp: (now - 20) as u32,
+                bits: vtorrent_node::genesis::GENESIS_BITS,
+                nonce: height,
+                stake_modifier: vtorrent_node::consensus::compute_stake_modifier(
+                    prev_header.stake_modifier,
+                    &prev_hash,
+                ),
+            },
+            transactions: vec![coinbase],
+        };
+        block.header.merkle_root = block.compute_merkle_root();
+        chain.add_block(block).unwrap();
+    }
+
+    let (status, listed) = get(app, "/api/v1/wallet/payment-requests").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed[0]["status"], "paid");
+    assert_eq!(listed[0]["received_sats"], 5_000_000);
+    assert!(listed[0]["matched_txid"].is_string());
+}
+
+#[tokio::test]
 async fn stake_health_endpoint_reports_wallet_utxo_maturity() {
     let state = AppState::new();
     let address = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";

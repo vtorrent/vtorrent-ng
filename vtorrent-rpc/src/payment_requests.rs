@@ -61,6 +61,61 @@ fn store_path(wallet_path: &Path) -> PathBuf {
     wallet_path.with_file_name("payment_requests.json")
 }
 
+fn quarantine_corrupt_store(
+    path: &Path,
+    bytes: &[u8],
+    stamp: u128,
+) -> std::result::Result<PathBuf, String> {
+    for attempt in 0..1000u32 {
+        let suffix = if attempt == 0 {
+            format!("json.corrupt.{stamp}")
+        } else {
+            format!("json.corrupt.{stamp}.{attempt}")
+        };
+        let candidate = path.with_extension(suffix);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&candidate) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "could not create quarantine file {}: {error}",
+                    candidate.display()
+                ))
+            }
+        };
+        if let Err(error) =
+            std::io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all())
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&candidate);
+            return Err(format!(
+                "could not write quarantine file {}: {error}",
+                candidate.display()
+            ));
+        }
+        drop(file);
+        if let Err(error) = std::fs::remove_file(path) {
+            let _ = std::fs::remove_file(&candidate);
+            return Err(format!(
+                "could not remove corrupt store after quarantine: {error}"
+            ));
+        }
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
+        }
+        return Ok(candidate);
+    }
+    Err("exhausted quarantine filename attempts".into())
+}
+
 fn load_store(path: &Path) -> RpcResult<Store> {
     match std::fs::read(path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
@@ -70,17 +125,18 @@ fn load_store(path: &Path) -> RpcResult<Store> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos();
-                let quarantine = path.with_extension(format!("json.corrupt.{stamp}"));
-                if let Err(rename_error) = std::fs::rename(path, &quarantine) {
-                    return Err(RpcError::Internal(format!(
-                        "payment request store is corrupt ({error}) and could not be quarantined: {rename_error}"
-                    )));
+                match quarantine_corrupt_store(path, &bytes, stamp) {
+                    Ok(quarantine) => {
+                        tracing::warn!(
+                            path = %quarantine.display(),
+                            "Quarantined corrupt payment request store; starting empty"
+                        );
+                        Ok(Store::default())
+                    }
+                    Err(quarantine_error) => Err(RpcError::Internal(format!(
+                        "payment request store is corrupt ({error}) and could not be quarantined: {quarantine_error}"
+                    ))),
                 }
-                tracing::warn!(
-                    path = %quarantine.display(),
-                    "Quarantined corrupt payment request store; starting empty"
-                );
-                Ok(Store::default())
             }
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
@@ -182,16 +238,11 @@ fn match_pending_requests(store: &mut Store, chain: &vtorrent_node::chain::Chain
     addresses.sort();
     addresses.dedup();
     let mut incoming: Vec<(String, String, u64, u64)> = Vec::new();
-    for address in addresses {
-        for (txid, _height, timestamp, tx_type, amount, _fee) in chain
-            .get_recent_transactions_for_addresses(
-                std::slice::from_ref(&address),
-                MATCH_LOOKBACK_TXS,
-            )
-        {
-            if tx_type == "receive" && amount > 0 {
-                incoming.push((address.clone(), txid, u64::from(timestamp), amount));
-            }
+    for (address, txid, _height, timestamp, tx_type, amount, _fee) in
+        chain.get_recent_transactions_by_address(&addresses, MATCH_LOOKBACK_TXS)
+    {
+        if tx_type == "receive" && amount > 0 {
+            incoming.push((address, txid, u64::from(timestamp), amount));
         }
     }
     let mut ordered: Vec<usize> = (0..store.requests.len()).collect();
@@ -429,6 +480,36 @@ mod tests {
         assert_eq!(std::fs::read(quarantined[0].path()).unwrap(), b"not json");
         save_store(&path, &Store::default()).unwrap();
         assert!(load_store(&path).unwrap().requests.is_empty());
+    }
+
+    #[test]
+    fn quarantine_filenames_do_not_overwrite_an_existing_quarantine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("payment_requests.json");
+        std::fs::write(&path, b"first corrupt payload").unwrap();
+        let first = quarantine_corrupt_store(&path, b"first corrupt payload", 42).unwrap();
+        assert_eq!(
+            first.file_name().unwrap(),
+            "payment_requests.json.corrupt.42"
+        );
+
+        std::fs::write(&path, b"second corrupt payload").unwrap();
+        let second = quarantine_corrupt_store(&path, b"second corrupt payload", 42).unwrap();
+        assert_eq!(
+            second.file_name().unwrap(),
+            "payment_requests.json.corrupt.42.1"
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), b"first corrupt payload");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second corrupt payload");
+        assert!(!path.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&second).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 
     #[test]

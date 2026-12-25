@@ -1381,6 +1381,103 @@ impl Chain {
         result
     }
 
+    /// Return recent transactions for multiple addresses in one chain scan,
+    /// newest first, with up to `limit_per_address` matched rows per address.
+    /// Each tuple is `(address, txid, height, timestamp, direction, amount, fee)`.
+    pub fn get_recent_transactions_by_address(
+        &self,
+        addresses: &[String],
+        limit_per_address: usize,
+    ) -> Vec<(String, String, u32, u32, String, u64, u64)> {
+        if limit_per_address == 0 || addresses.is_empty() {
+            return Vec::new();
+        }
+        let mut seen_addresses = HashSet::new();
+        let mut tracked: Vec<(String, Vec<u8>, usize)> = Vec::new();
+        for address in addresses {
+            if !seen_addresses.insert(address.clone()) {
+                continue;
+            }
+            let script = self.address_to_script(address);
+            if !script.is_empty() {
+                tracked.push((address.clone(), script, 0));
+            }
+        }
+        if tracked.is_empty() {
+            return Vec::new();
+        }
+
+        const MAX_SCAN_BLOCKS: u32 = 200_000;
+        let tip = self.best_height();
+        let floor = tip.saturating_sub(MAX_SCAN_BLOCKS);
+        let mut result = Vec::new();
+        let mut finished = 0usize;
+        for height in (floor..=tip).rev() {
+            let Some(block) = self.block_at_height_with_source(height) else {
+                continue;
+            };
+            for tx in block.transactions.iter().rev() {
+                let mut matches: Vec<(usize, u64, u64, bool)> = Vec::new();
+                for (index, (_address, script, count)) in tracked.iter().enumerate() {
+                    if *count >= limit_per_address {
+                        continue;
+                    }
+                    let received: u64 = tx
+                        .outputs
+                        .iter()
+                        .filter(|output| &output.script_pubkey == script)
+                        .map(|output| output.value)
+                        .sum();
+                    let sent: u64 = tx
+                        .inputs
+                        .iter()
+                        .filter_map(|input| {
+                            let output =
+                                self.resolve_output_owned(&input.prev_txid, input.prev_vout)?;
+                            (&output.script_pubkey == script).then_some(output.value)
+                        })
+                        .sum();
+                    if received == 0 && sent == 0 {
+                        continue;
+                    }
+                    matches.push((index, received, sent, tx.is_coinstake()));
+                }
+                if matches.is_empty() {
+                    continue;
+                }
+                let txid = hex::encode(tx.txid());
+                let fee = self.tx_fee(tx, tx.total_output());
+                for (index, received, sent, is_coinstake) in matches {
+                    let (direction, amount) = if is_coinstake {
+                        ("stake", received.saturating_sub(sent))
+                    } else if sent > 0 {
+                        ("send", sent.saturating_sub(received).saturating_sub(fee))
+                    } else {
+                        ("receive", received)
+                    };
+                    let (address, _script, count) = &mut tracked[index];
+                    result.push((
+                        address.clone(),
+                        txid.clone(),
+                        height,
+                        block.header.timestamp,
+                        direction.into(),
+                        amount,
+                        fee,
+                    ));
+                    *count += 1;
+                    if *count == limit_per_address {
+                        finished += 1;
+                    }
+                }
+                if finished == tracked.len() {
+                    return result;
+                }
+            }
+        }
+        result
+    }
+
     /// Collect every confirmed transaction matching the wallet's addresses and
     /// scripts within the bounded history scan window, sorted deterministically
     /// by `(block_height, txid)`.
