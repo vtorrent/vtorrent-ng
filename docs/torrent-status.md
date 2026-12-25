@@ -316,7 +316,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,584 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,589 passed, 0 failed, 15 ignored across 76 targets**.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -379,11 +379,11 @@ claim more than the shipped code.
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
   and restored the index after a restart.
-- Desktop settlement and tools: **209 Tauri tests**, including the
-  journal/ledger/intents/worker, period statement/export and stake-health
-  commands, startup reconciliation, the removal guard, the stop/app-exit
-  flush, creator/tracker/adopt command validation, stale tracker cleanup, and
-  persisted settlement limits.
+- Desktop settlement and tools: **210 Tauri tests**, including the
+  journal/ledger/intents/worker, period statement/export, stake-health, and
+  payment-request persistence commands, startup reconciliation, the removal
+  guard, the stop/app-exit flush, creator/tracker/adopt command validation,
+  stale tracker cleanup, and persisted settlement limits.
 - UI: **368 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
   chunk warnings only), including the period statement and stake-health panels,
   creator, adoption, tracker, catalog, SelectField and settings panels.

@@ -256,7 +256,11 @@ List stored requests and refresh their status. Confirmed receive transactions
 for the request address within `[created_at, expires_at]` are matched once by
 txid; exact amounts become `paid`, lower amounts `underpaid`, higher amounts
 `overpaid`, and unmatched requests past expiry become `expired`. An on-time
-payment still matches an already-expired unmatched request.
+payment still matches an already-expired unmatched request. Unique unmatched
+request addresses are scanned together in one bounded chain pass, with up to
+1,000 matching transactions retained per address. A corrupt sidecar is
+quarantined to a fresh `0600` file without overwriting an earlier quarantine,
+then treated as empty.
 
 ### POST /api/v1/wallet/payment-requests/match
 Explicitly refresh expiry and confirmed-payment matching, returning the same

@@ -63,7 +63,7 @@ capability gaps and their priorities.
 | `earnings-view-design.md` | — | **SHIPPED** (`4498fe5`): `GET /api/v1/earnings/summary` + Earnings page |
 | `notifications-design.md` | — | **SHIPPED**: toasts + feed over the event WS + swap-deadline alerts (`/swap/deadlines`) |
 | `atomic-swap-ux-design.md` | — | guided wizard + deadline tracker |
-| `payment-requests-design.md` | — | **PARTIAL** (`7ed7560`, `51c78c7b`, `9ff9e2d0`, `68ca3fbb`, `ae98ff48`, `efeffeb9`): VTR URI + receive QR + bounded request sidecar/matching + send-flow URI prefill; shared Rust URI validation shipped in UI with async race guard and invalid-URI errors |
+| `payment-requests-design.md` | — | **PARTIAL** (`7ed7560`, `51c78c7b`, `9ff9e2d0`, `68ca3fbb`, `ae98ff48`, `efeffeb9`, `5eab3b47`): VTR URI + receive QR + bounded request sidecar/matching + send-flow URI prefill; shared Rust URI validation shipped in UI with async race guard and invalid-URI errors; single-pass matching and quarantine-collision hardening shipped |
 | `wallet-organization-design.md` | — | **PARTIAL** (`5b86513`): contacts + tx notes shipped; desktop V/Q + stored cold-stake history and RPC V/Q + persisted cold-stake history/export fixed; multi-address RPC wallet pending |
 | `wallet-export-statements-design.md` | wallet-organization, earnings-view | **PARTIAL** (`314fb1a`, `585a9afa`, `f328658b`): CSV/JSON export; period statement summary/range exports and Earnings UI shipped; history-page export action pending |
 | `staking-efficiency-design.md` | — | **PARTIAL** (`a2244261`, `777540ab`): read-only stake health/UTXO maturity and consolidation guidance shipped; consolidation transaction/dust sweep pending |
