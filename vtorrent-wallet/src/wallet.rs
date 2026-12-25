@@ -20,7 +20,7 @@ use vtorrent_pq::{PqAddress, PqKeypair};
 use vtorrent_script;
 
 /// The wallet file format version.
-const WALLET_FORMAT_VERSION: u32 = 5;
+const WALLET_FORMAT_VERSION: u32 = 6;
 
 /// Oldest wallet version this build migrates on load.
 const MIN_SUPPORTED_WALLET_VERSION: u32 = 1;
@@ -93,6 +93,20 @@ impl std::fmt::Debug for PqKeyEntry {
     }
 }
 
+/// A public watched address. It never carries signing material.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WatchOnlyEntry {
+    pub address: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub xpub: Option<String>,
+    pub created_at: u64,
+    #[serde(default)]
+    pub balance: u64,
+}
+
 /// The plaintext wallet data (serialized to JSON before encryption).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +130,9 @@ pub struct WalletData {
     /// ML-DSA key entries. `#[serde(default)]` lets v1 wallets deserialize.
     #[serde(default)]
     pub pq_keys: Vec<PqKeyEntry>,
+    /// Public watch-only addresses. Never signable.
+    #[serde(default)]
+    pub watch_only: Vec<WatchOnlyEntry>,
     /// Default `Q…` receive address.
     #[serde(default)]
     pub default_pq_address: Option<String>,
@@ -470,6 +487,7 @@ impl Wallet {
                 cold_stake: Vec::new(),
                 pq_cold_stake: Vec::new(),
                 pq_keys: Vec::new(),
+                watch_only: Vec::new(),
                 default_pq_address: None,
                 chat_secrets: BTreeMap::new(),
                 created_at: now,
@@ -1433,9 +1451,39 @@ impl Wallet {
             mnemonic: phrase.clone().into(),
             word_count: 24,
             created_at: unix_now(),
+            receive_next: 0,
+            change_next: 0,
         });
         self.data.last_modified = unix_now();
         Ok(phrase)
+    }
+
+    /// Restore an HD account from an existing BIP39 phrase.
+    pub fn restore_hd_mnemonic(&mut self, phrase: &str) -> Result<()> {
+        let mnemonic = crate::hd::Mnemonic::from_phrase(phrase)?;
+        let word_count = mnemonic.phrase().split_whitespace().count();
+        if word_count != 12 && word_count != 24 {
+            return Err(WalletError::MnemonicError(
+                "HD mnemonic must contain 12 or 24 words".into(),
+            ));
+        }
+        if let Some(existing) = &self.data.hd {
+            if existing.mnemonic.as_str() == mnemonic.phrase() {
+                return Ok(());
+            }
+            return Err(WalletError::Serialization(
+                "wallet already has a different HD mnemonic".into(),
+            ));
+        }
+        self.data.hd = Some(crate::hd::HdAccount {
+            mnemonic: mnemonic.phrase().to_string().into(),
+            word_count,
+            created_at: unix_now(),
+            receive_next: 0,
+            change_next: 0,
+        });
+        self.data.last_modified = unix_now();
+        Ok(())
     }
 
     /// Whether this wallet has an HD account (mnemonic) set.
@@ -1446,6 +1494,221 @@ impl Wallet {
     /// Get the mnemonic phrase, if HD is enabled.
     pub fn mnemonic(&self) -> Option<&str> {
         self.data.hd.as_ref().map(|h| h.mnemonic.as_str())
+    }
+
+    /// Derive the next receive or change address from the HD mnemonic and
+    /// store its key in the encrypted wallet.
+    pub fn hd_next_address(&mut self, chain: crate::hd::HdChain) -> Result<String> {
+        let hd = self
+            .data
+            .hd
+            .as_ref()
+            .ok_or(WalletError::HdError("No HD mnemonic configured".into()))?;
+        let index = hd.next_index(chain);
+        if index >= crate::hd::HD_MAX_SCAN_INDEX {
+            return Err(WalletError::HdError(
+                "HD derivation index limit reached".into(),
+            ));
+        }
+        let key = hd.derive_vtr_key(chain, index)?;
+        let address = key.address.clone();
+        self.import_hd_key(&key);
+        let hd = self
+            .data
+            .hd
+            .as_mut()
+            .ok_or(WalletError::HdError("No HD mnemonic configured".into()))?;
+        hd.set_next_index(chain, index + 1);
+        self.data.last_modified = unix_now();
+        Ok(address)
+    }
+
+    /// Scan both HD chains with the standard consecutive-unused gap limit,
+    /// import every used derived key, and persist next indices in the v6 wallet.
+    pub fn scan_hd_addresses(
+        &mut self,
+        chain: &vtorrent_node::chain::Chain,
+        gap_limit: Option<u32>,
+    ) -> Result<crate::hd::HdScanResult> {
+        let gap_limit = gap_limit.unwrap_or(crate::hd::HD_GAP_LIMIT).clamp(1, 1_000);
+        let hd = self
+            .data
+            .hd
+            .clone()
+            .ok_or(WalletError::HdError("No HD mnemonic configured".into()))?;
+        let mnemonic = crate::hd::Mnemonic::from_phrase(&hd.mnemonic)?;
+        let mut receive_used = Vec::new();
+        let mut change_used = Vec::new();
+        for hd_chain in [crate::hd::HdChain::Receive, crate::hd::HdChain::Change] {
+            let existing_next = hd.next_index(hd_chain);
+            let mut used = Vec::new();
+            let mut highest_used: Option<u32> = None;
+            let mut consecutive_unused = 0u32;
+            let mut index = 0u32;
+            while index < crate::hd::HD_MAX_SCAN_INDEX {
+                let batch_end = index
+                    .saturating_add(gap_limit)
+                    .min(crate::hd::HD_MAX_SCAN_INDEX);
+                let mut keys = Vec::with_capacity((batch_end - index) as usize);
+                for candidate in index..batch_end {
+                    keys.push(mnemonic.derive_vtr_key(hd_chain, candidate)?);
+                }
+                let addresses: Vec<String> = keys.iter().map(|key| key.address.clone()).collect();
+                let used_addresses: std::collections::HashSet<String> = chain
+                    .get_recent_transactions_by_address(&addresses, 1)
+                    .into_iter()
+                    .map(|row| row.0)
+                    .collect();
+                let mut stop = false;
+                for key in keys {
+                    if used_addresses.contains(&key.address) {
+                        consecutive_unused = 0;
+                        highest_used = Some(key.index);
+                        used.push(key.index);
+                        self.import_hd_key(&key);
+                    } else {
+                        consecutive_unused = consecutive_unused.saturating_add(1);
+                        if consecutive_unused >= gap_limit {
+                            stop = true;
+                            break;
+                        }
+                    }
+                    index = key.index.saturating_add(1);
+                }
+                if stop || index >= crate::hd::HD_MAX_SCAN_INDEX {
+                    break;
+                }
+            }
+            let next = highest_used
+                .map(|value| value.saturating_add(1))
+                .unwrap_or(0)
+                .max(existing_next)
+                .min(crate::hd::HD_MAX_SCAN_INDEX);
+            if let Some(account) = self.data.hd.as_mut() {
+                account.set_next_index(hd_chain, next);
+            }
+            match hd_chain {
+                crate::hd::HdChain::Receive => receive_used = used,
+                crate::hd::HdChain::Change => change_used = used,
+            }
+        }
+        let hd = self
+            .data
+            .hd
+            .as_ref()
+            .ok_or(WalletError::HdError("No HD mnemonic configured".into()))?;
+        self.data.last_modified = unix_now();
+        Ok(crate::hd::HdScanResult {
+            receive_used,
+            change_used,
+            receive_next: hd.receive_next,
+            change_next: hd.change_next,
+        })
+    }
+
+    fn import_hd_key(&mut self, key: &crate::hd::DerivedHdKey) {
+        self.data
+            .watch_only
+            .retain(|entry| entry.address != key.address);
+        if !self
+            .data
+            .keys
+            .iter()
+            .any(|entry| entry.address == key.address)
+        {
+            self.data.keys.push(WalletKeyEntry {
+                address: key.address.clone(),
+                wif: key.wif.clone(),
+                is_legacy_import: false,
+                legacy_address: None,
+                label: Some(match key.chain {
+                    crate::hd::HdChain::Receive => format!("HD Receive #{}", key.index),
+                    crate::hd::HdChain::Change => format!("HD Change #{}", key.index),
+                }),
+                created_at: unix_now(),
+                balance: 0,
+            });
+        }
+        if self.data.default_address.is_none() {
+            self.data.default_address = Some(key.address.clone());
+        }
+    }
+
+    // ─── Watch-only ──────────────────────────────────────────────────────────
+
+    pub fn watch_only_entries(&self) -> &[WatchOnlyEntry] {
+        &self.data.watch_only
+    }
+
+    pub fn is_watch_only_address(&self, address: &str) -> bool {
+        self.data
+            .watch_only
+            .iter()
+            .any(|entry| entry.address == address)
+    }
+
+    pub fn add_watch_only_address(
+        &mut self,
+        address: &str,
+        label: Option<&str>,
+        xpub: Option<&str>,
+    ) -> Result<WatchOnlyEntry> {
+        let address = address.trim();
+        vtorrent_core::address::validate_vtr_address(address).map_err(WalletError::Core)?;
+        if xpub.is_some_and(|value| !value.trim().is_empty()) {
+            return Err(WalletError::HdError(
+                "xpub watch-only import is not supported yet".into(),
+            ));
+        }
+        if self.data.keys.iter().any(|key| key.address == address)
+            || self.data.pq_keys.iter().any(|key| key.address == address)
+            || self
+                .data
+                .default_pq_address
+                .as_deref()
+                .is_some_and(|pq| pq == address)
+        {
+            return Err(WalletError::Serialization(
+                "address is already a spendable wallet address".into(),
+            ));
+        }
+        if let Some(existing) = self
+            .data
+            .watch_only
+            .iter_mut()
+            .find(|entry| entry.address == address)
+        {
+            if label.is_some() {
+                existing.label = label.map(str::to_string);
+            }
+            if xpub.is_some() {
+                existing.xpub = xpub.map(str::to_string);
+            }
+            self.data.last_modified = unix_now();
+            return Ok(existing.clone());
+        }
+        let entry = WatchOnlyEntry {
+            address: address.to_string(),
+            label: label.map(str::to_string),
+            xpub: xpub.map(str::to_string),
+            created_at: unix_now(),
+            balance: 0,
+        };
+        self.data.watch_only.push(entry.clone());
+        self.data.last_modified = unix_now();
+        Ok(entry)
+    }
+
+    pub fn remove_watch_only_address(&mut self, address: &str) -> bool {
+        let before = self.data.watch_only.len();
+        self.data
+            .watch_only
+            .retain(|entry| entry.address != address.trim());
+        let removed = self.data.watch_only.len() != before;
+        if removed {
+            self.data.last_modified = unix_now();
+        }
+        removed
     }
 
     // ─── Serialization helpers ────────────────────────────────────────────────
@@ -1870,6 +2133,142 @@ mod tests {
         assert_eq!(mnemonic.split_whitespace().count(), 24);
         assert!(wallet.data.hd.is_some());
         assert!(wallet.has_hd());
+        let hd = wallet.data.hd.as_ref().unwrap();
+        assert_eq!(hd.receive_next, 0);
+        assert_eq!(hd.change_next, 0);
+    }
+
+    #[test]
+    fn v5_wallet_migrates_to_v6_with_default_hd_indices_and_empty_watch_only() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let wallet = Wallet::create("test-pass").unwrap();
+        let mut old_data = serde_json::to_value(wallet.data.clone()).unwrap();
+        old_data["version"] = serde_json::json!(5);
+        old_data.as_object_mut().unwrap().remove("watch_only");
+        old_data["hd"] = serde_json::json!({
+            "mnemonic": phrase,
+            "word_count": 12,
+            "created_at": 1
+        });
+        let plaintext = serde_json::to_vec(&old_data).unwrap();
+        let encrypted = encrypt_wallet(&plaintext, "test-pass").unwrap();
+        let old_json = serde_json::to_string(&WalletFile {
+            format_version: 5,
+            encrypted,
+        })
+        .unwrap();
+        let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
+        assert_eq!(loaded.data.version, 6);
+        assert!(loaded.data.watch_only.is_empty());
+        let hd = loaded.data.hd.as_ref().unwrap();
+        assert_eq!(hd.receive_next, 0);
+        assert_eq!(hd.change_next, 0);
+        let saved = loaded.to_json_file("test-pass").unwrap();
+        let reloaded = Wallet::from_json_file(&saved, "test-pass", None).unwrap();
+        assert_eq!(reloaded.data.version, 6);
+    }
+
+    #[test]
+    fn hd_gap_scan_discovers_receive_change_and_persists_next_indices() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mnemonic = crate::hd::Mnemonic::from_phrase(phrase).unwrap();
+        let mut chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        let used = [
+            (crate::hd::HdChain::Receive, 0),
+            (crate::hd::HdChain::Receive, 5),
+            (crate::hd::HdChain::Receive, 25),
+            (crate::hd::HdChain::Change, 2),
+        ];
+        for (hd_chain, index) in used {
+            let key = mnemonic.derive_vtr_key(hd_chain, index).unwrap();
+            chain.mint_to_address(&key.address, 10_000_000).unwrap();
+        }
+        let mut wallet = Wallet::create("test-pass").unwrap();
+        wallet.restore_hd_mnemonic(phrase).unwrap();
+        let scanned = wallet.scan_hd_addresses(&chain, None).unwrap();
+        assert_eq!(scanned.receive_used, vec![0, 5, 25]);
+        assert_eq!(scanned.change_used, vec![2]);
+        assert_eq!(scanned.receive_next, 26);
+        assert_eq!(scanned.change_next, 3);
+        for (hd_chain, index) in used {
+            let expected = mnemonic.derive_vtr_key(hd_chain, index).unwrap();
+            assert!(wallet.addresses().contains(&expected.address.as_str()));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.vtr");
+        wallet.save(&path).unwrap();
+        let mut reloaded = Wallet::load(&path, "test-pass", None).unwrap();
+        let hd = reloaded.data.hd.as_ref().unwrap();
+        assert_eq!(hd.receive_next, 26);
+        assert_eq!(hd.change_next, 3);
+        let next = reloaded
+            .hd_next_address(crate::hd::HdChain::Receive)
+            .unwrap();
+        assert_eq!(
+            next,
+            mnemonic
+                .derive_vtr_key(crate::hd::HdChain::Receive, 26)
+                .unwrap()
+                .address
+        );
+        assert_eq!(reloaded.data.hd.as_ref().unwrap().receive_next, 27);
+    }
+
+    #[test]
+    fn hd_gap_limit_stops_after_consecutive_unused_indices() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mnemonic = crate::hd::Mnemonic::from_phrase(phrase).unwrap();
+        let mut chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        for (hd_chain, index) in [
+            (crate::hd::HdChain::Receive, 0),
+            (crate::hd::HdChain::Receive, 21),
+        ] {
+            let key = mnemonic.derive_vtr_key(hd_chain, index).unwrap();
+            chain.mint_to_address(&key.address, 10_000_000).unwrap();
+        }
+        let mut wallet = Wallet::create("test-pass").unwrap();
+        wallet.restore_hd_mnemonic(phrase).unwrap();
+        let scanned = wallet.scan_hd_addresses(&chain, Some(20)).unwrap();
+        assert_eq!(scanned.receive_used, vec![0]);
+        assert_eq!(scanned.receive_next, 1);
+    }
+
+    #[test]
+    fn watch_only_entries_persist_without_becoming_spendable() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mnemonic = crate::hd::Mnemonic::from_phrase(phrase).unwrap();
+        let watched = mnemonic
+            .derive_vtr_key(crate::hd::HdChain::Receive, 100)
+            .unwrap()
+            .address;
+        let mut wallet = Wallet::create("test-pass").unwrap();
+        let entry = wallet
+            .add_watch_only_address(&watched, Some("Treasury"), None)
+            .unwrap();
+        assert_eq!(entry.address, watched);
+        assert_eq!(entry.label.as_deref(), Some("Treasury"));
+        assert!(wallet.is_watch_only_address(&watched));
+        assert!(!wallet.addresses().contains(&watched.as_str()));
+        assert!(wallet.wif_for_address(&watched).is_none());
+        let spendable = wallet.default_address().unwrap().to_string();
+        assert!(wallet
+            .add_watch_only_address(&spendable, None, None)
+            .is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.vtr");
+        wallet.save(&path).unwrap();
+        let mut loaded = Wallet::load(&path, "test-pass", None).unwrap();
+        assert_eq!(loaded.watch_only_entries().len(), 1);
+        assert_eq!(loaded.watch_only_entries()[0].address, watched);
+        assert_eq!(
+            loaded.watch_only_entries()[0].label.as_deref(),
+            Some("Treasury")
+        );
+        assert!(loaded.remove_watch_only_address(&watched));
+        assert!(loaded.watch_only_entries().is_empty());
+        assert!(!loaded.remove_watch_only_address(&watched));
     }
     #[test]
     fn cold_stake_keys_generate_p2cs() {
@@ -2088,11 +2487,11 @@ mod tests {
         .unwrap();
         let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
         assert_eq!(loaded.data.version, WALLET_FORMAT_VERSION);
-        assert_eq!(WALLET_FORMAT_VERSION, 5);
+        assert_eq!(WALLET_FORMAT_VERSION, 6);
         assert!(loaded.data.chat_secrets.is_empty());
         let saved = loaded.to_json_file("test-pass").unwrap();
         let reloaded = Wallet::from_json_file(&saved, "test-pass", None).unwrap();
-        assert_eq!(reloaded.data.version, 5);
+        assert_eq!(reloaded.data.version, 6);
         assert!(reloaded.data.chat_secrets.is_empty());
     }
 
@@ -2111,7 +2510,7 @@ mod tests {
         .unwrap();
         let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
         assert_eq!(loaded.data.version, WALLET_FORMAT_VERSION);
-        assert_eq!(WALLET_FORMAT_VERSION, 5);
+        assert_eq!(WALLET_FORMAT_VERSION, 6);
     }
 
     #[test]
