@@ -153,8 +153,9 @@ pub struct AddressInfo {
     pub label: String,
     pub balance: u64,
     pub is_legacy_import: bool,
-    /// `"p2pkh"` for V… keys, `"p2pqh"` for Q… ML-DSA keys.
+    /// `"p2pkh"` for V… keys, `"p2pqh"` for Q… ML-DSA keys, `"watch-only"` for watched addresses.
     pub kind: String,
+    pub watch_only: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -646,13 +647,97 @@ pub fn generate_address(state: State<AppState>, label: Option<String>) -> Result
         balance: 0,
         is_legacy_import: false,
         kind: "p2pkh".into(),
+        watch_only: false,
     })
 }
 
 #[tauri::command]
+pub fn add_watch_only_address(
+    state: State<'_, AppState>,
+    address: String,
+    label: Option<String>,
+    xpub: Option<String>,
+) -> Result<AddressInfo> {
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    let entry = wallet
+        .add_watch_only_address(&address, label.as_deref(), xpub.as_deref())
+        .map_err(TauriError::from)?;
+    persist_wallet(&state, wallet)?;
+    Ok(AddressInfo {
+        address: entry.address,
+        label: entry.label.unwrap_or_else(|| "Watch-only".into()),
+        balance: 0,
+        is_legacy_import: false,
+        kind: "watch-only".into(),
+        watch_only: true,
+    })
+}
+
+#[tauri::command]
+pub fn remove_watch_only_address(state: State<'_, AppState>, address: String) -> Result<bool> {
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    let removed = wallet.remove_watch_only_address(&address);
+    if removed {
+        persist_wallet(&state, wallet)?;
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn generate_hd_address(
+    state: State<'_, AppState>,
+    change: Option<bool>,
+) -> Result<AddressInfo> {
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    let chain = if change.unwrap_or(false) {
+        vtorrent_wallet::hd::HdChain::Change
+    } else {
+        vtorrent_wallet::hd::HdChain::Receive
+    };
+    let address = wallet.hd_next_address(chain).map_err(TauriError::from)?;
+    persist_wallet(&state, wallet)?;
+    Ok(AddressInfo {
+        address,
+        label: if change.unwrap_or(false) {
+            "HD Change".into()
+        } else {
+            "HD Receive".into()
+        },
+        balance: 0,
+        is_legacy_import: false,
+        kind: "p2pkh".into(),
+        watch_only: false,
+    })
+}
+
+#[tauri::command]
+pub async fn scan_hd_wallet(
+    state: State<'_, AppState>,
+    gap_limit: Option<u32>,
+) -> Result<vtorrent_wallet::hd::HdScanResult> {
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    let chain = handle.rpc_state.chain.lock().await;
+    let mut wallet_guard = state.wallet.lock().unwrap();
+    let wallet = wallet_guard
+        .as_mut()
+        .ok_or(TauriError::WalletNotInitialized)?;
+    let result = wallet
+        .scan_hd_addresses(&chain, gap_limit)
+        .map_err(TauriError::from)?;
+    persist_wallet(&state, wallet)?;
+    Ok(result)
+}
+
+#[tauri::command]
 pub async fn get_addresses(state: tauri::State<'_, AppState>) -> Result<Vec<AddressInfo>> {
-    // (address, label, cached balance, legacy import, pq script, kind)
-    type Entry = (String, String, u64, bool, Option<Vec<u8>>, String);
+    // (address, label, cached balance, legacy import, script override, kind, watch_only)
+    type Entry = (String, String, u64, bool, Option<Vec<u8>>, String, bool);
     let wallet_addrs: Vec<Entry> = {
         let guard = state.wallet.lock().unwrap();
         let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
@@ -667,12 +752,34 @@ pub async fn get_addresses(state: tauri::State<'_, AppState>) -> Result<Vec<Addr
                     is_legacy_import,
                     None,
                     "p2pkh".to_string(),
+                    false,
                 )
             })
             .collect();
         for (address, label, balance) in wallet.list_pq_addresses() {
             let script = wallet.pq_script_pubkey_for_address(&address);
-            entries.push((address, label, balance, false, script, "p2pqh".to_string()));
+            entries.push((
+                address,
+                label,
+                balance,
+                false,
+                script,
+                "p2pqh".to_string(),
+                false,
+            ));
+        }
+        for entry in wallet.watch_only_entries() {
+            let script =
+                vtorrent_wallet::tx_builder::output_script_for_address(&entry.address).ok();
+            entries.push((
+                entry.address.clone(),
+                entry.label.clone().unwrap_or_else(|| "Watch-only".into()),
+                entry.balance,
+                false,
+                script,
+                "watch-only".to_string(),
+                true,
+            ));
         }
         entries
     };
@@ -685,8 +792,8 @@ pub async fn get_addresses(state: tauri::State<'_, AppState>) -> Result<Vec<Addr
         let chain = chain.lock().await;
         wallet_addrs
             .iter()
-            .map(|(address, _, _, _, pq_script, _)| {
-                if let Some(script) = pq_script {
+            .map(|(address, _, _, _, script, _, _)| {
+                if let Some(script) = script {
                     chain
                         .get_utxos_for_script(script)
                         .iter()
@@ -704,7 +811,7 @@ pub async fn get_addresses(state: tauri::State<'_, AppState>) -> Result<Vec<Addr
     } else {
         wallet_addrs
             .iter()
-            .map(|(_, _, bal, _, _, _)| *bal)
+            .map(|(_, _, bal, _, _, _, _)| *bal)
             .collect()
     };
 
@@ -712,12 +819,13 @@ pub async fn get_addresses(state: tauri::State<'_, AppState>) -> Result<Vec<Addr
         .into_iter()
         .zip(balances)
         .map(
-            |((address, label, _, is_legacy_import, _, kind), balance)| AddressInfo {
+            |((address, label, _, is_legacy_import, _, kind, watch_only), balance)| AddressInfo {
                 address,
                 label,
                 balance,
                 is_legacy_import,
                 kind,
+                watch_only,
             },
         )
         .collect())

@@ -30,6 +30,10 @@ fn main() {
             commands::repair_btc_state,
             // Address management
             commands::generate_address,
+            commands::generate_hd_address,
+            commands::scan_hd_wallet,
+            commands::add_watch_only_address,
+            commands::remove_watch_only_address,
             commands::get_addresses,
             // 2FA security
             commands::enable_2fa,

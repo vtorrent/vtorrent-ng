@@ -702,6 +702,93 @@ async fn consolidation_command_requires_and_accepts_2fa() {
 }
 
 #[tokio::test]
+async fn hd_scan_and_watch_only_commands_keep_watch_entries_public() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let mnemonic = vtorrent_wallet::hd::Mnemonic::from_phrase(phrase).unwrap();
+    let mut wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    wallet.restore_hd_mnemonic(phrase).unwrap();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path);
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        for (hd_chain, index) in [
+            (vtorrent_wallet::hd::HdChain::Receive, 0),
+            (vtorrent_wallet::hd::HdChain::Receive, 3),
+            (vtorrent_wallet::hd::HdChain::Change, 1),
+            (vtorrent_wallet::hd::HdChain::Receive, 50),
+        ] {
+            let address = mnemonic.derive_vtr_key(hd_chain, index).unwrap().address;
+            chain.mint_to_address(&address, 10_000_000).unwrap();
+        }
+    }
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let scanned = crate::commands::wallet::scan_hd_wallet(state.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(scanned.receive_used, vec![0, 3]);
+    assert_eq!(scanned.change_used, vec![1]);
+    assert_eq!(scanned.receive_next, 4);
+    assert_eq!(scanned.change_next, 2);
+
+    let watch_address = mnemonic
+        .derive_vtr_key(vtorrent_wallet::hd::HdChain::Receive, 50)
+        .unwrap()
+        .address;
+    let added = crate::commands::wallet::add_watch_only_address(
+        state.clone(),
+        watch_address.clone(),
+        Some("Treasury".into()),
+        None,
+    )
+    .unwrap();
+    assert!(added.watch_only);
+    let addresses = crate::commands::wallet::get_addresses(state.clone())
+        .await
+        .unwrap();
+    let watched = addresses
+        .iter()
+        .find(|entry| entry.address == watch_address)
+        .unwrap();
+    assert!(watched.watch_only);
+    assert_eq!(watched.balance, 10_000_000);
+    assert_eq!(watched.label, "Treasury");
+    assert!(addresses
+        .iter()
+        .filter(|entry| entry.address != watch_address)
+        .all(|entry| !entry.watch_only));
+    assert!(crate::commands::wallet::remove_watch_only_address(
+        state.clone(),
+        watch_address.clone()
+    )
+    .unwrap());
+    let addresses = crate::commands::wallet::get_addresses(state).await.unwrap();
+    assert!(addresses.iter().all(|entry| entry.address != watch_address));
+}
+
+#[tokio::test]
 async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     use std::sync::atomic::Ordering;
     use tauri::Manager;
