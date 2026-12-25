@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ActivityPage from './ActivityPage'
@@ -34,6 +34,11 @@ const state = vi.hoisted(() => ({
   error: null as string | null,
 }))
 
+const backend = vi.hoisted(() => ({
+  exportStatement: vi.fn(),
+  save: vi.fn(),
+}))
+
 vi.mock('../hooks/useNode', () => ({
   useActivity: () => ({
     data: state.data,
@@ -41,6 +46,11 @@ vi.mock('../hooks/useNode', () => ({
     error: state.error,
     refresh: vi.fn(),
   }),
+  exportWalletStatement: backend.exportStatement,
+}))
+
+vi.mock('../utils/walletStatement', () => ({
+  saveWalletStatementFile: backend.save,
 }))
 
 vi.mock('../hooks/useWallet', () => ({
@@ -50,8 +60,16 @@ vi.mock('../hooks/useWallet', () => ({
 describe('activity page', () => {
   afterEach(cleanup)
   beforeEach(() => {
+    vi.resetAllMocks()
     state.data = items
     state.error = null
+    backend.exportStatement.mockResolvedValue('{"transactions":[]}')
+    backend.save.mockImplementation(
+      async (_options: unknown, fetchText: () => Promise<string>) => {
+        await fetchText()
+        return 'vtorrent-statement.csv'
+      }
+    )
   })
 
   it('shows confirmed and pending activity and opens details', () => {
@@ -91,6 +109,36 @@ describe('activity page', () => {
     })
     expect(screen.queryByText('confirmed-tx')).not.toBeInTheDocument()
     expect(screen.getByText('pending-tx')).toBeInTheDocument()
+  })
+
+  it('exports full history as CSV using the shared save flow', async () => {
+    render(
+      <MemoryRouter initialEntries={['/activity']}>
+        <ActivityPage />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+    expect(await screen.findByText(/Exports include full confirmed financial history/)).toBeInTheDocument()
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenCalledWith(
+        expect.objectContaining({ format: 'csv' }),
+        expect.any(Function)
+      )
+    )
+    expect(backend.exportStatement).toHaveBeenCalledWith(
+      expect.objectContaining({ format: 'csv' })
+    )
+  })
+
+  it('shows an export failure instead of a false success', async () => {
+    backend.exportStatement.mockRejectedValueOnce(new Error('RPC down'))
+    render(
+      <MemoryRouter initialEntries={['/activity']}>
+        <ActivityPage />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+    expect(await screen.findByText('RPC down')).toBeInTheDocument()
   })
 })
 

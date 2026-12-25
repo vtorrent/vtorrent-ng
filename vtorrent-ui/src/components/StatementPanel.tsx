@@ -3,7 +3,7 @@ import { CalendarDays, Download, FileText, RefreshCw } from 'lucide-react'
 import { describeError } from '../api'
 import { formatVTR } from '../hooks/useWallet'
 import { exportWalletStatement, getWalletStatement, type WalletStatement } from '../hooks/useNode'
-import { downloadWalletStatement, type WalletStatementFormat } from '../utils/walletStatement'
+import { saveWalletStatementFile, type WalletStatementFormat } from '../utils/walletStatement'
 
 type PeriodPreset = 'month' | 'quarter' | 'year' | 'all'
 
@@ -90,13 +90,10 @@ export default function StatementPanel() {
     setExporting(format)
     setError(null)
     try {
-      const text = await exportWalletStatement({
-        from: fromTs,
-        to: toTs,
-        includeNotes,
-        format,
-      })
-      downloadWalletStatement(text, format)
+      await saveWalletStatementFile(
+        { from: fromTs, to: toTs, includeNotes, format },
+        () => exportWalletStatement({ from: fromTs, to: toTs, includeNotes, format })
+      )
     } catch (reason: unknown) {
       setError(describeError(reason, `Could not export statement as ${format.toUpperCase()}`))
     } finally {

@@ -8,7 +8,7 @@ import type { WalletStatement } from '../hooks/useNode'
 const backend = vi.hoisted(() => ({
   getStatement: vi.fn(),
   exportStatement: vi.fn(),
-  download: vi.fn(),
+  save: vi.fn(),
 }))
 
 vi.mock('../hooks/useNode', () => ({
@@ -17,7 +17,7 @@ vi.mock('../hooks/useNode', () => ({
 }))
 
 vi.mock('../utils/walletStatement', () => ({
-  downloadWalletStatement: backend.download,
+  saveWalletStatementFile: backend.save,
 }))
 
 vi.mock('../hooks/useWallet', () => ({
@@ -78,6 +78,12 @@ describe('StatementPanel', () => {
     backend.exportStatement.mockImplementation(async ({ format }: { format: string }) =>
       format === 'csv' ? 'date,txid\nabc,1\n' : '{"transactions":[]}'
     )
+    backend.save.mockImplementation(
+      async (_options: unknown, fetchText: () => Promise<string>) => {
+        await fetchText()
+        return 'vtorrent-statement.csv'
+      }
+    )
   })
   afterEach(cleanup)
 
@@ -97,7 +103,10 @@ describe('StatementPanel', () => {
     await screen.findByText(/as of block 12/)
     fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
     await waitFor(() =>
-      expect(backend.download).toHaveBeenCalledWith('date,txid\nabc,1\n', 'csv')
+      expect(backend.save).toHaveBeenCalledWith(
+        expect.objectContaining({ includeNotes: false, format: 'csv' }),
+        expect.any(Function)
+      )
     )
     expect(backend.exportStatement).toHaveBeenCalledWith(
       expect.objectContaining({ includeNotes: false, format: 'csv' })
@@ -105,7 +114,10 @@ describe('StatementPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Export JSON/ }))
     await waitFor(() =>
-      expect(backend.download).toHaveBeenCalledWith('{"transactions":[]}', 'json')
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ includeNotes: false, format: 'json' }),
+        expect.any(Function)
+      )
     )
     expect(backend.exportStatement).toHaveBeenLastCalledWith(
       expect.objectContaining({ includeNotes: false, format: 'json' })
@@ -118,7 +130,6 @@ describe('StatementPanel', () => {
     await screen.findByText(/as of block 12/)
     fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
     expect(await screen.findByText(/RPC down/)).toBeInTheDocument()
-    expect(backend.download).not.toHaveBeenCalled()
   })
 
   it('refetches with opt-in notes and supports the all-history preset', async () => {

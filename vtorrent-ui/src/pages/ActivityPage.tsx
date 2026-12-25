@@ -6,13 +6,19 @@ import {
   CheckCircle,
   Clock,
   Copy,
+  Download,
   RefreshCw,
   Search,
   TrendingUp,
   X,
 } from 'lucide-react'
+import { describeError } from '../api'
 import { formatVTR } from '../hooks/useWallet'
-import { useActivity, type ActivityItem } from '../hooks/useNode'
+import { exportWalletStatement, useActivity, type ActivityItem } from '../hooks/useNode'
+import {
+  saveWalletStatementFile,
+  type WalletStatementFormat,
+} from '../utils/walletStatement'
 
 type StatusFilter = 'all' | 'broadcast' | 'pending' | 'confirmed' | 'reorged' | 'failed'
 
@@ -60,6 +66,20 @@ export default function ActivityPage() {
     searchParams.get('txid')
   )
   const [copied, setCopied] = useState(false)
+  const [exportBusy, setExportBusy] = useState<WalletStatementFormat | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
+
+  const exportHistory = async (format: WalletStatementFormat) => {
+    setExportBusy(format)
+    setExportError(null)
+    try {
+      await saveWalletStatementFile({ format }, () => exportWalletStatement({ format }))
+    } catch (reason: unknown) {
+      setExportError(describeError(reason, `Could not export ${format.toUpperCase()}`))
+    } finally {
+      setExportBusy(null)
+    }
+  }
 
   const selected = selectedTxid
     ? activity.find(item => item.txid === selectedTxid) ?? null
@@ -93,16 +113,45 @@ export default function ActivityPage() {
             Confirmed and pending wallet transactions in one place.
           </p>
         </div>
-        <button
-          onClick={refresh}
-          disabled={loading}
-          className="p-2 rounded-lg text-gray-400 hover:text-gray-200 hover:bg-navy-800/60 transition-all"
-          title="Refresh activity"
-          aria-label="Refresh activity"
-        >
-          <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void exportHistory('csv')}
+            disabled={exportBusy !== null}
+            className="btn-secondary text-xs"
+            title="Export full confirmed history as CSV"
+          >
+            <Download size={13} /> {exportBusy === 'csv' ? 'Exporting…' : 'Export CSV'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void exportHistory('json')}
+            disabled={exportBusy !== null}
+            className="btn-secondary text-xs"
+            title="Export full confirmed history as JSON"
+          >
+            <Download size={13} /> {exportBusy === 'json' ? 'Exporting…' : 'Export JSON'}
+          </button>
+          <button
+            onClick={refresh}
+            disabled={loading}
+            className="p-2 rounded-lg text-gray-400 hover:text-gray-200 hover:bg-navy-800/60 transition-all"
+            title="Refresh activity"
+            aria-label="Refresh activity"
+          >
+            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+          </button>
+        </div>
       </div>
+
+      <p className="text-xs text-gray-400">
+        Exports include full confirmed financial history; treat files as sensitive. Use Earnings
+        for date-range period statements.
+      </p>
+
+      {exportError && (
+        <div className="text-xs text-red-400 card">{exportError}</div>
+      )}
 
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
