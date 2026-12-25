@@ -1275,6 +1275,21 @@ export interface StoredPaymentRequest {
   receivedSats: number
 }
 
+export interface ParsedPaymentUri {
+  address: string
+  amountSats: number | null
+  label: string | null
+  message: string | null
+  req: string | null
+}
+
+export async function parsePaymentUri(uri: string): Promise<ParsedPaymentUri> {
+  if (isTauri()) {
+    return camel(await tauriInvoke<unknown>('parse_payment_uri', { uri })) as ParsedPaymentUri
+  }
+  return camel(await rpcPost<unknown>('/api/v1/wallet/payment-uri/parse', { uri })) as ParsedPaymentUri
+}
+
 export async function listPaymentRequests(): Promise<StoredPaymentRequest[]> {
   if (isTauri()) {
     return camel(await tauriInvoke<unknown>('list_payment_requests')) as StoredPaymentRequest[]

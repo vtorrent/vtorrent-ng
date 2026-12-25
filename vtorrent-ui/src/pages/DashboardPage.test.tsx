@@ -50,6 +50,20 @@ vi.mock('../hooks/useNode', () => ({
     refresh: vi.fn(),
   }),
   createPaymentRequest: vi.fn(),
+  parsePaymentUri: vi.fn(async (uri: string) => {
+    const m = /^vtorrent:([^?]+)(?:\?(.*))?$/.exec(uri)
+    if (!m) throw new Error('invalid payment URI')
+    const q = new URLSearchParams(m[2] ?? '')
+    const amount = q.get('amount')
+    const exact = amount && /^\d*(\.\d{1,8})?$/.test(amount) ? Math.round(Number(amount) * 100_000_000) : null
+    return {
+      address: m[1],
+      amountSats: exact,
+      label: q.get('label'),
+      message: q.get('message'),
+      req: q.get('req'),
+    }
+  }),
   listPaymentRequests: vi.fn().mockResolvedValue([]),
   useStakingStatus: () => ({
     data: null,
@@ -150,31 +164,31 @@ describe('staking status card', () => {
     expect(screen.queryByText('Active')).not.toBeInTheDocument()
   })
 
-  it('prefills the send form from a vtorrent payment URI and warns to confirm the address', () => {
+  it('prefills the send form from a vtorrent payment URI and warns to confirm the address', async () => {
     render(<MemoryRouter><DashboardPage /></MemoryRouter>)
     fireEvent.click(screen.getByRole('button', { name: 'Send VTR' }))
     fireEvent.change(screen.getByLabelText('Recipient Address'), {
       target: { value: 'vtorrent:VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k?amount=1.5&label=Rent' },
     })
-    expect(screen.getByLabelText('Recipient Address')).toHaveValue('VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k')
+    await waitFor(() => expect(screen.getByLabelText('Recipient Address')).toHaveValue('VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k'))
     expect(screen.getByLabelText('Amount (VTR)')).toHaveValue('1.5')
     expect(screen.getByTestId('payment-uri-notice')).toHaveTextContent('Rent')
   })
 
-  it('clears stale URI amount and notice on manual edits and shows notice for address-only URIs', () => {
+  it('clears stale URI amount and notice on manual edits and shows notice for address-only URIs', async () => {
     render(<MemoryRouter><DashboardPage /></MemoryRouter>)
     fireEvent.click(screen.getByRole('button', { name: 'Send VTR' }))
     const recipient = screen.getByLabelText('Recipient Address')
     fireEvent.change(recipient, {
       target: { value: 'vtorrent:VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k?amount=1.5&label=Rent' },
     })
-    expect(screen.getByLabelText('Amount (VTR)')).toHaveValue('1.5')
+    await waitFor(() => expect(screen.getByLabelText('Amount (VTR)')).toHaveValue('1.5'))
     expect(screen.getByTestId('payment-uri-notice')).toHaveTextContent('Rent')
     fireEvent.change(recipient, {
       target: { value: 'vtorrent:VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k' },
     })
+    await waitFor(() => expect(screen.getByTestId('payment-uri-notice')).toHaveTextContent('Confirm the resolved address'))
     expect(screen.getByLabelText('Amount (VTR)')).toHaveValue('')
-    expect(screen.getByTestId('payment-uri-notice')).toHaveTextContent('Confirm the resolved address')
     fireEvent.change(recipient, { target: { value: 'VMANUALADDRESS1234567890' } })
     expect(screen.queryByTestId('payment-uri-notice')).not.toBeInTheDocument()
   })

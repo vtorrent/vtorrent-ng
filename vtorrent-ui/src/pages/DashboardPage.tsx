@@ -9,7 +9,7 @@ import { useNetwork } from '../hooks/useNetwork'
 import { useTestnetConfig } from '../hooks/useTestnetConfig'
 import TestnetStatusCard from '../components/TestnetStatusCard'
 import { formatInvokeError, describeError } from '../api'
-import { useTransactions, useNodeInfo, useStakingStatus, createPaymentRequest, listPaymentRequests, getWalletUtxos, type StoredPaymentRequest, type TxRecord, type WalletUtxo } from '../hooks/useNode'
+import { useTransactions, useNodeInfo, useStakingStatus, createPaymentRequest, listPaymentRequests, parsePaymentUri, getWalletUtxos, type StoredPaymentRequest, type TxRecord, type WalletUtxo } from '../hooks/useNode'
 import { useEffect } from 'react'
 import QRCode from 'qrcode.react'
 
@@ -58,34 +58,10 @@ interface SendModalProps {
 }
 
 
-interface ParsedVtrUri {
-  address: string
-  amount?: string
-  label?: string
-  message?: string
-}
-
-function parseVtrPaymentUri(raw: string): ParsedVtrUri | null {
-  if (!raw.startsWith('vtorrent:')) return null
-  const rest = raw.slice('vtorrent:'.length)
-  const [address, query = ''] = rest.split('?', 2)
-  if (!/^V[1-9A-HJ-NP-Za-km-z]{20,40}$/.test(address) && !/^Q[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(address)) {
-    return null
-  }
-  const parsed: ParsedVtrUri = { address }
-  for (const pair of query.split('&')) {
-    if (!pair) continue
-    const [key, value = ''] = pair.split('=', 2)
-    let decoded: string
-    try { decoded = decodeURIComponent(value) } catch { return null }
-    if (key === 'amount') {
-      if (!/^\d*(\.\d{1,8})?$/.test(decoded) || decoded === '.' ) return null
-      if (Number(decoded) > 20_000_000) return null
-      parsed.amount = decoded
-    } else if (key === 'label') parsed.label = decoded
-    else if (key === 'message') parsed.message = decoded
-  }
-  return parsed
+function satsToVtr(sats: number): string {
+  const whole = Math.floor(sats / 100_000_000)
+  const frac = String(sats % 100_000_000).padStart(8, '0').replace(/0+$/, '')
+  return frac ? `${whole}.${frac}` : String(whole)
 }
 
 function SendModal({ onClose, onSent }: SendModalProps) {
@@ -312,21 +288,24 @@ function SendModal({ onClose, onSent }: SendModalProps) {
                   value={toAddress}
                   onChange={e => {
                     const value = e.target.value
-                    const parsed = parseVtrPaymentUri(value)
-                    if (parsed) {
-                      setToAddress(parsed.address)
-                      setAmount(parsed.amount ?? '')
-                      setUriNotice(
-                        [parsed.label, parsed.message].filter(Boolean).join(' · ') ||
-                          'Confirm the resolved address before sending.'
-                      )
-                      setQuote(null)
-                      setStatus('idle')
-                      setErrorMsg('')
-                    } else {
-                      setToAddress(value)
-                      if (!value.startsWith('vtorrent:')) setUriNotice(null)
+                    setToAddress(value)
+                    if (!value.startsWith('vtorrent:')) {
+                      setUriNotice(null)
+                      return
                     }
+                    void parsePaymentUri(value)
+                      .then(parsed => {
+                        setToAddress(parsed.address)
+                        setAmount(parsed.amountSats == null ? '' : satsToVtr(parsed.amountSats))
+                        setUriNotice(
+                          [parsed.label, parsed.message].filter(Boolean).join(' · ') ||
+                            'Confirm the resolved address before sending.'
+                        )
+                        setQuote(null)
+                        setStatus('idle')
+                        setErrorMsg('')
+                      })
+                      .catch(error => setErrorMsg(describeError(error, 'Invalid payment URI')))
                   }}
                   placeholder="V… or Q…"
                   className="w-full bg-navy-800 border border-navy-700 rounded-lg px-3 py-2.5 text-sm text-white font-mono placeholder-gray-400 focus:border-vtorrent-600 transition-colors"
