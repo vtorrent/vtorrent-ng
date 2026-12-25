@@ -6,10 +6,12 @@ import EarningsPage from './EarningsPage'
 
 const backend = vi.hoisted(() => ({
   getSummary: vi.fn(),
+  getStatement: vi.fn(),
 }))
 
 vi.mock('../hooks/useNode', () => ({
   getEarningsSummary: backend.getSummary,
+  getWalletStatement: backend.getStatement,
 }))
 
 vi.mock('../hooks/useWallet', () => ({
@@ -37,6 +39,7 @@ function summary(failedSessions: number) {
 describe('EarningsPage payment failures', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    backend.getStatement.mockResolvedValue(null)
   })
   afterEach(cleanup)
 

@@ -3,6 +3,7 @@ import { describeError } from '../api'
 import { Coins, Zap, Download, ArrowLeftRight, RefreshCw } from 'lucide-react'
 import { formatVTR } from '../hooks/useWallet'
 import { getEarningsSummary, type EarningsSummary } from '../hooks/useNode'
+import StatementPanel from '../components/StatementPanel'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -147,6 +148,8 @@ export default function EarningsPage() {
           </div>
         </div>
       </div>
+
+      <StatementPanel />
 
       <p className="text-xs text-slate-400">
         Torrent earnings are net of payments to peers. Amounts are informational.

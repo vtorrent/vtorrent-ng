@@ -1235,6 +1235,62 @@ export async function getEarningsSummary(window = '30d'): Promise<EarningsSummar
   ) as EarningsSummary
 }
 
+export interface WalletStatementTransaction {
+  txid: string
+  blockHeight: number
+  timestamp: number
+  date: string
+  confirmations: number
+  direction: 'in' | 'out' | string
+  category: string
+  amountSats: number
+  amountVtr: string
+  feeSats: number
+  feeVtr: string
+  netSats: number
+  counterparty?: string | null
+  note?: string | null
+}
+
+export interface WalletStatement {
+  from: number | null
+  to: number | null
+  asOfHeight: number
+  asOfTimestamp: number
+  scanFromHeight: number
+  historyTruncated: boolean
+  openingBalanceSats: number
+  closingBalanceSats: number
+  totalInSats: number
+  totalOutSats: number
+  totalFeesSats: number
+  earnings: EarningsSummary
+  transactions: WalletStatementTransaction[]
+}
+
+/** Period statement summary and date-ranged transaction rows. */
+export async function getWalletStatement(params: {
+  from?: number
+  to?: number
+  includeNotes?: boolean
+} = {}): Promise<WalletStatement> {
+  if (isTauri()) {
+    return camel(
+      await tauriInvoke<WalletStatement>('get_wallet_statement', {
+        from: params.from ?? null,
+        to: params.to ?? null,
+        includeNotes: params.includeNotes ?? false,
+      })
+    ) as WalletStatement
+  }
+  const query = new URLSearchParams()
+  if (params.from != null) query.set('from', String(params.from))
+  if (params.to != null) query.set('to', String(params.to))
+  if (params.includeNotes) query.set('include_notes', '1')
+  const suffix = query.toString() ? `?${query.toString()}` : ''
+  return camel(await rpcGet<unknown>(`/api/v1/wallet/statement${suffix}`)) as WalletStatement
+}
+
 // ─── Payment requests ─────────────────────────────────────────────────────────
 
 export interface PaymentRequest {
