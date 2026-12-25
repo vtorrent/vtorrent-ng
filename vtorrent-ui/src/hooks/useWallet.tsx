@@ -213,6 +213,10 @@ function mockAddress(): string {
   ).join('')
 }
 
+let mockHdEnabled = false
+let mockHdReceiveNext = 0
+let mockHdChangeNext = 0
+
 async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   await new Promise(r => setTimeout(r, 400 + Math.random() * 400))
 
@@ -268,8 +272,15 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
     case 'remove_watch_only_address':
       return true as T
     case 'get_hd_status':
-      return { enabled: false, receive_next: 0, change_next: 0 } as T
+      return {
+        enabled: mockHdEnabled,
+        receive_next: mockHdReceiveNext,
+        change_next: mockHdChangeNext,
+      } as T
     case 'enable_hd_wallet':
+      mockHdEnabled = true
+      mockHdReceiveNext = 1
+      mockHdChangeNext = 0
       return {
         mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
         address: {
@@ -282,18 +293,33 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
         },
       } as T
     case 'restore_hd_wallet':
-      return { enabled: true, receive_next: 0, change_next: 0 } as T
-    case 'generate_hd_address':
+      mockHdEnabled = true
+      mockHdReceiveNext = 0
+      mockHdChangeNext = 0
+      return {
+        enabled: mockHdEnabled,
+        receive_next: mockHdReceiveNext,
+        change_next: mockHdChangeNext,
+      } as T
+    case 'generate_hd_address': {
+      const change = args?.change === true
+      const index = change ? mockHdChangeNext++ : mockHdReceiveNext++
       return {
         address: mockAddress(),
-        label: args?.change ? 'HD Change #0' : 'HD Receive #0',
+        label: `${change ? 'HD Change' : 'HD Receive'} #${index}`,
         balance: 0,
         is_legacy_import: false,
         kind: 'p2pkh',
         watch_only: false,
       } as T
+    }
     case 'scan_hd_wallet':
-      return { receive_used: [], change_used: [], receive_next: 0, change_next: 0 } as T
+      return {
+        receive_used: [],
+        change_used: [],
+        receive_next: mockHdReceiveNext,
+        change_next: mockHdChangeNext,
+      } as T
     case 'enable_2fa': {
       const secret = 'JBSWY3DPEHPK3PXP'
       const uri = `otpauth://totp/vTorrent-Wallet?secret=${secret}&issuer=vTorrent`

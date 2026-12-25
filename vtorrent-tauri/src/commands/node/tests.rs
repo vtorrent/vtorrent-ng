@@ -729,6 +729,49 @@ fn hd_wallet_enable_refuses_existing_btc_history() {
     assert!(!guard.as_ref().unwrap().has_hd());
 }
 
+#[test]
+fn hd_wallet_enable_refuses_unverifiable_btc_state() {
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let old_seed = wallet_btc_seed(&wallet).unwrap();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+
+    let missing = crate::commands::wallet::enable_hd_wallet(state.clone()).unwrap_err();
+    assert!(
+        matches!(missing, TauriError::InvalidInput(_)),
+        "{missing:?}"
+    );
+
+    create_initial_btc_states(&wallet_path, &old_seed).unwrap();
+    let legacy = dir.path().join("btc_utxos.json");
+    std::fs::write(&legacy, b"legacy").unwrap();
+    let legacy_error = crate::commands::wallet::enable_hd_wallet(state.clone()).unwrap_err();
+    assert!(
+        matches!(legacy_error, TauriError::BtcAssistedRecovery(_)),
+        "{legacy_error:?}"
+    );
+    std::fs::remove_file(&legacy).unwrap();
+
+    let mainnet = btc_utxo_path(Some(&wallet_path), bitcoin::Network::Bitcoin, &old_seed);
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&mainnet).unwrap()).unwrap();
+    value["rescan_required"] = serde_json::json!(true);
+    std::fs::write(&mainnet, serde_json::to_vec(&value).unwrap()).unwrap();
+    let rescan = crate::commands::wallet::enable_hd_wallet(state.clone()).unwrap_err();
+    assert!(matches!(rescan, TauriError::InvalidInput(_)), "{rescan:?}");
+    assert!(!state.wallet.lock().unwrap().as_ref().unwrap().has_hd());
+}
+
 #[tokio::test]
 async fn hd_wallet_enable_and_restore_require_the_node_stopped() {
     use crate::state::{NodeHandle, NodeTasks};
@@ -784,6 +827,7 @@ fn hd_wallet_enable_creates_receive_address_and_status() {
     let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
     let old_seed = wallet_btc_seed(&wallet).unwrap();
     wallet.save(&wallet_path).unwrap();
+    create_initial_btc_states(&wallet_path, &old_seed).unwrap();
     *state.wallet.lock().unwrap() = Some(wallet);
     *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
 
@@ -794,17 +838,34 @@ fn hd_wallet_enable_creates_receive_address_and_status() {
     assert!(result.address.address.starts_with('V'));
     assert_eq!(result.address.label, "HD Receive #0");
     assert!(!result.address.watch_only);
+    let debug = format!("{result:?}");
+    assert!(!debug.contains(&result.mnemonic));
+    assert!(debug.contains("REDACTED"));
     let status = crate::commands::wallet::get_hd_status(state.clone()).unwrap();
     assert!(status.enabled);
     assert_eq!(status.receive_next, 1);
     assert_eq!(status.change_next, 0);
     assert!(crate::commands::wallet::enable_hd_wallet(state.clone()).is_err());
 
+    let next_receive =
+        crate::commands::wallet::generate_hd_address(state.clone(), Some(false)).unwrap();
+    assert_eq!(next_receive.label, "HD Receive #1");
+    let next_change =
+        crate::commands::wallet::generate_hd_address(state.clone(), Some(true)).unwrap();
+    assert_eq!(next_change.label, "HD Change #0");
+    let status = crate::commands::wallet::get_hd_status(state.clone()).unwrap();
+    assert_eq!(status.receive_next, 2);
+    assert_eq!(status.change_next, 1);
+
     let reloaded = vtorrent_wallet::wallet::Wallet::load(&wallet_path, "test-pass", None).unwrap();
     assert_eq!(reloaded.mnemonic(), Some(result.mnemonic.as_str()));
     assert!(reloaded
         .addresses()
         .contains(&result.address.address.as_str()));
+    assert!(reloaded
+        .addresses()
+        .contains(&next_receive.address.as_str()));
+    assert!(reloaded.addresses().contains(&next_change.address.as_str()));
     let new_seed = wallet_btc_seed(&reloaded).unwrap();
     assert_ne!(new_seed, old_seed);
     for network in [bitcoin::Network::Bitcoin, bitcoin::Network::Regtest] {
@@ -828,7 +889,9 @@ async fn hd_wallet_restore_persists_and_scan_discovers_addresses() {
     let dir = tempfile::TempDir::new().unwrap();
     let wallet_path = dir.path().join("wallet.vtr");
     let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let old_seed = wallet_btc_seed(&wallet).unwrap();
     wallet.save(&wallet_path).unwrap();
+    create_initial_btc_states(&wallet_path, &old_seed).unwrap();
     *state.wallet.lock().unwrap() = Some(wallet);
     *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
     let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";

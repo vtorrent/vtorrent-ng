@@ -222,16 +222,20 @@ fn derive_account_key(seed: &[u8]) -> Result<ExtendedKey> {
     Ok(key)
 }
 
-fn derived_from_extended(chain: HdChain, index: u32, key: &ExtendedKey) -> Result<DerivedHdKey> {
+fn address_from_extended(key: &ExtendedKey) -> Result<String> {
     let secret = SecretKey::from_slice(&key.secret)
         .map_err(|error| WalletError::HdError(error.to_string()))?;
     let public = PublicKey::from_secret_key(&SECP256K1, &secret);
-    let address = vtorrent_core::address::Address::from_pubkey(
+    Ok(vtorrent_core::address::Address::from_pubkey(
         &public,
         true,
         vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
     )
-    .to_string();
+    .to_string())
+}
+
+fn derived_from_extended(chain: HdChain, index: u32, key: &ExtendedKey) -> Result<DerivedHdKey> {
+    let address = address_from_extended(key)?;
     let private = vtorrent_core::keys::PrivateKey::from_bytes(key.secret, true)?;
     let wif = private.to_wif(vtorrent_core::network::mainnet::SECRET_KEY_PREFIX);
     Ok(DerivedHdKey {
@@ -242,8 +246,8 @@ fn derived_from_extended(chain: HdChain, index: u32, key: &ExtendedKey) -> Resul
     })
 }
 
-/// Caches the BIP39 seed and account/chain roots so scans derive each index
-/// without repeating PBKDF2 or hardened derivation.
+/// Caches the account and receive/change chain roots derived from the mnemonic
+/// seed so scans derive each index without repeating PBKDF2 or hardened steps.
 pub(crate) struct HdKeyDeriver {
     receive_parent: ExtendedKey,
     change_parent: ExtendedKey,
@@ -270,12 +274,20 @@ impl HdKeyDeriver {
         })
     }
 
-    pub(crate) fn derive_vtr_key(&self, chain: HdChain, index: u32) -> Result<DerivedHdKey> {
-        let parent = match chain {
+    fn parent_for(&self, chain: HdChain) -> &ExtendedKey {
+        match chain {
             HdChain::Receive => &self.receive_parent,
             HdChain::Change => &self.change_parent,
-        };
-        let key = derive_child(parent, index)?;
+        }
+    }
+
+    pub(crate) fn derive_vtr_address(&self, chain: HdChain, index: u32) -> Result<String> {
+        let key = derive_child(self.parent_for(chain), index)?;
+        address_from_extended(&key)
+    }
+
+    pub(crate) fn derive_vtr_key(&self, chain: HdChain, index: u32) -> Result<DerivedHdKey> {
+        let key = derive_child(self.parent_for(chain), index)?;
         derived_from_extended(chain, index, &key)
     }
 }
@@ -452,6 +464,7 @@ mod tests {
             ),
         ];
         for (chain, index, address, wif) in expected {
+            assert_eq!(deriver.derive_vtr_address(chain, index).unwrap(), address);
             let from_deriver = deriver.derive_vtr_key(chain, index).unwrap();
             let from_mnemonic = mnemonic.derive_vtr_key(chain, index).unwrap();
             assert_eq!(from_deriver.address, address);

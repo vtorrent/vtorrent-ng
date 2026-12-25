@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn has_wallet_history_covers_every_state_indicator() {
+    assert!(!UtxoSet::new().has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.insert_direct(utxo("aa", 0, 1));
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.reserve("aa", 0);
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.reserve_utxo(utxo("aa", 0, 1));
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.reserve("aa", 0);
+    assert!(set.note_spend("aa", 0));
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.set_next_index(1);
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.set_last_scanned_height(1);
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.set_rescan_required(true);
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.set_birthday(Some(1));
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.set_last_scanned_tip(Some([7u8; 32]));
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.push_undo(UndoEntry {
+        height: 1,
+        created: vec![],
+        removed: vec![],
+    });
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.record_pending_removals(&[utxo("aa", 0, 1)], "txid", 1);
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.record_swap_transaction("txid".into(), vec![1]);
+    assert!(set.has_wallet_history());
+
+    let mut set = UtxoSet::new();
+    set.seen_funds = true;
+    assert!(set.has_wallet_history());
+}
+
+#[test]
 fn corrupt_pending_removals_fail_closed() {
     let dir = std::env::temp_dir().join(format!(
         "vtr-corrupt-pending-{}-{}",

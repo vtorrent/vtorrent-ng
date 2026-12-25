@@ -624,6 +624,25 @@ impl UtxoSet {
         self.seen_funds
     }
 
+    /// Whether any persisted or live reservation/scan state indicates prior
+    /// wallet activity. Used before changing the seed that scopes this state.
+    pub fn has_wallet_history(&self) -> bool {
+        !self.utxos.is_empty()
+            || !self.reserved.is_empty()
+            || !self.reserved_utxos.is_empty()
+            || !self.spent_reserved.is_empty()
+            || !self.pending_swap_transactions.is_empty()
+            || !self.swap_contracts.is_empty()
+            || self.next_index > 0
+            || self.last_scanned_height > 0
+            || self.rescan_required
+            || self.birthday.is_some()
+            || self.last_scanned_tip.is_some()
+            || !self.undo.is_empty()
+            || !self.pending_removals.is_empty()
+            || self.seen_funds
+    }
+
     pub fn remove(&mut self, txid: &str, vout: u32) {
         self.utxos.retain(|u| !(u.txid == txid && u.vout == vout));
     }

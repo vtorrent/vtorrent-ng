@@ -128,7 +128,14 @@ export default function SettingsPage() {
     }
   }
 
-  const nodeOptions = () => ({ network, seeds: parseSeeds(seeds) })
+  const nodeOptions = () => {
+    const options: { network: string; seeds: string[]; btcPeer?: string } = {
+      network,
+      seeds: parseSeeds(seeds),
+    }
+    if (appInfo?.btcPeer) options.btcPeer = appInfo.btcPeer
+    return options
+  }
 
   const enableHd = async () => {
     setHdBusy(true)
@@ -177,6 +184,7 @@ export default function SettingsPage() {
     setHdPhrase('')
     let stopped = false
     let restored = false
+    let restartFailed = false
     try {
       await stopNode()
       stopped = true
@@ -191,12 +199,13 @@ export default function SettingsPage() {
         try {
           await startNode(nodeOptions())
         } catch (error) {
+          restartFailed = true
           const message = formatInvokeError(error, 'Could not restart the node')
           setHdError(previous => (previous ? `${previous}; ${message}` : message))
         }
       }
     }
-    if (restored) {
+    if (restored && !restartFailed) {
       try {
         const result = await scanHdWallet()
         setHdStatus({

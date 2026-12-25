@@ -158,10 +158,19 @@ pub struct AddressInfo {
     pub watch_only: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct HdEnableResult {
     pub mnemonic: String,
     pub address: AddressInfo,
+}
+
+impl std::fmt::Debug for HdEnableResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HdEnableResult")
+            .field("mnemonic", &"[REDACTED]")
+            .field("address", &self.address)
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -713,8 +722,11 @@ fn ensure_node_stopped_for_hd(
 }
 
 fn check_btc_seed_change_is_safe(wallet: &Wallet, wallet_path: &std::path::Path) -> Result<()> {
-    let old_seed = crate::commands::node::wallet_btc_seed(wallet)
-        .ok_or_else(|| TauriError::Wallet("Wallet has no BTC identity key".into()))?;
+    crate::commands::node::ensure_no_legacy_btc_wallet(Some(wallet_path))?;
+    let old_seed = zeroize::Zeroizing::new(
+        crate::commands::node::wallet_btc_seed(wallet)
+            .ok_or_else(|| TauriError::Wallet("Wallet has no BTC identity key".into()))?,
+    );
     let mainnet = crate::commands::node::btc_utxo_path(
         Some(wallet_path),
         bitcoin::Network::Bitcoin,
@@ -744,24 +756,24 @@ fn check_btc_seed_change_is_safe(wallet: &Wallet, wallet_path: &std::path::Path)
     }
     for path in [mainnet, regtest] {
         if !path.exists() {
-            continue;
+            return Err(TauriError::InvalidInput(
+                "The existing BTC wallet state is missing; resolve the BTC state before enabling HD."
+                    .into(),
+            ));
         }
-        let state = vtorrent_btc::utxo::UtxoSet::load(&path).map_err(|error| {
+        vtorrent_btc::utxo::UtxoSet::validate_wallet_state(&path).map_err(|error| {
             TauriError::InvalidInput(format!(
-                "Cannot verify existing BTC wallet state before enabling HD: {error}. Preserve the files and resolve the BTC state first."
+                "Cannot verify the existing BTC wallet state before enabling HD: {error}. Preserve the files and resolve the BTC state first."
             ))
         })?;
-        let has_history = !state.list().is_empty()
-            || state.last_scanned_height() > 0
-            || state.next_index() > 0
-            || state.has_seen_funds()
-            || state.birthday().is_some()
-            || !state.pending_removals().is_empty()
-            || !state.swap_contracts().is_empty()
-            || !state.pending_swap_transactions().is_empty();
-        if has_history {
+        let state = vtorrent_btc::utxo::UtxoSet::load(&path).map_err(|error| {
+            TauriError::InvalidInput(format!(
+                "Cannot verify the existing BTC wallet state before enabling HD: {error}. Preserve the files and resolve the BTC state first."
+            ))
+        })?;
+        if state.has_wallet_history() {
             return Err(TauriError::InvalidInput(
-                "This wallet has existing BTC history. Enabling HD changes the BTC seed, so create a new wallet for HD instead of changing this wallet's BTC wallet."
+                "This wallet has recorded BTC state history. Enabling HD changes the BTC seed, so create a new wallet for HD instead of changing this wallet's BTC wallet."
                     .into(),
             ));
         }
@@ -790,7 +802,7 @@ pub fn enable_hd_wallet(state: State<'_, AppState>) -> Result<HdEnableResult> {
     }
     check_btc_seed_change_is_safe(wallet, &wallet_path)?;
     let mnemonic = vtorrent_wallet::hd::Mnemonic::generate().map_err(TauriError::from)?;
-    let phrase = mnemonic.phrase().to_string();
+    let phrase = zeroize::Zeroizing::new(mnemonic.phrase().to_string());
     let seed = mnemonic.to_seed().map_err(TauriError::from)?;
     crate::commands::node::create_initial_btc_states(&wallet_path, &seed)?;
     wallet
@@ -801,7 +813,7 @@ pub fn enable_hd_wallet(state: State<'_, AppState>) -> Result<HdEnableResult> {
         .map_err(TauriError::from)?;
     persist_wallet(&state, wallet)?;
     Ok(HdEnableResult {
-        mnemonic: phrase,
+        mnemonic: phrase.to_string(),
         address: AddressInfo {
             address,
             label: "HD Receive #0".into(),
@@ -903,6 +915,7 @@ pub async fn scan_hd_wallet(
             .clone()
     };
     let chain = chain.lock().await;
+    let _selection = state.lock_wallet_selection()?;
     let mut wallet_guard = state.wallet.lock().unwrap();
     let wallet = wallet_guard
         .as_mut()

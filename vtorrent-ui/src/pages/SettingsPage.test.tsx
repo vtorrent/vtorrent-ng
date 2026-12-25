@@ -188,6 +188,7 @@ describe('settings page', () => {
     expect(backend.startNode).toHaveBeenCalledWith({
       network: 'mainnet',
       seeds: [],
+      btcPeer: '127.0.0.1:18448',
     })
     expect(await screen.findByText(/HD account enabled/)).toBeInTheDocument()
   })

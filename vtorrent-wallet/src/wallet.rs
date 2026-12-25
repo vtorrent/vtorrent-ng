@@ -1555,36 +1555,40 @@ impl Wallet {
             .clone()
             .ok_or(WalletError::HdError("No HD mnemonic configured".into()))?;
         let deriver = crate::hd::HdKeyDeriver::from_account(&hd)?;
-        let receive_keys = (0..crate::hd::HD_MAX_SCAN_INDEX)
-            .map(|index| deriver.derive_vtr_key(crate::hd::HdChain::Receive, index))
+        let receive_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
+            .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Receive, index))
             .collect::<Result<Vec<_>>>()?;
-        let change_keys = (0..crate::hd::HD_MAX_SCAN_INDEX)
-            .map(|index| deriver.derive_vtr_key(crate::hd::HdChain::Change, index))
+        let change_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
+            .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Change, index))
             .collect::<Result<Vec<_>>>()?;
-        let mut candidates =
-            Vec::with_capacity(receive_keys.len().saturating_add(change_keys.len()));
-        candidates.extend(receive_keys.iter().map(|key| key.address.clone()));
-        candidates.extend(change_keys.iter().map(|key| key.address.clone()));
+        let mut candidates = Vec::with_capacity(
+            receive_addresses
+                .len()
+                .saturating_add(change_addresses.len()),
+        );
+        candidates.extend(receive_addresses.iter().cloned());
+        candidates.extend(change_addresses.iter().cloned());
         let active = chain.find_addresses_with_outputs(&candidates);
 
         let mut receive_used = Vec::new();
         let mut change_used = Vec::new();
-        let mut used_keys: Vec<&crate::hd::DerivedHdKey> = Vec::new();
+        let mut used_keys: Vec<(crate::hd::HdChain, u32)> = Vec::new();
         for hd_chain in [crate::hd::HdChain::Receive, crate::hd::HdChain::Change] {
-            let keys = match hd_chain {
-                crate::hd::HdChain::Receive => &receive_keys,
-                crate::hd::HdChain::Change => &change_keys,
+            let addresses = match hd_chain {
+                crate::hd::HdChain::Receive => &receive_addresses,
+                crate::hd::HdChain::Change => &change_addresses,
             };
             let existing_next = hd.next_index(hd_chain);
             let mut used = Vec::new();
             let mut highest_used: Option<u32> = None;
             let mut consecutive_unused = 0u32;
-            for key in keys {
-                if active.contains(&key.address) {
+            for (index, address) in addresses.iter().enumerate() {
+                let index = index as u32;
+                if active.contains(address) {
                     consecutive_unused = 0;
-                    highest_used = Some(key.index);
-                    used.push(key.index);
-                    used_keys.push(key);
+                    highest_used = Some(index);
+                    used.push(index);
+                    used_keys.push((hd_chain, index));
                 } else {
                     consecutive_unused = consecutive_unused.saturating_add(1);
                     if consecutive_unused >= gap_limit {
@@ -1605,8 +1609,9 @@ impl Wallet {
                 crate::hd::HdChain::Change => change_used = used,
             }
         }
-        for key in used_keys {
-            self.import_hd_key(key);
+        for (hd_chain, index) in used_keys {
+            let key = deriver.derive_vtr_key(hd_chain, index)?;
+            self.import_hd_key(&key);
         }
         let hd = self
             .data
