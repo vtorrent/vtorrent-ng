@@ -316,7 +316,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,592 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,596 passed, 0 failed, 15 ignored across 76 targets**.
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its
@@ -360,8 +360,8 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **370 tests**, including the earnings summary/CSV helper, period
-  statement panel and export helper, stake-health UTXO table and confirmed
+- Frontend: **371 tests**, including the earnings summary/CSV helper, period
+  statement panel and export helper, stake-health UTXO table and quote-bound
   dust-consolidation flow, payment URI prefill with shared-parser race/error
   handling, settlement-failure notice, port-mapping notices and preference,
   sequential toggle, move action, SelectField reset/viewport placement/live
@@ -379,16 +379,16 @@ claim more than the shipped code.
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
   and restored the index after a restart.
-- Desktop settlement and tools: **211 Tauri tests**, including the
+- Desktop settlement and tools: **213 Tauri tests**, including the
   journal/ledger/intents/worker, period statement/export, stake-health,
-  dust-consolidation, and payment-request persistence commands, startup
-  reconciliation, the removal guard, the stop/app-exit flush,
-  creator/tracker/adopt command validation, stale tracker cleanup, and
-  persisted settlement limits.
-- UI: **370 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+  quote-bound dust-consolidation (including 2FA and minimum-output rejection),
+  and payment-request persistence commands, startup reconciliation, the removal
+  guard, the stop/app-exit flush, creator/tracker/adopt command validation,
+  stale tracker cleanup, and persisted settlement limits.
+- UI: **371 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
   chunk warnings only), including the period statement, stake-health, and
-  dust-consolidation panels, creator, adoption, tracker, catalog, SelectField
-  and settings panels.
+  quote-bound dust-consolidation panels, creator, adoption, tracker, catalog,
+  SelectField and settings panels.
 - Torrent tools: **38 tests** in `tools/torrent-tools`, including real HTTP
   tracker security tests, TLS and certificate reload, per-label rate limits,
   token validation, and the 2-seeder/1-leecher swarm.
