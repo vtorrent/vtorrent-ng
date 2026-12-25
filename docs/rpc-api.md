@@ -158,6 +158,35 @@ Returns all confirmed UTXOs for the wallet. The optional `?address=` accepts a
 
 Returns wallet transaction history.
 
+### GET /api/v1/wallet/statement
+
+Authenticated read-only wallet period statement over the bounded history scan
+(200,000 blocks), using in-memory block bodies with persistent `BlockBodySource`
+fallback for pruned chains. Optional query parameters:
+
+- `from`, `to`: inclusive Unix timestamps in seconds; `from > to` returns 400.
+- `format`: `json` (default) or `csv`; any other value returns 400.
+- `include_notes`: boolean flag (`1`/`true` or `0`/`false`); local notes are
+  included only when explicitly opted in.
+
+The JSON response includes `from`, `to`, `as_of_height`, `as_of_timestamp`,
+`scan_from_height`, `history_truncated` (true when the bounded scan excludes
+older blocks or any block body is unavailable), `opening_balance_sats`,
+`closing_balance_sats`, `total_in_sats`, `total_out_sats`, `total_fees_sats`,
+wallet-scoped `earnings` (the `/earnings/summary` categories filtered to the
+same range), and `transactions` sorted deterministically by
+`(block_height, txid)` ascending. Each transaction carries `txid`,
+`block_height`, `timestamp`, `date`, `confirmations`, `direction`
+(`in`/`out`), `category` (`send`, `receive`, `stake_reward`, `torrent_earned`,
+`torrent_paid`, `swap`, `legacy_claim`), `amount_sats`, `amount_vtr` (8 dp),
+`fee_sats`, `fee_vtr`, `net_sats`, and optional `counterparty` (contact name
+or address) and opt-in `note`.
+
+The accounting identity is `opening_balance_sats + total_in_sats -
+total_out_sats - total_fees_sats = closing_balance_sats`. CSV format uses the
+header `date,txid,direction,counterparty,amount_vtr,fee_vtr,confirmations,block_height,category,note`
+with 8-decimal VTR amounts. Statement responses include `Cache-Control: no-store`.
+
 ### POST /api/v1/wallet/import
 
 Import a wallet from WIF or wallet.dat.
