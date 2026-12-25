@@ -46,6 +46,7 @@ fn main() {
             commands::testnet_reset_notice,
             // Transactions
             commands::get_transactions,
+            commands::get_wallet_statement,
             commands::get_activity,
             commands::get_transaction,
             commands::get_app_info,

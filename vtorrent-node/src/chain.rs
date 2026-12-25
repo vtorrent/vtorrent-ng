@@ -32,6 +32,58 @@ pub const DEFAULT_BLOCK_BODY_CACHE: usize = 4_096;
 /// Bounds connected-fork spam; lowest-cumulative-work *leaf* forks are evicted.
 pub const MAX_FORK_BODIES: usize = 256;
 
+/// A confirmed wallet-matching transaction with raw flow amounts for
+/// deterministic statement aggregation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalletStatementTx {
+    pub txid: String,
+    pub height: u32,
+    pub timestamp: u32,
+    pub tx_type: String,
+    pub direction: String,
+    pub amount: u64,
+    pub fee: u64,
+    pub received: u64,
+    pub sent: u64,
+    pub counterparty: Option<String>,
+}
+
+fn statement_script_address(script: &[u8]) -> Option<String> {
+    let parsed = vtorrent_script::Script::from_bytes(script.to_vec()).ok()?;
+    let version = vtorrent_core::network::legacy::PUBKEY_ADDRESS_PREFIX;
+    match vtorrent_script::classify_script(&parsed) {
+        vtorrent_script::ScriptType::P2PKH => {
+            let hash: [u8; 20] = script.get(3..23)?.try_into().ok()?;
+            vtorrent_core::address::Address::from_hash160(&hash, version)
+                .ok()
+                .map(|address| address.to_string())
+        }
+        vtorrent_script::ScriptType::P2PQH => {
+            let hash: [u8; 20] = script.get(1..21)?.try_into().ok()?;
+            Some(
+                vtorrent_pq::PqAddress {
+                    hash,
+                    version: vtorrent_core::address::PQ_ADDRESS_VERSION,
+                }
+                .encode(),
+            )
+        }
+        vtorrent_script::ScriptType::P2CS { staking_hash, .. } => {
+            vtorrent_core::address::Address::from_hash160(&staking_hash, version)
+                .ok()
+                .map(|address| address.to_string())
+        }
+        vtorrent_script::ScriptType::P2PQCS { staking_hash, .. } => Some(
+            vtorrent_pq::PqAddress {
+                hash: staking_hash,
+                version: vtorrent_core::address::PQ_ADDRESS_VERSION,
+            }
+            .encode(),
+        ),
+        _ => None,
+    }
+}
+
 /// Source of block bodies pruned from the in-memory [`Chain`].
 ///
 /// Implemented by the persistent store (which owns every block body) and set on
@@ -1283,6 +1335,100 @@ impl Chain {
             }
         }
         result
+    }
+
+    /// Collect every confirmed transaction matching the wallet's addresses and
+    /// scripts within the bounded history scan window, sorted deterministically
+    /// by `(block_height, txid)`. Returns the rows together with the scan floor.
+    pub fn get_wallet_statement_rows(
+        &self,
+        addresses: &[String],
+        extra_scripts: &[Vec<u8>],
+    ) -> (Vec<WalletStatementTx>, u32) {
+        const MAX_SCAN_BLOCKS: u32 = 200_000;
+        let tip = self.best_height();
+        let floor = tip.saturating_sub(MAX_SCAN_BLOCKS);
+        let mut own_scripts: HashSet<Vec<u8>> = addresses
+            .iter()
+            .map(|address| self.address_to_script(address))
+            .filter(|script| !script.is_empty())
+            .collect();
+        own_scripts.extend(
+            extra_scripts
+                .iter()
+                .filter(|script| !script.is_empty())
+                .cloned(),
+        );
+        if own_scripts.is_empty() {
+            return (Vec::new(), floor);
+        }
+
+        let mut rows = Vec::new();
+        for height in floor..=tip {
+            let Some(block) = self.get_block_at_height(height) else {
+                continue;
+            };
+            for tx in &block.transactions {
+                let received: u64 = tx
+                    .outputs
+                    .iter()
+                    .filter(|output| own_scripts.contains(&output.script_pubkey))
+                    .map(|output| output.value)
+                    .sum();
+                let sent: u64 = tx
+                    .inputs
+                    .iter()
+                    .filter_map(|input| {
+                        self.resolve_output(&input.prev_txid, input.prev_vout)
+                            .filter(|output| own_scripts.contains(&output.script_pubkey))
+                            .map(|output| output.value)
+                    })
+                    .sum();
+                if received == 0 && sent == 0 {
+                    continue;
+                }
+
+                let total_output = tx.total_output();
+                let fee = self.tx_fee(tx, total_output);
+                let (direction, amount) = if tx.is_coinstake() {
+                    ("stake", received.saturating_sub(sent))
+                } else if sent > 0 {
+                    ("send", sent.saturating_sub(received).saturating_sub(fee))
+                } else {
+                    ("receive", received)
+                };
+                let counterparty = if tx.is_coinstake() {
+                    None
+                } else if sent > 0 {
+                    tx.outputs
+                        .iter()
+                        .find(|output| !own_scripts.contains(&output.script_pubkey))
+                        .and_then(|output| statement_script_address(&output.script_pubkey))
+                } else {
+                    tx.inputs.iter().find_map(|input| {
+                        let output = self.resolve_output(&input.prev_txid, input.prev_vout)?;
+                        if own_scripts.contains(&output.script_pubkey) {
+                            return None;
+                        }
+                        statement_script_address(&output.script_pubkey)
+                    })
+                };
+                rows.push(WalletStatementTx {
+                    txid: hex::encode(tx.txid()),
+                    height,
+                    timestamp: block.header.timestamp,
+                    tx_type: tx.type_str().to_string(),
+                    direction: direction.to_string(),
+                    amount,
+                    fee,
+                    received,
+                    sent,
+                    counterparty,
+                });
+            }
+        }
+        rows.sort_by(|a, b| (a.height, &a.txid).cmp(&(b.height, &b.txid)));
+        (rows, floor)
     }
 
     /// Compute the fee for a transaction as (sum of spent input values) - (sum

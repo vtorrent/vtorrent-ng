@@ -48,6 +48,15 @@ fn load_meta(path: &Path) -> WalletMeta {
         .unwrap_or_default()
 }
 
+/// Load contacts and notes for a wallet path, returning defaults when no
+/// wallet is persisted or the sidecar is absent/unreadable.
+pub(crate) fn load_meta_for_wallet(wallet_path: Option<&Path>) -> WalletMeta {
+    wallet_path
+        .map(|path| path.with_file_name("wallet_meta.json"))
+        .map(|path| load_meta(&path))
+        .unwrap_or_default()
+}
+
 fn save_meta(path: &Path, meta: &WalletMeta) -> RpcResult<()> {
     let bytes = serde_json::to_vec_pretty(meta)
         .map_err(|e| RpcError::Internal(format!("meta serialize failed: {e}")))?;

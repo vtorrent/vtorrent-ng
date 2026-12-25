@@ -306,6 +306,59 @@ fn startup_classifies_a_symlinked_state_as_assisted_recovery() {
 }
 
 #[tokio::test]
+async fn wallet_statement_command_uses_desktop_wallet_addresses() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.json");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let address = wallet.default_address().unwrap().to_string();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    let txid = {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        chain
+            .mint_to_address(&address, 5 * vtorrent_node::consensus::COIN)
+            .unwrap()
+    };
+    std::fs::write(
+        wallet_path.with_file_name("wallet_meta.json"),
+        serde_json::json!({"notes": {hex::encode(txid): "desktop note"}}).to_string(),
+    )
+    .unwrap();
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let statement = get_wallet_statement(state.clone(), None, None, Some(true))
+        .await
+        .unwrap();
+    assert_eq!(statement.transactions.len(), 1);
+    assert_eq!(statement.transactions[0].txid, hex::encode(txid));
+    assert_eq!(
+        statement.transactions[0].note.as_deref(),
+        Some("desktop note")
+    );
+    assert_eq!(statement.total_in_sats, 5 * vtorrent_node::consensus::COIN);
+}
+
+#[tokio::test]
 async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     use std::sync::atomic::Ordering;
     use tauri::Manager;

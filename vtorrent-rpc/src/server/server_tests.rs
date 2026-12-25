@@ -2243,6 +2243,7 @@ async fn test_feature_endpoints_are_routed() {
         "/api/v1/wallet/contacts",
         "/api/v1/wallet/notes",
         "/api/v1/wallet/export",
+        "/api/v1/wallet/statement",
         "/api/v1/swap/deadlines",
     ];
     for uri in gets {
@@ -2879,6 +2880,175 @@ async fn wallet_history_loads_persisted_cold_stake_scripts_only_when_unlocked() 
     let (status, transactions) = get(app, "/api/v1/wallet/transactions").await;
     assert_eq!(status, StatusCode::OK);
     assert!(transactions.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn wallet_statement_reports_period_flows_and_deterministic_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new();
+    state.wallet_path = Some(dir.path().join("wallet.json"));
+    *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    let app = build_router(state.clone());
+    let wif = vtorrent_core::keys::PrivateKey::from_bytes([9u8; 32], true)
+        .unwrap()
+        .to_wif(198);
+    let (status, imported) = post_json(
+        app.clone(),
+        "/api/v1/wallet/import",
+        serde_json::json!({"wif": wif, "passphrase": "statement-pass"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let address = imported["address"].as_str().unwrap().to_string();
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/unlock",
+        serde_json::json!({"passphrase": "statement-pass", "timeout_secs": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let receive_amount = 100_000_000u64;
+    state
+        .chain
+        .lock()
+        .await
+        .mint_to_address(&address, receive_amount)
+        .unwrap();
+    let t_receive = state
+        .chain
+        .lock()
+        .await
+        .get_header_at_height(1)
+        .unwrap()
+        .timestamp;
+
+    let external = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+    let send_amount = 10_000_000u64;
+    let (status, sent) = post_json(
+        app.clone(),
+        "/api/v1/wallet/send",
+        serde_json::json!({
+            "to_address": external,
+            "amount_satoshis": send_amount,
+            "passphrase": "statement-pass"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let send_txid = sent["txid"].as_str().unwrap().to_string();
+    let fee = sent["fee_satoshis"].as_u64().unwrap();
+    let producer_script = vtorrent_wallet::tx_builder::output_script_for_address(external).unwrap();
+    {
+        let mut chain = state.chain.lock().await;
+        let mut mempool = state.mempool.lock().await;
+        vtorrent_node::testnet::build_testnet_block(
+            &mut chain,
+            &mut mempool,
+            &producer_script,
+            vtorrent_node::consensus::COIN,
+        )
+        .unwrap();
+    }
+    let t_send = state
+        .chain
+        .lock()
+        .await
+        .get_header_at_height(2)
+        .unwrap()
+        .timestamp;
+    assert!(t_send > t_receive);
+
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/contacts",
+        serde_json::json!({"name": "Bob", "address": external}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/notes",
+        serde_json::json!({"txid": send_txid, "note": "lunch"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, first_json) = get_text(app.clone(), "/api/v1/wallet/statement").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, second_json) = get_text(app.clone(), "/api/v1/wallet/statement").await;
+    assert_eq!(
+        first_json, second_json,
+        "statement JSON must be deterministic"
+    );
+    let statement: serde_json::Value = serde_json::from_str(&first_json).unwrap();
+    assert_eq!(statement["from"], serde_json::Value::Null);
+    assert_eq!(statement["to"], serde_json::Value::Null);
+    assert_eq!(statement["as_of_height"], 2);
+    assert_eq!(statement["opening_balance_sats"], 0);
+    assert_eq!(statement["total_in_sats"], receive_amount);
+    assert_eq!(statement["total_out_sats"], send_amount);
+    assert_eq!(statement["total_fees_sats"], fee);
+    assert_eq!(
+        statement["closing_balance_sats"].as_i64().unwrap(),
+        receive_amount as i64 - send_amount as i64 - fee as i64
+    );
+    let txs = statement["transactions"].as_array().unwrap();
+    assert_eq!(txs.len(), 2);
+    assert_eq!(txs[0]["category"], "receive");
+    assert_eq!(txs[1]["category"], "send");
+    assert_eq!(txs[1]["counterparty"], "Bob");
+    assert_eq!(txs[1]["note"], serde_json::Value::Null);
+    assert_eq!(txs[1]["direction"], "out");
+    assert_eq!(txs[1]["amount_sats"], send_amount);
+    assert_eq!(txs[1]["fee_sats"], fee);
+
+    let ranged = format!("/api/v1/wallet/statement?from={t_send}&to={t_send}&include_notes=1");
+    let (status, ranged_json) = get_text(app.clone(), &ranged).await;
+    assert_eq!(status, StatusCode::OK);
+    let ranged_statement: serde_json::Value = serde_json::from_str(&ranged_json).unwrap();
+    assert_eq!(
+        ranged_statement["opening_balance_sats"].as_i64().unwrap(),
+        receive_amount as i64
+    );
+    assert_eq!(ranged_statement["total_in_sats"], 0);
+    assert_eq!(ranged_statement["total_out_sats"], send_amount);
+    assert_eq!(ranged_statement["total_fees_sats"], fee);
+    assert_eq!(
+        ranged_statement["closing_balance_sats"].as_i64().unwrap(),
+        receive_amount as i64 - send_amount as i64 - fee as i64
+    );
+    let ranged_txs = ranged_statement["transactions"].as_array().unwrap();
+    assert_eq!(ranged_txs.len(), 1);
+    assert_eq!(ranged_txs[0]["txid"], send_txid);
+    assert_eq!(ranged_txs[0]["note"], "lunch");
+
+    let csv_url =
+        format!("/api/v1/wallet/statement?from={t_send}&to={t_send}&format=csv&include_notes=1");
+    let (status, csv_first) = get_text(app.clone(), &csv_url).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, csv_second) = get_text(app.clone(), &csv_url).await;
+    assert_eq!(csv_first, csv_second, "statement CSV must be deterministic");
+    assert_eq!(
+        csv_first.lines().next().unwrap(),
+        "date,txid,direction,counterparty,amount_vtr,fee_vtr,confirmations,block_height,category,note"
+    );
+    assert_eq!(csv_first.lines().count(), 2);
+    assert!(csv_first.contains(&send_txid));
+    assert!(csv_first.contains(",out,Bob,"));
+    assert!(csv_first.contains(",send,lunch"));
+
+    let (status, _) = get_text(
+        app.clone(),
+        &format!(
+            "/api/v1/wallet/statement?from={t_receive}&to={}",
+            t_receive - 1
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get_text(app, "/api/v1/wallet/statement?format=pdf").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

@@ -168,6 +168,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/wallet/preview", post(preview_payment))
         .route("/api/v1/wallet/export", get(export_transactions))
+        .route("/api/v1/wallet/statement", get(get_wallet_statement))
         .route("/api/v1/wallet/sign-message", post(sign_message))
         .route("/api/v1/wallet/verify-message", post(verify_message))
         .route("/api/v1/wallet/cold-stake", post(create_cold_stake))

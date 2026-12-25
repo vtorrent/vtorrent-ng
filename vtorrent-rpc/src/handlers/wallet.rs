@@ -1077,7 +1077,7 @@ pub async fn lock_wallet(State(state): State<Arc<AppState>>) -> RpcResult<Json<V
     Ok(Json(json!({ "success": true, "message": "Wallet locked" })))
 }
 
-async fn wallet_history_addresses(state: &AppState) -> Vec<String> {
+pub(crate) async fn wallet_history_addresses(state: &AppState) -> Vec<String> {
     let change = state.wallet_change_address.read().await.clone();
     let pq = state.wallet_pq_address.read().await.clone();
     let mut addresses = Vec::new();
@@ -1092,7 +1092,7 @@ async fn wallet_history_addresses(state: &AppState) -> Vec<String> {
     addresses
 }
 
-async fn wallet_history_scripts(state: &AppState) -> Vec<Vec<u8>> {
+pub(crate) async fn wallet_history_scripts(state: &AppState) -> Vec<Vec<u8>> {
     let unlocked = state.is_wallet_unlocked().await;
     let mut scripts: Vec<Vec<u8>> = state
         .cold_stake_scripts
@@ -1560,8 +1560,8 @@ pub async fn verify_message(
 // ─── GET /api/v1/wallet/export ───────────────────────────────────────────────
 
 /// Escape a CSV field (quote if it contains a comma, quote, or newline).
-fn csv_field(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') {
+pub(crate) fn csv_field(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
@@ -1662,7 +1662,7 @@ pub async fn export_transactions(
 }
 
 /// Format a Unix timestamp as `YYYY-MM-DDTHH:MM:SSZ` (UTC), dependency-free.
-fn format_unix_utc(ts: u32) -> String {
+pub(crate) fn format_unix_utc(ts: u32) -> String {
     // Days since epoch → civil date (Howard Hinnant's algorithm).
     let secs = ts as i64;
     let days = secs.div_euclid(86_400);
