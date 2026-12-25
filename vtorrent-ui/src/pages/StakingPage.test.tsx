@@ -23,6 +23,7 @@ const backend = vi.hoisted(() => ({
 vi.mock('../hooks/useNode', () => ({
   useStakingStatus: () => ({ data: null, loading: false, error: null, refresh: vi.fn() }),
   useNodeInfo: () => ({ data: null, loading: false, error: null }),
+  useStakeHealth: () => ({ data: null, loading: false, error: null, refresh: vi.fn() }),
   startStaking: backend.start,
   stopStaking: vi.fn(),
   createColdStake: backend.create,

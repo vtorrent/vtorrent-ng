@@ -17,6 +17,7 @@ import HealthStrip from '../components/staking/HealthStrip'
 import PqWithdrawPanel from '../components/PqWithdrawPanel'
 import ReadinessCard from '../components/staking/ReadinessCard'
 import RewardHistory from '../components/staking/RewardHistory'
+import StakeHealthPanel from '../components/staking/StakeHealthPanel'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -203,6 +204,8 @@ export default function StakingPage() {
           />
         </div>
       </div>
+
+      <StakeHealthPanel address={stakingAddress || effectiveAddress || undefined} />
 
       <RewardHistory tipHeight={node?.blockHeight ?? null} blocksStaked={blocksStaked} />
 

@@ -248,6 +248,54 @@ export interface StakingStatus {
   warning?: string | null
 }
 
+export interface StakeHealthUtxo {
+  txid: string
+  vout: number
+  valueSats: number
+  blockHeight: number
+  blockTimestamp: number
+  coinAgeSeconds: number
+  status: 'eligible' | 'immature' | 'expired' | 'dust' | string
+  nextEligibleAt: number | null
+  secondsUntilEligible: number | null
+}
+
+export interface StakeConsolidationGuidance {
+  recommended: boolean
+  dustUtxos: number
+  dustSats: number
+  minOutputSats: number
+  dustCanFormStakeable: boolean
+  reason: string
+  timingGuidance: string
+  feeGuidance: string
+  privacyGuidance: string
+}
+
+export interface StakeHealth {
+  address: string | null
+  asOfTimestamp: number
+  minStakeAmountSats: number
+  minStakeAgeSeconds: number
+  maxStakeAgeSeconds: number
+  totalStakingSats: number
+  eligibleStakingSats: number
+  effectiveStakeWeightSats: number
+  eligibleFraction: number
+  eligibleUtxos: number
+  immatureUtxos: number
+  immatureSats: number
+  expiredUtxos: number
+  expiredSats: number
+  dustUtxos: number
+  dustSats: number
+  nextMaturityAt: number | null
+  nextMaturityInSeconds: number | null
+  expectedRewardPerDay: number
+  consolidation: StakeConsolidationGuidance
+  utxos: StakeHealthUtxo[]
+}
+
 export interface ClaimCheckResult {
   address: string
   claimableSatoshis: number
@@ -405,6 +453,21 @@ async function fetchStakingStatus(): Promise<StakingStatus> {
     return camel(await tauriInvoke<StakingStatus>('get_staking_status')) as StakingStatus
   }
   return camel(await rpcGet<unknown>('/api/v1/staking/status')) as StakingStatus
+}
+
+export async function getStakeHealth(address?: string): Promise<StakeHealth> {
+  if (isTauri()) {
+    return camel(
+      await tauriInvoke<StakeHealth>('get_stake_health', { address: address ?? null })
+    ) as StakeHealth
+  }
+  const query = address ? `?address=${encodeURIComponent(address)}` : ''
+  return camel(await rpcGet<unknown>(`/api/v1/staking/health${query}`)) as StakeHealth
+}
+
+export function useStakeHealth(address?: string, intervalMs = 15_000) {
+  const fetcher = useCallback(() => getStakeHealth(address), [address])
+  return usePoll<StakeHealth | null>(fetcher, null, intervalMs)
 }
 
 // ─── Generic polling hook ─────────────────────────────────────────────────────
