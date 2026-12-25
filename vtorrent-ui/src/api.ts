@@ -157,6 +157,12 @@ export async function rpcGet<T>(path: string, timeoutMs = RPC_TIMEOUT_MS): Promi
   return res.json() as Promise<T>
 }
 
+export async function rpcGetText(path: string, timeoutMs = RPC_TIMEOUT_MS): Promise<string> {
+  const res = await fetchWithTimeout(`${RPC_BASE}${path}`, { headers: authHeaders() }, timeoutMs)
+  if (!res.ok) throw new Error(`RPC ${path} → ${res.status}`)
+  return res.text()
+}
+
 export async function rpcPost<T>(
   path: string,
   body: unknown,

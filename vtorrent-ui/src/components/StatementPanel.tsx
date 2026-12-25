@@ -2,11 +2,8 @@ import { useEffect, useState } from 'react'
 import { CalendarDays, Download, FileText, RefreshCw } from 'lucide-react'
 import { describeError } from '../api'
 import { formatVTR } from '../hooks/useWallet'
-import { getWalletStatement, type WalletStatement } from '../hooks/useNode'
-import {
-  downloadWalletStatementCsv,
-  downloadWalletStatementJson,
-} from '../utils/walletStatement'
+import { exportWalletStatement, getWalletStatement, type WalletStatement } from '../hooks/useNode'
+import { downloadWalletStatement, type WalletStatementFormat } from '../utils/walletStatement'
 
 type PeriodPreset = 'month' | 'quarter' | 'year' | 'all'
 
@@ -45,6 +42,7 @@ export default function StatementPanel() {
   const [includeNotes, setIncludeNotes] = useState(false)
   const [statement, setStatement] = useState<WalletStatement | null>(null)
   const [loading, setLoading] = useState(false)
+  const [exporting, setExporting] = useState<WalletStatementFormat | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reloadTick, setReloadTick] = useState(0)
 
@@ -87,6 +85,25 @@ export default function StatementPanel() {
     setTo(range.to)
   }
 
+  const exportStatement = async (format: WalletStatementFormat) => {
+    if (!statement) return
+    setExporting(format)
+    setError(null)
+    try {
+      const text = await exportWalletStatement({
+        from: fromTs,
+        to: toTs,
+        includeNotes,
+        format,
+      })
+      downloadWalletStatement(text, format)
+    } catch (reason: unknown) {
+      setError(describeError(reason, `Could not export statement as ${format.toUpperCase()}`))
+    } finally {
+      setExporting(null)
+    }
+  }
+
   return (
     <section className="card space-y-4" aria-labelledby="statement-heading">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -106,18 +123,18 @@ export default function StatementPanel() {
           <button
             type="button"
             className="btn-secondary text-xs"
-            onClick={() => downloadWalletStatementCsv(statement!)}
-            disabled={!statement}
+            onClick={() => void exportStatement('csv')}
+            disabled={!statement || exporting !== null}
           >
-            <Download size={13} /> Export CSV
+            <Download size={13} /> {exporting === 'csv' ? 'Exporting…' : 'Export CSV'}
           </button>
           <button
             type="button"
             className="btn-secondary text-xs"
-            onClick={() => downloadWalletStatementJson(statement!)}
-            disabled={!statement}
+            onClick={() => void exportStatement('json')}
+            disabled={!statement || exporting !== null}
           >
-            <Download size={13} /> Export JSON
+            <Download size={13} /> {exporting === 'json' ? 'Exporting…' : 'Export JSON'}
           </button>
           <button
             type="button"
@@ -189,7 +206,7 @@ export default function StatementPanel() {
 
       {displayError && (
         <div className="rounded-lg border border-red-500/40 bg-red-900/20 px-3 py-2 text-xs text-red-300">
-          Could not load statement: {displayError}
+          {displayError}
         </div>
       )}
 

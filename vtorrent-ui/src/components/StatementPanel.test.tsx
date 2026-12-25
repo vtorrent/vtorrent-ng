@@ -7,17 +7,17 @@ import type { WalletStatement } from '../hooks/useNode'
 
 const backend = vi.hoisted(() => ({
   getStatement: vi.fn(),
-  downloadCsv: vi.fn(),
-  downloadJson: vi.fn(),
+  exportStatement: vi.fn(),
+  download: vi.fn(),
 }))
 
 vi.mock('../hooks/useNode', () => ({
   getWalletStatement: backend.getStatement,
+  exportWalletStatement: backend.exportStatement,
 }))
 
 vi.mock('../utils/walletStatement', () => ({
-  downloadWalletStatementCsv: backend.downloadCsv,
-  downloadWalletStatementJson: backend.downloadJson,
+  downloadWalletStatement: backend.download,
 }))
 
 vi.mock('../hooks/useWallet', () => ({
@@ -75,6 +75,9 @@ describe('StatementPanel', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     backend.getStatement.mockResolvedValue(statement)
+    backend.exportStatement.mockImplementation(async ({ format }: { format: string }) =>
+      format === 'csv' ? 'date,txid\nabc,1\n' : '{"transactions":[]}'
+    )
   })
   afterEach(cleanup)
 
@@ -89,13 +92,33 @@ describe('StatementPanel', () => {
     expect(screen.getByText(/Statement exports include full financial history/)).toBeInTheDocument()
   })
 
-  it('exports the rendered statement as CSV and JSON', async () => {
+  it('exports backend-rendered CSV and JSON for the current range', async () => {
     render(<StatementPanel />)
     await screen.findByText(/as of block 12/)
     fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+    await waitFor(() =>
+      expect(backend.download).toHaveBeenCalledWith('date,txid\nabc,1\n', 'csv')
+    )
+    expect(backend.exportStatement).toHaveBeenCalledWith(
+      expect.objectContaining({ includeNotes: false, format: 'csv' })
+    )
+
     fireEvent.click(screen.getByRole('button', { name: /Export JSON/ }))
-    expect(backend.downloadCsv).toHaveBeenCalledWith(statement)
-    expect(backend.downloadJson).toHaveBeenCalledWith(statement)
+    await waitFor(() =>
+      expect(backend.download).toHaveBeenCalledWith('{"transactions":[]}', 'json')
+    )
+    expect(backend.exportStatement).toHaveBeenLastCalledWith(
+      expect.objectContaining({ includeNotes: false, format: 'json' })
+    )
+  })
+
+  it('reports an export failure without downloading', async () => {
+    backend.exportStatement.mockRejectedValueOnce(new Error('RPC down'))
+    render(<StatementPanel />)
+    await screen.findByText(/as of block 12/)
+    fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+    expect(await screen.findByText(/RPC down/)).toBeInTheDocument()
+    expect(backend.download).not.toHaveBeenCalled()
   })
 
   it('refetches with opt-in notes and supports the all-history preset', async () => {

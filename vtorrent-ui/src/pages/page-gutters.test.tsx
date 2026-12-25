@@ -49,6 +49,7 @@ vi.mock('../hooks/useNode', () => ({
   listPaymentRequests: vi.fn().mockResolvedValue([]),
   getWalletUtxos: vi.fn().mockResolvedValue([]),
   getWalletStatement: vi.fn().mockResolvedValue(null),
+  exportWalletStatement: vi.fn().mockResolvedValue(''),
 }))
 
 vi.mock('../hooks/useChat', () => ({

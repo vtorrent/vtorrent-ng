@@ -26,6 +26,7 @@ vi.mock('../api', () => ({
   isTauri: api.isTauri,
   rpcDelete: vi.fn(),
   rpcGet: vi.fn(),
+  rpcGetText: vi.fn(),
   rpcPost: api.rpcPost,
   tauriInvoke: api.tauriInvoke,
   RPC_BASE: 'http://127.0.0.1:22525',

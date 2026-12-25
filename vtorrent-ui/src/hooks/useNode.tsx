@@ -9,7 +9,7 @@
  * without a full page reload.
  */
 
-import { camel, fetchWsToken, isTauri, rpcDelete, rpcGet, rpcPost, tauriInvoke, RPC_BASE, RPC_VERIFY_TIMEOUT_MS, describeError } from '../api'
+import { camel, fetchWsToken, isTauri, rpcDelete, rpcGet, rpcGetText, rpcPost, tauriInvoke, RPC_BASE, RPC_VERIFY_TIMEOUT_MS, describeError } from '../api'
 import { useState, useEffect, useCallback, useRef } from 'react'
 
 // ─── Type declarations ────────────────────────────────────────────────────────
@@ -1289,6 +1289,29 @@ export async function getWalletStatement(params: {
   if (params.includeNotes) query.set('include_notes', '1')
   const suffix = query.toString() ? `?${query.toString()}` : ''
   return camel(await rpcGet<unknown>(`/api/v1/wallet/statement${suffix}`)) as WalletStatement
+}
+
+/** Backend-rendered deterministic statement export (CSV or JSON). */
+export async function exportWalletStatement(params: {
+  from?: number
+  to?: number
+  includeNotes?: boolean
+  format: 'csv' | 'json'
+}): Promise<string> {
+  if (isTauri()) {
+    return tauriInvoke<string>('export_wallet_statement', {
+      from: params.from ?? null,
+      to: params.to ?? null,
+      includeNotes: params.includeNotes ?? false,
+      format: params.format,
+    })
+  }
+  const query = new URLSearchParams()
+  if (params.from != null) query.set('from', String(params.from))
+  if (params.to != null) query.set('to', String(params.to))
+  if (params.includeNotes) query.set('include_notes', '1')
+  query.set('format', params.format)
+  return rpcGetText(`/api/v1/wallet/statement?${query.toString()}`)
 }
 
 // ─── Payment requests ─────────────────────────────────────────────────────────

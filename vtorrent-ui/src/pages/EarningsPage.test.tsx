@@ -12,6 +12,7 @@ const backend = vi.hoisted(() => ({
 vi.mock('../hooks/useNode', () => ({
   getEarningsSummary: backend.getSummary,
   getWalletStatement: backend.getStatement,
+  exportWalletStatement: vi.fn(),
 }))
 
 vi.mock('../hooks/useWallet', () => ({
