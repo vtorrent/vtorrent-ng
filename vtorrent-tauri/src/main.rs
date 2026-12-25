@@ -48,6 +48,7 @@ fn main() {
             commands::get_transactions,
             commands::get_wallet_statement,
             commands::export_wallet_statement,
+            commands::save_wallet_statement_file,
             commands::get_activity,
             commands::get_transaction,
             commands::get_app_info,

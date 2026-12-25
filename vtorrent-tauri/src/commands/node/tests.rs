@@ -373,6 +373,90 @@ async fn wallet_statement_command_uses_desktop_wallet_addresses() {
 }
 
 #[tokio::test]
+async fn save_wallet_statement_file_writes_private_export() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.json");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let address = wallet.default_address().unwrap().to_string();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path);
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    let txid = {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        chain
+            .mint_to_address(&address, 3 * vtorrent_node::consensus::COIN)
+            .unwrap()
+    };
+    std::fs::write(
+        dir.path().join("wallet_meta.json"),
+        serde_json::json!({"notes": {hex::encode(txid): "private note"}}).to_string(),
+    )
+    .unwrap();
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let csv_path = dir.path().join("statement.csv");
+    let saved = save_wallet_statement_file(
+        state.clone(),
+        csv_path.to_string_lossy().into_owned(),
+        None,
+        None,
+        Some(true),
+        "csv".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved, csv_path.to_string_lossy());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&csv_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let csv = std::fs::read_to_string(&csv_path).unwrap();
+    assert!(csv.starts_with(
+        "date,txid,direction,counterparty,amount_vtr,fee_vtr,confirmations,block_height,category,note\n"
+    ));
+    assert!(csv.contains("private note"));
+
+    let json_path = dir.path().join("statement.json");
+    save_wallet_statement_file(
+        state,
+        json_path.to_string_lossy().into_owned(),
+        None,
+        None,
+        Some(false),
+        "json".into(),
+    )
+    .await
+    .unwrap();
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert_eq!(parsed["transactions"][0]["txid"], hex::encode(txid));
+    assert!(parsed["transactions"][0].get("note").is_none());
+}
+
+#[tokio::test]
 async fn stake_health_command_reports_immature_wallet_utxo() {
     use crate::state::{NodeHandle, NodeTasks};
     use tauri::Manager;

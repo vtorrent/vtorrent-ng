@@ -1614,6 +1614,105 @@ pub async fn export_wallet_statement(
     )
 }
 
+fn write_private_export(path: &std::path::Path, contents: &str) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(TauriError::InvalidInput("Export path is required".into()));
+    }
+    if path.is_dir() {
+        return Err(TauriError::InvalidInput(
+            "Export path points to a directory".into(),
+        ));
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    if !parent.is_dir() {
+        return Err(TauriError::InvalidInput(
+            "Export directory does not exist".into(),
+        ));
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = parent.join(format!(
+        ".vtorrent-statement.{}.{}.tmp",
+        std::process::id(),
+        nanos
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&tmp)
+        .map_err(|error| TauriError::Io(error.to_string()))?;
+    if let Err(error) =
+        std::io::Write::write_all(&mut file, contents.as_bytes()).and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(TauriError::Io(error.to_string()));
+    }
+    drop(file);
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(TauriError::Io(error.to_string()));
+    }
+    #[cfg(unix)]
+    if let Ok(directory) = std::fs::File::open(parent) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_wallet_statement_file(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    from: Option<u64>,
+    to: Option<u64>,
+    include_notes: Option<bool>,
+    format: String,
+) -> Result<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(TauriError::InvalidInput("Export path is required".into()));
+    }
+    let inputs = wallet_statement_inputs(state.inner())?;
+    let contents = {
+        let guard = state.node.lock().await;
+        let handle = guard
+            .as_ref()
+            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+        let rpc = std::sync::Arc::new(handle.rpc_state.clone());
+        let options = vtorrent_rpc::handlers::statement::StatementOptions::export(
+            from,
+            to,
+            include_notes.unwrap_or(false),
+            &format,
+        )?;
+        vtorrent_rpc::handlers::statement::build_wallet_statement_export(
+            &rpc,
+            &inputs.addresses,
+            &inputs.scripts,
+            inputs.wallet_path.as_deref(),
+            &options,
+        )
+        .await?
+    };
+    let target = std::path::PathBuf::from(trimmed);
+    let write_path = target.clone();
+    tokio::task::spawn_blocking(move || write_private_export(&write_path, &contents))
+        .await
+        .map_err(|error| TauriError::Internal(format!("Export write task panicked: {error}")))??;
+    Ok(target.display().to_string())
+}
+
 #[tauri::command]
 pub async fn get_transactions(
     state: tauri::State<'_, AppState>,
