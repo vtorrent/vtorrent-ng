@@ -701,6 +701,183 @@ async fn consolidation_command_requires_and_accepts_2fa() {
     assert_eq!(result.input_count, 2);
 }
 
+#[test]
+fn hd_wallet_enable_refuses_existing_btc_history() {
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let old_seed = wallet_btc_seed(&wallet).unwrap();
+    wallet.save(&wallet_path).unwrap();
+    create_initial_btc_states(&wallet_path, &old_seed).unwrap();
+    let state_path = btc_utxo_path(Some(&wallet_path), bitcoin::Network::Bitcoin, &old_seed);
+    let mut utxos = vtorrent_btc::utxo::UtxoSet::load(&state_path).unwrap();
+    utxos.set_last_scanned_height(42);
+    utxos.save(&state_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path);
+
+    let error = crate::commands::wallet::enable_hd_wallet(state.clone()).unwrap_err();
+    assert!(matches!(error, TauriError::InvalidInput(_)), "{error:?}");
+    let guard = state.wallet.lock().unwrap();
+    assert!(!guard.as_ref().unwrap().has_hd());
+}
+
+#[tokio::test]
+async fn hd_wallet_enable_and_restore_require_the_node_stopped() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path);
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: vtorrent_rpc::state::AppState::new(),
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let enable_error = crate::commands::wallet::enable_hd_wallet(state.clone()).unwrap_err();
+    assert!(
+        matches!(enable_error, TauriError::NodeError(_)),
+        "{enable_error:?}"
+    );
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let restore_error =
+        crate::commands::wallet::restore_hd_wallet(state.clone(), phrase.into()).unwrap_err();
+    assert!(
+        matches!(restore_error, TauriError::NodeError(_)),
+        "{restore_error:?}"
+    );
+    assert!(!state.wallet.lock().unwrap().as_ref().unwrap().has_hd());
+}
+
+#[test]
+fn hd_wallet_enable_creates_receive_address_and_status() {
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let old_seed = wallet_btc_seed(&wallet).unwrap();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+
+    let before = crate::commands::wallet::get_hd_status(state.clone()).unwrap();
+    assert!(!before.enabled);
+    let result = crate::commands::wallet::enable_hd_wallet(state.clone()).unwrap();
+    assert_eq!(result.mnemonic.split_whitespace().count(), 24);
+    assert!(result.address.address.starts_with('V'));
+    assert_eq!(result.address.label, "HD Receive #0");
+    assert!(!result.address.watch_only);
+    let status = crate::commands::wallet::get_hd_status(state.clone()).unwrap();
+    assert!(status.enabled);
+    assert_eq!(status.receive_next, 1);
+    assert_eq!(status.change_next, 0);
+    assert!(crate::commands::wallet::enable_hd_wallet(state.clone()).is_err());
+
+    let reloaded = vtorrent_wallet::wallet::Wallet::load(&wallet_path, "test-pass", None).unwrap();
+    assert_eq!(reloaded.mnemonic(), Some(result.mnemonic.as_str()));
+    assert!(reloaded
+        .addresses()
+        .contains(&result.address.address.as_str()));
+    let new_seed = wallet_btc_seed(&reloaded).unwrap();
+    assert_ne!(new_seed, old_seed);
+    for network in [bitcoin::Network::Bitcoin, bitcoin::Network::Regtest] {
+        assert!(
+            btc_utxo_path(Some(&wallet_path), network, &new_seed).exists(),
+            "new HD seed must have its own BTC state file"
+        );
+    }
+}
+
+#[tokio::test]
+async fn hd_wallet_restore_persists_and_scan_discovers_addresses() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    let status = crate::commands::wallet::restore_hd_wallet(state.clone(), phrase.into()).unwrap();
+    assert!(status.enabled);
+    assert_eq!(status.receive_next, 0);
+    assert_eq!(status.change_next, 0);
+    let reloaded = vtorrent_wallet::wallet::Wallet::load(&wallet_path, "test-pass", None).unwrap();
+    assert_eq!(reloaded.mnemonic(), Some(phrase));
+    assert!(crate::commands::wallet::restore_hd_wallet(state.clone(), phrase.into()).is_err());
+
+    let mnemonic = vtorrent_wallet::hd::Mnemonic::from_phrase(phrase).unwrap();
+    let rpc = vtorrent_rpc::state::AppState::new();
+    {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        for (hd_chain, index) in [
+            (vtorrent_wallet::hd::HdChain::Receive, 0),
+            (vtorrent_wallet::hd::HdChain::Receive, 2),
+            (vtorrent_wallet::hd::HdChain::Change, 1),
+        ] {
+            let address = mnemonic.derive_vtr_key(hd_chain, index).unwrap().address;
+            chain.mint_to_address(&address, 10_000_000).unwrap();
+        }
+    }
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+    let scanned = crate::commands::wallet::scan_hd_wallet(state.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(scanned.receive_used, vec![0, 2]);
+    assert_eq!(scanned.change_used, vec![1]);
+    assert_eq!(scanned.receive_next, 3);
+    assert_eq!(scanned.change_next, 2);
+    let reloaded = vtorrent_wallet::wallet::Wallet::load(&wallet_path, "test-pass", None).unwrap();
+    let status = reloaded.hd_status();
+    assert!(status.enabled);
+    assert_eq!(status.receive_next, 3);
+    assert_eq!(status.change_next, 2);
+}
+
 #[tokio::test]
 async fn hd_scan_and_watch_only_commands_keep_watch_entries_public() {
     use crate::state::{NodeHandle, NodeTasks};

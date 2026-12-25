@@ -159,6 +159,12 @@ pub struct AddressInfo {
 }
 
 #[derive(Debug, Serialize)]
+pub struct HdEnableResult {
+    pub mnemonic: String,
+    pub address: AddressInfo,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Enable2FAResult {
     pub uri: String,
     pub secret: String,
@@ -686,6 +692,168 @@ pub fn remove_watch_only_address(state: State<'_, AppState>, address: String) ->
 }
 
 #[tauri::command]
+pub fn get_hd_status(state: State<'_, AppState>) -> Result<vtorrent_wallet::hd::HdWalletStatus> {
+    let guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
+    Ok(wallet.hd_status())
+}
+
+fn ensure_node_stopped_for_hd(
+    state: &AppState,
+) -> Result<tokio::sync::MutexGuard<'_, Option<crate::state::NodeHandle>>> {
+    match state.node.try_lock() {
+        Ok(guard) if guard.is_some() => Err(TauriError::NodeError(
+            "Stop the node before enabling or restoring HD".into(),
+        )),
+        Ok(guard) => Ok(guard),
+        Err(_) => Err(TauriError::NodeError(
+            "Node is busy; stop it before enabling or restoring HD".into(),
+        )),
+    }
+}
+
+fn check_btc_seed_change_is_safe(wallet: &Wallet, wallet_path: &std::path::Path) -> Result<()> {
+    let old_seed = crate::commands::node::wallet_btc_seed(wallet)
+        .ok_or_else(|| TauriError::Wallet("Wallet has no BTC identity key".into()))?;
+    let mainnet = crate::commands::node::btc_utxo_path(
+        Some(wallet_path),
+        bitcoin::Network::Bitcoin,
+        &old_seed,
+    );
+    let regtest = crate::commands::node::btc_utxo_path(
+        Some(wallet_path),
+        bitcoin::Network::Regtest,
+        &old_seed,
+    );
+    let paths = vtorrent_btc::repair::RepairPaths::new(mainnet.clone(), regtest.clone()).map_err(
+        |error| {
+            TauriError::InvalidInput(format!(
+                "Cannot verify BTC state before enabling HD: {error}"
+            ))
+        },
+    )?;
+    if let Err(error) = paths.ensure_idle() {
+        if vtorrent_btc::repair::is_repair_pending(&error) {
+            return Err(TauriError::BtcRepairPending(
+                "A BTC repair is pending; finish it before enabling HD".into(),
+            ));
+        }
+        return Err(TauriError::InvalidInput(format!(
+            "Cannot verify BTC repair state before enabling HD: {error}"
+        )));
+    }
+    for path in [mainnet, regtest] {
+        if !path.exists() {
+            continue;
+        }
+        let state = vtorrent_btc::utxo::UtxoSet::load(&path).map_err(|error| {
+            TauriError::InvalidInput(format!(
+                "Cannot verify existing BTC wallet state before enabling HD: {error}. Preserve the files and resolve the BTC state first."
+            ))
+        })?;
+        let has_history = !state.list().is_empty()
+            || state.last_scanned_height() > 0
+            || state.next_index() > 0
+            || state.has_seen_funds()
+            || state.birthday().is_some()
+            || !state.pending_removals().is_empty()
+            || !state.swap_contracts().is_empty()
+            || !state.pending_swap_transactions().is_empty();
+        if has_history {
+            return Err(TauriError::InvalidInput(
+                "This wallet has existing BTC history. Enabling HD changes the BTC seed, so create a new wallet for HD instead of changing this wallet's BTC wallet."
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn enable_hd_wallet(state: State<'_, AppState>) -> Result<HdEnableResult> {
+    let _node_guard = ensure_node_stopped_for_hd(state.inner())?;
+    let _selection = state.lock_wallet_selection()?;
+    state.prepared_sends.lock().unwrap().clear();
+    state.prepared_pq_spends.lock().unwrap().clear();
+    let wallet_path = state
+        .wallet_path
+        .lock()
+        .map_err(|_| TauriError::WalletLocked)?
+        .clone()
+        .ok_or(TauriError::WalletNotInitialized)?;
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    if wallet.has_hd() {
+        return Err(TauriError::InvalidInput(
+            "HD wallet is already enabled".into(),
+        ));
+    }
+    check_btc_seed_change_is_safe(wallet, &wallet_path)?;
+    let mnemonic = vtorrent_wallet::hd::Mnemonic::generate().map_err(TauriError::from)?;
+    let phrase = mnemonic.phrase().to_string();
+    let seed = mnemonic.to_seed().map_err(TauriError::from)?;
+    crate::commands::node::create_initial_btc_states(&wallet_path, &seed)?;
+    wallet
+        .restore_hd_mnemonic(&phrase)
+        .map_err(TauriError::from)?;
+    let address = wallet
+        .hd_next_address(vtorrent_wallet::hd::HdChain::Receive)
+        .map_err(TauriError::from)?;
+    persist_wallet(&state, wallet)?;
+    Ok(HdEnableResult {
+        mnemonic: phrase,
+        address: AddressInfo {
+            address,
+            label: "HD Receive #0".into(),
+            balance: 0,
+            is_legacy_import: false,
+            kind: "p2pkh".into(),
+            watch_only: false,
+        },
+    })
+}
+
+#[tauri::command]
+pub fn restore_hd_wallet(
+    state: State<'_, AppState>,
+    phrase: String,
+) -> Result<vtorrent_wallet::hd::HdWalletStatus> {
+    let phrase = zeroize::Zeroizing::new(phrase);
+    let mnemonic = vtorrent_wallet::hd::Mnemonic::from_phrase(&phrase).map_err(TauriError::from)?;
+    let word_count = mnemonic.phrase().split_whitespace().count();
+    if word_count != 12 && word_count != 24 {
+        return Err(TauriError::InvalidInput(
+            "HD mnemonic must contain 12 or 24 words".into(),
+        ));
+    }
+    let _node_guard = ensure_node_stopped_for_hd(state.inner())?;
+    let _selection = state.lock_wallet_selection()?;
+    state.prepared_sends.lock().unwrap().clear();
+    state.prepared_pq_spends.lock().unwrap().clear();
+    let wallet_path = state
+        .wallet_path
+        .lock()
+        .map_err(|_| TauriError::WalletLocked)?
+        .clone()
+        .ok_or(TauriError::WalletNotInitialized)?;
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    if wallet.has_hd() {
+        return Err(TauriError::InvalidInput(
+            "HD wallet is already enabled".into(),
+        ));
+    }
+    check_btc_seed_change_is_safe(wallet, &wallet_path)?;
+    let seed = mnemonic.to_seed().map_err(TauriError::from)?;
+    crate::commands::node::create_initial_btc_states(&wallet_path, &seed)?;
+    wallet
+        .restore_hd_mnemonic(&phrase)
+        .map_err(TauriError::from)?;
+    persist_wallet(&state, wallet)?;
+    Ok(wallet.hd_status())
+}
+
+#[tauri::command]
 pub fn generate_hd_address(
     state: State<'_, AppState>,
     change: Option<bool>,
@@ -697,15 +865,22 @@ pub fn generate_hd_address(
     } else {
         vtorrent_wallet::hd::HdChain::Receive
     };
+    let status = wallet.hd_status();
+    let index = if change.unwrap_or(false) {
+        status.change_next
+    } else {
+        status.receive_next
+    };
     let address = wallet.hd_next_address(chain).map_err(TauriError::from)?;
     persist_wallet(&state, wallet)?;
+    let prefix = if change.unwrap_or(false) {
+        "HD Change"
+    } else {
+        "HD Receive"
+    };
     Ok(AddressInfo {
         address,
-        label: if change.unwrap_or(false) {
-            "HD Change".into()
-        } else {
-            "HD Receive".into()
-        },
+        label: format!("{prefix} #{index}"),
         balance: 0,
         is_legacy_import: false,
         kind: "p2pkh".into(),
@@ -718,11 +893,16 @@ pub async fn scan_hd_wallet(
     state: State<'_, AppState>,
     gap_limit: Option<u32>,
 ) -> Result<vtorrent_wallet::hd::HdScanResult> {
-    let guard = state.node.lock().await;
-    let handle = guard
-        .as_ref()
-        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
-    let chain = handle.rpc_state.chain.lock().await;
+    let chain = {
+        let guard = state.node.lock().await;
+        guard
+            .as_ref()
+            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
+            .rpc_state
+            .chain
+            .clone()
+    };
+    let chain = chain.lock().await;
     let mut wallet_guard = state.wallet.lock().unwrap();
     let wallet = wallet_guard
         .as_mut()
