@@ -540,7 +540,7 @@ export default function DashboardPage() {
         </div>
         <div className="card">
           <p className="text-xs text-gray-400 mb-1">Addresses</p>
-          <p className="text-xl font-bold text-white">{keys.length}</p>
+          <p className="text-xl font-bold text-white">{keys.length - watchedKeys.length}</p>
           {legacyImportCount > 0 && (
             <p className="text-xs text-amber-400 mt-1">{legacyImportCount} legacy imported</p>
           )}

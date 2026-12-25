@@ -13,6 +13,13 @@ const backend = vi.hoisted(() => ({
   addWatch: vi.fn(),
   removeWatch: vi.fn(),
   scanHd: vi.fn(),
+  getHdStatus: vi.fn(),
+  enableHd: vi.fn(),
+  restoreHd: vi.fn(),
+  generateHd: vi.fn(),
+  stopNode: vi.fn(),
+  startNode: vi.fn(),
+  hdStatus: { enabled: false, receiveNext: 0, changeNext: 0 },
 }))
 
 const node: NodeInfo = {
@@ -44,6 +51,12 @@ vi.mock('../hooks/useWallet', () => ({
     addWatchOnlyAddress: backend.addWatch,
     removeWatchOnlyAddress: backend.removeWatch,
     scanHdWallet: backend.scanHd,
+    getHdStatus: backend.getHdStatus,
+    enableHdWallet: backend.enableHd,
+    restoreHdWallet: backend.restoreHd,
+    generateHdAddress: backend.generateHd,
+    stopNode: backend.stopNode,
+    startNode: backend.startNode,
   }),
 }))
 
@@ -69,6 +82,7 @@ describe('settings page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     backend.keys = []
+    backend.hdStatus = { enabled: false, receiveNext: 0, changeNext: 0 }
     backend.setPeer.mockResolvedValue(undefined)
     backend.diagnostics.mockResolvedValue('{"network":"vtorrent-regtest"}')
     backend.restart.mockResolvedValue(undefined)
@@ -80,6 +94,18 @@ describe('settings page', () => {
       receiveNext: 5,
       changeNext: 2,
     })
+    backend.getHdStatus.mockImplementation(async () => backend.hdStatus)
+    backend.enableHd.mockResolvedValue({
+      mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+      address: 'VHdReceive0',
+    })
+    backend.restoreHd.mockImplementation(async () => {
+      backend.hdStatus = { enabled: true, receiveNext: 0, changeNext: 0 }
+      return backend.hdStatus
+    })
+    backend.generateHd.mockResolvedValue('VHdNext')
+    backend.stopNode.mockResolvedValue(undefined)
+    backend.startNode.mockResolvedValue(undefined)
   })
   afterEach(cleanup)
 
@@ -132,10 +158,64 @@ describe('settings page', () => {
   })
 
   it('reports HD scan results', async () => {
+    backend.hdStatus = { enabled: true, receiveNext: 5, changeNext: 2 }
     render(<SettingsPage />)
+    expect(await screen.findByText(/Next receive index 5/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Scan HD addresses' }))
     expect(
       await screen.findByText(/found 2 receive and 1 change address/)
     ).toBeInTheDocument()
+    expect(backend.scanHd).toHaveBeenCalled()
+  })
+
+  it('enables HD after stopping the node and displays the backup phrase', async () => {
+    backend.enableHd.mockImplementation(async () => {
+      backend.hdStatus = { enabled: true, receiveNext: 1, changeNext: 0 }
+      return {
+        mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+        address: 'VHdReceive0',
+      }
+    })
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Enable HD wallet' }))
+    expect(
+      await screen.findByDisplayValue(
+        'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+      )
+    ).toBeInTheDocument()
+    expect(backend.stopNode).toHaveBeenCalled()
+    expect(backend.enableHd).toHaveBeenCalled()
+    expect(backend.startNode).toHaveBeenCalledWith({
+      network: 'mainnet',
+      seeds: [],
+    })
+    expect(await screen.findByText(/HD account enabled/)).toBeInTheDocument()
+  })
+
+  it('restores an HD phrase, restarts the node, and scans', async () => {
+    render(<SettingsPage />)
+    const phrase =
+      'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+    fireEvent.change(screen.getByLabelText('HD recovery phrase'), {
+      target: { value: phrase },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Restore HD wallet' }))
+    await waitFor(() => expect(backend.restoreHd).toHaveBeenCalledWith(phrase))
+    expect(backend.stopNode).toHaveBeenCalled()
+    expect(backend.startNode).toHaveBeenCalled()
+    await waitFor(() => expect(backend.scanHd).toHaveBeenCalled())
+    expect(
+      await screen.findByText(/restored.*found 2 receive and 1 change/i)
+    ).toBeInTheDocument()
+  })
+
+  it('generates next HD receive and change addresses', async () => {
+    backend.hdStatus = { enabled: true, receiveNext: 1, changeNext: 0 }
+    render(<SettingsPage />)
+    expect(await screen.findByText(/Next receive index 1/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'New receive address' }))
+    await waitFor(() => expect(backend.generateHd).toHaveBeenCalledWith(false))
+    fireEvent.click(screen.getByRole('button', { name: 'New change address' }))
+    await waitFor(() => expect(backend.generateHd).toHaveBeenCalledWith(true))
   })
 })

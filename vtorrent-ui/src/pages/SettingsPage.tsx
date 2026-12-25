@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle,
@@ -11,7 +11,8 @@ import {
 } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
 import BtcRepairCard from '../components/BtcRepairCard'
-import { useWallet } from '../hooks/useWallet'
+import { useWallet, type WalletHdStatus } from '../hooks/useWallet'
+import { useNetwork, parseSeeds } from '../hooks/useNetwork'
 import {
   getDiagnostics,
   restartApp,
@@ -38,16 +39,45 @@ export default function SettingsPage() {
   const [diagBusy, setDiagBusy] = useState(false)
   const [diagError, setDiagError] = useState('')
   const [copied, setCopied] = useState<string | null>(null)
-  const { keys, addWatchOnlyAddress, removeWatchOnlyAddress, scanHdWallet } = useWallet()
+  const {
+    keys,
+    addWatchOnlyAddress,
+    removeWatchOnlyAddress,
+    getHdStatus,
+    enableHdWallet,
+    restoreHdWallet,
+    generateHdAddress,
+    scanHdWallet,
+    stopNode,
+    startNode,
+  } = useWallet()
+  const { network, seeds } = useNetwork()
   const [watchAddress, setWatchAddress] = useState('')
   const [watchLabel, setWatchLabel] = useState('')
   const [watchBusy, setWatchBusy] = useState(false)
   const [watchError, setWatchError] = useState('')
   const [watchMessage, setWatchMessage] = useState('')
+  const [hdStatus, setHdStatus] = useState<WalletHdStatus | null>(null)
   const [hdBusy, setHdBusy] = useState(false)
   const [hdError, setHdError] = useState('')
   const [hdMessage, setHdMessage] = useState('')
+  const [hdPhrase, setHdPhrase] = useState('')
+  const [restorePhrase, setRestorePhrase] = useState('')
   const watched = keys.filter(key => key.watchOnly)
+
+  useEffect(() => {
+    let cancelled = false
+    getHdStatus()
+      .then(status => {
+        if (!cancelled) setHdStatus(status)
+      })
+      .catch(() => {
+        /* Status is shown only when available; wallet may still be locked. */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [getHdStatus])
 
   const addWatch = async () => {
     if (!watchAddress.trim()) return
@@ -83,11 +113,124 @@ export default function SettingsPage() {
     setHdMessage('')
     try {
       const result = await scanHdWallet()
+      setHdStatus({
+        enabled: true,
+        receiveNext: result.receiveNext,
+        changeNext: result.changeNext,
+      })
       setHdMessage(
         `HD scan found ${result.receiveUsed.length} receive and ${result.changeUsed.length} change address(es); next receive index ${result.receiveNext}, change index ${result.changeNext}.`
       )
     } catch (error) {
       setHdError(formatInvokeError(error, 'Could not scan HD addresses'))
+    } finally {
+      setHdBusy(false)
+    }
+  }
+
+  const nodeOptions = () => ({ network, seeds: parseSeeds(seeds) })
+
+  const enableHd = async () => {
+    setHdBusy(true)
+    setHdError('')
+    setHdMessage('')
+    setHdPhrase('')
+    let stopped = false
+    let enabled = false
+    try {
+      await stopNode()
+      stopped = true
+      const result = await enableHdWallet()
+      enabled = true
+      setHdPhrase(result.mnemonic)
+      setHdMessage(
+        `HD wallet enabled. Back up the recovery phrase shown below and verify your first receive address: ${result.address}`
+      )
+    } catch (error) {
+      setHdError(formatInvokeError(error, 'Could not enable HD wallet'))
+    } finally {
+      if (stopped) {
+        try {
+          await startNode(nodeOptions())
+        } catch (error) {
+          const message = formatInvokeError(error, 'Could not restart the node')
+          setHdError(previous => (previous ? `${previous}; ${message}` : message))
+        }
+      }
+    }
+    if (enabled) {
+      try {
+        setHdStatus(await getHdStatus())
+      } catch {
+        /* The backup phrase is already displayed; status can refresh later. */
+      }
+    }
+    setHdBusy(false)
+  }
+
+  const restoreHd = async () => {
+    const phrase = restorePhrase.trim()
+    if (!phrase) return
+    setHdBusy(true)
+    setHdError('')
+    setHdMessage('')
+    setHdPhrase('')
+    let stopped = false
+    let restored = false
+    try {
+      await stopNode()
+      stopped = true
+      const status = await restoreHdWallet(phrase)
+      restored = true
+      setRestorePhrase('')
+      setHdStatus(status)
+    } catch (error) {
+      setHdError(formatInvokeError(error, 'Could not restore HD wallet'))
+    } finally {
+      if (stopped) {
+        try {
+          await startNode(nodeOptions())
+        } catch (error) {
+          const message = formatInvokeError(error, 'Could not restart the node')
+          setHdError(previous => (previous ? `${previous}; ${message}` : message))
+        }
+      }
+    }
+    if (restored) {
+      try {
+        const result = await scanHdWallet()
+        setHdStatus({
+          enabled: true,
+          receiveNext: result.receiveNext,
+          changeNext: result.changeNext,
+        })
+        setHdMessage(
+          `HD wallet restored. Scan found ${result.receiveUsed.length} receive and ${result.changeUsed.length} change address(es); next receive index ${result.receiveNext}, change index ${result.changeNext}.`
+        )
+      } catch (error) {
+        setHdError(
+          previous =>
+            previous
+              ? `${previous}; ${formatInvokeError(error, 'Could not scan HD addresses')}`
+              : formatInvokeError(error, 'Could not scan HD addresses')
+        )
+      }
+    }
+    setHdBusy(false)
+  }
+
+  const generateHd = async (change: boolean) => {
+    setHdBusy(true)
+    setHdError('')
+    setHdMessage('')
+    try {
+      const address = await generateHdAddress(change)
+      setHdStatus(await getHdStatus())
+      setHdMessage(
+        `Generated ${change ? 'change' : 'receive'} address ${address}.`
+      )
+    } catch (error) {
+      setHdError(formatInvokeError(error, 'Could not generate an HD address'))
     } finally {
       setHdBusy(false)
     }
@@ -335,26 +478,121 @@ export default function SettingsPage() {
               ))}
             </div>
           )}
-          <div className="border-t border-navy-800 pt-3 space-y-2">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-xs text-gray-300">HD address discovery</p>
-                <p className="text-[11px] text-gray-400">
-                  Scan receive and change chains with a 20-address gap limit.
-                </p>
+        </div>
+      )}
+
+      {isTauri() && (
+        <div className="card space-y-4">
+          <h2 className="text-sm font-medium text-gray-300">HD wallet</h2>
+          <p className="text-xs text-gray-400">
+            HD accounts derive VTR receive and change addresses at
+            {" m/44'/198'/0'/{0,1}/i "}with a 20-address gap limit. Enabling or restoring
+            HD changes the BTC wallet seed, so the node is stopped and restarted, and
+            wallets with existing BTC history are refused.
+          </p>
+          {hdStatus?.enabled ? (
+            <div className="space-y-3">
+              <p className="text-xs text-gray-300">
+                HD account enabled. Next receive index {hdStatus.receiveNext}, change
+                index {hdStatus.changeNext}.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary text-xs"
+                  onClick={() => void generateHd(false)}
+                  disabled={hdBusy}
+                >
+                  New receive address
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary text-xs"
+                  onClick={() => void generateHd(true)}
+                  disabled={hdBusy}
+                >
+                  New change address
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary text-xs"
+                  onClick={() => void scanHd()}
+                  disabled={hdBusy}
+                >
+                  {hdBusy ? 'Scanning…' : 'Scan HD addresses'}
+                </button>
               </div>
-              <button
-                type="button"
-                className="btn-secondary text-xs"
-                onClick={() => void scanHd()}
-                disabled={hdBusy}
-              >
-                {hdBusy ? 'Scanning…' : 'Scan HD addresses'}
-              </button>
             </div>
-            {hdError && <p className="text-xs text-red-400">{hdError}</p>}
-            {hdMessage && <p className="text-xs text-emerald-400">{hdMessage}</p>}
-          </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="space-y-2">
+                <label htmlFor="hd-restore-phrase" className="text-xs text-gray-300">
+                  Restore from recovery phrase
+                </label>
+                <textarea
+                  id="hd-restore-phrase"
+                  aria-label="HD recovery phrase"
+                  className="input-field font-mono text-xs w-full"
+                  rows={2}
+                  placeholder="12 or 24 words"
+                  value={restorePhrase}
+                  onChange={event => setRestorePhrase(event.target.value)}
+                  disabled={hdBusy}
+                />
+                <button
+                  type="button"
+                  className="btn-secondary text-xs"
+                  onClick={() => void restoreHd()}
+                  disabled={hdBusy || !restorePhrase.trim()}
+                >
+                  {hdBusy ? 'Working…' : 'Restore HD wallet'}
+                </button>
+              </div>
+              <div className="border-t border-navy-800 pt-3">
+                <button
+                  type="button"
+                  className="btn-secondary text-xs"
+                  onClick={() => void enableHd()}
+                  disabled={hdBusy}
+                >
+                  {hdBusy ? 'Working…' : 'Enable HD wallet'}
+                </button>
+              </div>
+            </div>
+          )}
+          {hdPhrase && (
+            <div className="rounded-lg border border-amber-700/40 bg-amber-900/10 p-3 space-y-2">
+              <p className="text-xs text-amber-300">
+                Back up this recovery phrase now. It is shown only once and is never
+                logged.
+              </p>
+              <textarea
+                aria-label="HD recovery phrase backup"
+                readOnly
+                className="input-field font-mono text-xs w-full"
+                rows={3}
+                value={hdPhrase}
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary text-xs"
+                  onClick={() => void copy(hdPhrase, 'HD recovery phrase')}
+                >
+                  {copied === 'HD recovery phrase' ? 'Copied' : 'Copy recovery phrase'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary text-xs"
+                  onClick={() => setHdPhrase('')}
+                >
+                  Hide
+                </button>
+              </div>
+            </div>
+          )}
+          {hdError && <p className="text-xs text-red-400">{hdError}</p>}
+          {hdMessage && <p className="text-xs text-emerald-400">{hdMessage}</p>}
         </div>
       )}
 

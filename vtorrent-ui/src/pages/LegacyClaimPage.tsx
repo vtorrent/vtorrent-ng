@@ -24,6 +24,7 @@ interface ClaimInfo {
 
 export default function LegacyClaimPage() {
   const { keys } = useWallet()
+  const spendableKeys = keys.filter(key => !key.watchOnly)
 
   const [step, setStep] = useState<Step>('check')
   const [status, setStatus] = useState<Status>('idle')
@@ -35,7 +36,7 @@ export default function LegacyClaimPage() {
 
   // Step 2: confirm
   const [wifKey, setWifKey] = useState('')
-  const [recipientAddress, setRecipientAddress] = useState(keys[0]?.address ?? '')
+  const [recipientAddress, setRecipientAddress] = useState(spendableKeys[0]?.address ?? '')
 
   // Step 3: done
   const [txid, setTxid] = useState('')
@@ -240,14 +241,14 @@ export default function LegacyClaimPage() {
             <label className="text-xs text-gray-400" htmlFor="claim-recipient">
               Recipient Address (new chain)
             </label>
-            {keys.length > 0 ? (
+            {spendableKeys.length > 0 ? (
               <SelectField
                 id="claim-recipient"
                 aria-label="Recipient Address (new chain)"
                 value={recipientAddress}
                 onChange={setRecipientAddress}
                 className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:border-vtorrent-500/50"
-                options={keys.filter(k => !k.watchOnly).map(k => ({ value: k.address, label: k.address }))}
+                options={spendableKeys.map(k => ({ value: k.address, label: k.address }))}
               />
             ) : (
               <input

@@ -68,6 +68,7 @@ export default function Layout() {
   const blockHeight = nodeInfo?.blockHeight ?? 0
   const peerCount = nodeInfo?.connections ?? 0
   const mempoolCount = nodeInfo?.mempoolSize ?? 0
+  const spendableAddressCount = keys.filter(key => !key.watchOnly).length
 
   return (
     <div className="flex h-screen overflow-hidden gradient-bg">
@@ -90,7 +91,9 @@ export default function Layout() {
         <div className="hidden lg:block px-4 py-3 border-b border-vtorrent-900/30">
           <p className="text-xs text-gray-400 mb-1">Total Balance</p>
           <p className="text-vtorrent-300 font-mono font-medium text-sm">{formatVTR(totalBalance)}</p>
-          <p className="text-xs text-gray-400 mt-1">{keys.length} address{keys.length !== 1 ? 'es' : ''}</p>
+          <p className="text-xs text-gray-400 mt-1">
+            {spendableAddressCount} address{spendableAddressCount !== 1 ? 'es' : ''}
+          </p>
         </div>
 
         {/* Navigation. min-h-0 lets the list shrink and scroll inside the

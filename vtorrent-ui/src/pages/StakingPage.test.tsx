@@ -6,7 +6,7 @@ import type { ColdStakeKeys, PqColdStakeKeys, PqColdStakeSpendQuote } from '../h
 import StakingPage from './StakingPage'
 
 const backend = vi.hoisted(() => ({
-  addresses: vi.fn<() => { address: string }[]>(),
+  addresses: vi.fn<() => { address: string; watchOnly?: boolean }[]>(),
   create: vi.fn<(locktime?: number, passphrase?: string) => Promise<ColdStakeKeys>>(),
   fund: vi.fn<(script: string, amount: number, passphrase?: string, otp?: string) => Promise<string>>(),
   createPq: vi.fn<(locktime?: number, passphrase?: string, label?: string) => Promise<PqColdStakeKeys>>(),
@@ -132,6 +132,19 @@ describe('cold-stake panel', () => {
     fireEvent.click(screen.getByRole('option', { name: 'VSecondAddress' }))
     expect(selector).toHaveTextContent('VSecondAddress')
     expect(backend.start).not.toHaveBeenCalled()
+  })
+
+  it('excludes watch-only addresses from staking address choices', () => {
+    backend.addresses.mockReturnValue([
+      { address: 'VDefaultAddress' },
+      { address: 'VSecondAddress' },
+      { address: 'VWatchedAddress', watchOnly: true },
+    ])
+    render(<StakingPage />)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Staking Address' }))
+    expect(screen.getByRole('option', { name: 'VDefaultAddress' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'VSecondAddress' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'VWatchedAddress' })).not.toBeInTheDocument()
   })
 
   it('generates keys and funds the displayed raw script in browser mode', async () => {

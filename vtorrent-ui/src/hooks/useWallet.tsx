@@ -63,6 +63,17 @@ export interface WalletHdScanResult {
   changeNext: number
 }
 
+export interface WalletHdStatus {
+  enabled: boolean
+  receiveNext: number
+  changeNext: number
+}
+
+export interface WalletHdEnableResult {
+  mnemonic: string
+  address: string
+}
+
 export interface BackupInfo {
   path: string
   size: number
@@ -114,6 +125,10 @@ interface WalletContextType extends WalletState {
   generateAddress: (label?: string) => Promise<string>
   addWatchOnlyAddress: (address: string, label?: string) => Promise<void>
   removeWatchOnlyAddress: (address: string) => Promise<void>
+  getHdStatus: () => Promise<WalletHdStatus>
+  enableHdWallet: () => Promise<WalletHdEnableResult>
+  restoreHdWallet: (phrase: string) => Promise<WalletHdStatus>
+  generateHdAddress: (change?: boolean) => Promise<string>
   scanHdWallet: (gapLimit?: number) => Promise<WalletHdScanResult>
   quoteVtr: (toAddress: string, amountSatoshis: number) => Promise<VtrQuote>
   sendVtr: (
@@ -241,15 +256,42 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
         label: (args?.label as string) || 'New Address',
         balance: 0,
         is_legacy_import: false,
+        kind: 'p2pkh',
+        watch_only: false,
       } as T
     }
     case 'get_addresses': {
       return [] as T
     }
     case 'add_watch_only_address':
+      return { address: mockAddress(), label: (args?.label as string) || 'Watch-only', balance: 0, is_legacy_import: false, kind: 'watch-only', watch_only: true } as T
     case 'remove_watch_only_address':
+      return true as T
+    case 'get_hd_status':
+      return { enabled: false, receive_next: 0, change_next: 0 } as T
+    case 'enable_hd_wallet':
+      return {
+        mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+        address: {
+          address: mockAddress(),
+          label: 'HD Receive #0',
+          balance: 0,
+          is_legacy_import: false,
+          kind: 'p2pkh',
+          watch_only: false,
+        },
+      } as T
+    case 'restore_hd_wallet':
+      return { enabled: true, receive_next: 0, change_next: 0 } as T
     case 'generate_hd_address':
-      return { address: mockAddress(), label: 'Watch-only', balance: 0, is_legacy_import: false, kind: 'watch-only', watch_only: true } as T
+      return {
+        address: mockAddress(),
+        label: args?.change ? 'HD Change #0' : 'HD Receive #0',
+        balance: 0,
+        is_legacy_import: false,
+        kind: 'p2pkh',
+        watch_only: false,
+      } as T
     case 'scan_hd_wallet':
       return { receive_used: [], change_used: [], receive_next: 0, change_next: 0 } as T
     case 'enable_2fa': {
@@ -705,6 +747,43 @@ function WalletSession({ children, lock }: { children: React.ReactNode, lock: ()
     await refreshAddresses()
   }, [invoke, refreshAddresses])
 
+  const mapHdStatus = (raw: {
+    enabled: boolean
+    receive_next: number
+    change_next: number
+  }): WalletHdStatus => ({
+    enabled: raw.enabled === true,
+    receiveNext: raw.receive_next ?? 0,
+    changeNext: raw.change_next ?? 0,
+  })
+
+  const getHdStatus = useCallback(async (): Promise<WalletHdStatus> => {
+    return mapHdStatus(await invoke('get_hd_status'))
+  }, [invoke])
+
+  const enableHdWallet = useCallback(async (): Promise<WalletHdEnableResult> => {
+    const raw = await invoke<{
+      mnemonic: string
+      address: TauriAddressInfo
+    }>('enable_hd_wallet')
+    await refreshAddresses()
+    return { mnemonic: raw.mnemonic, address: raw.address.address }
+  }, [invoke, refreshAddresses])
+
+  const restoreHdWallet = useCallback(async (phrase: string): Promise<WalletHdStatus> => {
+    const status = mapHdStatus(await invoke('restore_hd_wallet', { phrase }))
+    await refreshAddresses()
+    return status
+  }, [invoke, refreshAddresses])
+
+  const generateHdAddress = useCallback(async (change?: boolean): Promise<string> => {
+    const info = await invoke<TauriAddressInfo>('generate_hd_address', {
+      change: change ?? false,
+    })
+    await refreshAddresses()
+    return info.address
+  }, [invoke, refreshAddresses])
+
   const scanHdWallet = useCallback(async (gapLimit?: number): Promise<WalletHdScanResult> => {
     const raw = await invoke<{
       receive_used: number[]
@@ -742,6 +821,10 @@ function WalletSession({ children, lock }: { children: React.ReactNode, lock: ()
       generateAddress,
       addWatchOnlyAddress,
       removeWatchOnlyAddress,
+      getHdStatus,
+      enableHdWallet,
+      restoreHdWallet,
+      generateHdAddress,
       scanHdWallet,
       quoteVtr,
       sendVtr,

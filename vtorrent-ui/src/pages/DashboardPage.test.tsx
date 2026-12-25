@@ -1,28 +1,42 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DashboardPage from './DashboardPage'
+
+const defaultKeys = [{
+  address: 'VTestAddress1234567890',
+  label: 'Primary',
+  isLegacyImport: false,
+  isPq: false,
+  balance: 100_000_000,
+  createdAt: 0,
+}]
+
+interface DashboardWalletKey {
+  address: string
+  label: string
+  isLegacyImport: boolean
+  isPq: boolean
+  watchOnly?: boolean
+  balance: number
+  createdAt: number
+}
 
 const wallet = vi.hoisted(() => ({
   has2FA: false,
   quote: vi.fn(),
   send: vi.fn(),
+  keys: [] as DashboardWalletKey[],
+  totalBalance: 100_000_000,
 }))
 
 vi.mock('../hooks/useWallet', () => ({
   useWallet: () => ({
-    keys: [{
-      address: 'VTestAddress1234567890',
-      label: 'Primary',
-      isLegacyImport: false,
-      isPq: false,
-      balance: 100_000_000,
-      createdAt: 0,
-    }],
+    keys: wallet.keys,
     defaultAddress: 'VTestAddress1234567890',
-    totalBalance: 100_000_000,
+    totalBalance: wallet.totalBalance,
     legacyImportCount: 0,
     has2FA: wallet.has2FA,
     generateAddress: vi.fn(),
@@ -80,6 +94,8 @@ vi.mock('qrcode.react', () => ({
 describe('send review', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    wallet.keys = defaultKeys.map(key => ({ ...key }))
+    wallet.totalBalance = 100_000_000
     wallet.quote.mockResolvedValue({
       quoteId: 'quote-1',
       fromAddress: 'VTestAddress1234567890',
@@ -150,6 +166,38 @@ describe('send review', () => {
 
 describe('staking status card', () => {
   afterEach(cleanup)
+
+  it('separates watch-only balances and hides Send for watched addresses', () => {
+    wallet.keys = [
+      ...defaultKeys.map(key => ({ ...key })),
+      {
+        address: 'VWatchedOnlyAddress1234567890',
+        label: 'Treasury',
+        isLegacyImport: false,
+        isPq: false,
+        watchOnly: true,
+        balance: 200_000_000,
+        createdAt: 0,
+      },
+    ]
+    wallet.totalBalance = 100_000_000
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    )
+    expect(screen.getByText('Watched separately: 2 VTR')).toBeInTheDocument()
+    expect(screen.getByText('1 watch-only')).toBeInTheDocument()
+    const watchedCard = screen
+      .getByText('VWatchedOnlyAddress1234567890')
+      .closest('.rounded-lg') as HTMLElement
+    expect(within(watchedCard).getByText('Read-only')).toBeInTheDocument()
+    expect(within(watchedCard).queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+    const spendableCard = screen
+      .getByText('VTestAddress1234567890')
+      .closest('.rounded-lg') as HTMLElement
+    expect(within(spendableCard).getByRole('button', { name: 'Send' })).toBeInTheDocument()
+  })
 
   it('does not claim staking is active when the node is offline', () => {
     render(
