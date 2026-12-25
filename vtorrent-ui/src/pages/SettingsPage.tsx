@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
 import BtcRepairCard from '../components/BtcRepairCard'
+import { useWallet } from '../hooks/useWallet'
 import {
   getDiagnostics,
   restartApp,
@@ -37,6 +38,60 @@ export default function SettingsPage() {
   const [diagBusy, setDiagBusy] = useState(false)
   const [diagError, setDiagError] = useState('')
   const [copied, setCopied] = useState<string | null>(null)
+  const { keys, addWatchOnlyAddress, removeWatchOnlyAddress, scanHdWallet } = useWallet()
+  const [watchAddress, setWatchAddress] = useState('')
+  const [watchLabel, setWatchLabel] = useState('')
+  const [watchBusy, setWatchBusy] = useState(false)
+  const [watchError, setWatchError] = useState('')
+  const [watchMessage, setWatchMessage] = useState('')
+  const [hdBusy, setHdBusy] = useState(false)
+  const [hdError, setHdError] = useState('')
+  const [hdMessage, setHdMessage] = useState('')
+  const watched = keys.filter(key => key.watchOnly)
+
+  const addWatch = async () => {
+    if (!watchAddress.trim()) return
+    setWatchBusy(true)
+    setWatchError('')
+    setWatchMessage('')
+    try {
+      await addWatchOnlyAddress(watchAddress.trim(), watchLabel.trim() || undefined)
+      setWatchAddress('')
+      setWatchLabel('')
+      setWatchMessage('Watch-only address added.')
+    } catch (error) {
+      setWatchError(formatInvokeError(error, 'Could not add the watch-only address'))
+    } finally {
+      setWatchBusy(false)
+    }
+  }
+
+  const removeWatch = async (address: string) => {
+    setWatchError('')
+    setWatchMessage('')
+    try {
+      await removeWatchOnlyAddress(address)
+      setWatchMessage('Watch-only address removed.')
+    } catch (error) {
+      setWatchError(formatInvokeError(error, 'Could not remove the watch-only address'))
+    }
+  }
+
+  const scanHd = async () => {
+    setHdBusy(true)
+    setHdError('')
+    setHdMessage('')
+    try {
+      const result = await scanHdWallet()
+      setHdMessage(
+        `HD scan found ${result.receiveUsed.length} receive and ${result.changeUsed.length} change address(es); next receive index ${result.receiveNext}, change index ${result.changeNext}.`
+      )
+    } catch (error) {
+      setHdError(formatInvokeError(error, 'Could not scan HD addresses'))
+    } finally {
+      setHdBusy(false)
+    }
+  }
 
   const peerValue = peerDraft ?? appInfo?.btcPeer ?? ''
 
@@ -222,6 +277,86 @@ export default function SettingsPage() {
           </div>
         )}
       </div>
+
+      {isTauri() && (
+        <div className="card space-y-4">
+          <h2 className="text-sm font-medium text-gray-300">Watch-only addresses</h2>
+          <p className="text-xs text-gray-400">
+            Watched addresses are encrypted in the wallet as public entries. They are never
+            spendable and are shown separately from the spendable balance.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <input
+              aria-label="Watch-only address"
+              className="input-field font-mono text-xs flex-1 min-w-[16rem]"
+              placeholder="V… address"
+              value={watchAddress}
+              onChange={event => setWatchAddress(event.target.value)}
+              disabled={watchBusy}
+            />
+            <input
+              aria-label="Watch-only label"
+              className="input-field text-xs w-40"
+              placeholder="Label (optional)"
+              value={watchLabel}
+              onChange={event => setWatchLabel(event.target.value)}
+              disabled={watchBusy}
+            />
+            <button
+              type="button"
+              className="btn-secondary text-xs"
+              onClick={() => void addWatch()}
+              disabled={watchBusy || !watchAddress.trim()}
+            >
+              {watchBusy ? 'Adding…' : 'Add watch-only'}
+            </button>
+          </div>
+          {watchError && <p className="text-xs text-red-400">{watchError}</p>}
+          {watchMessage && <p className="text-xs text-emerald-400">{watchMessage}</p>}
+          {watched.length > 0 && (
+            <div className="space-y-2">
+              {watched.map(key => (
+                <div
+                  key={key.address}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-navy-700/40 bg-navy-800/40 p-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs text-gray-300">{key.label ?? 'Watch-only'}</p>
+                    <p className="font-mono text-xs text-sky-300 break-all">{key.address}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary text-xs"
+                    onClick={() => void removeWatch(key.address)}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="border-t border-navy-800 pt-3 space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs text-gray-300">HD address discovery</p>
+                <p className="text-[11px] text-gray-400">
+                  Scan receive and change chains with a 20-address gap limit.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary text-xs"
+                onClick={() => void scanHd()}
+                disabled={hdBusy}
+              >
+                {hdBusy ? 'Scanning…' : 'Scan HD addresses'}
+              </button>
+            </div>
+            {hdError && <p className="text-xs text-red-400">{hdError}</p>}
+            {hdMessage && <p className="text-xs text-emerald-400">{hdMessage}</p>}
+          </div>
+        </div>
+      )}
 
       <BtcRepairCard />
 

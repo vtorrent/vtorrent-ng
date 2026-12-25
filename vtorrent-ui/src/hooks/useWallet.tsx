@@ -50,9 +50,17 @@ export interface WalletKey {
   label?: string
   isLegacyImport: boolean
   isPq: boolean
+  watchOnly?: boolean
   legacyAddress?: string
   balance: number  // in VTR satoshis
   createdAt: number
+}
+
+export interface WalletHdScanResult {
+  receiveUsed: number[]
+  changeUsed: number[]
+  receiveNext: number
+  changeNext: number
 }
 
 export interface BackupInfo {
@@ -104,6 +112,9 @@ interface WalletContextType extends WalletState {
   disable2FA: (otpCode: string, passphrase: string) => Promise<void>
   changePassphrase: (currentPassphrase: string, newPassphrase: string, otpCode?: string) => Promise<void>
   generateAddress: (label?: string) => Promise<string>
+  addWatchOnlyAddress: (address: string, label?: string) => Promise<void>
+  removeWatchOnlyAddress: (address: string) => Promise<void>
+  scanHdWallet: (gapLimit?: number) => Promise<WalletHdScanResult>
   quoteVtr: (toAddress: string, amountSatoshis: number) => Promise<VtrQuote>
   sendVtr: (
     toAddress: string,
@@ -168,6 +179,7 @@ interface TauriAddressInfo {
   balance: number
   is_legacy_import: boolean
   kind?: string
+  watch_only?: boolean
 }
 
 interface TauriEnable2FAResult {
@@ -234,6 +246,12 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
     case 'get_addresses': {
       return [] as T
     }
+    case 'add_watch_only_address':
+    case 'remove_watch_only_address':
+    case 'generate_hd_address':
+      return { address: mockAddress(), label: 'Watch-only', balance: 0, is_legacy_import: false, kind: 'watch-only', watch_only: true } as T
+    case 'scan_hd_wallet':
+      return { receive_used: [], change_used: [], receive_next: 0, change_next: 0 } as T
     case 'enable_2fa': {
       const secret = 'JBSWY3DPEHPK3PXP'
       const uri = `otpauth://totp/vTorrent-Wallet?secret=${secret}&issuer=vTorrent`
@@ -311,6 +329,7 @@ function mapAddress(a: TauriAddressInfo): WalletKey {
     label: a.label,
     isLegacyImport: a.is_legacy_import,
     isPq: a.kind === 'p2pqh',
+    watchOnly: a.watch_only === true || a.kind === 'watch-only',
     legacyAddress: a.is_legacy_import ? a.address : undefined,
     balance: a.balance,
     createdAt: Date.now(),
@@ -667,7 +686,44 @@ function WalletSession({ children, lock }: { children: React.ReactNode, lock: ()
     })
   }, [invoke])
 
-  const totalBalance = state.keys.reduce((sum, k) => sum + k.balance, 0)
+  const refreshAddresses = useCallback(async () => {
+    const keys = (await invoke<TauriAddressInfo[]>('get_addresses')).map(mapAddress)
+    setState(prev => ({ ...prev, keys }))
+  }, [invoke])
+
+  const addWatchOnlyAddress = useCallback(async (address: string, label?: string) => {
+    await invoke('add_watch_only_address', {
+      address,
+      label: label?.trim() ? label.trim() : null,
+      xpub: null,
+    })
+    await refreshAddresses()
+  }, [invoke, refreshAddresses])
+
+  const removeWatchOnlyAddress = useCallback(async (address: string) => {
+    await invoke('remove_watch_only_address', { address })
+    await refreshAddresses()
+  }, [invoke, refreshAddresses])
+
+  const scanHdWallet = useCallback(async (gapLimit?: number): Promise<WalletHdScanResult> => {
+    const raw = await invoke<{
+      receive_used: number[]
+      change_used: number[]
+      receive_next: number
+      change_next: number
+    }>('scan_hd_wallet', { gapLimit: gapLimit ?? null })
+    await refreshAddresses()
+    return {
+      receiveUsed: raw.receive_used ?? [],
+      changeUsed: raw.change_used ?? [],
+      receiveNext: raw.receive_next ?? 0,
+      changeNext: raw.change_next ?? 0,
+    }
+  }, [invoke, refreshAddresses])
+
+  const totalBalance = state.keys
+    .filter(k => !k.watchOnly)
+    .reduce((sum, k) => sum + k.balance, 0)
   const legacyImportCount = state.keys.filter(k => k.isLegacyImport).length
 
   return (
@@ -684,6 +740,9 @@ function WalletSession({ children, lock }: { children: React.ReactNode, lock: ()
       disable2FA,
       changePassphrase,
       generateAddress,
+      addWatchOnlyAddress,
+      removeWatchOnlyAddress,
+      scanHdWallet,
       quoteVtr,
       sendVtr,
       createBackup,

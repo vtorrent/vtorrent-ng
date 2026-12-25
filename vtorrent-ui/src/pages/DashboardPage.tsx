@@ -419,6 +419,8 @@ export default function DashboardPage() {
 
   const navigate = useNavigate()
   const { keys, defaultAddress, defaultPqAddress, totalBalance, legacyImportCount, generateAddress } = useWallet()
+  const watchedKeys = keys.filter(key => key.watchOnly)
+  const watchedBalance = watchedKeys.reduce((sum, key) => sum + key.balance, 0)
   const { network } = useNetwork()
   const testnetConfig = useTestnetConfig()
   const [copied, setCopied] = useState('')
@@ -530,12 +532,20 @@ export default function DashboardPage() {
           <p className="text-xs text-gray-400 mb-1">Total Balance</p>
           <p className="text-xl font-bold text-vtorrent-300 font-mono">{formatVTR(totalBalance)}</p>
           <p className="text-xs text-gray-400 mt-1">≈ $0.00 USD</p>
+          {watchedKeys.length > 0 && (
+            <p className="text-xs text-sky-300 mt-1">
+              Watched separately: {formatVTR(watchedBalance)}
+            </p>
+          )}
         </div>
         <div className="card">
           <p className="text-xs text-gray-400 mb-1">Addresses</p>
           <p className="text-xl font-bold text-white">{keys.length}</p>
           {legacyImportCount > 0 && (
             <p className="text-xs text-amber-400 mt-1">{legacyImportCount} legacy imported</p>
+          )}
+          {watchedKeys.length > 0 && (
+            <p className="text-xs text-sky-300 mt-1">{watchedKeys.length} watch-only</p>
           )}
         </div>
         <div className="card">
@@ -596,6 +606,11 @@ export default function DashboardPage() {
                       {key.isPq && (
                         <span className="badge-green text-xs">PQ</span>
                       )}
+                      {key.watchOnly && (
+                        <span className="text-xs px-1.5 py-0.5 rounded bg-sky-900/40 text-sky-300">
+                          Watch-only
+                        </span>
+                      )}
                     </div>
                     <p className="font-mono text-xs text-vtorrent-300 truncate">{key.address}</p>
                     {key.label && (
@@ -615,14 +630,18 @@ export default function DashboardPage() {
                 </div>
                 <div className="mt-2 flex items-center justify-between">
                   <span className="font-mono text-xs text-gray-400">{formatVTR(key.balance)}</span>
-                  {/* Quick-send from this address */}
-                  <button
-                    onClick={() => setShowSendModal(true)}
-                    className="text-xs text-vtorrent-600 hover:text-vtorrent-400 transition-colors flex items-center gap-1"
-                  >
-                    <Send size={10} />
-                    Send
-                  </button>
+                  {key.watchOnly ? (
+                    <span className="text-xs text-gray-500">Read-only</span>
+                  ) : (
+                    /* Quick-send from this address */
+                    <button
+                      onClick={() => setShowSendModal(true)}
+                      className="text-xs text-vtorrent-600 hover:text-vtorrent-400 transition-colors flex items-center gap-1"
+                    >
+                      <Send size={10} />
+                      Send
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

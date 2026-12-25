@@ -9,6 +9,10 @@ const backend = vi.hoisted(() => ({
   setPeer: vi.fn(),
   diagnostics: vi.fn(),
   restart: vi.fn(),
+  keys: [] as Array<Record<string, unknown>>,
+  addWatch: vi.fn(),
+  removeWatch: vi.fn(),
+  scanHd: vi.fn(),
 }))
 
 const node: NodeInfo = {
@@ -34,7 +38,13 @@ const appInfo: AppInfo = {
 }
 
 vi.mock('../hooks/useWallet', () => ({
-  useWallet: () => ({ repairBtcState: vi.fn() }),
+  useWallet: () => ({
+    repairBtcState: vi.fn(),
+    keys: backend.keys,
+    addWatchOnlyAddress: backend.addWatch,
+    removeWatchOnlyAddress: backend.removeWatch,
+    scanHdWallet: backend.scanHd,
+  }),
 }))
 
 vi.mock('../hooks/useNode', () => ({
@@ -58,9 +68,18 @@ vi.mock('../api', async importOriginal => ({
 describe('settings page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    backend.keys = []
     backend.setPeer.mockResolvedValue(undefined)
     backend.diagnostics.mockResolvedValue('{"network":"vtorrent-regtest"}')
     backend.restart.mockResolvedValue(undefined)
+    backend.addWatch.mockResolvedValue(undefined)
+    backend.removeWatch.mockResolvedValue(undefined)
+    backend.scanHd.mockResolvedValue({
+      receiveUsed: [0, 4],
+      changeUsed: [1],
+      receiveNext: 5,
+      changeNext: 2,
+    })
   })
   afterEach(cleanup)
 
@@ -82,5 +101,41 @@ describe('settings page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview diagnostics' }))
     expect(await screen.findByText('{"network":"vtorrent-regtest"}')).toBeInTheDocument()
     expect(backend.diagnostics).toHaveBeenCalled()
+  })
+
+  it('adds and removes watch-only addresses', async () => {
+    backend.keys = [
+      {
+        address: 'VWatchAddress',
+        label: 'Treasury',
+        balance: 100_000_000,
+        isLegacyImport: false,
+        isPq: false,
+        watchOnly: true,
+      },
+    ]
+    render(<SettingsPage />)
+    expect(screen.getByText('VWatchAddress')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(backend.removeWatch).toHaveBeenCalledWith('VWatchAddress'))
+
+    fireEvent.change(screen.getByLabelText('Watch-only address'), {
+      target: { value: 'VNewWatch' },
+    })
+    fireEvent.change(screen.getByLabelText('Watch-only label'), {
+      target: { value: 'Cold storage' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add watch-only' }))
+    await waitFor(() =>
+      expect(backend.addWatch).toHaveBeenCalledWith('VNewWatch', 'Cold storage')
+    )
+  })
+
+  it('reports HD scan results', async () => {
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Scan HD addresses' }))
+    expect(
+      await screen.findByText(/found 2 receive and 1 change address/)
+    ).toBeInTheDocument()
   })
 })

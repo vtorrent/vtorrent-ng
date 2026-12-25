@@ -247,7 +247,7 @@ export default function LegacyClaimPage() {
                 value={recipientAddress}
                 onChange={setRecipientAddress}
                 className="w-full bg-navy-900/60 border border-vtorrent-900/30 rounded-lg px-3 py-2 text-sm text-gray-200 focus:border-vtorrent-500/50"
-                options={keys.map(k => ({ value: k.address, label: k.address }))}
+                options={keys.filter(k => !k.watchOnly).map(k => ({ value: k.address, label: k.address }))}
               />
             ) : (
               <input
