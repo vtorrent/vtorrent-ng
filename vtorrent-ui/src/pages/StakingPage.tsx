@@ -205,7 +205,10 @@ export default function StakingPage() {
         </div>
       </div>
 
-      <StakeHealthPanel address={stakingAddress || effectiveAddress || undefined} />
+      <StakeHealthPanel
+        address={stakingAddress || effectiveAddress || undefined}
+        onConsolidated={refresh}
+      />
 
       <RewardHistory tipHeight={node?.blockHeight ?? null} blocksStaked={blocksStaked} />
 

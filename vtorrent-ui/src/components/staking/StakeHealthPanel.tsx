@@ -1,6 +1,14 @@
+import { useState } from 'react'
 import { AlertCircle, CheckCircle, Clock, Coins, Info, RefreshCw } from 'lucide-react'
+import { describeError } from '../../api'
 import { formatVTR } from '../../hooks/useWallet'
-import { useStakeHealth, type StakeHealthUtxo } from '../../hooks/useNode'
+import {
+  consolidateDust,
+  quoteConsolidation,
+  useStakeHealth,
+  type ConsolidationQuote,
+  type StakeHealthUtxo,
+} from '../../hooks/useNode'
 
 function formatAge(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds > 100 * 365 * 86400) return 'no limit'
@@ -75,10 +83,57 @@ function UtxoRow({ utxo }: { utxo: StakeHealthUtxo }) {
 
 interface StakeHealthPanelProps {
   address?: string
+  onConsolidated?: () => void
 }
 
-export default function StakeHealthPanel({ address }: StakeHealthPanelProps) {
+export default function StakeHealthPanel({ address, onConsolidated }: StakeHealthPanelProps) {
   const { data: health, loading, error, refresh } = useStakeHealth(address)
+  const [quote, setQuote] = useState<ConsolidationQuote | null>(null)
+  const [quoteLoading, setQuoteLoading] = useState(false)
+  const [consolidating, setConsolidating] = useState(false)
+  const [consolidationError, setConsolidationError] = useState<string | null>(null)
+  const [consolidationTxid, setConsolidationTxid] = useState<string | null>(null)
+  const [consented, setConsented] = useState(false)
+  const [passphrase, setPassphrase] = useState('')
+  const [otpCode, setOtpCode] = useState('')
+
+  const loadQuote = async () => {
+    setQuoteLoading(true)
+    setConsolidationError(null)
+    setConsolidationTxid(null)
+    try {
+      setQuote(await quoteConsolidation())
+    } catch (reason: unknown) {
+      setQuote(null)
+      setConsolidationError(describeError(reason, 'Could not prepare consolidation'))
+    } finally {
+      setQuoteLoading(false)
+    }
+  }
+
+  const confirmConsolidation = async () => {
+    if (!quote || !quote.meetsMinimum || !consented || !passphrase.trim()) return
+    setConsolidating(true)
+    setConsolidationError(null)
+    try {
+      const result = await consolidateDust({
+        passphrase,
+        otpCode: otpCode.trim() || undefined,
+        confirm: true,
+      })
+      setConsolidationTxid(result.txid)
+      setQuote(null)
+      setPassphrase('')
+      setOtpCode('')
+      setConsented(false)
+      refresh()
+      onConsolidated?.()
+    } catch (reason: unknown) {
+      setConsolidationError(describeError(reason, 'Could not consolidate dust UTXOs'))
+    } finally {
+      setConsolidating(false)
+    }
+  }
 
   return (
     <section
@@ -223,6 +278,104 @@ export default function StakeHealthPanel({ address }: StakeHealthPanelProps) {
                 {formatAge(health.maxStakeAgeSeconds)}
               </p>
             </div>
+
+            {health.dustUtxos > 0 && (
+              <div className="border-t border-vtorrent-900/20 pt-3 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn-secondary text-xs"
+                    onClick={() => void loadQuote()}
+                    disabled={quoteLoading || consolidating}
+                  >
+                    {quoteLoading ? 'Preparing quote…' : 'Preview dust consolidation'}
+                  </button>
+                  <span className="text-[11px] text-gray-500">
+                    Nothing is signed or sent until you confirm below.
+                  </span>
+                </div>
+
+                {consolidationError && (
+                  <div className="rounded-lg border border-red-800/30 bg-red-900/20 px-3 py-2 text-xs text-red-300">
+                    {consolidationError}
+                  </div>
+                )}
+                {consolidationTxid && (
+                  <div
+                    className="rounded-lg border border-emerald-800/30 bg-emerald-900/20 px-3 py-2 text-xs text-emerald-300"
+                    data-testid="consolidation-success"
+                  >
+                    Dust consolidated in transaction{' '}
+                    <span className="font-mono break-all">{consolidationTxid}</span>
+                  </div>
+                )}
+
+                {quote && (
+                  <div className="rounded-lg border border-vtorrent-900/30 bg-navy-900/40 p-3 space-y-3">
+                    <div className="text-xs text-gray-300 space-y-1">
+                      <p>
+                        {quote.inputCount} dust input(s) · {formatVTR(quote.inputSats)} →{' '}
+                        {formatVTR(quote.outputSats)} output
+                      </p>
+                      <p className="text-gray-400">
+                        Fee {formatVTR(quote.feeSats)} ({quote.feeRate} sat/byte) · destination{' '}
+                        <span className="font-mono break-all">{quote.destination}</span>
+                      </p>
+                    </div>
+                    {!quote.meetsMinimum && (
+                      <div className="rounded border border-red-800/30 bg-red-900/20 px-2 py-1.5 text-[11px] text-red-300">
+                        {quote.warning ??
+                          `Output is below the ${formatVTR(quote.minStakeAmountSats)} minimum stake amount.`}
+                      </div>
+                    )}
+                    <label className="flex items-start gap-2 text-[11px] text-gray-400">
+                      <input
+                        type="checkbox"
+                        checked={consented}
+                        onChange={event => setConsented(event.target.checked)}
+                        disabled={!quote.meetsMinimum || consolidating}
+                      />
+                      I understand consolidation resets coin age for the merged coins, costs a fee,
+                      and links these UTXOs on-chain.
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="password"
+                        aria-label="Consolidation wallet passphrase"
+                        placeholder="Wallet passphrase"
+                        className="input-field text-xs"
+                        value={passphrase}
+                        onChange={event => setPassphrase(event.target.value)}
+                        disabled={consolidating}
+                      />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        aria-label="Consolidation 2FA code"
+                        placeholder="2FA code (if enabled)"
+                        className="input-field text-xs"
+                        value={otpCode}
+                        onChange={event => setOtpCode(event.target.value)}
+                        disabled={consolidating}
+                      />
+                      <button
+                        type="button"
+                        className="btn-primary text-xs"
+                        onClick={() => void confirmConsolidation()}
+                        disabled={
+                          !quote.meetsMinimum ||
+                          !consented ||
+                          !passphrase.trim() ||
+                          consolidating
+                        }
+                      >
+                        {consolidating ? 'Consolidating…' : 'Consolidate dust'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </>
       )}

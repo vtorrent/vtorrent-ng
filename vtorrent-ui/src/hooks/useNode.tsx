@@ -296,6 +296,34 @@ export interface StakeHealth {
   utxos: StakeHealthUtxo[]
 }
 
+export interface ConsolidationInput {
+  txid: string
+  vout: number
+  valueSats: number
+}
+
+export interface ConsolidationQuote {
+  destination: string
+  inputs: ConsolidationInput[]
+  inputCount: number
+  inputSats: number
+  feeSats: number
+  feeRate: number
+  outputSats: number
+  minStakeAmountSats: number
+  meetsMinimum: boolean
+  warning: string | null
+}
+
+export interface ConsolidationResult {
+  txid: string
+  destination: string
+  inputCount: number
+  inputSats: number
+  feeSats: number
+  outputSats: number
+}
+
 export interface ClaimCheckResult {
   address: string
   claimableSatoshis: number
@@ -468,6 +496,36 @@ export async function getStakeHealth(address?: string): Promise<StakeHealth> {
 export function useStakeHealth(address?: string, intervalMs = 15_000) {
   const fetcher = useCallback(() => getStakeHealth(address), [address])
   return usePoll<StakeHealth | null>(fetcher, null, intervalMs)
+}
+
+export async function quoteConsolidation(): Promise<ConsolidationQuote> {
+  if (isTauri()) {
+    return camel(await tauriInvoke<ConsolidationQuote>('quote_consolidation')) as ConsolidationQuote
+  }
+  return camel(await rpcPost<unknown>('/api/v1/wallet/consolidation/quote', {})) as ConsolidationQuote
+}
+
+export async function consolidateDust(input: {
+  passphrase: string
+  otpCode?: string
+  confirm: boolean
+}): Promise<ConsolidationResult> {
+  if (isTauri()) {
+    return camel(
+      await tauriInvoke<ConsolidationResult>('consolidate_dust', {
+        passphrase: input.passphrase,
+        otpCode: input.otpCode ?? null,
+        confirm: input.confirm,
+      })
+    ) as ConsolidationResult
+  }
+  return camel(
+    await rpcPost<unknown>('/api/v1/wallet/consolidation', {
+      passphrase: input.passphrase,
+      otp_code: input.otpCode ?? null,
+      confirm: input.confirm,
+    })
+  ) as ConsolidationResult
 }
 
 // ─── Generic polling hook ─────────────────────────────────────────────────────

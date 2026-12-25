@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import StakeHealthPanel from './StakeHealthPanel'
 import type { StakeHealth } from '../../hooks/useNode'
@@ -11,6 +11,11 @@ const state = vi.hoisted(() => ({
   loading: false,
 }))
 
+const backend = vi.hoisted(() => ({
+  quote: vi.fn(),
+  consolidate: vi.fn(),
+}))
+
 vi.mock('../../hooks/useNode', () => ({
   useStakeHealth: () => ({
     data: state.health,
@@ -18,6 +23,8 @@ vi.mock('../../hooks/useNode', () => ({
     error: state.error,
     refresh: vi.fn(),
   }),
+  quoteConsolidation: backend.quote,
+  consolidateDust: backend.consolidate,
 }))
 
 vi.mock('../../hooks/useWallet', () => ({
@@ -106,6 +113,83 @@ const health: StakeHealth = {
 afterEach(cleanup)
 
 describe('StakeHealthPanel', () => {
+  const quote = {
+    destination: 'VStakingAddress',
+    inputs: [{ txid: 'c'.repeat(64), vout: 0, valueSats: 60_000_000 }],
+    inputCount: 2,
+    inputSats: 120_000_000,
+    feeSats: 10_000,
+    feeRate: 1,
+    outputSats: 119_990_000,
+    minStakeAmountSats: 100_000_000,
+    meetsMinimum: true,
+    warning: null,
+  }
+
+  it('previews and confirms dust consolidation only after explicit consent and passphrase', async () => {
+    state.health = health
+    state.error = null
+    state.loading = false
+    backend.quote.mockReset()
+    backend.consolidate.mockReset()
+    backend.quote.mockResolvedValueOnce(quote)
+    backend.consolidate.mockResolvedValueOnce({
+      txid: 'f'.repeat(64),
+      destination: quote.destination,
+      inputCount: quote.inputCount,
+      inputSats: quote.inputSats,
+      feeSats: quote.feeSats,
+      outputSats: quote.outputSats,
+    })
+    const onConsolidated = vi.fn()
+    render(<StakeHealthPanel address="VStakingAddress" onConsolidated={onConsolidated} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview dust consolidation' }))
+    expect(await screen.findByText(/2 dust input\(s\).*1.1999 VTR output/)).toBeInTheDocument()
+    expect(screen.getByText(/Fee 0.0001 VTR \(1 sat\/byte\)/)).toBeInTheDocument()
+    const confirm = screen.getByRole('button', { name: 'Consolidate dust' })
+    expect(confirm).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('Consolidation wallet passphrase'), {
+      target: { value: 'wallet-pass' },
+    })
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /I understand consolidation resets coin age/ })
+    )
+    expect(confirm).toBeEnabled()
+    fireEvent.click(confirm)
+
+    await waitFor(() =>
+      expect(backend.consolidate).toHaveBeenCalledWith({
+        passphrase: 'wallet-pass',
+        otpCode: undefined,
+        confirm: true,
+      })
+    )
+    expect(await screen.findByTestId('consolidation-success')).toHaveTextContent('f'.repeat(64))
+    expect(onConsolidated).toHaveBeenCalled()
+  })
+
+  it('disables consolidation when the quote output is below the minimum stake amount', async () => {
+    state.health = health
+    state.error = null
+    state.loading = false
+    backend.quote.mockReset()
+    backend.consolidate.mockReset()
+    backend.quote.mockResolvedValueOnce({
+      ...quote,
+      outputSats: 99_000_000,
+      meetsMinimum: false,
+      warning: 'consolidated output 99000000 sat is below the minimum stake amount',
+    })
+    render(<StakeHealthPanel />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview dust consolidation' }))
+    expect(
+      await screen.findByText(/below the minimum stake amount/)
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Consolidate dust' })).toBeDisabled()
+  })
+
   it('shows maturity summary, UTXO statuses, and consolidation guidance', () => {
     state.health = health
     state.error = null
