@@ -1526,6 +1526,191 @@ pub async fn send_vtr(
     Ok(txid)
 }
 
+// ─── Dust consolidation ──────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn quote_consolidation(
+    state: State<'_, AppState>,
+) -> Result<vtorrent_rpc::consolidation::ConsolidationQuote> {
+    let (addresses, pq_scripts, destination) = {
+        let guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
+        let destination = wallet
+            .default_address()
+            .ok_or(TauriError::WalletNotInitialized)?
+            .to_string();
+        let addresses: Vec<String> = wallet.addresses().iter().map(|a| a.to_string()).collect();
+        let pq_scripts: Vec<Vec<u8>> = wallet
+            .pq_addresses()
+            .iter()
+            .filter_map(|address| wallet.pq_script_pubkey_for_address(address))
+            .collect();
+        (addresses, pq_scripts, destination)
+    };
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    let (utxos, fee_rate, min_stake_amount) = {
+        let chain = handle.rpc_state.chain.lock().await;
+        let mempool = handle.rpc_state.mempool.lock().await;
+        let mut utxos = Vec::new();
+        for address in &addresses {
+            utxos.extend(
+                chain
+                    .get_utxos_for_address(address)
+                    .into_iter()
+                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)),
+            );
+        }
+        for script in &pq_scripts {
+            utxos.extend(
+                chain
+                    .get_utxos_for_script(script)
+                    .into_iter()
+                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
+                    .cloned(),
+            );
+        }
+        (
+            utxos,
+            mempool.recommended_fee_rate().max(1),
+            chain.params().min_stake_amount,
+        )
+    };
+    Ok(vtorrent_rpc::consolidation::quote_dust_consolidation(
+        &utxos,
+        &destination,
+        fee_rate,
+        min_stake_amount,
+    )?)
+}
+
+#[tauri::command]
+pub async fn consolidate_dust(
+    state: State<'_, AppState>,
+    passphrase: String,
+    otp_code: Option<String>,
+    confirm: bool,
+) -> Result<vtorrent_rpc::consolidation::ConsolidationResult> {
+    if !confirm {
+        return Err(TauriError::InvalidInput(
+            "confirm must be true to consolidate dust UTXOs".into(),
+        ));
+    }
+    let passphrase = zeroize::Zeroizing::new(passphrase);
+    let wallet_path = state.wallet_path.lock().unwrap().clone();
+    let (wifs, addresses, pq_scripts, pq_keys, destination) = {
+        let mut guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+        if !wallet.verify_passphrase(&passphrase) {
+            return Err(TauriError::Unauthorized(
+                "Incorrect wallet passphrase".into(),
+            ));
+        }
+        if wallet.has_2fa() {
+            let code = otp_code.as_deref().ok_or(TauriError::TwoFAFailed)?;
+            let path = wallet_path.as_ref().ok_or(TauriError::WalletLocked)?;
+            let valid = wallet
+                .verify_2fa_once(code, path)
+                .map_err(|error| TauriError::Unauthorized(error.to_string()))?;
+            if !valid {
+                return Err(TauriError::TwoFAFailed);
+            }
+        }
+        let destination = wallet
+            .default_address()
+            .ok_or(TauriError::WalletNotInitialized)?
+            .to_string();
+        let addresses: Vec<String> = wallet.addresses().iter().map(|a| a.to_string()).collect();
+        let pq_scripts: Vec<Vec<u8>> = wallet
+            .pq_addresses()
+            .iter()
+            .filter_map(|address| wallet.pq_script_pubkey_for_address(address))
+            .collect();
+        let pq_keys = wallet.pq_keypairs();
+        let wifs: Vec<zeroize::Zeroizing<String>> = wallet
+            .all_wifs()
+            .into_iter()
+            .map(|w| zeroize::Zeroizing::new(w.to_string()))
+            .collect();
+        (wifs, addresses, pq_scripts, pq_keys, destination)
+    };
+    let guard = state.node.lock().await;
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    let (utxos, fee_rate, min_stake_amount) = {
+        let chain = handle.rpc_state.chain.lock().await;
+        let mempool = handle.rpc_state.mempool.lock().await;
+        let mut utxos = Vec::new();
+        for address in &addresses {
+            utxos.extend(
+                chain
+                    .get_utxos_for_address(address)
+                    .into_iter()
+                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)),
+            );
+        }
+        for script in &pq_scripts {
+            utxos.extend(
+                chain
+                    .get_utxos_for_script(script)
+                    .into_iter()
+                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
+                    .cloned(),
+            );
+        }
+        (
+            utxos,
+            mempool.recommended_fee_rate().max(1),
+            chain.params().min_stake_amount,
+        )
+    };
+    let wif_refs: Vec<&str> = wifs.iter().map(|wif| wif.as_str()).collect();
+    let (tx, quote) = vtorrent_rpc::consolidation::build_dust_consolidation(
+        &utxos,
+        &destination,
+        fee_rate,
+        min_stake_amount,
+        &wif_refs,
+        pq_keys,
+    )?;
+    let txid = hex::encode(tx.txid());
+    {
+        let chain = handle.rpc_state.chain.lock().await;
+        let mut mempool = handle.rpc_state.mempool.lock().await;
+        mempool
+            .admit_with_chain_fee(&chain, tx.clone())
+            .map_err(|error| {
+                TauriError::NodeError(format!("Mempool rejected consolidation {txid}: {error}"))
+            })?;
+    }
+    if let Some(sender) = &handle.rpc_state.tx_submit {
+        let _ = sender.try_send(tx);
+    }
+    crate::activity_journal::record_broadcast(
+        state.inner(),
+        &txid,
+        "consolidation",
+        quote.input_sats,
+    );
+    tracing::info!(
+        txid = %txid,
+        inputs = quote.input_count,
+        output_sats = quote.output_sats,
+        "Consolidated dust UTXOs"
+    );
+    Ok(vtorrent_rpc::consolidation::ConsolidationResult {
+        txid,
+        destination: quote.destination,
+        input_count: quote.input_count,
+        input_sats: quote.input_sats,
+        fee_sats: quote.fee_sats,
+        output_sats: quote.output_sats,
+    })
+}
+
 // ─── Cold staking (P2CS) ──────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize)]

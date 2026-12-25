@@ -168,6 +168,14 @@ pub fn build_router(state: AppState) -> Router {
             post(crate::payment_requests::match_payment_requests),
         )
         .route("/api/v1/wallet/preview", post(preview_payment))
+        .route(
+            "/api/v1/wallet/consolidation/quote",
+            post(crate::consolidation::quote_consolidation),
+        )
+        .route(
+            "/api/v1/wallet/consolidation",
+            post(crate::consolidation::consolidate_dust),
+        )
         .route("/api/v1/wallet/export", get(export_transactions))
         .route("/api/v1/wallet/statement", get(get_wallet_statement))
         .route("/api/v1/wallet/sign-message", post(sign_message))

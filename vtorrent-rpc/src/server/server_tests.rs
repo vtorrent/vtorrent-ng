@@ -2256,6 +2256,8 @@ async fn test_feature_endpoints_are_routed() {
     // POST endpoints (empty body is fine — we only assert it is routed, not 404).
     let posts = [
         "/api/v1/wallet/preview",
+        "/api/v1/wallet/consolidation/quote",
+        "/api/v1/wallet/consolidation",
         "/api/v1/wallet/sign-message",
         "/api/v1/wallet/verify-message",
         "/api/v1/wallet/cold-stake",
@@ -3185,6 +3187,99 @@ async fn payment_requests_match_on_time_payment_after_expiry() {
     assert_eq!(listed[0]["status"], "paid");
     assert_eq!(listed[0]["received_sats"], 5_000_000);
     assert!(listed[0]["matched_txid"].is_string());
+}
+
+#[tokio::test]
+async fn wallet_consolidation_quote_and_confirm_sweep_dust() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new();
+    state.wallet_path = Some(dir.path().join("wallet.json"));
+    *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    let app = build_router(state.clone());
+    let wif = vtorrent_core::keys::PrivateKey::from_bytes([12u8; 32], true)
+        .unwrap()
+        .to_wif(198);
+    let (status, imported) = post_json(
+        app.clone(),
+        "/api/v1/wallet/import",
+        serde_json::json!({"wif": wif, "passphrase": "consolidation-passphrase"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let address = imported["address"].as_str().unwrap().to_string();
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/unlock",
+        serde_json::json!({"passphrase": "consolidation-passphrase", "timeout_secs": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let mut chain = state.chain.lock().await;
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+    }
+
+    let (status, quote) = post_json(
+        app.clone(),
+        "/api/v1/wallet/consolidation/quote",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{quote}");
+    assert_eq!(quote["destination"], address);
+    assert_eq!(quote["input_count"], 2);
+    assert_eq!(quote["input_sats"], 120_000_000);
+    assert_eq!(quote["meets_minimum"], true);
+    let output_sats = quote["output_sats"].as_u64().unwrap();
+    assert!(output_sats >= 100_000_000);
+    assert!(output_sats < 120_000_000);
+    assert!(quote["fee_sats"].as_u64().unwrap() > 0);
+
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/consolidation",
+        serde_json::json!({"passphrase": "consolidation-passphrase", "confirm": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/consolidation",
+        serde_json::json!({"passphrase": "wrong-passphrase", "confirm": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, result) = post_json(
+        app.clone(),
+        "/api/v1/wallet/consolidation",
+        serde_json::json!({"passphrase": "consolidation-passphrase", "confirm": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let txid = result["txid"].as_str().unwrap().to_string();
+    assert_eq!(result["input_count"], 2);
+    assert_eq!(result["output_sats"], output_sats);
+    let txid_bytes: [u8; 32] = hex::decode(&txid).unwrap().try_into().unwrap();
+    {
+        let mempool = state.mempool.lock().await;
+        let tx = mempool.get_transaction(&txid_bytes).unwrap();
+        assert_eq!(tx.inputs.len(), 2);
+        assert_eq!(tx.outputs.len(), 1);
+        assert_eq!(tx.outputs[0].value, output_sats);
+        assert_eq!(
+            tx.outputs[0].script_pubkey,
+            vtorrent_wallet::tx_builder::output_script_for_address(&address).unwrap()
+        );
+    }
+    let (status, _) = post_json(
+        app,
+        "/api/v1/wallet/consolidation/quote",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

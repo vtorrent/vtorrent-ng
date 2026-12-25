@@ -68,6 +68,28 @@ pub fn build_payment_with_keys_and_pq(
     builder.build(utxos)
 }
 
+/// Build a signed consolidation self-send spending all supplied UTXOs into one
+/// output at `destination` with no change.
+pub fn build_consolidation(
+    utxos: &[vtorrent_node::chain::Utxo],
+    destination: &str,
+    fee_rate: u64,
+    wifs: &[&str],
+    pq_keys: Vec<PqKeypair>,
+) -> Result<vtorrent_node::block::Transaction, vtorrent_wallet::error::WalletError> {
+    let mut builder = TxBuilder::new()
+        .consolidate_to(destination)
+        .fee_rate(fee_rate)
+        .min_absolute_fee(MIN_ABSOLUTE_FEE_SATS);
+    for wif in wifs {
+        builder = builder.sign_with_wif(wif);
+    }
+    for key in pq_keys {
+        builder = builder.sign_with_pq_key(key);
+    }
+    builder.build(utxos)
+}
+
 /// Build a payment whose recipient output is a raw scriptPubKey (for example a
 /// P2CS cold-stake script). The script is used verbatim; callers must validate
 /// it before funding.

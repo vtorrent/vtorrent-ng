@@ -107,6 +107,75 @@ pub fn select_coins_with_output_size(
     )
 }
 
+/// Deterministic consolidation plan for spending a fixed set of inputs into a
+/// single destination output. The fee is calculated from the exact input
+/// witness sizes and removes any change output.
+#[derive(Debug, Clone)]
+pub struct ConsolidationPlan {
+    pub inputs: Vec<Utxo>,
+    pub input_sats: u64,
+    pub fee_sats: u64,
+    pub output_sats: u64,
+    pub destination_script: Vec<u8>,
+}
+
+/// Build the fee/output plan for a consolidation self-send. UTXOs below the
+/// dust threshold are ignored; input order is deterministic by outpoint.
+pub fn plan_consolidation(
+    utxos: &[Utxo],
+    destination: &str,
+    fee_rate: u64,
+    min_absolute_fee: u64,
+) -> Result<ConsolidationPlan> {
+    let destination_script = output_script_for_address(destination)?;
+    let mut inputs: Vec<Utxo> = utxos
+        .iter()
+        .filter(|utxo| utxo.value >= DUST_SATOSHIS)
+        .cloned()
+        .collect();
+    inputs.sort_by_key(|utxo| (utxo.txid, utxo.vout));
+    if inputs.is_empty() {
+        return Err(WalletError::BuildError(
+            "No spendable UTXOs available for consolidation".into(),
+        ));
+    }
+    let input_bytes: usize = inputs
+        .iter()
+        .map(|utxo| {
+            if p2pqh_hash(&utxo.script_pubkey).is_some() {
+                P2PQH_INPUT_SIZE
+            } else {
+                P2PKH_INPUT_SIZE
+            }
+        })
+        .sum();
+    let output_bytes = 8 + 8 + destination_script.len();
+    let tx_size = TX_OVERHEAD + input_bytes + output_bytes;
+    let fee_sats = ((tx_size as u64).saturating_mul(fee_rate)).max(min_absolute_fee);
+    let input_sats: u64 = inputs.iter().try_fold(0u64, |acc, utxo| {
+        acc.checked_add(utxo.value)
+            .ok_or_else(|| WalletError::BuildError("Total input amount overflow".into()))
+    })?;
+    let output_sats = input_sats
+        .checked_sub(fee_sats)
+        .ok_or(WalletError::InsufficientFunds {
+            available: input_sats,
+            required: fee_sats,
+        })?;
+    if output_sats < DUST_SATOSHIS {
+        return Err(WalletError::BuildError(format!(
+            "Consolidated output {output_sats} sat is below the dust threshold {DUST_SATOSHIS} sat"
+        )));
+    }
+    Ok(ConsolidationPlan {
+        inputs,
+        input_sats,
+        fee_sats,
+        output_sats,
+        destination_script,
+    })
+}
+
 /// Like [`select_coins_with_output_size`], but the caller supplies the
 /// serialized input size for each UTXO. A P2PQH input is ~5.3 KB because the
 /// public key and signature travel in `Transaction.auth`.
@@ -249,6 +318,7 @@ pub struct TxBuilder {
     change_address: Option<String>,
     signal_rbf: bool,
     lock_time: u32,
+    consolidate: bool,
 }
 
 impl TxBuilder {
@@ -265,7 +335,17 @@ impl TxBuilder {
             change_address: None,
             signal_rbf: false,
             lock_time: 0,
+            consolidate: false,
         }
+    }
+
+    /// Build a consolidation self-send that spends every supplied UTXO into
+    /// one output at `address` with no change. The output value is derived from
+    /// the exact fee for the selected inputs.
+    pub fn consolidate_to(mut self, address: &str) -> Self {
+        self.consolidate = true;
+        self.recipients = vec![(address.to_string(), 0)];
+        self
     }
 
     /// Add a recipient (address, amount in satoshis).
@@ -366,86 +446,124 @@ impl TxBuilder {
             key_pairs.push((zeroize::Zeroizing::new(*key.as_bytes()), pubkey_bytes));
         }
 
-        // Resolve every recipient to its real script before fee selection, so
-        // a Q… output is charged its 22-byte script and not a P2PKH output.
-        let mut requested_outputs: Vec<(Vec<u8>, u64)> = Vec::new();
-        for (address, amount) in &self.recipients {
-            if *amount < DUST_SATOSHIS {
-                return Err(WalletError::BuildError(format!(
-                    "Recipient amount {} sat is below the dust threshold {} sat",
-                    amount, DUST_SATOSHIS
-                )));
+        let (selected_utxos, outputs) = if self.consolidate {
+            if self.change_address.is_some()
+                || !self.recipient_scripts.is_empty()
+                || self.recipients.len() != 1
+                || !self.extra_auth.is_empty()
+            {
+                return Err(WalletError::BuildError(
+                    "Consolidation requires exactly one destination and no change output or extra auth"
+                        .into(),
+                ));
             }
-            requested_outputs.push((output_script_for_address(address)?, *amount));
-        }
-        for (script, amount) in &self.recipient_scripts {
-            // Explicit script recipients may be data carriers (for example a
-            // governance OP_RETURN) whose 1-sat value is intentional. Other
-            // raw scripts still obey the dust floor.
-            if *amount < DUST_SATOSHIS && script.first() != Some(&0x6a) {
-                return Err(WalletError::BuildError(format!(
-                    "Recipient amount {} sat is below the dust threshold {} sat",
-                    amount, DUST_SATOSHIS
-                )));
-            }
-            requested_outputs.push((script.clone(), *amount));
-        }
-
-        // Change returns to a Q… address when only PQ keys sign, or when the
-        // payment itself is PQ and the wallet has a PQ key. An explicit change
-        // address always wins.
-        let any_pq_recipient = requested_outputs
-            .iter()
-            .any(|(script, _)| p2pqh_hash(script).is_some());
-        let change_script = if let Some(ref address) = self.change_address {
-            output_script_for_address(address)?
-        } else if !self.pq_keys.is_empty() && (self.wif_keys.is_empty() || any_pq_recipient) {
-            output_script_for_address(&self.pq_keys[0].address().encode())?
+            let plan = plan_consolidation(
+                available_utxos,
+                &self.recipients[0].0,
+                self.fee_rate,
+                self.min_absolute_fee,
+            )?;
+            let outputs = vec![TxOutput {
+                value: plan.output_sats,
+                script_pubkey: plan.destination_script,
+            }];
+            (plan.inputs, outputs)
         } else {
-            let (_, ref pubkey_bytes) = key_pairs[0];
-            let address = pubkey_to_vtorrent_address(pubkey_bytes)?;
-            p2pkh_script_pubkey(&address)?
-        };
-
-        let total_send: u64 = requested_outputs.iter().try_fold(0u64, |acc, (_, value)| {
-            acc.checked_add(*value)
-                .ok_or_else(|| WalletError::BuildError("Total send amount overflow".into()))
-        })?;
-        let extra_auth_bytes: usize = self
-            .extra_auth
-            .iter()
-            .map(|witness| 8 + witness.public_key.len() + 8 + witness.signature.len())
-            .sum();
-        let output_bytes = requested_outputs
-            .iter()
-            .map(|(script, _)| 8 + 8 + script.len())
-            .sum::<usize>()
-            + 8
-            + 8
-            + change_script.len()
-            + extra_auth_bytes;
-
-        // Coin selection, charging each input its actual witness size.
-        let (selected_utxos, fee) = select_coins_with_input_size(
-            available_utxos,
-            total_send,
-            self.fee_rate,
-            self.min_absolute_fee,
-            output_bytes,
-            |utxo| {
-                if p2pqh_hash(&utxo.script_pubkey).is_some() {
-                    P2PQH_INPUT_SIZE
-                } else {
-                    P2PKH_INPUT_SIZE
+            // Resolve every recipient to its real script before fee selection, so
+            // a Q… output is charged its 22-byte script and not a P2PKH output.
+            let mut requested_outputs: Vec<(Vec<u8>, u64)> = Vec::new();
+            for (address, amount) in &self.recipients {
+                if *amount < DUST_SATOSHIS {
+                    return Err(WalletError::BuildError(format!(
+                        "Recipient amount {} sat is below the dust threshold {} sat",
+                        amount, DUST_SATOSHIS
+                    )));
                 }
-            },
-        )?;
+                requested_outputs.push((output_script_for_address(address)?, *amount));
+            }
+            for (script, amount) in &self.recipient_scripts {
+                // Explicit script recipients may be data carriers (for example a
+                // governance OP_RETURN) whose 1-sat value is intentional. Other
+                // raw scripts still obey the dust floor.
+                if *amount < DUST_SATOSHIS && script.first() != Some(&0x6a) {
+                    return Err(WalletError::BuildError(format!(
+                        "Recipient amount {} sat is below the dust threshold {} sat",
+                        amount, DUST_SATOSHIS
+                    )));
+                }
+                requested_outputs.push((script.clone(), *amount));
+            }
 
-        let total_input: u64 = selected_utxos.iter().try_fold(0u64, |acc, u| {
-            acc.checked_add(u.value)
-                .ok_or_else(|| WalletError::BuildError("Total input amount overflow".into()))
-        })?;
-        let change = total_input.saturating_sub(total_send.saturating_add(fee));
+            // Change returns to a Q… address when only PQ keys sign, or when the
+            // payment itself is PQ and the wallet has a PQ key. An explicit change
+            // address always wins.
+            let any_pq_recipient = requested_outputs
+                .iter()
+                .any(|(script, _)| p2pqh_hash(script).is_some());
+            let change_script = if let Some(ref address) = self.change_address {
+                output_script_for_address(address)?
+            } else if !self.pq_keys.is_empty() && (self.wif_keys.is_empty() || any_pq_recipient) {
+                output_script_for_address(&self.pq_keys[0].address().encode())?
+            } else {
+                let (_, ref pubkey_bytes) = key_pairs[0];
+                let address = pubkey_to_vtorrent_address(pubkey_bytes)?;
+                p2pkh_script_pubkey(&address)?
+            };
+
+            let total_send: u64 = requested_outputs.iter().try_fold(0u64, |acc, (_, value)| {
+                acc.checked_add(*value)
+                    .ok_or_else(|| WalletError::BuildError("Total send amount overflow".into()))
+            })?;
+            let extra_auth_bytes: usize = self
+                .extra_auth
+                .iter()
+                .map(|witness| 8 + witness.public_key.len() + 8 + witness.signature.len())
+                .sum();
+            let output_bytes = requested_outputs
+                .iter()
+                .map(|(script, _)| 8 + 8 + script.len())
+                .sum::<usize>()
+                + 8
+                + 8
+                + change_script.len()
+                + extra_auth_bytes;
+
+            // Coin selection, charging each input its actual witness size.
+            let (selected_utxos, fee) = select_coins_with_input_size(
+                available_utxos,
+                total_send,
+                self.fee_rate,
+                self.min_absolute_fee,
+                output_bytes,
+                |utxo| {
+                    if p2pqh_hash(&utxo.script_pubkey).is_some() {
+                        P2PQH_INPUT_SIZE
+                    } else {
+                        P2PKH_INPUT_SIZE
+                    }
+                },
+            )?;
+
+            let total_input: u64 = selected_utxos.iter().try_fold(0u64, |acc, u| {
+                acc.checked_add(u.value)
+                    .ok_or_else(|| WalletError::BuildError("Total input amount overflow".into()))
+            })?;
+            let change = total_input.saturating_sub(total_send.saturating_add(fee));
+            let mut outputs: Vec<TxOutput> = requested_outputs
+                .into_iter()
+                .map(|(script_pubkey, value)| TxOutput {
+                    value,
+                    script_pubkey,
+                })
+                .collect();
+            if change >= DUST_SATOSHIS {
+                outputs.push(TxOutput {
+                    value: change,
+                    script_pubkey: change_script,
+                });
+            }
+            (selected_utxos, outputs)
+        };
 
         // Build unsigned inputs.
         let sequence = if self.signal_rbf {
@@ -462,22 +580,6 @@ impl TxBuilder {
                 sequence,
             })
             .collect();
-
-        // Build outputs from the scripts resolved above.
-        let mut outputs: Vec<TxOutput> = requested_outputs
-            .into_iter()
-            .map(|(script_pubkey, value)| TxOutput {
-                value,
-                script_pubkey,
-            })
-            .collect();
-        // Add change output if above dust threshold.
-        if change >= DUST_SATOSHIS {
-            outputs.push(TxOutput {
-                value: change,
-                script_pubkey: change_script,
-            });
-        }
 
         // Assemble unsigned transaction.
         let mut tx = Transaction {

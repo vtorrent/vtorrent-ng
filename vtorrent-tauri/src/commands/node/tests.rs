@@ -414,6 +414,63 @@ async fn stake_health_command_reports_immature_wallet_utxo() {
 }
 
 #[tokio::test]
+async fn consolidation_command_sweeps_dust_utxos() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let address = wallet.default_address().unwrap().to_string();
+    *state.wallet.lock().unwrap() = Some(wallet);
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    let rpc_probe = rpc.clone();
+    {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+        chain.mint_to_address(&address, 60_000_000).unwrap();
+    }
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let quote = crate::commands::wallet::quote_consolidation(state.clone())
+        .await
+        .unwrap();
+    assert_eq!(quote.input_count, 2);
+    assert_eq!(quote.input_sats, 120_000_000);
+    assert!(quote.meets_minimum);
+    let wrong =
+        crate::commands::wallet::consolidate_dust(state.clone(), "wrong-pass".into(), None, true)
+            .await
+            .unwrap_err();
+    assert!(matches!(wrong, TauriError::Unauthorized(_)));
+    let result = crate::commands::wallet::consolidate_dust(state, "test-pass".into(), None, true)
+        .await
+        .unwrap();
+    assert_eq!(result.input_count, 2);
+    assert_eq!(result.output_sats, quote.output_sats);
+    let txid: [u8; 32] = hex::decode(&result.txid).unwrap().try_into().unwrap();
+    assert!(rpc_probe
+        .mempool
+        .lock()
+        .await
+        .get_transaction(&txid)
+        .is_some());
+}
+
+#[tokio::test]
 async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     use std::sync::atomic::Ordering;
     use tauri::Manager;

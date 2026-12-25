@@ -32,6 +32,7 @@ pub mod chat_host;
 pub mod chat_wallet;
 pub mod cold_stake_attestation;
 pub mod cold_stake_attestor;
+pub mod consolidation;
 pub mod error;
 pub mod handlers;
 pub mod incentive;
