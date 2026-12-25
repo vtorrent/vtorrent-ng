@@ -124,6 +124,8 @@ describe('StakeHealthPanel', () => {
     minStakeAmountSats: 100_000_000,
     meetsMinimum: true,
     warning: null,
+    quoteId: 'cons-quote-1',
+    expiresAt: 1_700_100_300,
   }
 
   it('previews and confirms dust consolidation only after explicit consent and passphrase', async () => {
@@ -161,6 +163,7 @@ describe('StakeHealthPanel', () => {
 
     await waitFor(() =>
       expect(backend.consolidate).toHaveBeenCalledWith({
+        quoteId: 'cons-quote-1',
         passphrase: 'wallet-pass',
         otpCode: undefined,
         confirm: true,
@@ -168,6 +171,25 @@ describe('StakeHealthPanel', () => {
     )
     expect(await screen.findByTestId('consolidation-success')).toHaveTextContent('f'.repeat(64))
     expect(onConsolidated).toHaveBeenCalled()
+  })
+
+  it('resets consent and credentials when the quote is previewed again', async () => {
+    state.health = health
+    state.error = null
+    state.loading = false
+    backend.quote.mockReset()
+    backend.quote.mockResolvedValue(quote)
+    render(<StakeHealthPanel />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview dust consolidation' }))
+    await screen.findByText(/2 dust input\(s\)/)
+    const pass = screen.getByLabelText('Consolidation wallet passphrase')
+    const consent = screen.getByRole('checkbox', { name: /I understand consolidation resets coin age/ })
+    fireEvent.change(pass, { target: { value: 'wallet-pass' } })
+    fireEvent.click(consent)
+    expect(consent).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Preview dust consolidation' }))
+    await waitFor(() => expect(pass).toHaveValue(''))
+    expect(consent).not.toBeChecked()
   })
 
   it('disables consolidation when the quote output is below the minimum stake amount', async () => {

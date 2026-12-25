@@ -101,6 +101,9 @@ export default function StakeHealthPanel({ address, onConsolidated }: StakeHealt
     setQuoteLoading(true)
     setConsolidationError(null)
     setConsolidationTxid(null)
+    setConsented(false)
+    setPassphrase('')
+    setOtpCode('')
     try {
       setQuote(await quoteConsolidation())
     } catch (reason: unknown) {
@@ -117,6 +120,7 @@ export default function StakeHealthPanel({ address, onConsolidated }: StakeHealt
     setConsolidationError(null)
     try {
       const result = await consolidateDust({
+        quoteId: quote.quoteId,
         passphrase,
         otpCode: otpCode.trim() || undefined,
         confirm: true,

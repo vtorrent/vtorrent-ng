@@ -313,6 +313,8 @@ export interface ConsolidationQuote {
   minStakeAmountSats: number
   meetsMinimum: boolean
   warning: string | null
+  quoteId: string
+  expiresAt: number
 }
 
 export interface ConsolidationResult {
@@ -506,6 +508,7 @@ export async function quoteConsolidation(): Promise<ConsolidationQuote> {
 }
 
 export async function consolidateDust(input: {
+  quoteId: string
   passphrase: string
   otpCode?: string
   confirm: boolean
@@ -513,6 +516,7 @@ export async function consolidateDust(input: {
   if (isTauri()) {
     return camel(
       await tauriInvoke<ConsolidationResult>('consolidate_dust', {
+        quoteId: input.quoteId,
         passphrase: input.passphrase,
         otpCode: input.otpCode ?? null,
         confirm: input.confirm,
@@ -521,6 +525,7 @@ export async function consolidateDust(input: {
   }
   return camel(
     await rpcPost<unknown>('/api/v1/wallet/consolidation', {
+      quote_id: input.quoteId,
       passphrase: input.passphrase,
       otp_code: input.otpCode ?? null,
       confirm: input.confirm,
