@@ -2235,6 +2235,7 @@ async fn test_feature_endpoints_are_routed() {
     // (method, uri) — GET endpoints.
     let gets = [
         "/api/v1/earnings/summary",
+        "/api/v1/staking/health",
         "/api/v1/diagnostics",
         "/api/v1/deployments",
         "/api/v1/governance/params",
@@ -3049,6 +3050,33 @@ async fn wallet_statement_reports_period_flows_and_deterministic_exports() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = get_text(app, "/api/v1/wallet/statement?format=pdf").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn stake_health_endpoint_reports_wallet_utxo_maturity() {
+    let state = AppState::new();
+    let address = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+    *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    *state.wallet_change_address.write().await = Some(address.to_string());
+    {
+        let mut chain = state.chain.lock().await;
+        chain
+            .mint_to_address(address, 2 * vtorrent_node::consensus::COIN)
+            .unwrap();
+    }
+    let app = build_router(state);
+    let (status, body) = get(app.clone(), "/api/v1/staking/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["address"], address);
+    assert_eq!(body["immature_utxos"], 1);
+    assert_eq!(body["eligible_utxos"], 0);
+    assert_eq!(body["dust_utxos"], 0);
+    assert_eq!(body["utxos"][0]["status"], "immature");
+    assert!(body["utxos"][0]["seconds_until_eligible"].as_u64().unwrap() > 0);
+    assert!(body["consolidation"]["timing_guidance"]
+        .as_str()
+        .unwrap()
+        .contains("after a successful stake"));
 }
 
 #[tokio::test]

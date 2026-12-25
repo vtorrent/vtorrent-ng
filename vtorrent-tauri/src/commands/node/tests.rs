@@ -373,6 +373,47 @@ async fn wallet_statement_command_uses_desktop_wallet_addresses() {
 }
 
 #[tokio::test]
+async fn stake_health_command_reports_immature_wallet_utxo() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let address = wallet.default_address().unwrap().to_string();
+    *state.wallet.lock().unwrap() = Some(wallet);
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        chain
+            .mint_to_address(&address, 2 * vtorrent_node::consensus::COIN)
+            .unwrap();
+    }
+    *rpc.wallet_change_address.write().await = Some(address.clone());
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let health = crate::commands::desktop::get_stake_health(state, None)
+        .await
+        .unwrap();
+    assert_eq!(health.address.as_deref(), Some(address.as_str()));
+    assert_eq!(health.immature_utxos, 1);
+    assert_eq!(health.utxos[0].status, "immature");
+}
+
+#[tokio::test]
 async fn start_node_refuses_pending_repair_through_the_guarded_loader() {
     use std::sync::atomic::Ordering;
     use tauri::Manager;

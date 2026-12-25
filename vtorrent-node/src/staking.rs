@@ -116,16 +116,26 @@ pub struct StakingSnapshot {
     pub max_stake_age: u64,
 }
 
-/// Summarize the staking address's UTXOs by maturity.
+/// Summarize a staking address's UTXOs by maturity.
 pub fn staking_snapshot(chain: &crate::chain::Chain, address: &str, now: u32) -> StakingSnapshot {
     let params = chain.params();
+    let utxos = chain.get_utxos_for_staking_address(address);
+    staking_snapshot_from_utxos(&params, &utxos, now)
+}
+
+/// Summarize already-fetched staking UTXOs by maturity.
+pub fn staking_snapshot_from_utxos(
+    params: &crate::consensus::ConsensusParams,
+    utxos: &[crate::chain::Utxo],
+    now: u32,
+) -> StakingSnapshot {
     let mut snapshot = StakingSnapshot {
         min_stake_amount: params.min_stake_amount,
         min_stake_age: params.min_stake_age,
         max_stake_age: params.max_stake_age,
         ..StakingSnapshot::default()
     };
-    for utxo in chain.get_utxos_for_staking_address(address) {
+    for utxo in utxos {
         snapshot.total_utxos += 1;
         snapshot.total_satoshis = snapshot.total_satoshis.saturating_add(utxo.value);
         let age = now.saturating_sub(utxo.timestamp) as u64;

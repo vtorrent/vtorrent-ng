@@ -39,6 +39,21 @@ pub async fn get_governance_proposals(
 }
 
 #[tauri::command]
+pub async fn get_stake_health(
+    state: State<'_, AppState>,
+    address: Option<String>,
+) -> Result<vtorrent_rpc::models::StakeHealthResponse> {
+    let guard = state.node.lock().await;
+    let rpc = rpc_state(guard.as_ref())?;
+    let response = vtorrent_rpc::handlers::staking::get_stake_health(
+        axum::extract::State(rpc),
+        axum::extract::Query(vtorrent_rpc::models::StakeHealthQuery { address }),
+    )
+    .await?;
+    Ok(response.0)
+}
+
+#[tauri::command]
 pub async fn get_wallet_utxos(
     state: State<'_, AppState>,
 ) -> Result<vtorrent_rpc::models::WalletUtxosResponse> {

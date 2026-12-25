@@ -123,6 +123,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/staking/start", post(start_staking))
         .route("/api/v1/staking/stop", post(stop_staking))
         .route("/api/v1/staking/status", get(get_staking_status))
+        .route("/api/v1/staking/health", get(get_stake_health))
         .route("/api/v1/staking/rewards", get(get_staking_rewards))
         .route("/api/v1/earnings/summary", get(get_earnings_summary))
         .route("/api/v1/diagnostics", get(get_diagnostics))

@@ -151,6 +151,164 @@ pub async fn get_staking_status(
     }))
 }
 
+fn maturity_status(maturity: vtorrent_node::staking::UtxoMaturity) -> &'static str {
+    use vtorrent_node::staking::UtxoMaturity;
+    match maturity {
+        UtxoMaturity::Eligible => "eligible",
+        UtxoMaturity::Immature => "immature",
+        UtxoMaturity::Expired => "expired",
+        UtxoMaturity::BelowMinimum => "dust",
+    }
+}
+
+fn consolidation_guidance(
+    snapshot: &vtorrent_node::staking::StakingSnapshot,
+) -> StakeConsolidationGuidance {
+    use vtorrent_core::payment_uri::format_sats;
+    let dust_utxos = snapshot.below_minimum_utxos;
+    let dust_sats = snapshot.below_minimum_satoshis;
+    let min_output_sats = snapshot.min_stake_amount;
+    let dust_can_form_stakeable = dust_sats >= min_output_sats;
+    let stakeable_utxos = snapshot
+        .eligible_utxos
+        .saturating_add(snapshot.immature_utxos);
+    let recommended = dust_utxos > 0 && (dust_can_form_stakeable || stakeable_utxos > 0);
+    let reason = if dust_utxos == 0 {
+        "No dust UTXOs below the minimum stake amount.".to_string()
+    } else if dust_can_form_stakeable {
+        format!(
+            "{dust_utxos} dust UTXO(s) total {} VTR, enough to form a stakeable output of at least {} VTR when merged.",
+            format_sats(dust_sats),
+            format_sats(min_output_sats)
+        )
+    } else if stakeable_utxos > 0 {
+        format!(
+            "{dust_utxos} dust UTXO(s) total {} VTR can be merged into an existing stakeable output after checking that the fee is smaller than the value.",
+            format_sats(dust_sats)
+        )
+    } else {
+        format!(
+            "{dust_utxos} dust UTXO(s) total {} VTR, below the {} VTR minimum; consolidation alone cannot form a stakeable output yet.",
+            format_sats(dust_sats),
+            format_sats(min_output_sats)
+        )
+    };
+    StakeConsolidationGuidance {
+        recommended,
+        dust_utxos,
+        dust_sats,
+        min_output_sats,
+        dust_can_form_stakeable,
+        reason,
+        timing_guidance: "Consolidate just after a successful stake: the staked coin's age was just reset, so merging then minimizes lost maturity. Consolidating at any other time resets coin age for every consolidated output and can delay the next stake.".to_string(),
+        fee_guidance: "Consolidation is a self-send that costs a network fee; only consolidate when the dust or fragmentation benefit exceeds the fee. Nothing is sent automatically.".to_string(),
+        privacy_guidance: "Merging UTXOs in one transaction links them on-chain (common-input-ownership), reducing privacy. Consolidation is opt-in and per-wallet.".to_string(),
+    }
+}
+
+pub(crate) fn build_stake_health(
+    address: Option<String>,
+    utxos: &[vtorrent_node::chain::Utxo],
+    snapshot: &vtorrent_node::staking::StakingSnapshot,
+    now: u32,
+) -> StakeHealthResponse {
+    use vtorrent_node::staking::{classify_utxo_for_staking, UtxoMaturity};
+    let now_u64 = u64::from(now);
+    let mut rows: Vec<StakeHealthUtxo> = utxos
+        .iter()
+        .map(|utxo| {
+            let age = now.saturating_sub(utxo.timestamp) as u64;
+            let maturity = classify_utxo_for_staking(
+                utxo.value,
+                age,
+                snapshot.min_stake_amount,
+                snapshot.min_stake_age,
+                snapshot.max_stake_age,
+            );
+            let next_eligible_at = (maturity == UtxoMaturity::Immature)
+                .then(|| u64::from(utxo.timestamp).saturating_add(snapshot.min_stake_age));
+            StakeHealthUtxo {
+                txid: hex::encode(utxo.txid),
+                vout: utxo.vout,
+                value_sats: utxo.value,
+                block_height: utxo.height,
+                block_timestamp: utxo.timestamp,
+                coin_age_seconds: age,
+                status: maturity_status(maturity).to_string(),
+                next_eligible_at,
+                seconds_until_eligible: next_eligible_at.map(|at| at.saturating_sub(now_u64)),
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| (a.block_height, &a.txid, a.vout).cmp(&(b.block_height, &b.txid, b.vout)));
+    let eligible_fraction = if snapshot.total_satoshis > 0 {
+        snapshot.eligible_satoshis as f64 / snapshot.total_satoshis as f64
+    } else {
+        0.0
+    };
+    let expected_reward_per_day = if snapshot.eligible_satoshis > 0 {
+        snapshot.eligible_satoshis as f64 * vtorrent_node::consensus::POS_ANNUAL_RATE / 365.0
+    } else {
+        0.0
+    };
+    StakeHealthResponse {
+        address,
+        as_of_timestamp: now,
+        min_stake_amount_sats: snapshot.min_stake_amount,
+        min_stake_age_seconds: snapshot.min_stake_age,
+        max_stake_age_seconds: snapshot.max_stake_age,
+        total_staking_sats: snapshot.total_satoshis,
+        eligible_staking_sats: snapshot.eligible_satoshis,
+        effective_stake_weight_sats: snapshot.eligible_satoshis,
+        eligible_fraction,
+        eligible_utxos: snapshot.eligible_utxos,
+        immature_utxos: snapshot.immature_utxos,
+        immature_sats: snapshot.immature_satoshis,
+        expired_utxos: snapshot.expired_utxos,
+        expired_sats: snapshot.expired_satoshis,
+        dust_utxos: snapshot.below_minimum_utxos,
+        dust_sats: snapshot.below_minimum_satoshis,
+        next_maturity_at: snapshot.next_maturity_at,
+        next_maturity_in_seconds: snapshot
+            .next_maturity_at
+            .map(|at| at.saturating_sub(now) as u64),
+        expected_reward_per_day,
+        consolidation: consolidation_guidance(snapshot),
+        utxos: rows,
+    }
+}
+
+/// GET /api/v1/staking/health
+pub async fn get_stake_health(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<StakeHealthQuery>,
+) -> RpcResult<Json<StakeHealthResponse>> {
+    let requested = query
+        .address
+        .map(|address| address.trim().to_string())
+        .filter(|address| !address.is_empty());
+    let address = match requested {
+        Some(address) => Some(address),
+        None => {
+            let staking = state.staking_address.read().await.clone();
+            if staking.is_some() {
+                staking
+            } else {
+                state.wallet_change_address.read().await.clone()
+            }
+        }
+    };
+    let chain = state.chain.lock().await;
+    let params = chain.params();
+    let utxos = address
+        .as_deref()
+        .map(|address| chain.get_utxos_for_staking_address(address))
+        .unwrap_or_default();
+    let now = vtorrent_core::time::now_secs() as u32;
+    let snapshot = vtorrent_node::staking::staking_snapshot_from_utxos(&params, &utxos, now);
+    Ok(Json(build_stake_health(address, &utxos, &snapshot, now)))
+}
+
 pub async fn start_staking(
     State(state): State<Arc<AppState>>,
     Json(req): Json<StakingStartRequest>,
@@ -382,6 +540,94 @@ mod rewards_tests {
             auth: Vec::new(),
         };
         assert_eq!(coinstake_reward(&chain, &std_tx), None);
+    }
+
+    fn health_utxo(
+        txid_byte: u8,
+        value: u64,
+        timestamp: u32,
+        height: u32,
+    ) -> vtorrent_node::chain::Utxo {
+        vtorrent_node::chain::Utxo {
+            txid: [txid_byte; 32],
+            vout: 0,
+            value,
+            script_pubkey: vec![0x76, 0xa9, 0x14],
+            height,
+            timestamp,
+        }
+    }
+
+    #[test]
+    fn stake_health_classifies_utxos_and_consolidation_guidance() {
+        let params = vtorrent_node::consensus::ConsensusParams::default();
+        let now = 1_700_100_000u32;
+        let utxos = vec![
+            health_utxo(1, 200_000_000, now - 30_000, 5),
+            health_utxo(2, 150_000_000, now - 3_600, 6),
+            health_utxo(3, 50_000_000, now - 30_000, 7),
+            health_utxo(4, 60_000_000, now - 30_000, 8),
+            health_utxo(5, 120_000_000, now - 7 * 86_400, 9),
+        ];
+        let snapshot = vtorrent_node::staking::staking_snapshot_from_utxos(&params, &utxos, now);
+        let health = build_stake_health(Some("Vtest".into()), &utxos, &snapshot, now);
+        assert_eq!(health.address.as_deref(), Some("Vtest"));
+        assert_eq!(health.total_staking_sats, 580_000_000);
+        assert_eq!(health.eligible_staking_sats, 200_000_000);
+        assert_eq!(health.effective_stake_weight_sats, 200_000_000);
+        assert!((health.eligible_fraction - 200.0 / 580.0).abs() < f64::EPSILON);
+        assert_eq!(health.eligible_utxos, 1);
+        assert_eq!(health.immature_utxos, 1);
+        assert_eq!(health.immature_sats, 150_000_000);
+        assert_eq!(health.expired_utxos, 1);
+        assert_eq!(health.expired_sats, 120_000_000);
+        assert_eq!(health.dust_utxos, 2);
+        assert_eq!(health.dust_sats, 110_000_000);
+        assert_eq!(health.next_maturity_at, Some(now - 3_600 + 6 * 3_600));
+        assert_eq!(health.next_maturity_in_seconds, Some(18_000));
+        assert!(health.expected_reward_per_day > 0.0);
+        let statuses: Vec<&str> = health.utxos.iter().map(|u| u.status.as_str()).collect();
+        assert_eq!(
+            statuses,
+            vec!["eligible", "immature", "dust", "dust", "expired"]
+        );
+        let immature = &health.utxos[1];
+        assert_eq!(immature.coin_age_seconds, 3_600);
+        assert_eq!(immature.next_eligible_at, Some(u64::from(now) + 18_000));
+        assert_eq!(immature.seconds_until_eligible, Some(18_000));
+        assert!(health.consolidation.recommended);
+        assert!(health.consolidation.dust_can_form_stakeable);
+        assert_eq!(health.consolidation.min_output_sats, 100_000_000);
+        assert!(health.consolidation.reason.contains("2 dust UTXO"));
+        assert!(health
+            .consolidation
+            .timing_guidance
+            .contains("after a successful stake"));
+        assert!(health
+            .consolidation
+            .timing_guidance
+            .contains("resets coin age"));
+        assert!(health.consolidation.fee_guidance.contains("fee"));
+        assert!(health
+            .consolidation
+            .privacy_guidance
+            .contains("common-input-ownership"));
+    }
+
+    #[test]
+    fn stake_health_without_dust_does_not_recommend_consolidation() {
+        let params = vtorrent_node::consensus::ConsensusParams::default();
+        let now = 1_700_100_000u32;
+        let utxos = vec![health_utxo(1, 200_000_000, now - 30_000, 5)];
+        let snapshot = vtorrent_node::staking::staking_snapshot_from_utxos(&params, &utxos, now);
+        let health = build_stake_health(None, &utxos, &snapshot, now);
+        assert!(!health.consolidation.recommended);
+        assert_eq!(health.dust_utxos, 0);
+        assert!(health.consolidation.reason.contains("No dust UTXOs"));
+        assert!(health
+            .consolidation
+            .timing_guidance
+            .contains("after a successful stake"));
     }
 
     #[test]

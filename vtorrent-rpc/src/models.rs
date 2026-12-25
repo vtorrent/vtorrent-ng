@@ -244,6 +244,63 @@ pub struct StakingStatusResponse {
     pub wallet_unlocked: bool,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct StakeHealthQuery {
+    pub address: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StakeHealthUtxo {
+    pub txid: String,
+    pub vout: u32,
+    pub value_sats: u64,
+    pub block_height: u32,
+    pub block_timestamp: u32,
+    pub coin_age_seconds: u64,
+    /// `eligible`, `immature`, `expired`, or `dust`.
+    pub status: String,
+    pub next_eligible_at: Option<u64>,
+    pub seconds_until_eligible: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StakeConsolidationGuidance {
+    pub recommended: bool,
+    pub dust_utxos: usize,
+    pub dust_sats: u64,
+    pub min_output_sats: u64,
+    pub dust_can_form_stakeable: bool,
+    pub reason: String,
+    pub timing_guidance: String,
+    pub fee_guidance: String,
+    pub privacy_guidance: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StakeHealthResponse {
+    pub address: Option<String>,
+    pub as_of_timestamp: u32,
+    pub min_stake_amount_sats: u64,
+    pub min_stake_age_seconds: u64,
+    pub max_stake_age_seconds: u64,
+    pub total_staking_sats: u64,
+    pub eligible_staking_sats: u64,
+    pub effective_stake_weight_sats: u64,
+    pub eligible_fraction: f64,
+    pub eligible_utxos: usize,
+    pub immature_utxos: usize,
+    pub immature_sats: u64,
+    pub expired_utxos: usize,
+    pub expired_sats: u64,
+    pub dust_utxos: usize,
+    pub dust_sats: u64,
+    pub next_maturity_at: Option<u32>,
+    pub next_maturity_in_seconds: Option<u64>,
+    pub expected_reward_per_day: f64,
+    pub consolidation: StakeConsolidationGuidance,
+    pub utxos: Vec<StakeHealthUtxo>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActivityResponse {
     pub txid: String,
