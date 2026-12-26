@@ -193,7 +193,7 @@ pub struct ConsolidateDustRequest {
     pub confirm: bool,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct ConsolidateQuoteRequest {
     #[serde(default)]
     pub fresh_address: bool,
@@ -201,6 +201,19 @@ pub struct ConsolidateQuoteRequest {
     pub passphrase: Option<zeroize::Zeroizing<String>>,
     #[serde(default)]
     pub otp_code: Option<String>,
+}
+
+impl std::fmt::Debug for ConsolidateQuoteRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsolidateQuoteRequest")
+            .field("fresh_address", &self.fresh_address)
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("otp_code", &self.otp_code.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 pub fn collect_consolidatable_utxos(
@@ -420,26 +433,13 @@ pub fn build_dust_consolidation(
     Ok((tx, quote))
 }
 
-struct RpcDustContext {
-    destination: String,
+struct RpcDustData {
     utxos: Vec<vtorrent_node::chain::Utxo>,
     fee_rate: u64,
     min_stake_amount: u64,
 }
 
-async fn rpc_dust_context(
-    state: &AppState,
-    destination: Option<&str>,
-) -> RpcResult<RpcDustContext> {
-    let destination = match destination {
-        Some(destination) => destination.to_string(),
-        None => state
-            .wallet_change_address
-            .read()
-            .await
-            .clone()
-            .ok_or(RpcError::WalletLocked)?,
-    };
+async fn rpc_dust_data(state: &AppState) -> RpcResult<RpcDustData> {
     let v_addresses = crate::handlers::wallet::wallet_spendable_v_addresses(state).await;
     let pq_addresses = crate::handlers::wallet::wallet_spendable_pq_addresses(state).await;
     let pq_scripts: Vec<Vec<u8>> = pq_addresses
@@ -451,8 +451,7 @@ async fn rpc_dust_context(
     let mempool = state.mempool.lock().await;
     let utxos = collect_consolidatable_utxos(&chain, &mempool, &v_addresses, &pq_scripts);
     let fee_rate = mempool.recommended_fee_rate().max(1);
-    Ok(RpcDustContext {
-        destination,
+    Ok(RpcDustData {
         utxos,
         fee_rate,
         min_stake_amount,
@@ -467,16 +466,32 @@ pub async fn quote_consolidation(
     if !state.is_wallet_unlocked().await {
         return Err(RpcError::WalletLocked);
     }
-    let destination = if req.fresh_address {
-        let passphrase = req.passphrase.as_ref().ok_or_else(|| {
+    let fresh_passphrase = if req.fresh_address {
+        Some(req.passphrase.as_ref().ok_or_else(|| {
             RpcError::BadRequest(
                 "passphrase is required to generate a fresh consolidation address".into(),
             )
-        })?;
+        })?)
+    } else {
+        None
+    };
+    let data = rpc_dust_data(&state).await?;
+    let destination = if let Some(passphrase) = fresh_passphrase {
         crate::handlers::wallet::generate_fresh_consolidation_address(
             &state,
             passphrase.as_str(),
             req.otp_code.as_deref(),
+            |wallet_data| {
+                let destination =
+                    crate::handlers::derive_hot_wallet_v_address(wallet_data.wif.as_str())?;
+                quote_dust_consolidation(
+                    &data.utxos,
+                    &destination,
+                    data.fee_rate,
+                    data.min_stake_amount,
+                )?;
+                Ok(())
+            },
         )
         .await?
     } else {
@@ -487,12 +502,11 @@ pub async fn quote_consolidation(
             .clone()
             .ok_or(RpcError::WalletLocked)?
     };
-    let context = rpc_dust_context(&state, Some(&destination)).await?;
     let quote = quote_dust_consolidation(
-        &context.utxos,
-        &context.destination,
-        context.fee_rate,
-        context.min_stake_amount,
+        &data.utxos,
+        &destination,
+        data.fee_rate,
+        data.min_stake_amount,
     )?;
     let now = vtorrent_core::time::now_secs();
     Ok(Json(record_consolidation_quote(
@@ -549,12 +563,12 @@ pub async fn consolidate_dust(
     let pending =
         pending_consolidation_quote(&state.consolidation_quotes, req.quote_id.trim(), now)?;
     let destination = pending.destination;
-    let context = rpc_dust_context(&state, Some(&destination)).await?;
+    let data = rpc_dust_data(&state).await?;
     let fresh_quote = quote_dust_consolidation(
-        &context.utxos,
+        &data.utxos,
         &destination,
-        context.fee_rate,
-        context.min_stake_amount,
+        data.fee_rate,
+        data.min_stake_amount,
     )?;
     validate_consolidation_quote(
         &state.consolidation_quotes,
@@ -567,10 +581,10 @@ pub async fn consolidate_dust(
     let mut pq_keys: Vec<vtorrent_pq::PqKeypair> = primary_pq_key.into_iter().collect();
     pq_keys.extend(extra_keys.iter().map(|key| key.pq_key.clone()));
     let (tx, quote) = build_dust_consolidation(
-        &context.utxos,
+        &data.utxos,
         &destination,
-        context.fee_rate,
-        context.min_stake_amount,
+        data.fee_rate,
+        data.min_stake_amount,
         &wif_refs,
         pq_keys,
     )?;
@@ -838,6 +852,207 @@ mod tests {
         assert_eq!(
             get_consolidation_policy(State(state)).await.unwrap().0,
             policy
+        );
+    }
+
+    async fn unlocked_wallet_state(
+        seed: u8,
+        pass: &str,
+        dust_count: usize,
+        otp_secret: Option<&str>,
+    ) -> (Arc<AppState>, String, tempfile::TempDir) {
+        use crate::handlers::wallet::{import_wallet, unlock_with_passphrase};
+        use crate::models::ImportWalletRequest;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app_state = AppState::new();
+        app_state.wallet_path = Some(dir.path().join("wallet.json"));
+        let state = Arc::new(app_state);
+        *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        let wif = vtorrent_core::keys::PrivateKey::from_bytes([seed; 32], true)
+            .unwrap()
+            .to_wif(198);
+        let imported = import_wallet(
+            State(state.clone()),
+            Json(ImportWalletRequest {
+                wif: zeroize::Zeroizing::new(wif),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_secret: otp_secret.map(|secret| zeroize::Zeroizing::new(secret.to_string())),
+                overwrite: false,
+                current_passphrase: zeroize::Zeroizing::new(String::new()),
+                current_otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        if let Some(secret_text) = otp_secret {
+            let secret = vtorrent_wallet::otp::TotpSecret::from_base32(secret_text).unwrap();
+            let code = secret.current_code().unwrap();
+            unlock_with_passphrase(&state, pass, Some(&code), 60)
+                .await
+                .unwrap();
+        } else {
+            unlock_with_passphrase(&state, pass, None, 60)
+                .await
+                .unwrap();
+        }
+        if dust_count > 0 {
+            let mut chain = state.chain.lock().await;
+            for _ in 0..dust_count {
+                chain
+                    .mint_to_address(&imported.address, 60_000_000)
+                    .unwrap();
+            }
+        }
+        (state, imported.address, dir)
+    }
+
+    async fn assert_no_persisted_extra_key(state: &AppState, pass: &str) {
+        assert!(state.wallet_extra_keys.read().await.is_empty());
+        let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
+        let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, pass).unwrap();
+        let stored: crate::handlers::HotWalletData = serde_json::from_slice(&plaintext).unwrap();
+        assert!(stored.extra_keys.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_fresh_consolidation_quote_does_not_persist_extra_key() {
+        let pass = "consolidation-passphrase";
+        let (state, _address, _dir) = unlocked_wallet_state(22, pass, 0, None).await;
+        let error = quote_consolidation(
+            State(state.clone()),
+            Json(ConsolidateQuoteRequest {
+                fresh_address: true,
+                passphrase: Some(zeroize::Zeroizing::new(pass.to_string())),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RpcError::BadRequest(_)), "got: {error}");
+        assert!(error.to_string().contains("no spendable dust UTXOs"));
+        assert_no_persisted_extra_key(&state, pass).await;
+    }
+
+    #[tokio::test]
+    async fn fresh_consolidation_quote_rejects_bad_auth_without_extra_key() {
+        let pass = "consolidation-passphrase";
+        let (state, _address, _dir) = unlocked_wallet_state(23, pass, 2, None).await;
+
+        let missing = quote_consolidation(
+            State(state.clone()),
+            Json(ConsolidateQuoteRequest {
+                fresh_address: true,
+                passphrase: None,
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(missing, RpcError::BadRequest(_)), "got: {missing}");
+        assert_no_persisted_extra_key(&state, pass).await;
+
+        let wrong = quote_consolidation(
+            State(state.clone()),
+            Json(ConsolidateQuoteRequest {
+                fresh_address: true,
+                passphrase: Some(zeroize::Zeroizing::new("wrong-passphrase".into())),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(wrong, RpcError::Unauthorized(_)), "got: {wrong}");
+        assert_no_persisted_extra_key(&state, pass).await;
+    }
+
+    #[tokio::test]
+    async fn fresh_consolidation_quote_requires_totp_without_extra_key() {
+        let pass = "consolidation-passphrase";
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let (state, _address, _dir) = unlocked_wallet_state(24, pass, 2, Some(secret)).await;
+
+        let missing = quote_consolidation(
+            State(state.clone()),
+            Json(ConsolidateQuoteRequest {
+                fresh_address: true,
+                passphrase: Some(zeroize::Zeroizing::new(pass.to_string())),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(missing, RpcError::Unauthorized(_)),
+            "got: {missing}"
+        );
+        assert!(missing.to_string().contains("TOTP code required"));
+        assert_no_persisted_extra_key(&state, pass).await;
+    }
+
+    #[test]
+    fn consolidate_quote_request_debug_redacts_credentials() {
+        let request = ConsolidateQuoteRequest {
+            fresh_address: true,
+            passphrase: Some(zeroize::Zeroizing::new(
+                "super-secret-passphrase".to_string(),
+            )),
+            otp_code: Some("123456".to_string()),
+        };
+        let rendered = format!("{request:?}");
+        assert!(!rendered.contains("super-secret-passphrase"));
+        assert!(!rendered.contains("123456"));
+        assert!(rendered.contains("REDACTED"));
+    }
+
+    #[test]
+    fn consolidation_policy_sidecar_is_owner_only_and_cleans_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet_path = dir.path().join("wallet.json");
+        let policy = ConsolidationPolicy {
+            enabled: true,
+            min_dust_utxos: 3,
+            max_fee_rate: 5,
+            fresh_address: false,
+        };
+        save_consolidation_policy(&wallet_path, &policy).unwrap();
+        let sidecar = consolidation_policy_path(&wallet_path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&sidecar).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1, "no temp files remain: {entries:?}");
+
+        save_consolidation_policy(&wallet_path, &policy).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&sidecar).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        std::fs::remove_file(&sidecar).unwrap();
+        std::fs::create_dir(&sidecar).unwrap();
+        let error = save_consolidation_policy(&wallet_path, &policy).unwrap_err();
+        assert!(matches!(error, RpcError::Internal(_)), "got: {error}");
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![std::ffi::OsString::from("consolidation-policy.json")]
         );
     }
 }

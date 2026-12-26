@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::{
     build_extra_key_materials, derive_hot_wallet_key_material, now_secs,
     persist_hot_wallet_payload, truncate_chars, verify_wallet_auth, verify_wallet_auth_details,
-    HotWalletData, HotWalletExtraKey,
+    HotWalletData,
 };
 use crate::error::{RpcError, RpcResult};
 use crate::models::*;
@@ -620,8 +620,10 @@ pub(crate) async fn generate_fresh_consolidation_address(
     state: &AppState,
     passphrase: &str,
     otp_code: Option<&str>,
+    validate: impl FnOnce(&HotWalletData) -> RpcResult<()>,
 ) -> RpcResult<String> {
     mutate_hot_wallet_data(state, passphrase, otp_code, |data| {
+        validate(data)?;
         let material = super::generate_hot_wallet_key_material(Some("Consolidation".into()))?;
         let existing = hot_wallet_spendable_addresses(data);
         if existing.contains(&material.address) || existing.contains(&material.pq_address) {
@@ -629,14 +631,8 @@ pub(crate) async fn generate_fresh_consolidation_address(
                 "Generated duplicate consolidation key; retry".into(),
             ));
         }
-        let address = material.address;
-        let pq_address = material.pq_address;
-        data.watch_only
-            .retain(|entry| entry.address != address && entry.address != pq_address);
-        data.extra_keys.push(HotWalletExtraKey {
-            wif: material.wif,
-            label: material.label,
-        });
+        let address = material.address.clone();
+        super::install_hot_wallet_extra_key(data, material);
         Ok(address)
     })
     .await
@@ -661,18 +657,13 @@ pub async fn import_wallet_address(
                     "key is already present in the hot wallet".into(),
                 ));
             }
-            let address = material.address;
-            let pq_address = material.pq_address;
-            data.watch_only
-                .retain(|entry| entry.address != address && entry.address != pq_address);
-            data.extra_keys.push(HotWalletExtraKey {
-                wif: material.wif,
-                label: label.clone(),
-            });
+            let address = material.address.clone();
+            let pq_address = material.pq_address.clone();
+            super::install_hot_wallet_extra_key(data, material);
             Ok(ImportWalletAddressResponse {
                 address,
                 pq_address,
-                label,
+                label: label.clone(),
                 success: true,
             })
         },

@@ -383,6 +383,18 @@ pub(crate) fn build_extra_key_materials(
     Ok(materials)
 }
 
+pub(crate) fn install_hot_wallet_extra_key(
+    data: &mut HotWalletData,
+    material: crate::state::UnlockedHotWalletKey,
+) {
+    data.watch_only
+        .retain(|entry| entry.address != material.address && entry.address != material.pq_address);
+    data.extra_keys.push(HotWalletExtraKey {
+        wif: material.wif,
+        label: material.label,
+    });
+}
+
 /// The deterministic first PQ seed for a hot wallet, matching the desktop
 /// wallet's v1 migration.
 pub(crate) fn derive_hot_wallet_pq_seed(wif: &str) -> [u8; 32] {
@@ -1254,5 +1266,52 @@ mod hot_wallet_v3_tests {
             .unwrap_err();
         assert!(matches!(err, RpcError::Internal(_)), "got: {err}");
         assert!(!err.to_string().contains("not-hex-value"));
+    }
+
+    #[test]
+    fn install_extra_key_cleans_matching_watch_only_entries() {
+        let wif = test_wif(11);
+        let material = derive_hot_wallet_key_material(&wif, Some("Consolidation".into())).unwrap();
+        let address = material.address.clone();
+        let pq_address = material.pq_address.clone();
+        let mut data = HotWalletData {
+            version: 5,
+            wif: zeroize::Zeroizing::new(test_wif(12)),
+            pq_seed: None,
+            otp_secret: None,
+            last_totp_step: None,
+            chat_secrets: std::collections::BTreeMap::new(),
+            watch_only: vec![
+                vtorrent_wallet::wallet::WatchOnlyEntry {
+                    address: address.clone(),
+                    label: Some("Matching V".into()),
+                    xpub: None,
+                    created_at: 1,
+                    balance: 0,
+                },
+                vtorrent_wallet::wallet::WatchOnlyEntry {
+                    address: pq_address.clone(),
+                    label: Some("Matching PQ".into()),
+                    xpub: None,
+                    created_at: 1,
+                    balance: 0,
+                },
+                vtorrent_wallet::wallet::WatchOnlyEntry {
+                    address: "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".into(),
+                    label: Some("Keep".into()),
+                    xpub: None,
+                    created_at: 1,
+                    balance: 0,
+                },
+            ],
+            watch_only_xpubs: Vec::new(),
+            extra_keys: Vec::new(),
+        };
+        install_hot_wallet_extra_key(&mut data, material);
+        assert_eq!(data.extra_keys.len(), 1);
+        assert_eq!(data.extra_keys[0].wif.as_str(), wif);
+        assert_eq!(data.extra_keys[0].label.as_deref(), Some("Consolidation"));
+        assert_eq!(data.watch_only.len(), 1);
+        assert_eq!(data.watch_only[0].label.as_deref(), Some("Keep"));
     }
 }

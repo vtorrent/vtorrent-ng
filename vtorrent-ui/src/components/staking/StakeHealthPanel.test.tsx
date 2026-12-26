@@ -351,4 +351,39 @@ describe('StakeHealthPanel', () => {
       await screen.findByText(/Consolidation proposal policy saved/)
     ).toBeInTheDocument()
   })
+
+  it('clamps policy inputs to integers within backend bounds', async () => {
+    state.health = health
+    state.error = null
+    state.loading = false
+    backend.setPolicy.mockReset()
+    backend.setPolicy.mockImplementation(async (policy: unknown) => policy)
+    render(<StakeHealthPanel />)
+    const minDust = await screen.findByLabelText(/Minimum dust UTXOs/)
+    const maxFee = screen.getByLabelText(/Max fee rate/)
+
+    fireEvent.change(minDust, { target: { value: '999' } })
+    expect(minDust).toHaveValue(256)
+    fireEvent.change(minDust, { target: { value: '0' } })
+    expect(minDust).toHaveValue(1)
+    fireEvent.change(minDust, { target: { value: '2.9' } })
+    expect(minDust).toHaveValue(2)
+
+    fireEvent.change(maxFee, { target: { value: '10001' } })
+    expect(maxFee).toHaveValue(10000)
+    fireEvent.change(maxFee, { target: { value: '-5' } })
+    expect(maxFee).toHaveValue(1)
+    fireEvent.change(maxFee, { target: { value: '3.8' } })
+    expect(maxFee).toHaveValue(3)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }))
+    await waitFor(() =>
+      expect(backend.setPolicy).toHaveBeenCalledWith({
+        enabled: false,
+        minDustUtxos: 2,
+        maxFeeRate: 3,
+        freshAddress: true,
+      })
+    )
+  })
 })

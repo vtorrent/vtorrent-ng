@@ -31,6 +31,12 @@ function shortTxid(txid: string): string {
   return `${txid.slice(0, 10)}…${txid.slice(-6)}`
 }
 
+function clampInteger(value: string, min: number, max: number): number {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return min
+  return Math.min(max, Math.max(min, Math.trunc(parsed)))
+}
+
 function StatusBadge({ status }: { status: string }) {
   if (status === 'eligible') {
     return (
@@ -374,7 +380,7 @@ export default function StakeHealthPanel({ address, onConsolidated }: StakeHealt
                       onChange={event =>
                         setPolicyDraft({
                           ...policyDraft,
-                          minDustUtxos: Math.max(1, Number(event.target.value) || 1),
+                          minDustUtxos: clampInteger(event.target.value, 1, 256),
                         })
                       }
                       disabled={policyBusy}
@@ -390,7 +396,7 @@ export default function StakeHealthPanel({ address, onConsolidated }: StakeHealt
                       onChange={event =>
                         setPolicyDraft({
                           ...policyDraft,
-                          maxFeeRate: Math.max(1, Number(event.target.value) || 1),
+                          maxFeeRate: clampInteger(event.target.value, 1, 10000),
                         })
                       }
                       disabled={policyBusy}

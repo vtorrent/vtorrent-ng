@@ -702,6 +702,136 @@ async fn consolidation_command_rejects_below_minimum_quote() {
 }
 
 #[tokio::test]
+async fn consolidation_fresh_quote_does_not_persist_when_node_stopped() {
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let original_count = wallet.addresses().len();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+
+    let error = crate::commands::wallet::quote_consolidation(state.clone(), Some(true))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, TauriError::NodeError(_)), "got: {error}");
+    {
+        let guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_ref().unwrap();
+        assert_eq!(wallet.addresses().len(), original_count);
+    }
+    let reloaded = vtorrent_wallet::wallet::Wallet::load(&wallet_path, "test-pass", None).unwrap();
+    assert_eq!(reloaded.addresses().len(), original_count);
+}
+
+#[tokio::test]
+async fn consolidation_fresh_quote_does_not_persist_without_dust() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let original_count = wallet.addresses().len();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    *rpc.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let error = crate::commands::wallet::quote_consolidation(state.clone(), Some(true))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("no spendable dust UTXOs"),
+        "got: {error}"
+    );
+    {
+        let guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_ref().unwrap();
+        assert_eq!(wallet.addresses().len(), original_count);
+    }
+    let reloaded = vtorrent_wallet::wallet::Wallet::load(&wallet_path, "test-pass", None).unwrap();
+    assert_eq!(reloaded.addresses().len(), original_count);
+}
+
+#[tokio::test]
+async fn consolidation_fresh_quote_does_not_advance_hd_index_without_dust() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let mut wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    wallet
+        .restore_hd_mnemonic(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap();
+    let original_count = wallet.addresses().len();
+    assert_eq!(wallet.hd_status().receive_next, 0);
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    *rpc.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let error = crate::commands::wallet::quote_consolidation(state.clone(), Some(true))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("no spendable dust UTXOs"),
+        "got: {error}"
+    );
+    {
+        let guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_ref().unwrap();
+        assert_eq!(wallet.addresses().len(), original_count);
+        assert_eq!(wallet.hd_status().receive_next, 0);
+    }
+    let reloaded = vtorrent_wallet::wallet::Wallet::load(&wallet_path, "test-pass", None).unwrap();
+    assert_eq!(reloaded.addresses().len(), original_count);
+    assert_eq!(reloaded.hd_status().receive_next, 0);
+}
+
+#[tokio::test]
 async fn consolidation_command_requires_and_accepts_2fa() {
     use crate::state::{NodeHandle, NodeTasks};
     use tauri::Manager;

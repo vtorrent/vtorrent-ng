@@ -1929,28 +1929,18 @@ pub async fn quote_consolidation(
     state: State<'_, AppState>,
     fresh_address: Option<bool>,
 ) -> Result<vtorrent_rpc::consolidation::ConsolidationQuote> {
-    let (addresses, pq_scripts, destination) = {
-        let mut guard = state.wallet.lock().unwrap();
-        let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
-        let destination = if fresh_address.unwrap_or(false) {
-            let destination = wallet
-                .fresh_receive_address("Consolidation")
-                .map_err(TauriError::from)?;
-            persist_wallet(&state, wallet)?;
-            destination
-        } else {
-            wallet
-                .default_address()
-                .ok_or(TauriError::WalletNotInitialized)?
-                .to_string()
-        };
+    let fresh_requested = fresh_address.unwrap_or(false);
+    let (addresses, pq_scripts, default_destination) = {
+        let guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
         let addresses: Vec<String> = wallet.addresses().iter().map(|a| a.to_string()).collect();
         let pq_scripts: Vec<Vec<u8>> = wallet
             .pq_addresses()
             .iter()
             .filter_map(|address| wallet.pq_script_pubkey_for_address(address))
             .collect();
-        (addresses, pq_scripts, destination)
+        let default_destination = wallet.default_address().map(|a| a.to_string());
+        (addresses, pq_scripts, default_destination)
     };
     let guard = state.node.lock().await;
     let handle = guard
@@ -1971,12 +1961,38 @@ pub async fn quote_consolidation(
             chain.params().min_stake_amount,
         )
     };
-    let quote = vtorrent_rpc::consolidation::quote_dust_consolidation(
-        &utxos,
-        &destination,
-        fee_rate,
-        min_stake_amount,
-    )?;
+    let quote = if fresh_requested {
+        let precheck_destination = default_destination
+            .or_else(|| addresses.first().cloned())
+            .ok_or(TauriError::WalletNotInitialized)?;
+        vtorrent_rpc::consolidation::quote_dust_consolidation(
+            &utxos,
+            &precheck_destination,
+            fee_rate,
+            min_stake_amount,
+        )?;
+        let mut guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+        let destination = wallet
+            .fresh_receive_address("Consolidation")
+            .map_err(TauriError::from)?;
+        let quote = vtorrent_rpc::consolidation::quote_dust_consolidation(
+            &utxos,
+            &destination,
+            fee_rate,
+            min_stake_amount,
+        )?;
+        persist_wallet(&state, wallet)?;
+        quote
+    } else {
+        let destination = default_destination.ok_or(TauriError::WalletNotInitialized)?;
+        vtorrent_rpc::consolidation::quote_dust_consolidation(
+            &utxos,
+            &destination,
+            fee_rate,
+            min_stake_amount,
+        )?
+    };
     Ok(vtorrent_rpc::consolidation::record_consolidation_quote(
         &handle.rpc_state.consolidation_quotes,
         quote,
