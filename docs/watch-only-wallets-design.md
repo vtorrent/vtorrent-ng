@@ -1,8 +1,8 @@
 # Watch-Only Wallets — Design
 
-Status: IMPLEMENTED (`86e72855`, `2958099a`, `f83867aa`, `06128446`, `5e7c23f1`;
-no consensus change; desktop v7 and RPC hot-wallet v4 watch-only tracking
-shipped; locked visibility over RPC is in-process after unlock/import)
+Status: IMPLEMENTED (`86e72855`, `2958099a`, `f83867aa`, `06128446`, `5e7c23f1`,
+`3ed615fe`; no consensus change; desktop v7 and RPC hot-wallet v4 watch-only
+tracking shipped; locked visibility over RPC is in-process after unlock/import)
 Scope: `vtorrent-wallet` (key model), `vtorrent-node` (read-only history
 query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc`.
 Motivation: monitor balances without holding keys — for cold-staking setups
@@ -17,8 +17,9 @@ Wallet format v7 stores public-only `WatchOnlyEntry` records in the encrypted
 `WalletData.watch_only_xpubs` (`xpub`, label, `receive_next`, `change_next`,
 `created_at`), separate from spendable `keys`. Account xpubs use standard BIP32
 `xpub` encoding at `m/44'/198'/0'`, derive receive/change addresses publicly at
-`/0/i` and `/1/i`, support full-history gap-limit scanning, watched address
-generation, and account removal (including derived watched entries). Wallet
+`/0/i` and `/1/i`, support indexed lazy gap-batch scanning with the maintained
+main-chain output-script activity index, watched address generation, and
+account removal (including derived watched entries). Wallet
 APIs reject own-wallet xpubs, spendable duplicates, and malformed/foreign
 xpub input; watched entries stay out of `all_wifs`, signing, and send paths.
 The desktop `get_addresses` command marks entries `watch_only`, the UI reports

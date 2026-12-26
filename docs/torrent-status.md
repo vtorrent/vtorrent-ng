@@ -317,7 +317,10 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,627 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,629 passed, 0 failed, 15 ignored across 76 targets**.
+- Wallet scan optimization: main-chain output-script activity index maintained
+  across reorgs/rollbacks (pruned-body safe) plus lazy gap-batch HD/xpub
+  derivation; tests cover pruned-history discovery and reorg index updates.
 - RPC hot-wallet v4 watch-only parity: protected watch-only address/xpub
   add/remove/list/scan/generate endpoints, encrypted public-only v4 payload
   with v1-v3 migration, separate `watch_only` balance/address flags, locked

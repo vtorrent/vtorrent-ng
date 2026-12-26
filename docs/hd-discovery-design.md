@@ -1,9 +1,9 @@
 # HD Account Discovery (Gap-Limit Scan) — Design
 
-Status: PARTIAL IMPLEMENTATION (`86e72855`, `631ae9ee`, `c0a3eb37`,
-`2958099a`, `f83867aa`, `06128446`, `5e7c23f1`; no consensus change; desktop
-wallet and RPC hot-wallet watch-only xpub parity shipped, long-scan
-lock-yield/index optimization pending)
+Status: IMPLEMENTED (`86e72855`, `631ae9ee`, `c0a3eb37`, `2958099a`,
+`f83867aa`, `06128446`, `5e7c23f1`, `73e067dc`, `3ed615fe`; no consensus
+change; desktop wallet and RPC hot-wallet watch-only xpub parity shipped; RPC
+mnemonic/HD-key import intentionally unsupported)
 Scope: `vtorrent-wallet` (`hd.rs`, wallet), `vtorrent-node` (read-only history
 query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc`.
 Motivation: `HdAccount` (`hd.rs:16`) stores only the **mnemonic + word count** —
@@ -22,11 +22,12 @@ import (`docs/watch-only-wallets-design.md`).
 - BIP44 VTR derivation is `m/44'/198'/0'/{0,1}/i` using cached account/chain
   roots and a static secp256k1 context; fixed BIP32 vector 1 and BIP44 VTR
   address/WIF vectors are tested.
-- Gap-limit discovery scans both receive and change chains through
-  `Chain::find_addresses_with_outputs`, a single full-history output pass, and
-  imports only used keys within the configured gap (default 20, allowed 1-1000,
-  max index 10,000). Candidate scans derive addresses first and WIFs only for
-  imported keys. Next indices persist in the encrypted wallet.
+- Gap-limit discovery scans both receive and change chains in lazy gap-sized
+  batches through `Chain::find_addresses_with_outputs`, backed by the maintained
+  main-chain `script_output_counts` activity index (rebuilt during replay and
+  updated through reorgs/rollbacks). It imports only used keys within the
+  configured gap (default 20, allowed 1-1000, max index 10,000), derives WIFs
+  only for imported keys, and persists next indices in the encrypted wallet.
 - The desktop Settings HD card supports enable, restore phrase + scan, generate
   receive/change addresses, one-time phrase backup display, and scan. Enable or
   restore stops the node, refuses wallets with legacy/missing/unverifiable or
@@ -34,8 +35,11 @@ import (`docs/watch-only-wallets-design.md`).
 - RPC hot-wallet v4 watch-only address/xpub parity is implemented (`5e7c23f1`):
   encrypted public-only watch entries and xpubs, protected management/scan/
   generate endpoints, separate watched balance, and no spend path. RPC
-  mnemonic/HD-key import is intentionally out of scope. Long-scan lock
-  yielding/an address index remain pending.
+  mnemonic/HD-key import is intentionally unsupported.
+- The activity index is in-memory, one count entry per unique non-empty output
+  script, rebuilt during startup replay. Rollback assumes the recent block body
+  remains in the journal/body window (same assumption as the tx index); very
+  large histories trade memory for O(candidate) scan lookups.
 
 ## 2. Design
 
