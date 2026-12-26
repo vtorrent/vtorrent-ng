@@ -331,8 +331,11 @@ pub(crate) fn derive_hot_wallet_key_material(
 pub(crate) fn build_extra_key_materials(
     data: &HotWalletData,
 ) -> RpcResult<Vec<crate::state::UnlockedHotWalletKey>> {
-    let primary_address = derive_hot_wallet_v_address(data.wif.as_str())
-        .map_err(|_| RpcError::Internal("Decrypted WIF is invalid".into()))?;
+    let primary_address = derive_hot_wallet_v_address(data.wif.as_str()).map_err(|error| {
+        RpcError::Internal(format!(
+            "Decrypted wallet key is invalid or unsupported: {error}"
+        ))
+    })?;
     let primary_pq_key = data
         .pq_seed
         .as_ref()

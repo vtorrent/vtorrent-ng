@@ -49,7 +49,7 @@ pub const MIN_ABSOLUTE_FEE_SATS: u64 = 1_000;
 /// sequence (4). Uncompressed legacy imports cost 32 bytes more than
 /// compressed ones; the estimate must cover the larger case or those sends
 /// fall below the requested fee rate.
-const P2PKH_INPUT_SIZE: usize = 188;
+pub const P2PKH_INPUT_SIZE: usize = 188;
 
 /// Serialized size of one P2PQH input: txid + vout + scriptSig + sequence,
 /// plus the auth witness (encoded public key and signature).
@@ -57,7 +57,7 @@ pub const P2PQH_INPUT_SIZE: usize = 32 + 4 + 8 + 3 + 4 + 8 + PUBLIC_KEY_LEN + 8 
 
 /// Maximum serialized P2PKH output: value (8) + bincode Vec length (8) +
 /// scriptpubkey (25).
-const P2PKH_OUTPUT_SIZE: usize = 41;
+pub const P2PKH_OUTPUT_SIZE: usize = 41;
 
 /// Fixed transaction overhead: version, tx_type, input/output counts,
 /// locktime, the two optional claim fields, and the always-encoded auth vector
@@ -256,6 +256,11 @@ pub fn output_script_for_address(address: &str) -> Result<Vec<u8>> {
     } else {
         p2pkh_script_pubkey(address)
     }
+}
+
+/// Whether `script` is a P2PQH (post-quantum) output script.
+pub fn is_p2pqh_script(script: &[u8]) -> bool {
+    p2pqh_hash(script).is_some()
 }
 
 /// Extract the hash160 from a P2PQH scriptPubKey, or `None`.

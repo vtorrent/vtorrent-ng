@@ -1438,20 +1438,13 @@ pub async fn unlock_with_passphrase(
     // Re-derive the change address from the decrypted key. After a daemon
     // restart the wallet is restored from disk (locked); unlock must restore
     // the change address too, otherwise send/balance fail until re-import.
-    let address = match vtorrent_core::keys::PrivateKey::from_wif(&wif)
-        .map_err(|e| RpcError::Internal(format!("Decrypted WIF is invalid: {}", e)))
-        .and_then(|key| {
-            let secret_key = secp256k1::SecretKey::from_slice(key.as_bytes())
-                .map_err(|_| RpcError::Internal("Decrypted key is malformed".into()))?;
-            let secp = secp256k1::Secp256k1::new();
-            let pubkey = secp256k1::PublicKey::from_secret_key(&secp, &secret_key);
-            vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(&pubkey.serialize())
-                .map_err(|e| RpcError::Internal(format!("Failed to derive change address: {}", e)))
-        }) {
+    let address = match super::derive_hot_wallet_v_address(wif.as_str()) {
         Ok(address) => address,
         Err(error) => {
             state.clear_unlocked_wallet_state().await;
-            return Err(error);
+            return Err(RpcError::Internal(format!(
+                "Decrypted wallet key is invalid or unsupported: {error}"
+            )));
         }
     };
 
@@ -1936,23 +1929,46 @@ pub async fn preview_payment(
             vtorrent_node::consensus::MAX_SUPPLY
         )));
     }
-    // Validate the recipient up front.
-    vtorrent_core::address::validate_p2pkh(&req.to_address)
+    // Validate the recipient up front (V… or Q…).
+    vtorrent_core::address::validate_vtr_address(&req.to_address)
         .map_err(|e| RpcError::BadRequest(format!("invalid recipient address: {e}")))?;
 
-    let change_address = state
-        .wallet_change_address
-        .read()
-        .await
-        .clone()
-        .ok_or_else(|| RpcError::BadRequest("no wallet address; import a wallet first".into()))?;
+    let change_address = if req.to_address.starts_with('Q') {
+        state
+            .wallet_pq_address
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| {
+                RpcError::BadRequest("no PQ wallet address; import a wallet first".into())
+            })?
+    } else {
+        state
+            .wallet_change_address
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| {
+                RpcError::BadRequest("no wallet address; import a wallet first".into())
+            })?
+    };
+    let recipient_script = vtorrent_wallet::tx_builder::output_script_for_address(&req.to_address)
+        .map_err(|e| RpcError::BadRequest(format!("invalid recipient address: {e}")))?;
+    let change_script = vtorrent_wallet::tx_builder::output_script_for_address(&change_address)
+        .map_err(|e| RpcError::BadRequest(format!("invalid change address: {e}")))?;
+    let output_bytes = 16 + recipient_script.len() + 16 + change_script.len();
     let spendable_addresses = wallet_spendable_addresses(&state).await;
     let scripts: Vec<Vec<u8>> = spendable_addresses
         .iter()
         .filter_map(|address| vtorrent_wallet::tx_builder::output_script_for_address(address).ok())
         .collect();
+    let staking_address = state.staking_address.read().await.clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as u32;
 
-    let utxos: Vec<vtorrent_node::chain::Utxo> = {
+    let (utxos, structural, fee_rate) = {
         let chain = state.chain.lock().await;
         let mempool = state.mempool.lock().await;
         let mut seen = std::collections::HashSet::new();
@@ -1966,7 +1982,10 @@ pub async fn preview_payment(
                 }
             }
         }
-        utxos
+        let structural =
+            vtorrent_wallet_service::structural_stakeable(&chain, staking_address.as_deref(), now);
+        let fee_rate = mempool.recommended_fee_rate().max(1);
+        (utxos, structural, fee_rate)
     };
     if utxos.is_empty() {
         return Err(RpcError::BadRequest(
@@ -1974,20 +1993,81 @@ pub async fn preview_payment(
         ));
     }
 
-    let fee_rate = {
-        let mempool = state.mempool.lock().await;
-        mempool.recommended_fee_rate().max(1)
+    let reserve: std::collections::HashSet<([u8; 32], u32)> = structural
+        .iter()
+        .filter(|outpoint| {
+            utxos
+                .iter()
+                .any(|utxo| (utxo.txid, utxo.vout) == **outpoint)
+        })
+        .copied()
+        .collect();
+    let non_stake: Vec<vtorrent_node::chain::Utxo> = utxos
+        .iter()
+        .filter(|utxo| !reserve.contains(&(utxo.txid, utxo.vout)))
+        .cloned()
+        .collect();
+    let largest_stakeable = if reserve.len() > 1 {
+        utxos
+            .iter()
+            .filter(|utxo| reserve.contains(&(utxo.txid, utxo.vout)))
+            .max_by_key(|utxo| utxo.value)
+            .map(|utxo| (utxo.txid, utxo.vout))
+    } else {
+        None
     };
-
-    // Same selection the builder uses: 2 outputs (recipient + change).
-    let (selected, fee) = vtorrent_wallet::tx_builder::select_coins(
-        &utxos,
-        req.amount_satoshis,
-        fee_rate,
-        vtorrent_wallet::tx_builder::MIN_ABSOLUTE_FEE_SATS,
-        2,
-    )
-    .map_err(|e| RpcError::BadRequest(format!("cannot fund payment: {e}")))?;
+    let fallback: Vec<vtorrent_node::chain::Utxo> = utxos
+        .iter()
+        .filter(|utxo| Some((utxo.txid, utxo.vout)) != largest_stakeable)
+        .cloned()
+        .collect();
+    let select = |candidates: &[vtorrent_node::chain::Utxo]| {
+        vtorrent_wallet::tx_builder::select_coins_with_input_size(
+            candidates,
+            req.amount_satoshis,
+            fee_rate,
+            vtorrent_wallet::tx_builder::MIN_ABSOLUTE_FEE_SATS,
+            output_bytes,
+            |utxo| {
+                if vtorrent_wallet::tx_builder::is_p2pqh_script(&utxo.script_pubkey) {
+                    vtorrent_wallet::tx_builder::P2PQH_INPUT_SIZE
+                } else {
+                    vtorrent_wallet::tx_builder::P2PKH_INPUT_SIZE
+                }
+            },
+        )
+    };
+    let (selected, fee, used_stake) = if non_stake.is_empty() {
+        let (selected, fee) = select(&fallback)
+            .map_err(|e| RpcError::BadRequest(format!("cannot fund payment: {e}")))?;
+        (selected, fee, true)
+    } else {
+        match select(&non_stake) {
+            Ok((selected, fee)) => (selected, fee, false),
+            Err(vtorrent_wallet::error::WalletError::InsufficientFunds { .. }) => {
+                let (selected, fee) = select(&fallback)
+                    .map_err(|e| RpcError::BadRequest(format!("cannot fund payment: {e}")))?;
+                (selected, fee, true)
+            }
+            Err(error) => {
+                return Err(RpcError::BadRequest(format!(
+                    "cannot fund payment: {error}"
+                )))
+            }
+        }
+    };
+    if used_stake
+        && !reserve.is_empty()
+        && reserve.iter().all(|outpoint| {
+            selected
+                .iter()
+                .any(|utxo| (utxo.txid, utxo.vout) == *outpoint)
+        })
+    {
+        return Err(RpcError::BadRequest(
+            "cannot fund payment: transaction would spend the entire staking reserve".into(),
+        ));
+    }
 
     let total_in: u64 = selected.iter().map(|u| u.value).sum();
     let change_sats = total_in
@@ -3175,6 +3255,18 @@ mod chat_wallet_lifecycle_tests {
             preview.change_address,
             state.wallet_change_address.read().await.clone().unwrap()
         );
+        let q_recipient = state.wallet_pq_address.read().await.clone().unwrap();
+        let q_preview = preview_payment(
+            State(state.clone()),
+            Json(PreviewRequest {
+                to_address: q_recipient.clone(),
+                amount_satoshis: 50_000_000,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(q_preview.change_address, q_recipient);
         let wallet_utxos = get_wallet_utxos(
             State(state.clone()),
             Query(WalletUtxosQuery { address: None }),
