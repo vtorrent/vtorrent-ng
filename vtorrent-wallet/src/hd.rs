@@ -439,14 +439,14 @@ fn derive_account_public(seed: &[u8]) -> Result<ExtendedPublicKey> {
 
 /// Derives public-only VTR addresses from an account-level xpub at
 /// `m/44'/198'/0'` using relative receive/change paths.
-pub(crate) struct XpubDeriver {
+pub struct XpubDeriver {
     account_xpub: String,
     receive_parent: ExtendedPublicKey,
     change_parent: ExtendedPublicKey,
 }
 
 impl XpubDeriver {
-    pub(crate) fn from_str(xpub: &str) -> Result<Self> {
+    pub fn parse(xpub: &str) -> Result<Self> {
         let account = ExtendedPublicKey::decode(xpub)?;
         let account_xpub = account.encode();
         let receive_parent = derive_public_child(&account, 0)?;
@@ -458,17 +458,25 @@ impl XpubDeriver {
         })
     }
 
-    pub(crate) fn canonical_xpub(&self) -> &str {
+    pub fn canonical_xpub(&self) -> &str {
         &self.account_xpub
     }
 
-    pub(crate) fn derive_vtr_address(&self, chain: HdChain, index: u32) -> Result<String> {
+    pub fn derive_vtr_address(&self, chain: HdChain, index: u32) -> Result<String> {
         let parent = match chain {
             HdChain::Receive => &self.receive_parent,
             HdChain::Change => &self.change_parent,
         };
         let child = derive_public_child(parent, index)?;
         Ok(address_from_public(&child.public))
+    }
+}
+
+impl std::str::FromStr for XpubDeriver {
+    type Err = WalletError;
+
+    fn from_str(xpub: &str) -> Result<Self> {
+        Self::parse(xpub)
     }
 }
 
@@ -669,7 +677,7 @@ mod tests {
             xpub,
             "xpub6CtjAbob73tijYg9GjXukXKoUeF4ciuS1Adr7YucbJGKJUrGr3EjaZTrMfnRRBjGQ2DzaLpURxWuSf3YWhNoWPEHvwtewFfDdYDvazkSBpf"
         );
-        let deriver = XpubDeriver::from_str(&xpub).unwrap();
+        let deriver = XpubDeriver::parse(&xpub).unwrap();
         assert_eq!(deriver.canonical_xpub(), xpub);
         let expected = [
             (HdChain::Receive, 0, "VGvDMCxJRh6spAZzZKnBZ4RRf1AANBhaHH"),
@@ -696,17 +704,17 @@ mod tests {
         let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let mnemonic = Mnemonic::from_phrase(phrase).unwrap();
         let xpub = mnemonic.derive_account_xpub().unwrap();
-        assert!(XpubDeriver::from_str("").is_err());
-        assert!(XpubDeriver::from_str("not-an-xpub").is_err());
+        assert!(XpubDeriver::parse("").is_err());
+        assert!(XpubDeriver::parse("not-an-xpub").is_err());
         let mut tampered = xpub.clone();
         let last = tampered.pop().unwrap();
         tampered.push(if last == '1' { '2' } else { '1' });
-        assert!(XpubDeriver::from_str(&tampered).is_err());
+        assert!(XpubDeriver::parse(&tampered).is_err());
 
         let mut payload = vtorrent_core::crypto::decode_base58check(&xpub).unwrap();
         payload[..4].copy_from_slice(&[0x04, 0x35, 0x87, 0xcf]);
         let tpub = vtorrent_core::crypto::encode_base58check(&payload);
         assert!(tpub.starts_with("tpub"));
-        assert!(XpubDeriver::from_str(&tpub).is_err());
+        assert!(XpubDeriver::parse(&tpub).is_err());
     }
 }

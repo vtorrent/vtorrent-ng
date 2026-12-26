@@ -414,6 +414,212 @@ fn watch_xpub_label(account_label: Option<&str>, chain: crate::hd::HdChain, inde
     }
 }
 
+/// Validate and add/canonicalize an account-level xpub in a watch-only list.
+///
+/// Shared by the desktop wallet and RPC hot-wallet paths so both enforce the
+/// same spendable-collision, own-wallet, and duplicate-label rules.
+pub fn add_watch_only_xpub_record(
+    accounts: &mut Vec<WatchOnlyXpub>,
+    xpub: &str,
+    label: Option<&str>,
+    own_xpub: Option<&str>,
+    is_spendable: impl Fn(&str) -> bool,
+) -> Result<WatchOnlyXpub> {
+    let deriver = crate::hd::XpubDeriver::parse(xpub)?;
+    let canonical = deriver.canonical_xpub().to_string();
+    if own_xpub == Some(canonical.as_str()) {
+        return Err(WalletError::HdError(
+            "xpub belongs to this wallet's HD account".into(),
+        ));
+    }
+    for chain in [crate::hd::HdChain::Receive, crate::hd::HdChain::Change] {
+        for index in 0..crate::hd::HD_GAP_LIMIT {
+            let address = deriver.derive_vtr_address(chain, index)?;
+            if is_spendable(&address) {
+                return Err(WalletError::Serialization(
+                    "xpub derives a spendable wallet address".into(),
+                ));
+            }
+        }
+    }
+    if let Some(existing) = accounts.iter_mut().find(|entry| entry.xpub == canonical) {
+        if let Some(label) = normalize_label(label) {
+            existing.label = Some(label);
+        }
+        return Ok(existing.clone());
+    }
+    let entry = WatchOnlyXpub {
+        xpub: canonical,
+        label: normalize_label(label),
+        receive_next: 0,
+        change_next: 0,
+        created_at: unix_now(),
+    };
+    accounts.push(entry.clone());
+    Ok(entry)
+}
+
+/// Remove an xpub account and all watch-only entries derived from it.
+pub fn remove_watch_only_xpub_records(
+    accounts: &mut Vec<WatchOnlyXpub>,
+    entries: &mut Vec<WatchOnlyEntry>,
+    xpub: &str,
+) -> bool {
+    let canonical = crate::hd::XpubDeriver::parse(xpub)
+        .map(|deriver| deriver.canonical_xpub().to_string())
+        .unwrap_or_else(|_| xpub.trim().to_string());
+    let before_accounts = accounts.len();
+    let before_entries = entries.len();
+    accounts.retain(|entry| entry.xpub != canonical);
+    entries.retain(|entry| entry.xpub.as_deref() != Some(canonical.as_str()));
+    accounts.len() != before_accounts || entries.len() != before_entries
+}
+
+/// Scan an account-level xpub with the gap limit, materializing only used
+/// watch-only entries and preserving monotonic next indices.
+pub fn scan_watch_only_xpub_records(
+    account: &mut WatchOnlyXpub,
+    entries: &mut Vec<WatchOnlyEntry>,
+    chain: &vtorrent_node::chain::Chain,
+    gap_limit: Option<u32>,
+    is_spendable: impl Fn(&str) -> bool,
+) -> Result<crate::hd::HdScanResult> {
+    let gap_limit = validate_hd_gap_limit(gap_limit)?;
+    let deriver = crate::hd::XpubDeriver::parse(&account.xpub)?;
+    let canonical = deriver.canonical_xpub().to_string();
+    account.xpub = canonical.clone();
+    let existing_receive_next = account.receive_next;
+    let existing_change_next = account.change_next;
+    let receive_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
+        .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Receive, index))
+        .collect::<Result<Vec<_>>>()?;
+    let change_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
+        .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Change, index))
+        .collect::<Result<Vec<_>>>()?;
+    let mut candidates = Vec::with_capacity(
+        receive_addresses
+            .len()
+            .saturating_add(change_addresses.len()),
+    );
+    candidates.extend(receive_addresses.iter().cloned());
+    candidates.extend(change_addresses.iter().cloned());
+    let active = chain.find_addresses_with_outputs(&candidates);
+
+    let mut receive_used = Vec::new();
+    let mut change_used = Vec::new();
+    let mut used_entries: Vec<(crate::hd::HdChain, u32, String)> = Vec::new();
+    for (hd_chain, addresses, existing_next) in [
+        (
+            crate::hd::HdChain::Receive,
+            &receive_addresses,
+            existing_receive_next,
+        ),
+        (
+            crate::hd::HdChain::Change,
+            &change_addresses,
+            existing_change_next,
+        ),
+    ] {
+        let mut used = Vec::new();
+        let mut highest_used: Option<u32> = None;
+        let mut consecutive_unused = 0u32;
+        for (index, address) in addresses.iter().enumerate() {
+            let index = index as u32;
+            if active.contains(address) {
+                consecutive_unused = 0;
+                highest_used = Some(index);
+                used.push(index);
+                used_entries.push((hd_chain, index, address.clone()));
+            } else {
+                consecutive_unused = consecutive_unused.saturating_add(1);
+                if consecutive_unused >= gap_limit {
+                    break;
+                }
+            }
+        }
+        let next = highest_used
+            .map(|value| value.saturating_add(1))
+            .unwrap_or(0)
+            .max(existing_next)
+            .min(crate::hd::HD_MAX_SCAN_INDEX);
+        account.set_next_index(hd_chain, next);
+        match hd_chain {
+            crate::hd::HdChain::Receive => receive_used = used,
+            crate::hd::HdChain::Change => change_used = used,
+        }
+    }
+    for (hd_chain, index, address) in used_entries {
+        if is_spendable(&address) {
+            continue;
+        }
+        if let Some(existing) = entries.iter_mut().find(|entry| entry.address == address) {
+            if existing.xpub.is_none() {
+                existing.xpub = Some(canonical.clone());
+            }
+            continue;
+        }
+        entries.push(WatchOnlyEntry {
+            address,
+            label: Some(watch_xpub_label(account.label.as_deref(), hd_chain, index)),
+            xpub: Some(canonical.clone()),
+            created_at: unix_now(),
+            balance: 0,
+        });
+    }
+    Ok(crate::hd::HdScanResult {
+        receive_used,
+        change_used,
+        receive_next: account.receive_next,
+        change_next: account.change_next,
+    })
+}
+
+/// Generate the next watched address from an account-level xpub.
+pub fn generate_watch_only_xpub_record(
+    account: &mut WatchOnlyXpub,
+    entries: &mut Vec<WatchOnlyEntry>,
+    chain: crate::hd::HdChain,
+    is_spendable: impl Fn(&str) -> bool,
+) -> Result<WatchOnlyEntry> {
+    let deriver = crate::hd::XpubDeriver::parse(&account.xpub)?;
+    let canonical = deriver.canonical_xpub().to_string();
+    account.xpub = canonical.clone();
+    let index = account.next_index(chain);
+    if index >= crate::hd::HD_MAX_SCAN_INDEX {
+        return Err(WalletError::HdError(
+            "HD derivation index limit reached".into(),
+        ));
+    }
+    let address = deriver.derive_vtr_address(chain, index)?;
+    if is_spendable(&address) {
+        return Err(WalletError::Serialization(
+            "xpub derives a spendable wallet address".into(),
+        ));
+    }
+    let label = watch_xpub_label(account.label.as_deref(), chain, index);
+    let entry = if let Some(existing) = entries.iter_mut().find(|entry| entry.address == address) {
+        if existing.xpub.is_none() {
+            existing.xpub = Some(canonical.clone());
+        }
+        if existing.label.is_none() {
+            existing.label = Some(label);
+        }
+        existing.clone()
+    } else {
+        let entry = WatchOnlyEntry {
+            address,
+            label: Some(label),
+            xpub: Some(canonical.clone()),
+            created_at: unix_now(),
+            balance: 0,
+        };
+        entries.push(entry.clone());
+        entry
+    };
+    account.set_next_index(chain, index + 1);
+    Ok(entry)
+}
+
 impl WalletData {
     /// Upgrade v1/v2 wallet data to the PQ-aware format.
     ///
@@ -1793,69 +1999,48 @@ impl Wallet {
         Ok(entry)
     }
 
+    fn spendable_addresses(&self) -> std::collections::HashSet<String> {
+        let mut spendable: std::collections::HashSet<String> = self
+            .data
+            .keys
+            .iter()
+            .map(|key| key.address.clone())
+            .collect();
+        spendable.extend(self.data.pq_keys.iter().map(|key| key.address.clone()));
+        if let Some(pq) = &self.data.default_pq_address {
+            spendable.insert(pq.clone());
+        }
+        spendable
+    }
+
     pub fn add_watch_only_xpub(
         &mut self,
         xpub: &str,
         label: Option<&str>,
     ) -> Result<WatchOnlyXpub> {
-        let deriver = crate::hd::XpubDeriver::from_str(xpub)?;
-        let canonical = deriver.canonical_xpub().to_string();
-        if let Some(hd) = &self.data.hd {
-            let own = crate::hd::Mnemonic::from_phrase(&hd.mnemonic)?.derive_account_xpub()?;
-            if own == canonical {
-                return Err(WalletError::HdError(
-                    "xpub belongs to this wallet's HD account".into(),
-                ));
-            }
-        }
-        for chain in [crate::hd::HdChain::Receive, crate::hd::HdChain::Change] {
-            for index in 0..crate::hd::HD_GAP_LIMIT {
-                let address = deriver.derive_vtr_address(chain, index)?;
-                if self.is_spendable_address(&address) {
-                    return Err(WalletError::Serialization(
-                        "xpub derives a spendable wallet address".into(),
-                    ));
-                }
-            }
-        }
-        if let Some(existing) = self
-            .data
-            .watch_only_xpubs
-            .iter_mut()
-            .find(|entry| entry.xpub == canonical)
-        {
-            if let Some(label) = normalize_label(label) {
-                existing.label = Some(label);
-                self.data.last_modified = unix_now();
-            }
-            return Ok(existing.clone());
-        }
-        let entry = WatchOnlyXpub {
-            xpub: canonical,
-            label: normalize_label(label),
-            receive_next: 0,
-            change_next: 0,
-            created_at: unix_now(),
+        let own = if let Some(hd) = &self.data.hd {
+            Some(crate::hd::Mnemonic::from_phrase(&hd.mnemonic)?.derive_account_xpub()?)
+        } else {
+            None
         };
-        self.data.watch_only_xpubs.push(entry.clone());
+        let spendable = self.spendable_addresses();
+        let entry = add_watch_only_xpub_record(
+            &mut self.data.watch_only_xpubs,
+            xpub,
+            label,
+            own.as_deref(),
+            |address| spendable.contains(address),
+        )?;
         self.data.last_modified = unix_now();
         Ok(entry)
     }
 
     pub fn remove_watch_only_xpub(&mut self, xpub: &str) -> bool {
-        let canonical = crate::hd::XpubDeriver::from_str(xpub)
-            .map(|deriver| deriver.canonical_xpub().to_string())
-            .unwrap_or_else(|_| xpub.trim().to_string());
-        let before_accounts = self.data.watch_only_xpubs.len();
-        let before_entries = self.data.watch_only.len();
-        self.data
-            .watch_only_xpubs
-            .retain(|entry| entry.xpub != canonical);
-        self.data
-            .watch_only
-            .retain(|entry| entry.xpub.as_deref() != Some(canonical.as_str()));
-        let removed = self.data.watch_only_xpubs.len() != before_accounts
-            || self.data.watch_only.len() != before_entries;
+        let removed = remove_watch_only_xpub_records(
+            &mut self.data.watch_only_xpubs,
+            &mut self.data.watch_only,
+            xpub,
+        );
         if removed {
             self.data.last_modified = unix_now();
         }
@@ -1868,105 +2053,26 @@ impl Wallet {
         chain: &vtorrent_node::chain::Chain,
         gap_limit: Option<u32>,
     ) -> Result<crate::hd::HdScanResult> {
-        let gap_limit = validate_hd_gap_limit(gap_limit)?;
-        let deriver = crate::hd::XpubDeriver::from_str(xpub)?;
-        let canonical = deriver.canonical_xpub().to_string();
+        let canonical = crate::hd::XpubDeriver::parse(xpub)?
+            .canonical_xpub()
+            .to_string();
         let account_idx = self
             .data
             .watch_only_xpubs
             .iter()
             .position(|entry| entry.xpub == canonical)
             .ok_or_else(|| WalletError::HdError("watch-only xpub not found".into()))?;
-        let account = self.data.watch_only_xpubs[account_idx].clone();
-        let receive_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
-            .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Receive, index))
-            .collect::<Result<Vec<_>>>()?;
-        let change_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
-            .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Change, index))
-            .collect::<Result<Vec<_>>>()?;
-        let mut candidates = Vec::with_capacity(
-            receive_addresses
-                .len()
-                .saturating_add(change_addresses.len()),
-        );
-        candidates.extend(receive_addresses.iter().cloned());
-        candidates.extend(change_addresses.iter().cloned());
-        let active = chain.find_addresses_with_outputs(&candidates);
-
-        let mut receive_used = Vec::new();
-        let mut change_used = Vec::new();
-        let mut used_entries: Vec<(crate::hd::HdChain, u32, String)> = Vec::new();
-        let mut next_indices = Vec::new();
-        for hd_chain in [crate::hd::HdChain::Receive, crate::hd::HdChain::Change] {
-            let addresses = match hd_chain {
-                crate::hd::HdChain::Receive => &receive_addresses,
-                crate::hd::HdChain::Change => &change_addresses,
-            };
-            let existing_next = account.next_index(hd_chain);
-            let mut used = Vec::new();
-            let mut highest_used: Option<u32> = None;
-            let mut consecutive_unused = 0u32;
-            for (index, address) in addresses.iter().enumerate() {
-                let index = index as u32;
-                if active.contains(address) {
-                    consecutive_unused = 0;
-                    highest_used = Some(index);
-                    used.push(index);
-                    used_entries.push((hd_chain, index, address.clone()));
-                } else {
-                    consecutive_unused = consecutive_unused.saturating_add(1);
-                    if consecutive_unused >= gap_limit {
-                        break;
-                    }
-                }
-            }
-            let next = highest_used
-                .map(|value| value.saturating_add(1))
-                .unwrap_or(0)
-                .max(existing_next)
-                .min(crate::hd::HD_MAX_SCAN_INDEX);
-            next_indices.push((hd_chain, next));
-            match hd_chain {
-                crate::hd::HdChain::Receive => receive_used = used,
-                crate::hd::HdChain::Change => change_used = used,
-            }
-        }
-        for (hd_chain, index, address) in used_entries {
-            if self.is_spendable_address(&address) {
-                continue;
-            }
-            if let Some(existing) = self
-                .data
-                .watch_only
-                .iter_mut()
-                .find(|entry| entry.address == address)
-            {
-                if existing.xpub.is_none() {
-                    existing.xpub = Some(canonical.clone());
-                }
-                continue;
-            }
-            self.data.watch_only.push(WatchOnlyEntry {
-                address,
-                label: Some(watch_xpub_label(account.label.as_deref(), hd_chain, index)),
-                xpub: Some(canonical.clone()),
-                created_at: unix_now(),
-                balance: 0,
-            });
-        }
-        let account = &mut self.data.watch_only_xpubs[account_idx];
-        for (hd_chain, next) in next_indices {
-            account.set_next_index(hd_chain, next);
-        }
-        let receive_next = account.receive_next;
-        let change_next = account.change_next;
+        let spendable = self.spendable_addresses();
+        let data = &mut self.data;
+        let result = scan_watch_only_xpub_records(
+            &mut data.watch_only_xpubs[account_idx],
+            &mut data.watch_only,
+            chain,
+            gap_limit,
+            |address| spendable.contains(address),
+        )?;
         self.data.last_modified = unix_now();
-        Ok(crate::hd::HdScanResult {
-            receive_used,
-            change_used,
-            receive_next,
-            change_next,
-        })
+        Ok(result)
     }
 
     pub fn generate_watch_only_xpub_address(
@@ -1974,54 +2080,23 @@ impl Wallet {
         xpub: &str,
         chain: crate::hd::HdChain,
     ) -> Result<WatchOnlyEntry> {
-        let deriver = crate::hd::XpubDeriver::from_str(xpub)?;
-        let canonical = deriver.canonical_xpub().to_string();
+        let canonical = crate::hd::XpubDeriver::parse(xpub)?
+            .canonical_xpub()
+            .to_string();
         let account_idx = self
             .data
             .watch_only_xpubs
             .iter()
             .position(|entry| entry.xpub == canonical)
             .ok_or_else(|| WalletError::HdError("watch-only xpub not found".into()))?;
-        let account = self.data.watch_only_xpubs[account_idx].clone();
-        let index = account.next_index(chain);
-        if index >= crate::hd::HD_MAX_SCAN_INDEX {
-            return Err(WalletError::HdError(
-                "HD derivation index limit reached".into(),
-            ));
-        }
-        let address = deriver.derive_vtr_address(chain, index)?;
-        if self.is_spendable_address(&address) {
-            return Err(WalletError::Serialization(
-                "xpub derives a spendable wallet address".into(),
-            ));
-        }
-        let label = watch_xpub_label(account.label.as_deref(), chain, index);
-        let entry = if let Some(existing) = self
-            .data
-            .watch_only
-            .iter_mut()
-            .find(|entry| entry.address == address)
-        {
-            if existing.xpub.is_none() {
-                existing.xpub = Some(canonical.clone());
-            }
-            if existing.label.is_none() {
-                existing.label = Some(label);
-            }
-            existing.clone()
-        } else {
-            let entry = WatchOnlyEntry {
-                address,
-                label: Some(label),
-                xpub: Some(canonical.clone()),
-                created_at: unix_now(),
-                balance: 0,
-            };
-            self.data.watch_only.push(entry.clone());
-            entry
-        };
-        let account = &mut self.data.watch_only_xpubs[account_idx];
-        account.set_next_index(chain, index + 1);
+        let spendable = self.spendable_addresses();
+        let data = &mut self.data;
+        let entry = generate_watch_only_xpub_record(
+            &mut data.watch_only_xpubs[account_idx],
+            &mut data.watch_only,
+            chain,
+            |address| spendable.contains(address),
+        )?;
         self.data.last_modified = unix_now();
         Ok(entry)
     }
