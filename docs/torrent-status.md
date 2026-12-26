@@ -317,12 +317,16 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,630 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,632 passed, 0 failed, 15 ignored across 76 targets**.
 - RPC multi-address hot wallet v5: encrypted `extra_keys`, authenticated
   address import/remove endpoints, multi-key balance/address listing/send/
   consolidation/cold-stake/staking/history, watch-only cleanup, and
   lock/unlock secret-lifecycle tests; identity-bound DEX/swap/chat/governance/
   torrent/incentive/message paths remain primary-key scoped.
+- RPC multi-address hardening: persisted staking-intent removal guard,
+  public-only address listing metadata, multi-key preview with exact P2PQH input
+  sizing/Q-recipient change/staking-reserve mirroring, default all-key UTXO and
+  stake-health aggregation, and uncompressed WIF rejection.
 - Wallet scan optimization: main-chain output-script activity index maintained
   across reorgs/rollbacks (pruned-body safe) plus lazy gap-batch HD/xpub
   derivation; tests cover pruned-history discovery and reorg index updates.

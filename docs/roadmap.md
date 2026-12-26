@@ -64,7 +64,7 @@ capability gaps and their priorities.
 | `notifications-design.md` | — | **SHIPPED**: toasts + feed over the event WS + swap-deadline alerts (`/swap/deadlines`) |
 | `atomic-swap-ux-design.md` | — | guided wizard + deadline tracker |
 | `payment-requests-design.md` | — | **PARTIAL** (`7ed7560`, `51c78c7b`, `9ff9e2d0`, `68ca3fbb`, `ae98ff48`, `efeffeb9`, `5eab3b47`): VTR URI + receive QR + bounded request sidecar/matching + send-flow URI prefill; shared Rust URI validation shipped in UI with async race guard and invalid-URI errors; single-pass matching and quarantine-collision hardening shipped |
-| `wallet-organization-design.md` | — | **PARTIAL** (`5b86513`, `47755a89`): contacts + tx notes shipped; desktop V/Q + stored cold-stake history and RPC V/Q + persisted cold-stake history/export fixed; multi-address RPC hot wallet v5 (extra spendable keys, import/remove endpoints, all-key balance/send/consolidation/cold-stake/staking/history) shipped; name-service `.vtr` contact resolution and remaining identity-bound RPC parity paths pending |
+| `wallet-organization-design.md` | — | **PARTIAL** (`5b86513`, `47755a89`, `056b8a96`, `eb6ccad3`): contacts + tx notes shipped; desktop V/Q + stored cold-stake history and RPC V/Q + persisted cold-stake history/export fixed; multi-address RPC hot wallet v5 (extra spendable keys, import/remove endpoints, all-key balance/send/consolidation/cold-stake/staking/history/preview/utxos, persisted staking-intent removal guard, compressed-WIF validation) shipped; name-service `.vtr` contact resolution and remaining identity-bound RPC parity paths pending |
 | `wallet-export-statements-design.md` | wallet-organization, earnings-view | **SHIPPED** (`314fb1a`, `585a9afa`, `f328658b`, `e986a959`): CSV/JSON export, period statements/range exports, Earnings and Activity export actions, backend-rendered saves, and private desktop `0600` export files |
 | `staking-efficiency-design.md` | — | **PARTIAL** (`a2244261`, `777540ab`, `c5ad1ada`, `57da3826`, `5e8190d2`): read-only stake health/UTXO maturity, consolidation guidance, and quote-bound confirmed dust-sweep broadcast shipped (governance-lock excluded, 300s single-use quotes, 256-input cap); optional auto-consolidation policy/fresh-address UX pending |
 | `staking-pools-design.md` | cold-staking | trustless delegation first |
@@ -101,16 +101,17 @@ capability gaps and their priorities.
 - **Cold-staking unlocks:** watch-only, hardware-signing, multisig, pools.
 - **Verification unlocks:** reputation, micropayments (both consume verified
   receipts).
-- **Wallet-organization remaining history work:** desktop history and activity
-  include all `V…` and `Q…` wallet keys plus stored P2CS/P2PQCS cold-stake
-  scripts; RPC history and export cover the hot wallet's `V…` change and `Q…`
-  addresses plus registry-persisted cold-stake scripts while unlocked. A
-  multi-address RPC wallet remains.
+- **Wallet-organization remaining work:** desktop history and activity include
+  all `V…` and `Q…` wallet keys plus stored P2CS/P2PQCS cold-stake scripts;
+  RPC history and export cover all primary/additional hot-wallet `V…`/`Q…`
+  addresses plus registry-persisted cold-stake scripts while unlocked.
+  Name-service `.vtr` contact resolution and remaining identity-bound RPC
+  parity paths remain.
 - **Network-upgrade is the gate** for every consensus change.
 
 ## 9. Suggested first three (after sign-off)
 
-1. **Wallet-organization remainder** (multi-address RPC wallet; desktop V/Q/cold-stake history and RPC V/Q/persisted cold-stake export are shipped).
+1. **Wallet-organization remainder** (name-service `.vtr` contact resolution and identity-bound RPC parity; desktop/RPC V/Q/cold-stake history and multi-address RPC hot wallet v5 are shipped).
 2. **Earnings-view** (product value, no consensus).
 3. **Network-upgrade + op-return + cold-staking** (the consensus batch).
 

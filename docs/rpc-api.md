@@ -173,19 +173,20 @@ All mutation endpoints require the hot-wallet `passphrase` (and `otp_code`
 when 2FA is enabled), persist changes into encrypted `wallet.json`, and derive
 a deterministic `Q…` address for each imported WIF.
 
-- `POST /api/v1/wallet/address/import` — body `{wif, label?, passphrase, otp_code?}`; validates the WIF, rejects duplicate keys/addresses (including the primary key), removes matching watch-only entries, and returns `{address, pq_address, label, success: true}`. Import while locked updates the encrypted payload only; extra-key WIFs are loaded into memory only on unlock and are cleared on lock/expiry.
-- `POST /api/v1/wallet/address/remove` — body `{address, passphrase, otp_code?}`; removes an additional spendable key (matched by its `V…` or `Q…` address) and returns `{ "removed": true }`. Refuses the primary key, the active staking address, confirmed UTXOs, or pending mempool outputs for the key's addresses.
+- `POST /api/v1/wallet/address/import` — body `{wif, label?, passphrase, otp_code?}`; validates the compressed WIF (uncompressed WIFs are rejected), rejects duplicate keys/addresses (including the primary key), removes matching watch-only entries, and returns `{address, pq_address, label, success: true}`. Import while locked updates the encrypted payload only; extra-key WIFs are loaded into memory only on unlock and are cleared on lock/expiry.
+- `POST /api/v1/wallet/address/remove` — body `{address, passphrase, otp_code?}`; removes an additional spendable key (matched by its `V…` or `Q…` address) and returns `{ "removed": true }`. Refuses the primary key, the active or persisted staking-intent address, confirmed UTXOs, or pending mempool outputs for the key's addresses.
 
 Additional keys are included in `/wallet/balance`, `/wallet/addresses`,
-`/wallet/send`, `/wallet/fund-cold-stake`, `/wallet/consolidation`, wallet
-history/activity/statements/earnings, holding-qualification checks, and
-staking ownership/auto-resume. Sends, cold-stake funding, and consolidation
-collect UTXOs across all spendable addresses and sign with all WIF/PQ keys;
-`V…` change returns to the primary `V…` address and `Q…` recipient change to
-the primary `Q…` address. Swap/DEX/governance/torrent/chat/incentive and
-message-proof identity flows remain bound to the primary key; `/wallet/utxos`
-defaults to the primary `V…` address unless `?address=` is supplied, and
-`/wallet/preview` remains primary-key scoped.
+`/wallet/send`, `/wallet/fund-cold-stake`, `/wallet/consolidation`,
+`/wallet/preview`, `/wallet/utxos`, wallet history/activity/statements/earnings,
+holding-qualification checks, and staking ownership/start/auto-resume. Sends,
+cold-stake funding, consolidation, and preview collect UTXOs across all
+spendable addresses and sign with all WIF/PQ keys; `V…` change returns to the
+primary `V…` address and `Q…` recipient change to the primary `Q…` address.
+`/wallet/preview` accepts `V…` or `Q…` recipients, prices P2PQH inputs and
+outputs exactly, and mirrors the send path's staking-reserve selection and
+entire-reserve rejection. Swap/DEX/governance/torrent/chat/incentive and
+message-proof identity flows remain bound to the primary key.
 
 ### Watch-only addresses and xpubs (hot wallet v4+)
 
@@ -205,7 +206,10 @@ queried and listed, but `POST /api/v1/wallet/send` never spends them.
 ### GET /api/v1/wallet/utxos
 
 Returns all confirmed UTXOs for the wallet. The optional `?address=` accepts a
-`V…` or `Q…` address; without it the wallet's `V…` change address is used.
+`V…` or `Q…` address; without it, all spendable addresses (primary plus
+additional keys, `V…` and `Q…`) are scanned and the response includes both a
+representative `address` (primary change when available) and the `addresses`
+list used for the query. With explicit `?address=`, behavior is unchanged.
 
 ### GET /api/v1/wallet/transactions
 
@@ -604,8 +608,9 @@ Returns current staking status.
 ### GET /api/v1/staking/health
 
 Read-only wallet stake-health view. Optional `?address=` overrides the
-default address, which is the active staking address when set and otherwise
-the hot-wallet change address. UTXOs are classified with the active chain
+default address, which is the active staking address when set; otherwise the
+hot wallet's primary change address for single-address wallets, or the union of
+all spendable `V…` addresses for multi-address wallets. UTXOs are classified with the active chain
 consensus parameters (`eligible`, `immature`, `expired`, or `dust` below the
 minimum stake amount) and include coin age and next-eligible timing for
 immature outputs. Headline fields include total staked sats, eligible stake
