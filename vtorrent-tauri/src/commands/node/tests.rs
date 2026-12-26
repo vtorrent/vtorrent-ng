@@ -529,7 +529,7 @@ async fn consolidation_command_sweeps_dust_utxos() {
         tasks: NodeTasks::default(),
     });
 
-    let quote = crate::commands::wallet::quote_consolidation(state.clone())
+    let quote = crate::commands::wallet::quote_consolidation(state.clone(), None)
         .await
         .unwrap();
     assert_eq!(quote.input_count, 2);
@@ -578,6 +578,84 @@ async fn consolidation_command_sweeps_dust_utxos() {
 }
 
 #[tokio::test]
+async fn consolidation_fresh_address_and_policy_commands() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::tempdir().unwrap();
+    let wallet_path = dir.path().join("wallet.vtr");
+    let wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    let default = wallet.default_address().unwrap().to_string();
+    wallet.save(&wallet_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    *state.wallet_path.lock().unwrap() = Some(wallet_path.clone());
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        chain.mint_to_address(&default, 60_000_000).unwrap();
+        chain.mint_to_address(&default, 60_000_000).unwrap();
+    }
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let quote = crate::commands::wallet::quote_consolidation(state.clone(), Some(true))
+        .await
+        .unwrap();
+    assert_ne!(quote.destination, default);
+    assert!(quote.meets_minimum);
+    {
+        let guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_ref().unwrap();
+        assert!(wallet.wif_for_address(&quote.destination).is_some());
+        assert!(wallet.addresses().contains(&quote.destination.as_str()));
+    }
+    let result = crate::commands::wallet::consolidate_dust(
+        state.clone(),
+        quote.quote_id,
+        "test-pass".into(),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.destination, quote.destination);
+    let reloaded = vtorrent_wallet::wallet::Wallet::load(&wallet_path, "test-pass", None).unwrap();
+    assert!(reloaded.wif_for_address(&quote.destination).is_some());
+
+    let policy = vtorrent_rpc::consolidation::ConsolidationPolicy {
+        enabled: true,
+        min_dust_utxos: 4,
+        max_fee_rate: 3,
+        fresh_address: true,
+    };
+    let saved =
+        crate::commands::wallet::set_consolidation_policy(state.clone(), policy.clone()).unwrap();
+    assert_eq!(saved, policy);
+    assert_eq!(
+        crate::commands::wallet::get_consolidation_policy(state.clone()).unwrap(),
+        policy
+    );
+    assert_eq!(
+        vtorrent_rpc::consolidation::load_consolidation_policy(Some(&wallet_path)),
+        policy
+    );
+}
+
+#[tokio::test]
 async fn consolidation_command_rejects_below_minimum_quote() {
     use crate::state::{NodeHandle, NodeTasks};
     use tauri::Manager;
@@ -606,7 +684,7 @@ async fn consolidation_command_rejects_below_minimum_quote() {
         stop,
         tasks: NodeTasks::default(),
     });
-    let quote = crate::commands::wallet::quote_consolidation(state.clone())
+    let quote = crate::commands::wallet::quote_consolidation(state.clone(), None)
         .await
         .unwrap();
     assert!(!quote.meets_minimum);
@@ -676,7 +754,7 @@ async fn consolidation_command_requires_and_accepts_2fa() {
         stop,
         tasks: NodeTasks::default(),
     });
-    let quote = crate::commands::wallet::quote_consolidation(state.clone())
+    let quote = crate::commands::wallet::quote_consolidation(state.clone(), None)
         .await
         .unwrap();
     let missing = crate::commands::wallet::consolidate_dust(

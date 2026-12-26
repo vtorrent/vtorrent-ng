@@ -1927,14 +1927,23 @@ pub async fn send_vtr(
 #[tauri::command]
 pub async fn quote_consolidation(
     state: State<'_, AppState>,
+    fresh_address: Option<bool>,
 ) -> Result<vtorrent_rpc::consolidation::ConsolidationQuote> {
     let (addresses, pq_scripts, destination) = {
-        let guard = state.wallet.lock().unwrap();
-        let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
-        let destination = wallet
-            .default_address()
-            .ok_or(TauriError::WalletNotInitialized)?
-            .to_string();
+        let mut guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+        let destination = if fresh_address.unwrap_or(false) {
+            let destination = wallet
+                .fresh_receive_address("Consolidation")
+                .map_err(TauriError::from)?;
+            persist_wallet(&state, wallet)?;
+            destination
+        } else {
+            wallet
+                .default_address()
+                .ok_or(TauriError::WalletNotInitialized)?
+                .to_string()
+        };
         let addresses: Vec<String> = wallet.addresses().iter().map(|a| a.to_string()).collect();
         let pq_scripts: Vec<Vec<u8>> = wallet
             .pq_addresses()
@@ -1995,7 +2004,7 @@ pub async fn consolidate_dust(
     }
     let passphrase = zeroize::Zeroizing::new(passphrase);
     let wallet_path = state.wallet_path.lock().unwrap().clone();
-    let (wifs, addresses, pq_scripts, pq_keys, destination) = {
+    let (wifs, addresses, pq_scripts, pq_keys) = {
         let mut guard = state.wallet.lock().unwrap();
         let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
         if !wallet.verify_passphrase(&passphrase) {
@@ -2013,10 +2022,6 @@ pub async fn consolidate_dust(
                 return Err(TauriError::TwoFAFailed);
             }
         }
-        let destination = wallet
-            .default_address()
-            .ok_or(TauriError::WalletNotInitialized)?
-            .to_string();
         let addresses: Vec<String> = wallet.addresses().iter().map(|a| a.to_string()).collect();
         let pq_scripts: Vec<Vec<u8>> = wallet
             .pq_addresses()
@@ -2029,12 +2034,19 @@ pub async fn consolidate_dust(
             .into_iter()
             .map(|w| zeroize::Zeroizing::new(w.to_string()))
             .collect();
-        (wifs, addresses, pq_scripts, pq_keys, destination)
+        (wifs, addresses, pq_scripts, pq_keys)
     };
     let guard = state.node.lock().await;
     let handle = guard
         .as_ref()
         .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    let now = vtorrent_core::time::now_secs();
+    let pending = vtorrent_rpc::consolidation::pending_consolidation_quote(
+        &handle.rpc_state.consolidation_quotes,
+        quote_id.trim(),
+        now,
+    )?;
+    let destination = pending.destination;
     let (utxos, fee_rate, min_stake_amount) = {
         let chain = handle.rpc_state.chain.lock().await;
         let mempool = handle.rpc_state.mempool.lock().await;
@@ -2060,7 +2072,7 @@ pub async fn consolidate_dust(
         &handle.rpc_state.consolidation_quotes,
         quote_id.trim(),
         &fresh_quote,
-        vtorrent_core::time::now_secs(),
+        now,
     )?;
     let wif_refs: Vec<&str> = wifs.iter().map(|wif| wif.as_str()).collect();
     let (tx, quote) = vtorrent_rpc::consolidation::build_dust_consolidation(
@@ -2104,6 +2116,31 @@ pub async fn consolidate_dust(
         fee_sats: quote.fee_sats,
         output_sats: quote.output_sats,
     })
+}
+
+#[tauri::command]
+pub fn get_consolidation_policy(
+    state: State<'_, AppState>,
+) -> Result<vtorrent_rpc::consolidation::ConsolidationPolicy> {
+    let wallet_path = state.wallet_path.lock().unwrap().clone();
+    Ok(vtorrent_rpc::consolidation::load_consolidation_policy(
+        wallet_path.as_deref(),
+    ))
+}
+
+#[tauri::command]
+pub fn set_consolidation_policy(
+    state: State<'_, AppState>,
+    policy: vtorrent_rpc::consolidation::ConsolidationPolicy,
+) -> Result<vtorrent_rpc::consolidation::ConsolidationPolicy> {
+    let wallet_path = state
+        .wallet_path
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or(TauriError::WalletNotInitialized)?;
+    vtorrent_rpc::consolidation::save_consolidation_policy(&wallet_path, &policy)?;
+    Ok(policy)
 }
 
 // ─── Cold staking (P2CS) ──────────────────────────────────────────────────────

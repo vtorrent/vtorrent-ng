@@ -78,6 +78,8 @@ fn main() {
             commands::quote_vtr,
             commands::quote_consolidation,
             commands::consolidate_dust,
+            commands::get_consolidation_policy,
+            commands::set_consolidation_policy,
             commands::quote_pq_cold_stake_spend,
             commands::spend_pq_cold_stake,
             commands::create_backup,
