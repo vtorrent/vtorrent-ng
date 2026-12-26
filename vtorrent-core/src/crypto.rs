@@ -34,6 +34,26 @@ pub fn checksum(data: &[u8]) -> [u8; 4] {
     [hash[0], hash[1], hash[2], hash[3]]
 }
 
+/// Encode a payload with a trailing Base58Check checksum.
+pub fn encode_base58check(payload: &[u8]) -> String {
+    let mut data = Vec::with_capacity(payload.len() + 4);
+    data.extend_from_slice(payload);
+    data.extend_from_slice(&checksum(payload));
+    bs58::encode(data).into_string()
+}
+
+/// Decode a Base58Check string, returning the payload only when the checksum
+/// matches.
+pub fn decode_base58check(encoded: &str) -> Option<Vec<u8>> {
+    let decoded = bs58::decode(encoded).into_vec().ok()?;
+    if decoded.len() < 4 {
+        return None;
+    }
+    let payload_len = decoded.len() - 4;
+    let (payload, check) = decoded.split_at(payload_len);
+    (check == checksum(payload)).then(|| payload.to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,6 +66,16 @@ mod tests {
             hex::decode("5df6e0e2761359d30a8275058e299fcc0381534545f55cf43e41983f5d4c9456")
                 .unwrap();
         assert_eq!(&result[..], expected.as_slice());
+    }
+
+    #[test]
+    fn test_base58check_roundtrip_and_rejects_tampering() {
+        let encoded = encode_base58check(&[0x00, 0x01, 0x02]);
+        assert_eq!(encoded, "1W8eAT7x");
+        assert_eq!(decode_base58check(&encoded), Some(vec![0x00, 0x01, 0x02]));
+        assert!(decode_base58check("1W8eAT7y").is_none());
+        assert!(decode_base58check("not-base58!").is_none());
+        assert!(decode_base58check("123").is_none());
     }
 
     #[test]

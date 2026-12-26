@@ -20,7 +20,7 @@ use vtorrent_pq::{PqAddress, PqKeypair};
 use vtorrent_script;
 
 /// The wallet file format version.
-const WALLET_FORMAT_VERSION: u32 = 6;
+const WALLET_FORMAT_VERSION: u32 = 7;
 
 /// Oldest wallet version this build migrates on load.
 const MIN_SUPPORTED_WALLET_VERSION: u32 = 1;
@@ -107,6 +107,37 @@ pub struct WatchOnlyEntry {
     pub balance: u64,
 }
 
+/// A public-only account-level extended public key tracked without signing
+/// material. Derived addresses are stored as [`WatchOnlyEntry`] records.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WatchOnlyXpub {
+    pub xpub: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub receive_next: u32,
+    #[serde(default)]
+    pub change_next: u32,
+    pub created_at: u64,
+}
+
+impl WatchOnlyXpub {
+    fn next_index(&self, chain: crate::hd::HdChain) -> u32 {
+        match chain {
+            crate::hd::HdChain::Receive => self.receive_next,
+            crate::hd::HdChain::Change => self.change_next,
+        }
+    }
+
+    fn set_next_index(&mut self, chain: crate::hd::HdChain, next: u32) {
+        match chain {
+            crate::hd::HdChain::Receive => self.receive_next = next,
+            crate::hd::HdChain::Change => self.change_next = next,
+        }
+    }
+}
+
 /// The plaintext wallet data (serialized to JSON before encryption).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,6 +164,9 @@ pub struct WalletData {
     /// Public watch-only addresses. Never signable.
     #[serde(default)]
     pub watch_only: Vec<WatchOnlyEntry>,
+    /// Public-only watch accounts derived from account-level xpubs.
+    #[serde(default)]
+    pub watch_only_xpubs: Vec<WatchOnlyXpub>,
     /// Default `Q…` receive address.
     #[serde(default)]
     pub default_pq_address: Option<String>,
@@ -354,6 +388,32 @@ pub fn validate_new_passphrase(passphrase: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_hd_gap_limit(gap_limit: Option<u32>) -> Result<u32> {
+    let gap_limit = gap_limit.unwrap_or(crate::hd::HD_GAP_LIMIT);
+    if !(1..=crate::hd::HD_MAX_GAP_LIMIT).contains(&gap_limit) {
+        return Err(WalletError::HdError(format!(
+            "HD gap limit must be between 1 and {}",
+            crate::hd::HD_MAX_GAP_LIMIT
+        )));
+    }
+    Ok(gap_limit)
+}
+
+fn normalize_label(label: Option<&str>) -> Option<String> {
+    label
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn watch_xpub_label(account_label: Option<&str>, chain: crate::hd::HdChain, index: u32) -> String {
+    let base = account_label.unwrap_or("Watch");
+    match chain {
+        crate::hd::HdChain::Receive => format!("{base} Receive #{index}"),
+        crate::hd::HdChain::Change => format!("{base} Change #{index}"),
+    }
+}
+
 impl WalletData {
     /// Upgrade v1/v2 wallet data to the PQ-aware format.
     ///
@@ -488,6 +548,7 @@ impl Wallet {
                 pq_cold_stake: Vec::new(),
                 pq_keys: Vec::new(),
                 watch_only: Vec::new(),
+                watch_only_xpubs: Vec::new(),
                 default_pq_address: None,
                 chat_secrets: BTreeMap::new(),
                 created_at: now,
@@ -1272,7 +1333,7 @@ impl Wallet {
         self.data.keys.len()
     }
 
-    /// The wallet data format version (3 after PQ migration).
+    /// The wallet data format version.
     pub fn format_version(&self) -> u32 {
         self.data.version
     }
@@ -1523,6 +1584,17 @@ impl Wallet {
         Ok(address)
     }
 
+    /// Export the current HD account's public extended key at `m/44'/198'/0'`.
+    pub fn export_hd_xpub(&self) -> Result<String> {
+        let hd = self
+            .data
+            .hd
+            .as_ref()
+            .ok_or(WalletError::HdError("No HD mnemonic configured".into()))?;
+        let mnemonic = crate::hd::Mnemonic::from_phrase(&hd.mnemonic)?;
+        mnemonic.derive_account_xpub()
+    }
+
     /// Current non-secret HD account status.
     pub fn hd_status(&self) -> crate::hd::HdWalletStatus {
         match &self.data.hd {
@@ -1542,13 +1614,7 @@ impl Wallet {
         chain: &vtorrent_node::chain::Chain,
         gap_limit: Option<u32>,
     ) -> Result<crate::hd::HdScanResult> {
-        let gap_limit = gap_limit.unwrap_or(crate::hd::HD_GAP_LIMIT);
-        if !(1..=crate::hd::HD_MAX_GAP_LIMIT).contains(&gap_limit) {
-            return Err(WalletError::HdError(format!(
-                "HD gap limit must be between 1 and {}",
-                crate::hd::HD_MAX_GAP_LIMIT
-            )));
-        }
+        let gap_limit = validate_hd_gap_limit(gap_limit)?;
         let hd = self
             .data
             .hd
@@ -1657,8 +1723,22 @@ impl Wallet {
 
     // ─── Watch-only ──────────────────────────────────────────────────────────
 
+    fn is_spendable_address(&self, address: &str) -> bool {
+        self.data.keys.iter().any(|key| key.address == address)
+            || self.data.pq_keys.iter().any(|key| key.address == address)
+            || self
+                .data
+                .default_pq_address
+                .as_deref()
+                .is_some_and(|pq| pq == address)
+    }
+
     pub fn watch_only_entries(&self) -> &[WatchOnlyEntry] {
         &self.data.watch_only
+    }
+
+    pub fn watch_only_xpubs(&self) -> &[WatchOnlyXpub] {
+        &self.data.watch_only_xpubs
     }
 
     pub fn is_watch_only_address(&self, address: &str) -> bool {
@@ -1678,17 +1758,10 @@ impl Wallet {
         vtorrent_core::address::validate_vtr_address(address).map_err(WalletError::Core)?;
         if xpub.is_some_and(|value| !value.trim().is_empty()) {
             return Err(WalletError::HdError(
-                "xpub watch-only import is not supported yet".into(),
+                "use the watch-only xpub import path for extended public keys".into(),
             ));
         }
-        if self.data.keys.iter().any(|key| key.address == address)
-            || self.data.pq_keys.iter().any(|key| key.address == address)
-            || self
-                .data
-                .default_pq_address
-                .as_deref()
-                .is_some_and(|pq| pq == address)
-        {
+        if self.is_spendable_address(address) {
             return Err(WalletError::Serialization(
                 "address is already a spendable wallet address".into(),
             ));
@@ -1716,6 +1789,239 @@ impl Wallet {
             balance: 0,
         };
         self.data.watch_only.push(entry.clone());
+        self.data.last_modified = unix_now();
+        Ok(entry)
+    }
+
+    pub fn add_watch_only_xpub(
+        &mut self,
+        xpub: &str,
+        label: Option<&str>,
+    ) -> Result<WatchOnlyXpub> {
+        let deriver = crate::hd::XpubDeriver::from_str(xpub)?;
+        let canonical = deriver.canonical_xpub().to_string();
+        if let Some(hd) = &self.data.hd {
+            let own = crate::hd::Mnemonic::from_phrase(&hd.mnemonic)?.derive_account_xpub()?;
+            if own == canonical {
+                return Err(WalletError::HdError(
+                    "xpub belongs to this wallet's HD account".into(),
+                ));
+            }
+        }
+        for chain in [crate::hd::HdChain::Receive, crate::hd::HdChain::Change] {
+            for index in 0..crate::hd::HD_GAP_LIMIT {
+                let address = deriver.derive_vtr_address(chain, index)?;
+                if self.is_spendable_address(&address) {
+                    return Err(WalletError::Serialization(
+                        "xpub derives a spendable wallet address".into(),
+                    ));
+                }
+            }
+        }
+        if let Some(existing) = self
+            .data
+            .watch_only_xpubs
+            .iter_mut()
+            .find(|entry| entry.xpub == canonical)
+        {
+            if let Some(label) = normalize_label(label) {
+                existing.label = Some(label);
+                self.data.last_modified = unix_now();
+            }
+            return Ok(existing.clone());
+        }
+        let entry = WatchOnlyXpub {
+            xpub: canonical,
+            label: normalize_label(label),
+            receive_next: 0,
+            change_next: 0,
+            created_at: unix_now(),
+        };
+        self.data.watch_only_xpubs.push(entry.clone());
+        self.data.last_modified = unix_now();
+        Ok(entry)
+    }
+
+    pub fn remove_watch_only_xpub(&mut self, xpub: &str) -> bool {
+        let canonical = crate::hd::XpubDeriver::from_str(xpub)
+            .map(|deriver| deriver.canonical_xpub().to_string())
+            .unwrap_or_else(|_| xpub.trim().to_string());
+        let before_accounts = self.data.watch_only_xpubs.len();
+        let before_entries = self.data.watch_only.len();
+        self.data
+            .watch_only_xpubs
+            .retain(|entry| entry.xpub != canonical);
+        self.data
+            .watch_only
+            .retain(|entry| entry.xpub.as_deref() != Some(canonical.as_str()));
+        let removed = self.data.watch_only_xpubs.len() != before_accounts
+            || self.data.watch_only.len() != before_entries;
+        if removed {
+            self.data.last_modified = unix_now();
+        }
+        removed
+    }
+
+    pub fn scan_watch_only_xpub(
+        &mut self,
+        xpub: &str,
+        chain: &vtorrent_node::chain::Chain,
+        gap_limit: Option<u32>,
+    ) -> Result<crate::hd::HdScanResult> {
+        let gap_limit = validate_hd_gap_limit(gap_limit)?;
+        let deriver = crate::hd::XpubDeriver::from_str(xpub)?;
+        let canonical = deriver.canonical_xpub().to_string();
+        let account_idx = self
+            .data
+            .watch_only_xpubs
+            .iter()
+            .position(|entry| entry.xpub == canonical)
+            .ok_or_else(|| WalletError::HdError("watch-only xpub not found".into()))?;
+        let account = self.data.watch_only_xpubs[account_idx].clone();
+        let receive_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
+            .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Receive, index))
+            .collect::<Result<Vec<_>>>()?;
+        let change_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
+            .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Change, index))
+            .collect::<Result<Vec<_>>>()?;
+        let mut candidates = Vec::with_capacity(
+            receive_addresses
+                .len()
+                .saturating_add(change_addresses.len()),
+        );
+        candidates.extend(receive_addresses.iter().cloned());
+        candidates.extend(change_addresses.iter().cloned());
+        let active = chain.find_addresses_with_outputs(&candidates);
+
+        let mut receive_used = Vec::new();
+        let mut change_used = Vec::new();
+        let mut used_entries: Vec<(crate::hd::HdChain, u32, String)> = Vec::new();
+        let mut next_indices = Vec::new();
+        for hd_chain in [crate::hd::HdChain::Receive, crate::hd::HdChain::Change] {
+            let addresses = match hd_chain {
+                crate::hd::HdChain::Receive => &receive_addresses,
+                crate::hd::HdChain::Change => &change_addresses,
+            };
+            let existing_next = account.next_index(hd_chain);
+            let mut used = Vec::new();
+            let mut highest_used: Option<u32> = None;
+            let mut consecutive_unused = 0u32;
+            for (index, address) in addresses.iter().enumerate() {
+                let index = index as u32;
+                if active.contains(address) {
+                    consecutive_unused = 0;
+                    highest_used = Some(index);
+                    used.push(index);
+                    used_entries.push((hd_chain, index, address.clone()));
+                } else {
+                    consecutive_unused = consecutive_unused.saturating_add(1);
+                    if consecutive_unused >= gap_limit {
+                        break;
+                    }
+                }
+            }
+            let next = highest_used
+                .map(|value| value.saturating_add(1))
+                .unwrap_or(0)
+                .max(existing_next)
+                .min(crate::hd::HD_MAX_SCAN_INDEX);
+            next_indices.push((hd_chain, next));
+            match hd_chain {
+                crate::hd::HdChain::Receive => receive_used = used,
+                crate::hd::HdChain::Change => change_used = used,
+            }
+        }
+        for (hd_chain, index, address) in used_entries {
+            if self.is_spendable_address(&address) {
+                continue;
+            }
+            if let Some(existing) = self
+                .data
+                .watch_only
+                .iter_mut()
+                .find(|entry| entry.address == address)
+            {
+                if existing.xpub.is_none() {
+                    existing.xpub = Some(canonical.clone());
+                }
+                continue;
+            }
+            self.data.watch_only.push(WatchOnlyEntry {
+                address,
+                label: Some(watch_xpub_label(account.label.as_deref(), hd_chain, index)),
+                xpub: Some(canonical.clone()),
+                created_at: unix_now(),
+                balance: 0,
+            });
+        }
+        let account = &mut self.data.watch_only_xpubs[account_idx];
+        for (hd_chain, next) in next_indices {
+            account.set_next_index(hd_chain, next);
+        }
+        let receive_next = account.receive_next;
+        let change_next = account.change_next;
+        self.data.last_modified = unix_now();
+        Ok(crate::hd::HdScanResult {
+            receive_used,
+            change_used,
+            receive_next,
+            change_next,
+        })
+    }
+
+    pub fn generate_watch_only_xpub_address(
+        &mut self,
+        xpub: &str,
+        chain: crate::hd::HdChain,
+    ) -> Result<WatchOnlyEntry> {
+        let deriver = crate::hd::XpubDeriver::from_str(xpub)?;
+        let canonical = deriver.canonical_xpub().to_string();
+        let account_idx = self
+            .data
+            .watch_only_xpubs
+            .iter()
+            .position(|entry| entry.xpub == canonical)
+            .ok_or_else(|| WalletError::HdError("watch-only xpub not found".into()))?;
+        let account = self.data.watch_only_xpubs[account_idx].clone();
+        let index = account.next_index(chain);
+        if index >= crate::hd::HD_MAX_SCAN_INDEX {
+            return Err(WalletError::HdError(
+                "HD derivation index limit reached".into(),
+            ));
+        }
+        let address = deriver.derive_vtr_address(chain, index)?;
+        if self.is_spendable_address(&address) {
+            return Err(WalletError::Serialization(
+                "xpub derives a spendable wallet address".into(),
+            ));
+        }
+        let label = watch_xpub_label(account.label.as_deref(), chain, index);
+        let entry = if let Some(existing) = self
+            .data
+            .watch_only
+            .iter_mut()
+            .find(|entry| entry.address == address)
+        {
+            if existing.xpub.is_none() {
+                existing.xpub = Some(canonical.clone());
+            }
+            if existing.label.is_none() {
+                existing.label = Some(label);
+            }
+            existing.clone()
+        } else {
+            let entry = WatchOnlyEntry {
+                address,
+                label: Some(label),
+                xpub: Some(canonical.clone()),
+                created_at: unix_now(),
+                balance: 0,
+            };
+            self.data.watch_only.push(entry.clone());
+            entry
+        };
+        let account = &mut self.data.watch_only_xpubs[account_idx];
+        account.set_next_index(chain, index + 1);
         self.data.last_modified = unix_now();
         Ok(entry)
     }
@@ -2160,12 +2466,13 @@ mod tests {
     }
 
     #[test]
-    fn v5_wallet_migrates_to_v6_with_default_hd_indices_and_empty_watch_only() {
+    fn v5_wallet_migrates_to_v7_with_default_hd_indices_and_empty_watch_only() {
         let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let wallet = Wallet::create("test-pass").unwrap();
         let mut old_data = serde_json::to_value(wallet.data.clone()).unwrap();
         old_data["version"] = serde_json::json!(5);
         old_data.as_object_mut().unwrap().remove("watch_only");
+        old_data.as_object_mut().unwrap().remove("watch_only_xpubs");
         old_data["hd"] = serde_json::json!({
             "mnemonic": phrase,
             "word_count": 12,
@@ -2179,14 +2486,50 @@ mod tests {
         })
         .unwrap();
         let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
-        assert_eq!(loaded.data.version, 6);
+        assert_eq!(loaded.data.version, 7);
+        assert_eq!(WALLET_FORMAT_VERSION, 7);
         assert!(loaded.data.watch_only.is_empty());
+        assert!(loaded.data.watch_only_xpubs.is_empty());
         let hd = loaded.data.hd.as_ref().unwrap();
         assert_eq!(hd.receive_next, 0);
         assert_eq!(hd.change_next, 0);
         let saved = loaded.to_json_file("test-pass").unwrap();
         let reloaded = Wallet::from_json_file(&saved, "test-pass", None).unwrap();
-        assert_eq!(reloaded.data.version, 6);
+        assert_eq!(reloaded.data.version, 7);
+    }
+
+    #[test]
+    fn v6_wallet_migrates_to_v7_preserving_hd_and_watch_only_entries() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mnemonic = crate::hd::Mnemonic::from_phrase(phrase).unwrap();
+        let watched = mnemonic
+            .derive_vtr_key(crate::hd::HdChain::Receive, 12)
+            .unwrap()
+            .address;
+        let mut wallet = Wallet::create("test-pass").unwrap();
+        wallet.restore_hd_mnemonic(phrase).unwrap();
+        wallet
+            .add_watch_only_address(&watched, Some("Legacy watch"), None)
+            .unwrap();
+        let mut old_data = serde_json::to_value(wallet.data.clone()).unwrap();
+        old_data["version"] = serde_json::json!(6);
+        old_data.as_object_mut().unwrap().remove("watch_only_xpubs");
+        let plaintext = serde_json::to_vec(&old_data).unwrap();
+        let encrypted = encrypt_wallet(&plaintext, "test-pass").unwrap();
+        let old_json = serde_json::to_string(&WalletFile {
+            format_version: 6,
+            encrypted,
+        })
+        .unwrap();
+        let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
+        assert_eq!(loaded.data.version, 7);
+        assert_eq!(loaded.mnemonic(), Some(phrase));
+        assert!(loaded.watch_only_xpubs().is_empty());
+        assert!(loaded.is_watch_only_address(&watched));
+        let saved = loaded.to_json_file("test-pass").unwrap();
+        let reloaded = Wallet::from_json_file(&saved, "test-pass", None).unwrap();
+        assert_eq!(reloaded.data.version, 7);
+        assert!(reloaded.is_watch_only_address(&watched));
     }
 
     #[test]
@@ -2270,7 +2613,7 @@ mod tests {
     }
 
     #[test]
-    fn v6_wallet_json_roundtrip_preserves_hd_and_watch_only_fields() {
+    fn v7_wallet_json_roundtrip_preserves_hd_and_watch_only_fields() {
         let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let mnemonic = crate::hd::Mnemonic::from_phrase(phrase).unwrap();
         let watched = mnemonic
@@ -2372,6 +2715,153 @@ mod tests {
         assert!(loaded.watch_only_entries().is_empty());
         assert!(!loaded.remove_watch_only_address(&watched));
     }
+
+    #[test]
+    fn watch_only_xpub_scan_generate_and_remove_are_public_only() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mnemonic = crate::hd::Mnemonic::from_phrase(phrase).unwrap();
+        let xpub = mnemonic.derive_account_xpub().unwrap();
+        let mut chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        let used = [
+            (crate::hd::HdChain::Receive, 0),
+            (crate::hd::HdChain::Receive, 5),
+            (crate::hd::HdChain::Change, 1),
+        ];
+        for (hd_chain, index) in used {
+            let address = mnemonic.derive_vtr_key(hd_chain, index).unwrap().address;
+            chain.mint_to_address(&address, 10_000_000).unwrap();
+        }
+        let mut wallet = Wallet::create("test-pass").unwrap();
+        let key_count = wallet.key_count();
+        let wif_count = wallet.all_wifs().len();
+        let account = wallet.add_watch_only_xpub(&xpub, Some("Treasury")).unwrap();
+        assert_eq!(account.xpub, xpub);
+        assert_eq!(account.label.as_deref(), Some("Treasury"));
+        assert_eq!(account.receive_next, 0);
+        assert_eq!(account.change_next, 0);
+        assert_eq!(wallet.watch_only_xpubs().len(), 1);
+        assert!(wallet.watch_only_entries().is_empty());
+
+        let scanned = wallet.scan_watch_only_xpub(&xpub, &chain, None).unwrap();
+        assert_eq!(scanned.receive_used, vec![0, 5]);
+        assert_eq!(scanned.change_used, vec![1]);
+        assert_eq!(scanned.receive_next, 6);
+        assert_eq!(scanned.change_next, 2);
+        assert_eq!(wallet.watch_only_entries().len(), 3);
+        for (hd_chain, index) in used {
+            let address = mnemonic.derive_vtr_key(hd_chain, index).unwrap().address;
+            assert!(wallet.is_watch_only_address(&address));
+            assert!(!wallet.addresses().contains(&address.as_str()));
+            assert!(wallet.wif_for_address(&address).is_none());
+            assert!(wallet
+                .watch_only_entries()
+                .iter()
+                .find(|entry| entry.address == address)
+                .is_some_and(|entry| entry.xpub.as_deref() == Some(xpub.as_str())));
+        }
+        assert_eq!(wallet.key_count(), key_count);
+        assert_eq!(wallet.all_wifs().len(), wif_count);
+
+        let again = wallet.scan_watch_only_xpub(&xpub, &chain, None).unwrap();
+        assert_eq!(again.receive_next, 6);
+        assert_eq!(again.change_next, 2);
+        assert_eq!(wallet.watch_only_entries().len(), 3);
+
+        let next_receive = wallet
+            .generate_watch_only_xpub_address(&xpub, crate::hd::HdChain::Receive)
+            .unwrap();
+        assert_eq!(
+            next_receive.address,
+            mnemonic
+                .derive_vtr_key(crate::hd::HdChain::Receive, 6)
+                .unwrap()
+                .address
+        );
+        assert_eq!(next_receive.label.as_deref(), Some("Treasury Receive #6"));
+        assert_eq!(next_receive.xpub.as_deref(), Some(xpub.as_str()));
+        let next_change = wallet
+            .generate_watch_only_xpub_address(&xpub, crate::hd::HdChain::Change)
+            .unwrap();
+        assert_eq!(
+            next_change.address,
+            mnemonic
+                .derive_vtr_key(crate::hd::HdChain::Change, 2)
+                .unwrap()
+                .address
+        );
+        assert_eq!(next_change.label.as_deref(), Some("Treasury Change #2"));
+        let account = &wallet.watch_only_xpubs()[0];
+        assert_eq!(account.receive_next, 7);
+        assert_eq!(account.change_next, 3);
+        assert_eq!(wallet.key_count(), key_count);
+        assert_eq!(wallet.all_wifs().len(), wif_count);
+
+        let single = mnemonic
+            .derive_vtr_key(crate::hd::HdChain::Receive, 40)
+            .unwrap()
+            .address;
+        wallet
+            .add_watch_only_address(&single, Some("Single"), None)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.vtr");
+        wallet.save(&path).unwrap();
+        let mut loaded = Wallet::load(&path, "test-pass", None).unwrap();
+        assert_eq!(loaded.watch_only_xpubs().len(), 1);
+        assert_eq!(loaded.watch_only_xpubs()[0].receive_next, 7);
+        assert_eq!(loaded.watch_only_xpubs()[0].change_next, 3);
+        assert_eq!(loaded.watch_only_entries().len(), 6);
+        assert!(loaded.wif_for_address(&next_receive.address).is_none());
+        assert_eq!(loaded.all_wifs().len(), wif_count);
+        assert!(loaded.remove_watch_only_xpub(&xpub));
+        assert!(loaded.watch_only_xpubs().is_empty());
+        assert_eq!(loaded.watch_only_entries().len(), 1);
+        assert!(loaded.is_watch_only_address(&single));
+        assert!(!loaded.remove_watch_only_xpub(&xpub));
+        assert!(matches!(
+            loaded.scan_watch_only_xpub(&xpub, &chain, None),
+            Err(WalletError::HdError(_))
+        ));
+    }
+
+    #[test]
+    fn watch_only_xpub_rejects_own_wallet_xpub_and_invalid_limits() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mut own = Wallet::create("test-pass").unwrap();
+        assert!(matches!(own.export_hd_xpub(), Err(WalletError::HdError(_))));
+        own.restore_hd_mnemonic(phrase).unwrap();
+        let own_xpub = own.export_hd_xpub().unwrap();
+        assert_eq!(
+            own_xpub,
+            "xpub6CtjAbob73tijYg9GjXukXKoUeF4ciuS1Adr7YucbJGKJUrGr3EjaZTrMfnRRBjGQ2DzaLpURxWuSf3YWhNoWPEHvwtewFfDdYDvazkSBpf"
+        );
+        assert!(own.add_watch_only_xpub(&own_xpub, None).is_err());
+        assert!(own.add_watch_only_xpub("not-an-xpub", None).is_err());
+
+        let other = crate::hd::Mnemonic::generate()
+            .unwrap()
+            .derive_account_xpub()
+            .unwrap();
+        let mut wallet = Wallet::create("test-pass").unwrap();
+        wallet.add_watch_only_xpub(&other, Some("Watch")).unwrap();
+        let chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        assert!(matches!(
+            wallet.scan_watch_only_xpub(&other, &chain, Some(0)),
+            Err(WalletError::HdError(_))
+        ));
+        assert!(matches!(
+            wallet.scan_watch_only_xpub(&other, &chain, Some(1_001)),
+            Err(WalletError::HdError(_))
+        ));
+        wallet.data.watch_only_xpubs[0].receive_next = crate::hd::HD_MAX_SCAN_INDEX;
+        let entries = wallet.watch_only_entries().len();
+        assert!(matches!(
+            wallet.generate_watch_only_xpub_address(&other, crate::hd::HdChain::Receive),
+            Err(WalletError::HdError(_))
+        ));
+        assert_eq!(wallet.watch_only_entries().len(), entries);
+    }
+
     #[test]
     fn cold_stake_keys_generate_p2cs() {
         let mut w = Wallet::create("pw").unwrap();
@@ -2589,11 +3079,11 @@ mod tests {
         .unwrap();
         let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
         assert_eq!(loaded.data.version, WALLET_FORMAT_VERSION);
-        assert_eq!(WALLET_FORMAT_VERSION, 6);
+        assert_eq!(WALLET_FORMAT_VERSION, 7);
         assert!(loaded.data.chat_secrets.is_empty());
         let saved = loaded.to_json_file("test-pass").unwrap();
         let reloaded = Wallet::from_json_file(&saved, "test-pass", None).unwrap();
-        assert_eq!(reloaded.data.version, 6);
+        assert_eq!(reloaded.data.version, 7);
         assert!(reloaded.data.chat_secrets.is_empty());
     }
 
@@ -2612,7 +3102,7 @@ mod tests {
         .unwrap();
         let loaded = Wallet::from_json_file(&old_json, "test-pass", None).unwrap();
         assert_eq!(loaded.data.version, WALLET_FORMAT_VERSION);
-        assert_eq!(WALLET_FORMAT_VERSION, 6);
+        assert_eq!(WALLET_FORMAT_VERSION, 7);
     }
 
     #[test]
@@ -2811,7 +3301,7 @@ mod tests {
     }
 
     #[test]
-    fn change_passphrase_preserves_v6_hd_and_watch_only_fields() {
+    fn change_passphrase_preserves_v7_hd_and_watch_only_fields() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wallet.vtr");
         let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -2820,12 +3310,23 @@ mod tests {
             .derive_vtr_key(crate::hd::HdChain::Receive, 40)
             .unwrap()
             .address;
+        let other_xpub = crate::hd::Mnemonic::generate()
+            .unwrap()
+            .derive_account_xpub()
+            .unwrap();
         let mut wallet = Wallet::create("old-passphrase").unwrap();
         wallet.restore_hd_mnemonic(phrase).unwrap();
         wallet.hd_next_address(crate::hd::HdChain::Receive).unwrap();
         wallet
             .add_watch_only_address(&watched, Some("Treasury"), None)
             .unwrap();
+        wallet
+            .add_watch_only_xpub(&other_xpub, Some("Watched account"))
+            .unwrap();
+        let watched_xpub_address = wallet
+            .generate_watch_only_xpub_address(&other_xpub, crate::hd::HdChain::Receive)
+            .unwrap()
+            .address;
         wallet.save(&path).unwrap();
         wallet
             .change_passphrase(&path, "old-passphrase", "new-passphrase", None)
@@ -2835,14 +3336,19 @@ mod tests {
         let hd = loaded.data.hd.as_ref().unwrap();
         assert_eq!(hd.receive_next, 1);
         assert_eq!(hd.change_next, 0);
-        assert_eq!(loaded.watch_only_entries().len(), 1);
-        assert_eq!(loaded.watch_only_entries()[0].address, watched);
-        assert_eq!(
-            loaded.watch_only_entries()[0].label.as_deref(),
-            Some("Treasury")
-        );
+        assert_eq!(loaded.watch_only_entries().len(), 2);
         assert!(loaded.is_watch_only_address(&watched));
+        assert!(loaded.is_watch_only_address(&watched_xpub_address));
+        assert_eq!(loaded.watch_only_xpubs().len(), 1);
+        assert_eq!(loaded.watch_only_xpubs()[0].xpub, other_xpub);
+        assert_eq!(
+            loaded.watch_only_xpubs()[0].label.as_deref(),
+            Some("Watched account")
+        );
+        assert_eq!(loaded.watch_only_xpubs()[0].receive_next, 1);
+        assert_eq!(loaded.watch_only_xpubs()[0].change_next, 0);
         assert!(loaded.wif_for_address(&watched).is_none());
+        assert!(loaded.wif_for_address(&watched_xpub_address).is_none());
     }
 
     #[test]
