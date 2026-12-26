@@ -336,7 +336,7 @@ mod tests {
         state.wallet_path = Some(dir.join("wallet.json"));
         let (wif, address) = test_wif_key();
         let data = HotWalletData {
-            version: 4,
+            version: 5,
             wif: Zeroizing::new(wif.clone()),
             pq_seed: Some(Zeroizing::new(hex::encode(
                 crate::handlers::derive_hot_wallet_pq_seed(&wif),
@@ -346,6 +346,7 @@ mod tests {
             chat_secrets: BTreeMap::new(),
             watch_only: Vec::new(),
             watch_only_xpubs: Vec::new(),
+            extra_keys: Vec::new(),
         };
         let plaintext = Zeroizing::new(serde_json::to_vec(&data).unwrap());
         *state.wallet_encrypted.write().await =

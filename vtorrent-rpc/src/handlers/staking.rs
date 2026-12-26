@@ -90,10 +90,11 @@ pub async fn get_staking_status(
     let last_stake_time_raw = *state.last_stake_time.read().await;
     let wallet_unlocked = state.is_wallet_unlocked().await;
     let wallet_address = state.wallet_change_address.read().await.clone();
+    let spendable_addresses = crate::handlers::wallet::wallet_spendable_v_addresses(&state).await;
     let imported = *state.staking_key_imported.read().await;
     let owned = staking_address
         .as_deref()
-        .is_some_and(|address| wallet_address.as_deref() == Some(address))
+        .is_some_and(|address| spendable_addresses.iter().any(|wallet| wallet == address))
         || imported
         // The RPC hot wallet cannot hold ML-DSA keys, so an enabled Q… address
         // can only have been started by the desktop wallet with its PQ key.
@@ -326,22 +327,23 @@ pub async fn start_staking(
         ));
     }
 
-    // The hot wallet holds a single key. Staking to a foreign address is
-    // allowed (delegate-style flows and the integration suite rely on it),
-    // but kernels our signatures can't satisfy will be rejected by the
-    // chain — flag it so the caller knows.
-    let owned = matches!(
-        state.wallet_change_address.read().await.clone(),
-        Some(addr) if addr == req.address
-    );
+    // Staking to a foreign address is allowed (delegate-style flows and the
+    // integration suite rely on it), but kernels our signatures can't satisfy
+    // will be rejected by the chain — flag it so the caller knows.
+    let owned = crate::handlers::wallet::wallet_spendable_v_addresses(&state)
+        .await
+        .iter()
+        .any(|address| address == &req.address);
 
-    // Sign the coinstake with the unlocked hot-wallet key. If the requested
-    // staking address is not owned by the hot wallet, coinstake signatures
-    // will be rejected by the chain.
+    // Sign the coinstake with the unlocked hot-wallet key, preferring an
+    // additional key that owns the requested address. Foreign addresses fall
+    // back to the primary key so existing rejection semantics are preserved.
     let imported = req.staking_wif.is_some();
     let wif = match req.staking_wif.clone() {
         Some(wif) => Some(wif),
-        None => state.wallet_wif.read().await.clone(),
+        None => crate::handlers::wallet::wallet_wif_for_address(&state, &req.address)
+            .await
+            .or(state.wallet_wif.read().await.clone()),
     };
 
     // Standalone/test mode wires no engine: record the intent; a dead

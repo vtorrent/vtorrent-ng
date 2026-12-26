@@ -43,7 +43,7 @@ pub(crate) async fn ensure_chat_secrets(
     let mut data = if text.starts_with('{') {
         let data: HotWalletData = serde_json::from_str(text)
             .map_err(|_| RpcError::Internal("Encrypted wallet payload is corrupted".into()))?;
-        if !(1..=4).contains(&data.version) {
+        if !(1..=5).contains(&data.version) {
             return Err(RpcError::Internal(
                 "Unsupported hot wallet payload version".into(),
             ));
@@ -72,13 +72,14 @@ pub(crate) async fn ensure_chat_secrets(
             chat_secrets: std::collections::BTreeMap::new(),
             watch_only: Vec::new(),
             watch_only_xpubs: Vec::new(),
+            extra_keys: Vec::new(),
         }
     };
     let secret = ChatSecrets::generate(now);
     secret
         .validate()
         .map_err(|_| RpcError::Internal("Generated chat secrets are invalid".into()))?;
-    data.version = 4;
+    data.version = 5;
     data.chat_secrets
         .insert(network.as_str().to_string(), secret.clone());
     crate::handlers::persist_hot_wallet_payload(state, &encrypted, &data, passphrase.as_str())
@@ -125,7 +126,7 @@ mod tests {
             chat_secrets.insert(ChatNetwork::Testnet.as_str().to_string(), secrets);
         }
         HotWalletData {
-            version: 4,
+            version: 5,
             wif: zeroize::Zeroizing::new(wif.to_string()),
             pq_seed: Some(zeroize::Zeroizing::new(hex::encode(
                 crate::handlers::derive_hot_wallet_pq_seed(wif),
@@ -135,6 +136,7 @@ mod tests {
             chat_secrets,
             watch_only: Vec::new(),
             watch_only_xpubs: Vec::new(),
+            extra_keys: Vec::new(),
         }
     }
 
@@ -177,7 +179,7 @@ mod tests {
             assert_eq!(held.signing_seed.as_str(), created.signing_seed.as_str());
         }
         let persisted = read_persisted_hot_wallet(&wallet_path, "pass");
-        assert_eq!(persisted.version, 4);
+        assert_eq!(persisted.version, 5);
         let stored = persisted
             .chat_secrets
             .get(ChatNetwork::Testnet.as_str())
@@ -261,7 +263,7 @@ mod tests {
         let unsupported = AppState::new();
         let secret_marker = test_secrets(12);
         let value = serde_json::json!({
-            "version": 5,
+            "version": 6,
             "wif": wif,
             "pq_seed": null,
             "otp_secret": null,
@@ -354,7 +356,7 @@ mod tests {
         created.validate().unwrap();
 
         let persisted = read_persisted_hot_wallet(&wallet_path, "pass");
-        assert_eq!(persisted.version, 4);
+        assert_eq!(persisted.version, 5);
         let stored = persisted
             .chat_secrets
             .get(ChatNetwork::Testnet.as_str())

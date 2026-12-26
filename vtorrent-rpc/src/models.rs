@@ -638,6 +638,37 @@ pub struct ImportWalletResponse {
     pub success: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct ImportWalletAddressRequest {
+    pub wif: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ImportWalletAddressResponse {
+    pub address: String,
+    pub pq_address: String,
+    pub label: Option<String>,
+    pub success: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RemoveWalletAddressRequest {
+    pub address: String,
+    pub passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WalletAddressRemovedResponse {
+    pub removed: bool,
+}
+
 // ─── Watch-only xpub/address management (hot wallet v4) ─────────────────────
 
 #[derive(Serialize, Deserialize)]

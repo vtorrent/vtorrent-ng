@@ -165,6 +165,28 @@ pub struct TorrentCatalog {
     pub missing: std::collections::BTreeSet<u32>,
 }
 
+/// Derived public/signing material for an additional hot-wallet key.
+#[derive(Clone)]
+pub struct UnlockedHotWalletKey {
+    pub wif: zeroize::Zeroizing<String>,
+    pub label: Option<String>,
+    pub address: String,
+    pub pq_key: vtorrent_pq::PqKeypair,
+    pub pq_address: String,
+}
+
+impl std::fmt::Debug for UnlockedHotWalletKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnlockedHotWalletKey")
+            .field("wif", &"[REDACTED]")
+            .field("label", &self.label)
+            .field("address", &self.address)
+            .field("pq_key", &"[REDACTED]")
+            .field("pq_address", &self.pq_address)
+            .finish()
+    }
+}
+
 /// Shared application state for the RPC API server.
 ///
 /// `chain` and `mempool` use `Arc<Mutex<...>>` so they can be shared directly
@@ -337,6 +359,8 @@ pub struct AppState {
     pub wallet_totp_last_step: Arc<RwLock<Option<u64>>>,
     /// Derived change address for the hot wallet (from `wallet_wif`).
     pub wallet_change_address: Arc<RwLock<Option<String>>>,
+    /// Additional unlocked hot-wallet keys (multi-address wallet), cleared on lock.
+    pub wallet_extra_keys: Arc<RwLock<Vec<UnlockedHotWalletKey>>>,
     /// Public watch-only addresses and xpub accounts from the hot wallet.
     /// These contain no signing material and remain visible while locked.
     pub watch_only_entries: Arc<RwLock<Vec<vtorrent_wallet::wallet::WatchOnlyEntry>>>,
@@ -518,6 +542,7 @@ impl AppState {
             wallet_totp_secret: Arc::new(RwLock::new(None)),
             wallet_totp_last_step: Arc::new(RwLock::new(None)),
             wallet_change_address: Arc::new(RwLock::new(None)),
+            wallet_extra_keys: Arc::new(RwLock::new(Vec::new())),
             watch_only_entries: Arc::new(RwLock::new(Vec::new())),
             watch_only_xpubs: Arc::new(RwLock::new(Vec::new())),
             chat_data_dir: None,
@@ -642,6 +667,7 @@ impl AppState {
             wallet_totp_secret: Arc::new(RwLock::new(None)),
             wallet_totp_last_step: Arc::new(RwLock::new(None)),
             wallet_change_address: Arc::new(RwLock::new(None)),
+            wallet_extra_keys: Arc::new(RwLock::new(Vec::new())),
             watch_only_entries: Arc::new(RwLock::new(Vec::new())),
             watch_only_xpubs: Arc::new(RwLock::new(Vec::new())),
             chat_data_dir: None,
@@ -726,6 +752,7 @@ impl AppState {
         *self.wallet_pq_key.write().await = None;
         *self.wallet_pq_address.write().await = None;
         *self.wallet_change_address.write().await = None;
+        self.wallet_extra_keys.write().await.clear();
         self.cold_stake_scripts.write().await.clear();
         *self.wallet_unlock_expiry.write().await = None;
         *self.hot_wallet_passphrase.write().await = None;

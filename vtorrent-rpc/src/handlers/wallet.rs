@@ -6,8 +6,9 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::{
-    now_secs, persist_hot_wallet_payload, truncate_chars, verify_wallet_auth,
-    verify_wallet_auth_details, HotWalletData,
+    build_extra_key_materials, derive_hot_wallet_key_material, now_secs,
+    persist_hot_wallet_payload, truncate_chars, verify_wallet_auth, verify_wallet_auth_details,
+    HotWalletData, HotWalletExtraKey,
 };
 use crate::error::{RpcError, RpcResult};
 use crate::models::*;
@@ -16,18 +17,16 @@ use crate::state::AppState;
 pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<BalanceResponse>> {
     let staking_enabled = *state.staking_enabled.read().await;
     let staking_address = state.staking_address.read().await.clone();
-    let change_address = state.wallet_change_address.read().await.clone();
-    let pq_address = state.wallet_pq_address.read().await.clone();
+    let spendable_addresses = wallet_spendable_addresses(&state).await;
     let watch_only_entries = state.watch_only_entries.read().await.clone();
 
     // Compute confirmed + staking + our UTXO map under the chain lock, then
-    // release it before locking the mempool. The hot wallet owns a `V…` change
-    // address and a `Q…` P2PQH address; both count toward the balance.
+    // release it before locking the mempool. Every spendable V/Q hot-wallet
+    // address counts toward the balance.
     let (confirmed, staking, our_utxos, our_scripts, watch_only) = {
         let chain = state.chain.lock().await;
-        let our_scripts: Vec<Vec<u8>> = [change_address.as_ref(), pq_address.as_ref()]
-            .into_iter()
-            .flatten()
+        let our_scripts: Vec<Vec<u8>> = spendable_addresses
+            .iter()
             .filter_map(|addr| vtorrent_wallet::tx_builder::output_script_for_address(addr).ok())
             .collect();
 
@@ -129,8 +128,6 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
 /// mempool inputs spending a qualifying output are subtracted.
 pub async fn qualifying_vtr_balance(state: &AppState) -> u64 {
     let staking_address = state.staking_address.read().await.clone();
-    let change_address = state.wallet_change_address.read().await.clone();
-    let pq_address = state.wallet_pq_address.read().await.clone();
     let cold_scripts: Vec<Vec<u8>> = state
         .cold_stake_scripts
         .read()
@@ -144,16 +141,15 @@ pub async fn qualifying_vtr_balance(state: &AppState) -> u64 {
         .unwrap_or_default()
         .as_secs();
 
+    let mut addresses = wallet_spendable_addresses(state).await;
+    if let Some(staking) = staking_address {
+        if !addresses.contains(&staking) {
+            addresses.push(staking);
+        }
+    }
     let mut scripts = Vec::new();
-    for address in [
-        change_address.as_deref(),
-        pq_address.as_deref(),
-        staking_address.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Ok(script) = vtorrent_wallet::tx_builder::output_script_for_address(address) {
+    for address in addresses {
+        if let Ok(script) = vtorrent_wallet::tx_builder::output_script_for_address(&address) {
             scripts.push(script);
         }
     }
@@ -312,66 +308,53 @@ pub async fn get_addresses(
     // (which would leak the full chain address/balance map and scale with
     // network size rather than wallet size).
     let watch_only_entries = state.watch_only_entries.read().await.clone();
-    let chain = state.chain.lock().await;
-    let wallet_addr = state.wallet_change_address.read().await.clone();
-
-    let addresses: Vec<AddressInfo> = match wallet_addr {
-        Some(addr) => {
-            let balance: u64 = chain
-                .get_utxos_for_address(&addr)
-                .iter()
-                .map(|u| u.value)
-                .sum();
-            vec![AddressInfo {
-                address: addr,
-                label: None,
-                balance,
-                is_change: false,
-                watch_only: false,
-            }]
-        }
-        None => Vec::new(),
-    };
-    let mut addresses = addresses;
-    if let Some(pq_address) = state.wallet_pq_address.read().await.clone() {
-        let balance = vtorrent_pq::PqAddress::parse(&pq_address)
-            .ok()
-            .and_then(|pq| vtorrent_script::build_p2pqh(&pq.hash).ok())
-            .map(|script| {
-                chain
-                    .get_utxos_for_script(script.as_bytes())
-                    .iter()
-                    .map(|utxo| utxo.value)
-                    .sum()
-            })
-            .unwrap_or(0);
-        addresses.push(AddressInfo {
-            address: pq_address,
-            label: Some("PQ hot-wallet address".into()),
-            balance,
-            is_change: false,
-            watch_only: false,
-        });
+    let extra_keys = state.wallet_extra_keys.read().await.clone();
+    let change_address = state.wallet_change_address.read().await.clone();
+    let pq_address = state.wallet_pq_address.read().await.clone();
+    let mut entries: Vec<(String, Option<String>, bool)> = Vec::new();
+    if let Some(address) = change_address {
+        entries.push((address, None, false));
+    }
+    if let Some(address) = pq_address {
+        entries.push((address, Some("PQ hot-wallet address".into()), false));
+    }
+    for key in extra_keys {
+        entries.push((key.address, key.label.clone(), false));
+        entries.push((
+            key.pq_address,
+            Some(format!(
+                "{} (PQ)",
+                key.label.as_deref().unwrap_or("Imported address")
+            )),
+            false,
+        ));
     }
     for entry in watch_only_entries {
-        let balance = vtorrent_wallet::tx_builder::output_script_for_address(&entry.address)
-            .ok()
-            .map(|script| {
-                chain
-                    .get_utxos_for_script(&script)
-                    .iter()
-                    .map(|utxo| utxo.value)
-                    .sum()
-            })
-            .unwrap_or(0);
-        addresses.push(AddressInfo {
-            address: entry.address,
-            label: entry.label,
-            balance,
-            is_change: false,
-            watch_only: true,
-        });
+        entries.push((entry.address, entry.label, true));
     }
+    let chain = state.chain.lock().await;
+    let addresses = entries
+        .into_iter()
+        .map(|(address, label, watch_only)| {
+            let balance = vtorrent_wallet::tx_builder::output_script_for_address(&address)
+                .ok()
+                .map(|script| {
+                    chain
+                        .get_utxos_for_script(&script)
+                        .iter()
+                        .map(|utxo| utxo.value)
+                        .sum()
+                })
+                .unwrap_or(0);
+            AddressInfo {
+                address,
+                label,
+                balance,
+                is_change: false,
+                watch_only,
+            }
+        })
+        .collect();
 
     Ok(Json(AddressesResponse { addresses }))
 }
@@ -459,7 +442,7 @@ pub async fn import_wallet(
         .address()
         .encode();
     let data = super::HotWalletData {
-        version: 4,
+        version: 5,
         wif: req.wif,
         pq_seed: Some(zeroize::Zeroizing::new(hex::encode(pq_seed))),
         otp_secret: req.otp_secret,
@@ -467,6 +450,7 @@ pub async fn import_wallet(
         chat_secrets: std::collections::BTreeMap::new(),
         watch_only: Vec::new(),
         watch_only_xpubs: Vec::new(),
+        extra_keys: Vec::new(),
     };
     let mut plaintext = zeroize::Zeroizing::new(Vec::with_capacity(4096));
     serde_json::to_writer(&mut *plaintext, &data)
@@ -511,25 +495,69 @@ fn normalize_watch_label(label: Option<&str>) -> Option<String> {
 
 fn hot_wallet_spendable_addresses(data: &HotWalletData) -> std::collections::HashSet<String> {
     let mut spendable = std::collections::HashSet::new();
-    if let Ok(key) = vtorrent_core::keys::PrivateKey::from_wif(data.wif.as_str()) {
-        if let Ok(secret) = secp256k1::SecretKey::from_slice(key.as_bytes()) {
-            let secp = secp256k1::Secp256k1::new();
-            let pubkey = secp256k1::PublicKey::from_secret_key(&secp, &secret);
-            if let Ok(address) =
-                vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(&pubkey.serialize())
-            {
-                spendable.insert(address);
-            }
+    if let Ok(material) = derive_hot_wallet_key_material(data.wif.as_str(), None) {
+        spendable.insert(material.address);
+        spendable.insert(material.pq_address);
+    }
+    for extra in &data.extra_keys {
+        if let Ok(material) = derive_hot_wallet_key_material(extra.wif.as_str(), None) {
+            spendable.insert(material.address);
+            spendable.insert(material.pq_address);
         }
     }
-    let seed_bytes = data
-        .pq_seed
-        .as_ref()
-        .and_then(|seed| hex::decode(seed.as_str()).ok())
-        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
-    let seed = seed_bytes.unwrap_or_else(|| super::derive_hot_wallet_pq_seed(data.wif.as_str()));
-    spendable.insert(vtorrent_pq::PqKeypair::from_seed(seed).address().encode());
     spendable
+}
+
+pub(crate) async fn wallet_spendable_v_addresses(state: &AppState) -> Vec<String> {
+    let mut addresses = Vec::new();
+    if let Some(address) = state.wallet_change_address.read().await.clone() {
+        addresses.push(address);
+    }
+    for key in state.wallet_extra_keys.read().await.iter() {
+        if !addresses.contains(&key.address) {
+            addresses.push(key.address.clone());
+        }
+    }
+    addresses
+}
+
+pub(crate) async fn wallet_wif_for_address(
+    state: &AppState,
+    address: &str,
+) -> Option<zeroize::Zeroizing<String>> {
+    if state.wallet_change_address.read().await.as_deref() == Some(address) {
+        return state.wallet_wif.read().await.clone();
+    }
+    state
+        .wallet_extra_keys
+        .read()
+        .await
+        .iter()
+        .find(|key| key.address == address)
+        .map(|key| key.wif.clone())
+}
+
+pub(crate) async fn wallet_spendable_pq_addresses(state: &AppState) -> Vec<String> {
+    let mut addresses = Vec::new();
+    if let Some(address) = state.wallet_pq_address.read().await.clone() {
+        addresses.push(address);
+    }
+    for key in state.wallet_extra_keys.read().await.iter() {
+        if !addresses.contains(&key.pq_address) {
+            addresses.push(key.pq_address.clone());
+        }
+    }
+    addresses
+}
+
+pub(crate) async fn wallet_spendable_addresses(state: &AppState) -> Vec<String> {
+    let mut addresses = wallet_spendable_v_addresses(state).await;
+    for address in wallet_spendable_pq_addresses(state).await {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    addresses
 }
 
 async fn verify_and_decrypt_hot_wallet(
@@ -561,7 +589,7 @@ async fn verify_and_decrypt_hot_wallet(
     }
     let data: HotWalletData = serde_json::from_str(text)
         .map_err(|_| RpcError::Internal("Encrypted wallet payload is corrupted".into()))?;
-    if !(1..=4).contains(&data.version) {
+    if !(1..=5).contains(&data.version) {
         return Err(RpcError::Internal(
             "Unsupported hot wallet payload version".into(),
         ));
@@ -578,7 +606,124 @@ async fn commit_hot_wallet_data(
     persist_hot_wallet_payload(state, before, data, passphrase).await?;
     *state.watch_only_entries.write().await = data.watch_only.clone();
     *state.watch_only_xpubs.write().await = data.watch_only_xpubs.clone();
+    if state.wallet_unlocked_under_lock().await {
+        let extra_keys = build_extra_key_materials(data)?;
+        *state.wallet_extra_keys.write().await = extra_keys;
+    }
     Ok(())
+}
+
+/// POST /api/v1/wallet/address/import
+pub async fn import_wallet_address(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ImportWalletAddressRequest>,
+) -> RpcResult<Json<ImportWalletAddressResponse>> {
+    let label = normalize_watch_label(req.label.as_deref());
+    let wif = req.wif;
+    mutate_hot_wallet_data(
+        &state,
+        &req.passphrase,
+        req.otp_code.as_deref(),
+        move |data| {
+            let material = derive_hot_wallet_key_material(wif.as_str(), label.clone())?;
+            let existing = hot_wallet_spendable_addresses(data);
+            if existing.contains(&material.address) || existing.contains(&material.pq_address) {
+                return Err(RpcError::BadRequest(
+                    "key is already present in the hot wallet".into(),
+                ));
+            }
+            let address = material.address;
+            let pq_address = material.pq_address;
+            data.watch_only
+                .retain(|entry| entry.address != address && entry.address != pq_address);
+            data.extra_keys.push(HotWalletExtraKey {
+                wif: material.wif,
+                label: label.clone(),
+            });
+            Ok(ImportWalletAddressResponse {
+                address,
+                pq_address,
+                label,
+                success: true,
+            })
+        },
+    )
+    .await
+    .map(Json)
+}
+
+/// POST /api/v1/wallet/address/remove
+pub async fn remove_wallet_address(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RemoveWalletAddressRequest>,
+) -> RpcResult<Json<WalletAddressRemovedResponse>> {
+    let address = req.address.trim().to_string();
+    let _wallet_operation = state.wallet_operation_lock.lock().await;
+    let _wallet_chat = state.wallet_chat_lock.lock().await;
+    let (before, mut data) =
+        verify_and_decrypt_hot_wallet(&state, &req.passphrase, req.otp_code.as_deref()).await?;
+    let primary = derive_hot_wallet_key_material(data.wif.as_str(), None)?;
+    if address == primary.address || address == primary.pq_address {
+        return Err(RpcError::BadRequest(
+            "primary wallet key cannot be removed".into(),
+        ));
+    }
+    let mut found = None;
+    for (index, extra) in data.extra_keys.iter().enumerate() {
+        let material = derive_hot_wallet_key_material(extra.wif.as_str(), extra.label.clone())?;
+        if address == material.address || address == material.pq_address {
+            found = Some((index, material));
+            break;
+        }
+    }
+    let Some((index, material)) = found else {
+        return Err(RpcError::BadRequest(
+            "spendable wallet address not found".into(),
+        ));
+    };
+    if state
+        .staking_address
+        .read()
+        .await
+        .as_deref()
+        .is_some_and(|staking| staking == material.address || staking == material.pq_address)
+    {
+        return Err(RpcError::BadRequest(
+            "address is the active staking address".into(),
+        ));
+    }
+    let mut scripts = Vec::new();
+    for candidate in [&material.address, &material.pq_address] {
+        if let Ok(script) = vtorrent_wallet::tx_builder::output_script_for_address(candidate) {
+            scripts.push(script);
+        }
+    }
+    let script_set: std::collections::HashSet<Vec<u8>> = scripts.iter().cloned().collect();
+    {
+        let chain = state.chain.lock().await;
+        for script in &scripts {
+            if !chain.get_utxos_for_script(script).is_empty() {
+                return Err(RpcError::BadRequest(
+                    "address has funds; move them before removing".into(),
+                ));
+            }
+        }
+        let mempool = state.mempool.lock().await;
+        for tx in mempool.get_transactions() {
+            if tx
+                .outputs
+                .iter()
+                .any(|output| script_set.contains(&output.script_pubkey))
+            {
+                return Err(RpcError::BadRequest(
+                    "address has pending funds; wait for confirmation before removing".into(),
+                ));
+            }
+        }
+    }
+    data.extra_keys.remove(index);
+    commit_hot_wallet_data(&state, &before, &data, &req.passphrase).await?;
+    Ok(Json(WalletAddressRemovedResponse { removed: true }))
 }
 
 async fn mutate_hot_wallet_data<T>(
@@ -936,16 +1081,15 @@ pub async fn send_vtr(
         .clone()
         .ok_or_else(|| RpcError::Internal("Change address not set — wallet imported but no change address derived (state inconsistent)".into()))?;
 
-    // A hot wallet also owns a deterministic P2PQH address. Include those
-    // outputs so imported funds sent to `Q…` are spendable over RPC, matching
-    // the desktop wallet path.
-    let pq_key = state.wallet_pq_key.read().await.clone();
-    let pq_address = pq_key.as_ref().map(|key| key.address().encode());
-    let pq_script = pq_key.as_ref().and_then(|key| {
-        vtorrent_script::build_p2pqh(&key.address().hash)
-            .ok()
-            .map(|script| script.as_bytes().to_vec())
-    });
+    // A hot wallet also owns deterministic P2PQH addresses for every key.
+    let primary_pq_key = state.wallet_pq_key.read().await.clone();
+    let extra_keys = state.wallet_extra_keys.read().await.clone();
+    let pq_address = primary_pq_key.as_ref().map(|key| key.address().encode());
+    let spendable_addresses = wallet_spendable_addresses(&state).await;
+    let spendable_scripts: Vec<Vec<u8>> = spendable_addresses
+        .iter()
+        .filter_map(|address| vtorrent_wallet::tx_builder::output_script_for_address(address).ok())
+        .collect();
 
     // Match the desktop: a `Q…` recipient gets `Q…` change so a PQ spend does
     // not strand its remainder in a `V…` address.
@@ -955,26 +1099,23 @@ pub async fn send_vtr(
         v_change_address.as_str()
     };
 
-    // Collect spendable UTXOs for the hot wallet addresses. The chain does not
+    // Collect spendable UTXOs for every hot-wallet address. The chain does not
     // reflect mempool spends, so without this filter a second send before the
     // first confirms re-selects the same outpoint and is rejected as a
     // conflict.
     let utxos: Vec<vtorrent_node::chain::Utxo> = {
         let chain = state.chain.lock().await;
         let mempool = state.mempool.lock().await;
-        let mut utxos: Vec<vtorrent_node::chain::Utxo> = chain
-            .get_utxos_for_address(&v_change_address)
-            .into_iter()
-            .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
-            .collect();
-        if let Some(script) = &pq_script {
-            utxos.extend(
-                chain
-                    .get_utxos_for_script(script)
-                    .into_iter()
-                    .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
-                    .cloned(),
-            );
+        let mut seen = std::collections::HashSet::new();
+        let mut utxos = Vec::new();
+        for script in &spendable_scripts {
+            for utxo in chain.get_utxos_for_script(script) {
+                if !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)
+                    && seen.insert((utxo.txid, utxo.vout))
+                {
+                    utxos.push(utxo.clone());
+                }
+            }
         }
         utxos
     };
@@ -1003,7 +1144,10 @@ pub async fn send_vtr(
         let chain = state.chain.lock().await;
         vtorrent_wallet_service::structural_stakeable(&chain, staking_address.as_deref(), now)
     };
-    let pq_keys: Vec<vtorrent_pq::PqKeypair> = pq_key.into_iter().collect();
+    let mut pq_keys: Vec<vtorrent_pq::PqKeypair> = primary_pq_key.into_iter().collect();
+    pq_keys.extend(extra_keys.iter().map(|key| key.pq_key.clone()));
+    let mut wif_refs: Vec<&str> = vec![wif.as_str()];
+    wif_refs.extend(extra_keys.iter().map(|key| key.wif.as_str()));
     let (tx, _used_stake) =
         vtorrent_wallet_service::build_with_reserve(&utxos, &structural, |candidates| {
             vtorrent_wallet_service::build_payment_with_keys_and_pq(
@@ -1012,7 +1156,7 @@ pub async fn send_vtr(
                 payment_change_address,
                 req.amount_satoshis,
                 fee_rate,
-                &[wif.as_str()],
+                &wif_refs,
                 pq_keys.clone(),
             )
             .map_err(vtorrent_wallet_service::IncentivePaymentError::from)
@@ -1136,20 +1280,33 @@ pub async fn fund_cold_stake(
         .await
         .clone()
         .ok_or_else(|| RpcError::Internal("Change address not set".into()))?;
+    let spendable_addresses = wallet_spendable_addresses(&state).await;
+    let spendable_scripts: Vec<Vec<u8>> = spendable_addresses
+        .iter()
+        .filter_map(|address| vtorrent_wallet::tx_builder::output_script_for_address(address).ok())
+        .collect();
+    let extra_keys = state.wallet_extra_keys.read().await.clone();
+    let primary_pq_key = state.wallet_pq_key.read().await.clone();
     let utxos: Vec<vtorrent_node::chain::Utxo> = {
         let chain = state.chain.lock().await;
         let mempool = state.mempool.lock().await;
-        chain
-            .get_utxos_for_address(&change_address)
-            .into_iter()
-            .filter(|utxo| !mempool.is_outpoint_spent(&utxo.txid, utxo.vout))
-            .collect()
+        let mut seen = std::collections::HashSet::new();
+        let mut utxos = Vec::new();
+        for script in &spendable_scripts {
+            for utxo in chain.get_utxos_for_script(script) {
+                if !mempool.is_outpoint_spent(&utxo.txid, utxo.vout)
+                    && seen.insert((utxo.txid, utxo.vout))
+                {
+                    utxos.push(utxo.clone());
+                }
+            }
+        }
+        utxos
     };
     if utxos.is_empty() {
-        return Err(RpcError::BadRequest(format!(
-            "No UTXOs available for wallet address {}",
-            truncate_chars(&change_address, 64)
-        )));
+        return Err(RpcError::BadRequest(
+            "No spendable UTXOs for the hot wallet (V… or Q…) — fund it first".into(),
+        ));
     }
     let fee_rate = {
         let mempool = state.mempool.lock().await;
@@ -1159,13 +1316,18 @@ pub async fn fund_cold_stake(
     // The user chose this amount to move out of the hot wallet, so spending the
     // only structural stake coin is allowed here; the automatic and ordinary
     // send paths keep the reserve.
-    let tx = vtorrent_wallet_service::build_payment_to_script(
+    let mut wif_refs: Vec<&str> = vec![wif.as_str()];
+    wif_refs.extend(extra_keys.iter().map(|key| key.wif.as_str()));
+    let mut pq_keys: Vec<vtorrent_pq::PqKeypair> = primary_pq_key.into_iter().collect();
+    pq_keys.extend(extra_keys.iter().map(|key| key.pq_key.clone()));
+    let tx = vtorrent_wallet_service::build_payment_to_script_with_keys_and_pq(
         &utxos,
         script,
         &change_address,
         req.amount_satoshis,
         fee_rate,
-        &wif,
+        &wif_refs,
+        pq_keys,
     )
     .map_err(|e| RpcError::BadRequest(format!("Cold-stake funding build failed: {e}")))?;
     let txid = hex::encode(tx.txid());
@@ -1241,7 +1403,7 @@ pub async fn unlock_with_passphrase(
     let mut wallet_chat_guard = Some(state.wallet_chat_lock.lock().await);
     // Verify the passphrase (and TOTP if 2FA is enabled) and decrypt the WIF
     // into memory. The wallet stays locked unless the credentials are correct.
-    let (wif, chat_secrets) =
+    let (wif, chat_secrets, extra_keys) =
         match super::verify_wallet_auth_details(state, passphrase, otp_code).await {
             Ok(details) => details,
             Err(error) => {
@@ -1304,6 +1466,7 @@ pub async fn unlock_with_passphrase(
     *state.wallet_pq_address.write().await = pq_address;
     *state.wallet_wif.write().await = Some(wif);
     *state.wallet_change_address.write().await = Some(address);
+    *state.wallet_extra_keys.write().await = extra_keys;
     *state.hot_wallet_passphrase.write().await =
         Some(zeroize::Zeroizing::new(passphrase.to_string()));
     *state.chat_secrets.write().await = chat_secrets;
@@ -1365,13 +1528,15 @@ pub async fn resume_staking_if_requested(state: &AppState) {
                         );
                     } else {
                         tracing::info!("Auto-resuming staking for {} after unlock", address);
+                        let wif = wallet_wif_for_address(state, &address)
+                            .await
+                            .or(state.wallet_wif.read().await.clone())
+                            .unwrap_or_default();
                         if let Some(tx) = &state.staking_control {
                             let _ = tx
                                 .send(vtorrent_node::staking::StakingCommand::Start {
                                     address: address.clone(),
-                                    wif: Some(
-                                        state.wallet_wif.read().await.clone().unwrap_or_default(),
-                                    ),
+                                    wif: Some(wif),
                                     pq_key: None,
                                 })
                                 .await;
@@ -1449,18 +1614,7 @@ pub async fn lock_wallet(State(state): State<Arc<AppState>>) -> RpcResult<Json<V
 }
 
 pub(crate) async fn wallet_history_addresses(state: &AppState) -> Vec<String> {
-    let change = state.wallet_change_address.read().await.clone();
-    let pq = state.wallet_pq_address.read().await.clone();
-    let mut addresses = Vec::new();
-    if let Some(address) = change {
-        addresses.push(address);
-    }
-    if let Some(address) = pq {
-        if !addresses.contains(&address) {
-            addresses.push(address);
-        }
-    }
-    addresses
+    wallet_spendable_addresses(state).await
 }
 
 pub(crate) async fn wallet_history_scripts(state: &AppState) -> Vec<Vec<u8>> {
@@ -1625,6 +1779,7 @@ mod auto_unlock_tests {
             chat_secrets: std::collections::BTreeMap::new(),
             watch_only: Vec::new(),
             watch_only_xpubs: Vec::new(),
+            extra_keys: Vec::new(),
         };
         let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
         let encrypted =
@@ -2363,6 +2518,7 @@ mod chat_wallet_lifecycle_tests {
             chat_secrets: chat_map,
             watch_only: Vec::new(),
             watch_only_xpubs: Vec::new(),
+            extra_keys: Vec::new(),
         };
         let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
         let encrypted =
@@ -2802,7 +2958,7 @@ mod chat_wallet_lifecycle_tests {
         let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
         let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, pass).unwrap();
         let stored: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(stored.version, 4);
+        assert_eq!(stored.version, 5);
         assert_eq!(stored.watch_only.len(), 5);
         assert_eq!(stored.watch_only_xpubs.len(), 1);
         assert_eq!(stored.watch_only_xpubs[0].receive_next, 7);
@@ -2860,6 +3016,229 @@ mod chat_wallet_lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn multi_address_rpc_wallet_import_send_history_and_remove() {
+        use crate::handlers::{wallet::*, HotWalletData};
+        use vtorrent_core::keys::PrivateKey;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wallet_path = dir.path().join("wallet.json");
+        let mut app_state = AppState::new();
+        app_state.wallet_path = Some(wallet_path);
+        let state = Arc::new(app_state);
+        let primary_wif = PrivateKey::from_bytes([7u8; 32], true).unwrap().to_wif(198);
+        let extra_wif = PrivateKey::from_bytes([8u8; 32], true).unwrap().to_wif(198);
+        let extra_third_wif = PrivateKey::from_bytes([9u8; 32], true).unwrap().to_wif(198);
+        let pass = "test-passphrase";
+        let _ = import_wallet(
+            State(state.clone()),
+            Json(ImportWalletRequest {
+                wif: zeroize::Zeroizing::new(primary_wif.clone()),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_secret: None,
+                overwrite: false,
+                current_passphrase: zeroize::Zeroizing::new(String::new()),
+                current_otp_code: None,
+            }),
+        )
+        .await
+        .unwrap();
+        unlock_with_passphrase(&state, pass, None, 60)
+            .await
+            .unwrap();
+
+        let added = import_wallet_address(
+            State(state.clone()),
+            Json(ImportWalletAddressRequest {
+                wif: zeroize::Zeroizing::new(extra_wif.clone()),
+                label: Some("Treasury".into()),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(added.label.as_deref(), Some("Treasury"));
+        assert_eq!(added.address.len(), 34);
+        assert!(added.pq_address.starts_with('Q'));
+        assert_eq!(state.wallet_extra_keys.read().await.len(), 1);
+        assert!(import_wallet_address(
+            State(state.clone()),
+            Json(ImportWalletAddressRequest {
+                wif: zeroize::Zeroizing::new(extra_wif.clone()),
+                label: None,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .is_err());
+        assert!(import_wallet_address(
+            State(state.clone()),
+            Json(ImportWalletAddressRequest {
+                wif: zeroize::Zeroizing::new(primary_wif.clone()),
+                label: None,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .is_err());
+        assert!(import_wallet_address(
+            State(state.clone()),
+            Json(ImportWalletAddressRequest {
+                wif: zeroize::Zeroizing::new("not-a-wif".into()),
+                label: None,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .is_err());
+
+        {
+            let mut chain = state.chain.lock().await;
+            *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+            chain.mint_to_address(&added.address, 200_000_000).unwrap();
+        }
+        let balance = get_balance(State(state.clone())).await.unwrap().0;
+        assert_eq!(balance.confirmed, 200_000_000);
+        assert_eq!(balance.watch_only, 0);
+        let addresses = get_addresses(State(state.clone()))
+            .await
+            .unwrap()
+            .0
+            .addresses;
+        assert_eq!(
+            addresses.iter().filter(|entry| !entry.watch_only).count(),
+            4
+        );
+        let extra_v = addresses
+            .iter()
+            .find(|entry| entry.address == added.address)
+            .unwrap();
+        assert_eq!(extra_v.label.as_deref(), Some("Treasury"));
+        assert_eq!(extra_v.balance, 200_000_000);
+        let extra_q = addresses
+            .iter()
+            .find(|entry| entry.address == added.pq_address)
+            .unwrap();
+        assert!(extra_q.label.as_deref().unwrap().contains("Treasury"));
+        assert_eq!(extra_q.balance, 0);
+        let history = wallet_history_addresses(&state).await;
+        assert!(history.contains(&added.address));
+        assert!(history.contains(&added.pq_address));
+
+        let recipient = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+        let sent = send_vtr(
+            State(state.clone()),
+            Json(SendRequest {
+                to_address: recipient.into(),
+                amount_satoshis: 50_000_000,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+                memo: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(sent.amount_satoshis, 50_000_000);
+        assert_eq!(state.mempool.lock().await.get_transactions().len(), 1);
+
+        let refused = remove_wallet_address(
+            State(state.clone()),
+            Json(RemoveWalletAddressRequest {
+                address: added.address.clone(),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(refused, RpcError::BadRequest(_)));
+
+        let third = import_wallet_address(
+            State(state.clone()),
+            Json(ImportWalletAddressRequest {
+                wif: zeroize::Zeroizing::new(extra_third_wif),
+                label: Some("Unused".into()),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(state.wallet_extra_keys.read().await.len(), 2);
+        let removed = remove_wallet_address(
+            State(state.clone()),
+            Json(RemoveWalletAddressRequest {
+                address: third.address,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(removed.removed);
+        assert_eq!(state.wallet_extra_keys.read().await.len(), 1);
+        assert!(remove_wallet_address(
+            State(state.clone()),
+            Json(RemoveWalletAddressRequest {
+                address: state.wallet_change_address.read().await.clone().unwrap(),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .is_err());
+
+        let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
+        let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, pass).unwrap();
+        let stored: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(stored.version, 5);
+        assert_eq!(stored.extra_keys.len(), 1);
+        assert_eq!(stored.extra_keys[0].label.as_deref(), Some("Treasury"));
+        assert_eq!(stored.extra_keys[0].wif.as_str(), extra_wif.as_str());
+
+        state.lock_wallet().await;
+        assert!(state.wallet_extra_keys.read().await.is_empty());
+        let locked_wif = PrivateKey::from_bytes([10u8; 32], true)
+            .unwrap()
+            .to_wif(198);
+        let locked_added = import_wallet_address(
+            State(state.clone()),
+            Json(ImportWalletAddressRequest {
+                wif: zeroize::Zeroizing::new(locked_wif),
+                label: Some("Locked import".into()),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(
+            state.wallet_extra_keys.read().await.is_empty(),
+            "extra key WIFs must not stay in memory while locked"
+        );
+        unlock_with_passphrase(&state, pass, None, 60)
+            .await
+            .unwrap();
+        assert_eq!(state.wallet_extra_keys.read().await.len(), 2);
+        let addresses = get_addresses(State(state)).await.unwrap().0.addresses;
+        assert!(addresses.iter().any(|entry| entry.address == added.address));
+        assert!(addresses
+            .iter()
+            .any(|entry| entry.address == added.pq_address));
+        assert!(addresses
+            .iter()
+            .any(|entry| entry.address == locked_added.address));
+    }
+
+    #[tokio::test]
     async fn import_overwrite_clears_old_chat_secrets_and_passphrase() {
         let state = Arc::new(AppState::new());
         let old_wif = test_wif(4);
@@ -2908,7 +3287,7 @@ mod chat_wallet_lifecycle_tests {
         let plaintext =
             vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "new-passphrase").unwrap();
         let stored: super::super::HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(stored.version, 4);
+        assert_eq!(stored.version, 5);
         assert!(stored.chat_secrets.is_empty());
         assert_eq!(stored.wif.as_str(), new_wif.as_str());
 

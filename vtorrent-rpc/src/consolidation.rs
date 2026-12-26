@@ -274,21 +274,16 @@ async fn rpc_dust_context(state: &AppState) -> RpcResult<RpcDustContext> {
         .await
         .clone()
         .ok_or(RpcError::WalletLocked)?;
-    let pq_address = state.wallet_pq_address.read().await.clone();
-    let pq_scripts: Vec<Vec<u8>> = pq_address
-        .as_deref()
-        .and_then(|address| vtorrent_wallet::tx_builder::output_script_for_address(address).ok())
-        .into_iter()
+    let v_addresses = crate::handlers::wallet::wallet_spendable_v_addresses(state).await;
+    let pq_addresses = crate::handlers::wallet::wallet_spendable_pq_addresses(state).await;
+    let pq_scripts: Vec<Vec<u8>> = pq_addresses
+        .iter()
+        .filter_map(|address| vtorrent_wallet::tx_builder::output_script_for_address(address).ok())
         .collect();
     let chain = state.chain.lock().await;
     let min_stake_amount = chain.params().min_stake_amount;
     let mempool = state.mempool.lock().await;
-    let utxos = collect_consolidatable_utxos(
-        &chain,
-        &mempool,
-        std::slice::from_ref(&destination),
-        &pq_scripts,
-    );
+    let utxos = collect_consolidatable_utxos(&chain, &mempool, &v_addresses, &pq_scripts);
     let fee_rate = mempool.recommended_fee_rate().max(1);
     Ok(RpcDustContext {
         destination,
@@ -339,7 +334,8 @@ pub async fn consolidate_dust(
         return Err(RpcError::WalletLocked);
     }
     let wif = verify_wallet_auth(&state, req.passphrase.as_str(), req.otp_code.as_deref()).await?;
-    let pq_key = state.wallet_pq_key.read().await.clone();
+    let primary_pq_key = state.wallet_pq_key.read().await.clone();
+    let extra_keys = state.wallet_extra_keys.read().await.clone();
     let context = rpc_dust_context(&state).await?;
     let fresh_quote = quote_dust_consolidation(
         &context.utxos,
@@ -353,13 +349,17 @@ pub async fn consolidate_dust(
         &fresh_quote,
         vtorrent_core::time::now_secs(),
     )?;
+    let mut wif_refs: Vec<&str> = vec![wif.as_str()];
+    wif_refs.extend(extra_keys.iter().map(|key| key.wif.as_str()));
+    let mut pq_keys: Vec<vtorrent_pq::PqKeypair> = primary_pq_key.into_iter().collect();
+    pq_keys.extend(extra_keys.iter().map(|key| key.pq_key.clone()));
     let (tx, quote) = build_dust_consolidation(
         &context.utxos,
         &context.destination,
         context.fee_rate,
         context.min_stake_amount,
-        &[wif.as_str()],
-        pq_key.into_iter().collect(),
+        &wif_refs,
+        pq_keys,
     )?;
     let txid = hex::encode(tx.txid());
     {

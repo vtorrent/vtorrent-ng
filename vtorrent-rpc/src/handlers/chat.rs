@@ -533,6 +533,7 @@ mod tests {
             chat_secrets: BTreeMap::new(),
             watch_only: Vec::new(),
             watch_only_xpubs: Vec::new(),
+            extra_keys: Vec::new(),
         };
         let plaintext = Zeroizing::new(serde_json::to_vec(&data).unwrap());
         *state.wallet_encrypted.write().await =
@@ -2195,6 +2196,7 @@ mod tests {
             chat_secrets: BTreeMap::new(),
             watch_only: Vec::new(),
             watch_only_xpubs: Vec::new(),
+            extra_keys: Vec::new(),
         };
         let plaintext = Zeroizing::new(serde_json::to_vec(&data).unwrap());
         *state.wallet_encrypted.write().await =
