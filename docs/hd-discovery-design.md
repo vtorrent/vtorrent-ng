@@ -1,8 +1,8 @@
 # HD Account Discovery (Gap-Limit Scan) — Design
 
 Status: PARTIAL IMPLEMENTATION (`86e72855`, `631ae9ee`, `c0a3eb37`,
-`2958099a`, `f83867aa`; no consensus change; desktop wallet shipped, RPC
-hot-wallet pending)
+`2958099a`, `f83867aa`, `06128446`; no consensus change; desktop wallet
+shipped, RPC hot-wallet watch-only parity pending)
 Scope: `vtorrent-wallet` (`hd.rs`, wallet), `vtorrent-node` (read-only history
 query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc` (pending).
 Motivation: `HdAccount` (`hd.rs:16`) stores only the **mnemonic + word count** —
@@ -14,8 +14,10 @@ import (`docs/watch-only-wallets-design.md`).
 
 ## 1. What exists
 
-- Wallet format v6 `HdAccount` stores the mnemonic, word count, `created_at`,
-  `receive_next`, and `change_next` (v1-v5 migrate with serde defaults).
+- Wallet format v7 `HdAccount` stores the mnemonic, word count, `created_at`,
+  `receive_next`, and `change_next` (v1-v6 migrate with serde defaults).
+  Account-level standard BIP32 `xpub` export and public-only `/0/i` `/1/i`
+  derivation are implemented with fixed vectors.
 - BIP44 VTR derivation is `m/44'/198'/0'/{0,1}/i` using cached account/chain
   roots and a static secp256k1 context; fixed BIP32 vector 1 and BIP44 VTR
   address/WIF vectors are tested.
@@ -28,8 +30,9 @@ import (`docs/watch-only-wallets-design.md`).
   receive/change addresses, one-time phrase backup display, and scan. Enable or
   restore stops the node, refuses wallets with legacy/missing/unverifiable or
   recorded BTC state history, and creates initial BTC states for the new seed.
-- Watch-only xpub derivation, RPC hot-wallet adoption, and long-scan lock
-  yielding/an address index remain pending.
+- RPC hot-wallet watch-only xpub parity and long-scan lock yielding/an address
+  index remain pending. RPC mnemonic/HD-key import is intentionally out of
+  scope for the watch-only parity work.
 
 ## 2. Design
 

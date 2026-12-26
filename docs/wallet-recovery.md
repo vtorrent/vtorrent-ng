@@ -78,8 +78,9 @@ The migration tool:
 ### Method 3: Seed phrase (HD wallets)
 
 The BIP39 mnemonic stored in the wallet is the seed for the **Bitcoin SPV**
-wallet and, for wallet format v6 HD accounts, derives VTR receive/change keys at
-`m/44'/198'/0'/{0,1}/i` with gap-limit discovery. Legacy-imported keys and
+wallet and, for wallet format v6/v7 HD accounts, derives VTR receive/change keys
+at `m/44'/198'/0'/{0,1}/i` with gap-limit discovery. Account xpubs exported from
+v7 are public-only watch material and cannot spend funds. Legacy-imported keys and
 non-HD keys are not derived from the mnemonic and must still be backed up as a
 WIF or a legacy `wallet.dat`. Do not rely on the mnemonic to recover legacy
 keys.

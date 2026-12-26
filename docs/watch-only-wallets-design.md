@@ -1,7 +1,7 @@
 # Watch-Only Wallets — Design
 
-Status: PARTIAL IMPLEMENTATION (`86e72855`, `2958099a`, `f83867aa`; no
-consensus change; desktop single-address tracking shipped, xpub import and RPC
+Status: PARTIAL IMPLEMENTATION (`86e72855`, `2958099a`, `f83867aa`, `06128446`;
+no consensus change; desktop single-address and xpub tracking shipped, RPC
 hot-wallet parity pending)
 Scope: `vtorrent-wallet` (key model), `vtorrent-node` (read-only history
 query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc` (pending).
@@ -12,15 +12,19 @@ importing an external address. Pairs directly with
 
 ## 0. Current implementation
 
-Wallet format v6 stores public-only `WatchOnlyEntry` records in the encrypted
-`WalletData.watch_only` list, separate from spendable `keys`. The desktop
-`get_addresses` command marks entries `watch_only`, the UI reports watched
-balances and address counts separately, hides Send, and excludes watched
-addresses from staking/legacy-claim selectors. Wallet APIs reject spendable
-duplicates, keep watched entries out of `all_wifs`/signing, remove a matching
-watched entry when HD discovery imports the same key, and reject non-empty
-xpub input with an explicit unsupported error. Xpub import/derivation and RPC
-hot-wallet parity remain pending.
+Wallet format v7 stores public-only `WatchOnlyEntry` records in the encrypted
+`WalletData.watch_only` list and account-level xpub metadata in encrypted
+`WalletData.watch_only_xpubs` (`xpub`, label, `receive_next`, `change_next`,
+`created_at`), separate from spendable `keys`. Account xpubs use standard BIP32
+`xpub` encoding at `m/44'/198'/0'`, derive receive/change addresses publicly at
+`/0/i` and `/1/i`, support full-history gap-limit scanning, watched address
+generation, and account removal (including derived watched entries). Wallet
+APIs reject own-wallet xpubs, spendable duplicates, and malformed/foreign
+xpub input; watched entries stay out of `all_wifs`, signing, and send paths.
+The desktop `get_addresses` command marks entries `watch_only`, the UI reports
+watched balances and address counts separately, hides Send, excludes watched
+addresses from staking/legacy-claim selectors, and exposes xpub management plus
+HD xpub export. RPC hot-wallet parity remains pending.
 
 ## 1. Problem
 
