@@ -74,6 +74,14 @@ export interface WalletHdEnableResult {
   address: string
 }
 
+export interface WalletWatchOnlyXpub {
+  xpub: string
+  label?: string
+  receiveNext: number
+  changeNext: number
+  createdAt: number
+}
+
 export interface BackupInfo {
   path: string
   size: number
@@ -126,10 +134,16 @@ interface WalletContextType extends WalletState {
   addWatchOnlyAddress: (address: string, label?: string) => Promise<void>
   removeWatchOnlyAddress: (address: string) => Promise<void>
   getHdStatus: () => Promise<WalletHdStatus>
+  exportHdXpub: () => Promise<string>
   enableHdWallet: () => Promise<WalletHdEnableResult>
   restoreHdWallet: (phrase: string) => Promise<WalletHdStatus>
   generateHdAddress: (change?: boolean) => Promise<string>
   scanHdWallet: (gapLimit?: number) => Promise<WalletHdScanResult>
+  getWatchOnlyXpubs: () => Promise<WalletWatchOnlyXpub[]>
+  addWatchOnlyXpub: (xpub: string, label?: string) => Promise<WalletWatchOnlyXpub>
+  removeWatchOnlyXpub: (xpub: string) => Promise<boolean>
+  scanWatchOnlyXpub: (xpub: string, gapLimit?: number) => Promise<WalletHdScanResult>
+  generateWatchOnlyXpubAddress: (xpub: string, change?: boolean) => Promise<string>
   quoteVtr: (toAddress: string, amountSatoshis: number) => Promise<VtrQuote>
   sendVtr: (
     toAddress: string,
@@ -216,6 +230,13 @@ function mockAddress(): string {
 let mockHdEnabled = false
 let mockHdReceiveNext = 0
 let mockHdChangeNext = 0
+let mockWatchOnlyXpubs: Array<{
+  xpub: string
+  label: string | null
+  receive_next: number
+  change_next: number
+  created_at: number
+}> = []
 
 async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   await new Promise(r => setTimeout(r, 400 + Math.random() * 400))
@@ -277,6 +298,56 @@ async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
         receive_next: mockHdReceiveNext,
         change_next: mockHdChangeNext,
       } as T
+    case 'export_hd_xpub':
+      return 'xpub6CtjAbob73tijYg9GjXukXKoUeF4ciuS1Adr7YucbJGKJUrGr3EjaZTrMfnRRBjGQ2DzaLpURxWuSf3YWhNoWPEHvwtewFfDdYDvazkSBpf' as T
+    case 'get_watch_only_xpubs':
+      return mockWatchOnlyXpubs.map(entry => ({ ...entry })) as T
+    case 'add_watch_only_xpub': {
+      const xpub = String(args?.xpub ?? '')
+      const label = (args?.label as string | null | undefined) ?? null
+      let account = mockWatchOnlyXpubs.find(entry => entry.xpub === xpub)
+      if (!account) {
+        account = { xpub, label, receive_next: 0, change_next: 0, created_at: 1 }
+        mockWatchOnlyXpubs.push(account)
+      } else if (label) {
+        account.label = label
+      }
+      return { ...account } as T
+    }
+    case 'remove_watch_only_xpub': {
+      const xpub = String(args?.xpub ?? '')
+      const before = mockWatchOnlyXpubs.length
+      mockWatchOnlyXpubs = mockWatchOnlyXpubs.filter(entry => entry.xpub !== xpub)
+      return (mockWatchOnlyXpubs.length !== before) as T
+    }
+    case 'scan_watch_only_xpub': {
+      const xpub = String(args?.xpub ?? '')
+      const account = mockWatchOnlyXpubs.find(entry => entry.xpub === xpub)
+      return {
+        receive_used: [],
+        change_used: [],
+        receive_next: account?.receive_next ?? 0,
+        change_next: account?.change_next ?? 0,
+      } as T
+    }
+    case 'generate_watch_only_xpub_address': {
+      const xpub = String(args?.xpub ?? '')
+      const change = args?.change === true
+      const account = mockWatchOnlyXpubs.find(entry => entry.xpub === xpub)
+      const index = change ? (account?.change_next ?? 0) : (account?.receive_next ?? 0)
+      if (account) {
+        if (change) account.change_next = index + 1
+        else account.receive_next = index + 1
+      }
+      return {
+        address: mockAddress(),
+        label: `${change ? 'Watch Change' : 'Watch Receive'} #${index}`,
+        balance: 0,
+        is_legacy_import: false,
+        kind: 'watch-only',
+        watch_only: true,
+      } as T
+    }
     case 'enable_hd_wallet':
       mockHdEnabled = true
       mockHdReceiveNext = 1
@@ -787,6 +858,88 @@ function WalletSession({ children, lock }: { children: React.ReactNode, lock: ()
     return mapHdStatus(await invoke('get_hd_status'))
   }, [invoke])
 
+  const exportHdXpub = useCallback(async (): Promise<string> => {
+    return invoke<string>('export_hd_xpub')
+  }, [invoke])
+
+  const mapWatchOnlyXpub = (raw: {
+    xpub: string
+    label?: string | null
+    receive_next?: number
+    change_next?: number
+    created_at?: number
+  }): WalletWatchOnlyXpub => ({
+    xpub: raw.xpub,
+    label: raw.label ?? undefined,
+    receiveNext: raw.receive_next ?? 0,
+    changeNext: raw.change_next ?? 0,
+    createdAt: raw.created_at ?? 0,
+  })
+
+  const getWatchOnlyXpubs = useCallback(async (): Promise<WalletWatchOnlyXpub[]> => {
+    return (await invoke<Array<{
+      xpub: string
+      label?: string | null
+      receive_next?: number
+      change_next?: number
+      created_at?: number
+    }>>('get_watch_only_xpubs')).map(mapWatchOnlyXpub)
+  }, [invoke])
+
+  const addWatchOnlyXpub = useCallback(async (
+    xpub: string,
+    label?: string
+  ): Promise<WalletWatchOnlyXpub> => {
+    const raw = await invoke<{
+      xpub: string
+      label?: string | null
+      receive_next?: number
+      change_next?: number
+      created_at?: number
+    }>('add_watch_only_xpub', {
+      xpub,
+      label: label?.trim() ? label.trim() : null,
+    })
+    return mapWatchOnlyXpub(raw)
+  }, [invoke])
+
+  const removeWatchOnlyXpub = useCallback(async (xpub: string): Promise<boolean> => {
+    const removed = await invoke<boolean>('remove_watch_only_xpub', { xpub })
+    if (removed) await refreshAddresses()
+    return removed
+  }, [invoke, refreshAddresses])
+
+  const scanWatchOnlyXpub = useCallback(async (
+    xpub: string,
+    gapLimit?: number
+  ): Promise<WalletHdScanResult> => {
+    const raw = await invoke<{
+      receive_used: number[]
+      change_used: number[]
+      receive_next: number
+      change_next: number
+    }>('scan_watch_only_xpub', { xpub, gapLimit: gapLimit ?? null })
+    await refreshAddresses()
+    return {
+      receiveUsed: raw.receive_used ?? [],
+      changeUsed: raw.change_used ?? [],
+      receiveNext: raw.receive_next ?? 0,
+      changeNext: raw.change_next ?? 0,
+    }
+  }, [invoke, refreshAddresses])
+
+  const generateWatchOnlyXpubAddress = useCallback(async (
+    xpub: string,
+    change?: boolean
+  ): Promise<string> => {
+    const info = await invoke<TauriAddressInfo>('generate_watch_only_xpub_address', {
+      xpub,
+      change: change ?? false,
+    })
+    await refreshAddresses()
+    return info.address
+  }, [invoke, refreshAddresses])
+
   const enableHdWallet = useCallback(async (): Promise<WalletHdEnableResult> => {
     const raw = await invoke<{
       mnemonic: string
@@ -848,10 +1001,16 @@ function WalletSession({ children, lock }: { children: React.ReactNode, lock: ()
       addWatchOnlyAddress,
       removeWatchOnlyAddress,
       getHdStatus,
+      exportHdXpub,
       enableHdWallet,
       restoreHdWallet,
       generateHdAddress,
       scanHdWallet,
+      getWatchOnlyXpubs,
+      addWatchOnlyXpub,
+      removeWatchOnlyXpub,
+      scanWatchOnlyXpub,
+      generateWatchOnlyXpubAddress,
       quoteVtr,
       sendVtr,
       createBackup,

@@ -11,7 +11,11 @@ import {
 } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
 import BtcRepairCard from '../components/BtcRepairCard'
-import { useWallet, type WalletHdStatus } from '../hooks/useWallet'
+import {
+  useWallet,
+  type WalletHdStatus,
+  type WalletWatchOnlyXpub,
+} from '../hooks/useWallet'
 import { useNetwork, parseSeeds } from '../hooks/useNetwork'
 import {
   getDiagnostics,
@@ -44,10 +48,16 @@ export default function SettingsPage() {
     addWatchOnlyAddress,
     removeWatchOnlyAddress,
     getHdStatus,
+    exportHdXpub,
     enableHdWallet,
     restoreHdWallet,
     generateHdAddress,
     scanHdWallet,
+    getWatchOnlyXpubs,
+    addWatchOnlyXpub,
+    removeWatchOnlyXpub,
+    scanWatchOnlyXpub,
+    generateWatchOnlyXpubAddress,
     stopNode,
     startNode,
   } = useWallet()
@@ -63,6 +73,13 @@ export default function SettingsPage() {
   const [hdMessage, setHdMessage] = useState('')
   const [hdPhrase, setHdPhrase] = useState('')
   const [restorePhrase, setRestorePhrase] = useState('')
+  const [hdXpub, setHdXpub] = useState('')
+  const [xpubAccounts, setXpubAccounts] = useState<WalletWatchOnlyXpub[]>([])
+  const [xpubInput, setXpubInput] = useState('')
+  const [xpubLabel, setXpubLabel] = useState('')
+  const [xpubBusy, setXpubBusy] = useState(false)
+  const [xpubError, setXpubError] = useState('')
+  const [xpubMessage, setXpubMessage] = useState('')
   const watched = keys.filter(key => key.watchOnly)
 
   useEffect(() => {
@@ -78,6 +95,20 @@ export default function SettingsPage() {
       cancelled = true
     }
   }, [getHdStatus])
+
+  useEffect(() => {
+    let cancelled = false
+    getWatchOnlyXpubs()
+      .then(accounts => {
+        if (!cancelled) setXpubAccounts(accounts)
+      })
+      .catch(() => {
+        /* Watch-only xpub accounts are optional until the wallet is unlocked. */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [getWatchOnlyXpubs])
 
   const addWatch = async () => {
     if (!watchAddress.trim()) return
@@ -104,6 +135,109 @@ export default function SettingsPage() {
       setWatchMessage('Watch-only address removed.')
     } catch (error) {
       setWatchError(formatInvokeError(error, 'Could not remove the watch-only address'))
+    }
+  }
+
+  const refreshXpubs = async () => {
+    try {
+      setXpubAccounts(await getWatchOnlyXpubs())
+    } catch {
+      /* Keep the last visible list if refresh fails. */
+    }
+  }
+
+  const addXpub = async () => {
+    const xpub = xpubInput.trim()
+    if (!xpub) return
+    setXpubBusy(true)
+    setXpubError('')
+    setXpubMessage('')
+    let added = false
+    try {
+      await addWatchOnlyXpub(xpub, xpubLabel.trim() || undefined)
+      added = true
+      setXpubInput('')
+      setXpubLabel('')
+      await refreshXpubs()
+    } catch (error) {
+      setXpubError(formatInvokeError(error, 'Could not add the watch-only xpub'))
+    }
+    if (added) {
+      try {
+        const result = await scanWatchOnlyXpub(xpub)
+        await refreshXpubs()
+        setXpubMessage(
+          `Watch-only xpub added. Scan found ${result.receiveUsed.length} receive and ${result.changeUsed.length} change address(es); next receive index ${result.receiveNext}, change index ${result.changeNext}.`
+        )
+      } catch (error) {
+        setXpubError(
+          formatInvokeError(error, 'Watch-only xpub added, but the scan failed')
+        )
+      }
+    }
+    setXpubBusy(false)
+  }
+
+  const removeXpub = async (xpub: string) => {
+    setXpubBusy(true)
+    setXpubError('')
+    setXpubMessage('')
+    try {
+      await removeWatchOnlyXpub(xpub)
+      await refreshXpubs()
+      setXpubMessage('Watch-only xpub removed.')
+    } catch (error) {
+      setXpubError(formatInvokeError(error, 'Could not remove the watch-only xpub'))
+    } finally {
+      setXpubBusy(false)
+    }
+  }
+
+  const scanXpub = async (xpub: string) => {
+    setXpubBusy(true)
+    setXpubError('')
+    setXpubMessage('')
+    try {
+      const result = await scanWatchOnlyXpub(xpub)
+      await refreshXpubs()
+      setXpubMessage(
+        `Watch-only scan found ${result.receiveUsed.length} receive and ${result.changeUsed.length} change address(es); next receive index ${result.receiveNext}, change index ${result.changeNext}.`
+      )
+    } catch (error) {
+      setXpubError(formatInvokeError(error, 'Could not scan the watch-only xpub'))
+    } finally {
+      setXpubBusy(false)
+    }
+  }
+
+  const generateXpubAddress = async (xpub: string, change: boolean) => {
+    setXpubBusy(true)
+    setXpubError('')
+    setXpubMessage('')
+    try {
+      const address = await generateWatchOnlyXpubAddress(xpub, change)
+      await refreshXpubs()
+      setXpubMessage(
+        `Generated watched ${change ? 'change' : 'receive'} address ${address}.`
+      )
+    } catch (error) {
+      setXpubError(
+        formatInvokeError(error, 'Could not generate a watched address')
+      )
+    } finally {
+      setXpubBusy(false)
+    }
+  }
+
+  const exportXpub = async () => {
+    setHdBusy(true)
+    setHdError('')
+    try {
+      setHdXpub(await exportHdXpub())
+    } catch (error) {
+      setHdError(formatInvokeError(error, 'Could not export the account xpub'))
+    } finally {
+      setHdBusy(false)
     }
   }
 
@@ -142,6 +276,7 @@ export default function SettingsPage() {
     setHdError('')
     setHdMessage('')
     setHdPhrase('')
+    setHdXpub('')
     let stopped = false
     let enabled = false
     try {
@@ -182,6 +317,7 @@ export default function SettingsPage() {
     setHdError('')
     setHdMessage('')
     setHdPhrase('')
+    setHdXpub('')
     let stopped = false
     let restored = false
     let restartFailed = false
@@ -487,6 +623,102 @@ export default function SettingsPage() {
               ))}
             </div>
           )}
+          <div className="border-t border-navy-800 pt-3 space-y-3">
+            <div>
+              <p className="text-xs text-gray-300">Watch-only account (xpub)</p>
+              <p className="text-[11px] text-gray-400">
+                Import an account-level xpub at m/44'/198'/0'. Derivation is public-only
+                and can never sign or spend.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                aria-label="Watch-only xpub"
+                className="input-field font-mono text-xs flex-1 min-w-[16rem]"
+                placeholder="xpub…"
+                value={xpubInput}
+                onChange={event => setXpubInput(event.target.value)}
+                disabled={xpubBusy}
+              />
+              <input
+                aria-label="Watch-only xpub label"
+                className="input-field text-xs w-40"
+                placeholder="Label (optional)"
+                value={xpubLabel}
+                onChange={event => setXpubLabel(event.target.value)}
+                disabled={xpubBusy}
+              />
+              <button
+                type="button"
+                className="btn-secondary text-xs"
+                onClick={() => void addXpub()}
+                disabled={xpubBusy || !xpubInput.trim()}
+              >
+                {xpubBusy ? 'Working…' : 'Add xpub'}
+              </button>
+            </div>
+            {xpubError && <p className="text-xs text-red-400">{xpubError}</p>}
+            {xpubMessage && <p className="text-xs text-emerald-400">{xpubMessage}</p>}
+            {xpubAccounts.length > 0 && (
+              <div className="space-y-2">
+                {xpubAccounts.map(account => (
+                  <div
+                    key={account.xpub}
+                    className="rounded-lg border border-navy-700/40 bg-navy-800/40 p-2.5 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs text-gray-300">
+                          {account.label ?? 'Watch-only account'}
+                        </p>
+                        <p className="font-mono text-[11px] text-sky-300 break-all">
+                          {account.xpub}
+                        </p>
+                        <p className="text-[11px] text-gray-400">
+                          Next receive index {account.receiveNext}, change index{' '}
+                          {account.changeNext}.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary text-xs"
+                        onClick={() => void removeXpub(account.xpub)}
+                        disabled={xpubBusy}
+                      >
+                        Remove xpub
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="btn-secondary text-xs"
+                        onClick={() => void scanXpub(account.xpub)}
+                        disabled={xpubBusy}
+                      >
+                        Scan xpub
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary text-xs"
+                        onClick={() => void generateXpubAddress(account.xpub, false)}
+                        disabled={xpubBusy}
+                      >
+                        New watched receive
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary text-xs"
+                        onClick={() => void generateXpubAddress(account.xpub, true)}
+                        disabled={xpubBusy}
+                      >
+                        New watched change
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -530,7 +762,46 @@ export default function SettingsPage() {
                 >
                   {hdBusy ? 'Scanning…' : 'Scan HD addresses'}
                 </button>
+                <button
+                  type="button"
+                  className="btn-secondary text-xs"
+                  onClick={() => void exportXpub()}
+                  disabled={hdBusy}
+                >
+                  Export account xpub
+                </button>
               </div>
+              {hdXpub && (
+                <div className="rounded-lg border border-navy-700/40 bg-navy-800/40 p-3 space-y-2">
+                  <p className="text-xs text-amber-300">
+                    Account xpub (public). Share it only with watch-only wallets; it
+                    can watch balances but cannot spend.
+                  </p>
+                  <textarea
+                    aria-label="HD account xpub"
+                    readOnly
+                    className="input-field font-mono text-xs w-full"
+                    rows={2}
+                    value={hdXpub}
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn-secondary text-xs"
+                      onClick={() => void copy(hdXpub, 'HD account xpub')}
+                    >
+                      {copied === 'HD account xpub' ? 'Copied' : 'Copy xpub'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary text-xs"
+                      onClick={() => setHdXpub('')}
+                    >
+                      Hide
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
