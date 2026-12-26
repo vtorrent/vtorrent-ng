@@ -19,18 +19,20 @@ New hot-wallet imports encrypt the WIF and optional TOTP secret together, so
 2FA remains enforced after restart. Older WIF-only files remain readable, but
 they contain no saved TOTP configuration: re-import with the original TOTP
 secret to persist 2FA. Old binaries cannot unlock the new encrypted payload.
-`HotWalletData` version 4 stores per-network encrypted chat secrets and
-public-only watch-only addresses/xpub accounts alongside the WIF, PQ seed, and
-TOTP state. New hot-wallet imports always write v4. Any successful
-authenticated verification of an existing v1/v2/v3 JSON payload (unlock,
-import overwrite, or another authenticated wallet operation such as send,
-swap, or watch-only management) upgrades it to v4 and persists the migration;
-RPC chat-secret persistence also writes v4. Existing v1-v3 JSON payloads remain
-readable by current binaries, but older daemons that only accept v1/v2/v3
-cannot unlock a v4 `wallet.json` — including one written by a fresh import or
-an authenticated operation before any watch-only data exists. RPC watch-only
-storage is public-only (addresses and xpubs); mnemonic/HD-key import is
-intentionally unsupported over RPC.
+`HotWalletData` version 5 stores per-network encrypted chat secrets,
+public-only watch-only addresses/xpub accounts, and additional spendable
+hot-wallet key entries (`extra_keys`: WIF plus optional label) alongside the
+primary WIF, PQ seed, and TOTP state. New hot-wallet imports always write v5.
+Any successful authenticated verification of an existing v1/v2/v3/v4 JSON
+payload (unlock, import overwrite, or another authenticated wallet operation
+such as send, swap, watch-only management, or address import/remove) upgrades
+it to v5 and persists the migration; RPC chat-secret persistence also writes
+v5. Existing v1-v4 JSON payloads remain readable by current binaries, but older
+daemons that only accept v1/v2/v3/v4 cannot unlock a v5 `wallet.json` —
+including one written by a fresh import or an authenticated operation before
+any watch-only or extra-key data exists. RPC watch-only storage is public-only
+(addresses and xpubs); mnemonic/HD-key import is intentionally unsupported
+over RPC.
 
 ---
 
@@ -136,8 +138,9 @@ Returns fee estimate in sat/vB.
 
 ### GET /api/v1/wallet/balance
 
-Returns the confirmed and unconfirmed balance of the hot wallet's `V…` and `Q…`
-UTXOs, plus the amount currently at the staking address.
+Returns the confirmed and unconfirmed balance of all spendable hot-wallet
+`V…` and `Q…` addresses (the primary key plus any additional keys), plus the
+amount currently at the staking address.
 
 **Response:**
 ```json
@@ -156,14 +159,35 @@ staking, holding-qualified, or unconfirmed funds.
 
 ### GET /api/v1/wallet/addresses
 
-Returns the hot wallet's `V…` and `Q…` addresses with their confirmed balances,
-plus watched entries from the public watch-only list. Each entry includes
+Returns the primary hot-wallet `V…` and `Q…` addresses, every additional
+spendable key's `V…` and `Q…` addresses, and watched entries from the public
+watch-only list, with confirmed balances and labels. Each entry includes
 `watch_only` (`false` for spendable `V…`/`Q…` addresses, `true` for watched
 addresses). Watched entries remain visible in-process while the wallet is
 locked after an unlock/import; after a daemon restart they become visible when
 the encrypted hot wallet is unlocked or authenticated by a watch-only mutation.
 
-### Watch-only addresses and xpubs (hot wallet v4)
+### Multi-address spendable keys (hot wallet v5)
+
+All mutation endpoints require the hot-wallet `passphrase` (and `otp_code`
+when 2FA is enabled), persist changes into encrypted `wallet.json`, and derive
+a deterministic `Q…` address for each imported WIF.
+
+- `POST /api/v1/wallet/address/import` — body `{wif, label?, passphrase, otp_code?}`; validates the WIF, rejects duplicate keys/addresses (including the primary key), removes matching watch-only entries, and returns `{address, pq_address, label, success: true}`. Import while locked updates the encrypted payload only; extra-key WIFs are loaded into memory only on unlock and are cleared on lock/expiry.
+- `POST /api/v1/wallet/address/remove` — body `{address, passphrase, otp_code?}`; removes an additional spendable key (matched by its `V…` or `Q…` address) and returns `{ "removed": true }`. Refuses the primary key, the active staking address, confirmed UTXOs, or pending mempool outputs for the key's addresses.
+
+Additional keys are included in `/wallet/balance`, `/wallet/addresses`,
+`/wallet/send`, `/wallet/fund-cold-stake`, `/wallet/consolidation`, wallet
+history/activity/statements/earnings, holding-qualification checks, and
+staking ownership/auto-resume. Sends, cold-stake funding, and consolidation
+collect UTXOs across all spendable addresses and sign with all WIF/PQ keys;
+`V…` change returns to the primary `V…` address and `Q…` recipient change to
+the primary `Q…` address. Swap/DEX/governance/torrent/chat/incentive and
+message-proof identity flows remain bound to the primary key; `/wallet/utxos`
+defaults to the primary `V…` address unless `?address=` is supplied, and
+`/wallet/preview` remains primary-key scoped.
+
+### Watch-only addresses and xpubs (hot wallet v4+)
 
 All mutation endpoints require the hot-wallet `passphrase` (and `otp_code`
 when 2FA is enabled) and persist changes into the encrypted `wallet.json`.
