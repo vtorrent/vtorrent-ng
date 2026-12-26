@@ -317,7 +317,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,632 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,636 passed, 0 failed, 15 ignored across 76 targets**.
 - RPC multi-address hot wallet v5: encrypted `extra_keys`, authenticated
   address import/remove endpoints, multi-key balance/address listing/send/
   consolidation/cold-stake/staking/history, watch-only cleanup, and
@@ -327,6 +327,14 @@ claim more than the shipped code.
   public-only address listing metadata, multi-key preview with exact P2PQH input
   sizing/Q-recipient change/staking-reserve mirroring, default all-key UTXO and
   stake-health aggregation, and uncompressed WIF rejection.
+- Fresh-address consolidation and proposal policy: `Wallet::fresh_receive_address`
+  (next HD receive address when HD is enabled, otherwise a new random key),
+  authenticated RPC fresh-address quote persisting a v5 extra key and cleaning
+  matching watch-only entries, confirm bound to the quoted destination, and a
+  local `consolidation-policy.json` sidecar (`0600`, atomic, validated defaults
+  with disabled fallback) exposed through GET/POST policy routes and desktop
+  commands; the UI shows a threshold proposal banner and fee-cap warning and
+  never auto-sends.
 - Wallet scan optimization: main-chain output-script activity index maintained
   across reorgs/rollbacks (pruned-body safe) plus lazy gap-batch HD/xpub
   derivation; tests cover pruned-history discovery and reorg index updates.
@@ -378,7 +386,7 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **390 tests**, including the earnings summary/CSV helper, period
+- Frontend: **392 tests**, including the earnings summary/CSV helper, period
   statement panel, Activity full-history exports, browser/desktop private save
   flow, Discover local favorites/watchlist persistence and filters, watch-only
   balance separation/management and selector filtering, watch-only xpub
@@ -401,21 +409,23 @@ claim more than the shipped code.
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
   and restored the index after a restart.
-- Desktop settlement and tools: **221 Tauri tests**, including the
+- Desktop settlement and tools: **222 Tauri tests**, including the
   journal/ledger/intents/worker, period statement/export and private export
-  file commands, stake-health, quote-bound dust-consolidation (including 2FA
-  and minimum-output rejection), HD enable/restore/generate/scan, watch-only
+  file commands, stake-health, quote-bound dust-consolidation (including 2FA,
+  minimum-output rejection, fresh-address persistence, and proposal policy
+  commands), HD enable/restore/generate/scan, watch-only
   xpub import/scan/generate/remove and HD xpub export, wallet safety
   (node-stopped and BTC-state refusal guards), and payment-request persistence
   commands, startup reconciliation, the removal guard, the stop/app-exit
   flush, creator/tracker/adopt command validation, stale tracker cleanup, and
   persisted settlement limits.
-- UI: **390 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+- UI: **392 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
   chunk warnings only), including the period statement, Activity export,
   Discover favorites/watchlist, watch-only settings/balance/count separation
   and xpub management, HD wallet setup/restore/generate/scan and xpub export,
-  stake-health, and quote-bound dust-consolidation panels, creator, adoption,
-  tracker, catalog, SelectField and settings panels.
+  stake-health, proposal-policy banner/fee-warning and fresh-address controls,
+  and quote-bound dust-consolidation panels, creator, adoption, tracker,
+  catalog, SelectField and settings panels.
 - Torrent tools: **38 tests** in `tools/torrent-tools`, including real HTTP
   tracker security tests, TLS and certificate reload, per-label rate limits,
   token validation, and the 2-seeder/1-leecher swarm.

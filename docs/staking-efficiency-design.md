@@ -1,6 +1,11 @@
 # Staking Efficiency & Coin Management — Design
 
-Status: DRAFT (no consensus change; wallet + RPC + UI)
+Status: PARTIAL (no consensus change; wallet + RPC + UI). Stake health,
+quote-bound confirmed dust consolidation, fresh-address consolidation, and an
+opt-in local proposal policy are implemented (`a2244261`, `777540ab`,
+`c5ad1ada`, `57da3826`, `5e8190d2`, `9adbbf6e`, `c38c3ab4`, `6d72e73b`).
+Automatic execution is intentionally not shipped: policies only propose a
+preview and never sign, broadcast, or spend silently.
 Scope: `vtorrent-wallet` (coin selection/consolidation), `vtorrent-rpc`, UI.
 Motivation: staking weight is per-UTXO and gated by `MIN_STAKE_AMOUNT`, but the
 wallet accumulates many small UTXOs (torrent payments, swap outputs, claims,
@@ -46,14 +51,22 @@ There is no tooling to see or fix this.
 - Rewards are already re-locked by the coinstake (stake + reward), so the
   staking UTXO compounds automatically. The gap is **wallet-level** UTXOs
   (payments, claims) that sit idle.
-- Optional **auto-consolidate** policy: when dust/idle UTXOs exceed a threshold,
-  propose (or, opt-in, perform) a consolidation — never silently, since it costs
-  a fee and resets age.
+- Optional **proposal policy**: a local `consolidation-policy.json` sidecar
+  (`0600`, atomic; disabled by default) with `min_dust_utxos` (`1..=256`),
+  `max_fee_rate` (`1..=10000` sat/vbyte), and `fresh_address`. When enabled and
+  the dust count meets the threshold, the UI surfaces a proposal and warns when
+  the quote fee rate exceeds the cap. Automatic execution is intentionally not
+  shipped: the policy never signs, broadcasts, or spends silently, since
+  consolidation costs a fee and resets age.
 
 ### 2.4 RPC
 
-- `get_stake_health` (UTXO eligibility, ages, dust), `consolidate_utxos`
-  (build the self-send), reusing the wallet-service payment builder.
+- `get_stake_health` (UTXO eligibility, ages, dust), consolidation quote/confirm
+  endpoints (`/api/v1/wallet/consolidation/quote` with optional
+  `{fresh_address, passphrase?, otp_code?}`, `/wallet/consolidation` bound to
+  the quoted destination), and `/api/v1/wallet/consolidation/policy` GET/POST
+  for the proposal-only local sidecar, reusing the wallet-service payment
+  builder.
 
 ## 3. Adversarial review
 

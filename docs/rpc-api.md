@@ -295,27 +295,56 @@ key is derived from the imported WIF and installed on unlock.
 
 ### POST /api/v1/wallet/consolidation/quote
 
-Requires an unlocked wallet. Selects spendable dust UTXOs (at or above the dust
-threshold and below the minimum stake amount, capped at 256 inputs) across the
-hot wallet's `V…` and `Q…` addresses, excluding mempool-spent and governance
-vote-locked outputs, and returns a read-only quote: `destination` (the
-hot-wallet change address), `inputs`, `input_count`, `input_sats`, `fee_sats`,
+Requires an unlocked wallet. Accepts a JSON body
+`{fresh_address?, passphrase?, otp_code?}` (all fields optional; `{}` retains
+the legacy behavior and quotes to the hot-wallet change address). With
+`fresh_address: true`, an authenticated request generates and persists a fresh
+receive address before quoting: the RPC path requires `passphrase` (and
+`otp_code` when 2FA is enabled), adds a new encrypted v5 extra key labeled
+`Consolidation`, removes matching watch-only entries, and uses that key's `V…`
+address as `destination`. The desktop `quote_consolidation` command uses the
+next HD receive address when HD is enabled, otherwise a new random key, and
+persists the same way.
+
+Selects spendable dust UTXOs (at or above the dust threshold and below the
+minimum stake amount, capped at 256 inputs) across the hot wallet's `V…` and
+`Q…` addresses, excluding mempool-spent and governance vote-locked outputs, and
+returns a read-only quote: `destination` (the change address or freshly
+generated address), `inputs`, `input_count`, `input_sats`, `fee_sats`,
 `fee_rate`, `output_sats`, `min_stake_amount_sats`, `meets_minimum`, `warning`,
 and a single-use `quote_id` with `expires_at` (300 seconds). No transaction is
 signed or broadcast. If the post-fee output is below the minimum stake amount,
 `meets_minimum` is false and confirmation is rejected.
 
+### GET/POST /api/v1/wallet/consolidation/policy
+
+Read or replace the local proposal policy sidecar `consolidation-policy.json`
+in the wallet directory (`0600`, atomic rename). Like other wallet routes it is
+in the protected API family and requires the configured `X-Api-Key`, but it
+does not require an unlocked wallet or passphrase. Policy fields: `enabled`
+(default `false`), `min_dust_utxos` (default `2`, valid `1..=256`),
+`max_fee_rate` in sat/vbyte (default `10`, valid `1..=10000`), and
+`fresh_address` (default `true`; the desktop fresh-address checkbox default).
+A missing, corrupt, or invalid sidecar falls back to the disabled defaults.
+POST validates and persists the policy and returns it. The policy is
+proposal-only: it never signs, broadcasts, or spends automatically; the UI only
+surfaces a threshold proposal, a fee-cap warning, and the fresh-address default.
+
 ### POST /api/v1/wallet/consolidation
 
 Requires an unlocked wallet, `quote_id` from a fresh quote, and an explicit
-`confirm: true`, plus `passphrase` and `otp_code` when 2FA is enabled.
-Re-selects fresh dust UTXOs, rejects an expired, reused, missing, or mismatched
-quote (changed inputs or fees), rejects an output below the minimum stake
-amount, builds and signs one self-send output to the destination with no
-change, verifies the transaction matches the quote, admits it to the mempool,
-and relays it. Response: `txid`, `destination`, `input_count`, `input_sats`,
-`fee_sats`, `output_sats`. Consolidation is never automatic; the desktop app
-exposes `quote_consolidation` and `consolidate_dust` with the same contract.
+`confirm: true`, plus `passphrase` and `otp_code` when 2FA is enabled. The
+request carries no destination field; the stored pending quote's destination —
+including a freshly generated address — is used for the re-quote, validation,
+and build. Re-selects fresh dust UTXOs, rejects an expired, reused, missing, or
+mismatched quote (changed inputs or fees), rejects an output below the minimum
+stake amount, builds and signs one self-send output to the quoted destination
+with no change, verifies the transaction matches the quote, admits it to the
+mempool, and relays it. Response: `txid`, `destination`, `input_count`,
+`input_sats`, `fee_sats`, `output_sats`. Consolidation is never automatic; the
+desktop app exposes `quote_consolidation`, `consolidate_dust`,
+`get_consolidation_policy`, and `set_consolidation_policy` with the same
+contract.
 
 ### POST /api/v1/wallet/unlock
 
