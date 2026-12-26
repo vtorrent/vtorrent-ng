@@ -3,7 +3,7 @@ use serde::Serialize;
 use tauri::State;
 
 use vtorrent_migrate::extractor::extract_wallet;
-use vtorrent_wallet::wallet::Wallet;
+use vtorrent_wallet::wallet::{Wallet, WatchOnlyXpub};
 
 use crate::{
     error::{Result, TauriError},
@@ -701,10 +701,77 @@ pub fn remove_watch_only_address(state: State<'_, AppState>, address: String) ->
 }
 
 #[tauri::command]
+pub fn get_watch_only_xpubs(state: State<'_, AppState>) -> Result<Vec<WatchOnlyXpub>> {
+    let guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
+    Ok(wallet.watch_only_xpubs().to_vec())
+}
+
+#[tauri::command]
+pub fn add_watch_only_xpub(
+    state: State<'_, AppState>,
+    xpub: String,
+    label: Option<String>,
+) -> Result<WatchOnlyXpub> {
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    let entry = wallet
+        .add_watch_only_xpub(&xpub, label.as_deref())
+        .map_err(TauriError::from)?;
+    persist_wallet(&state, wallet)?;
+    Ok(entry)
+}
+
+#[tauri::command]
+pub fn remove_watch_only_xpub(state: State<'_, AppState>, xpub: String) -> Result<bool> {
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    let removed = wallet.remove_watch_only_xpub(&xpub);
+    if removed {
+        persist_wallet(&state, wallet)?;
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn generate_watch_only_xpub_address(
+    state: State<'_, AppState>,
+    xpub: String,
+    change: Option<bool>,
+) -> Result<AddressInfo> {
+    let mut guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_mut().ok_or(TauriError::WalletNotInitialized)?;
+    let chain = if change.unwrap_or(false) {
+        vtorrent_wallet::hd::HdChain::Change
+    } else {
+        vtorrent_wallet::hd::HdChain::Receive
+    };
+    let entry = wallet
+        .generate_watch_only_xpub_address(&xpub, chain)
+        .map_err(TauriError::from)?;
+    persist_wallet(&state, wallet)?;
+    Ok(AddressInfo {
+        address: entry.address,
+        label: entry.label.unwrap_or_else(|| "Watch-only".into()),
+        balance: entry.balance,
+        is_legacy_import: false,
+        kind: "watch-only".into(),
+        watch_only: true,
+    })
+}
+
+#[tauri::command]
 pub fn get_hd_status(state: State<'_, AppState>) -> Result<vtorrent_wallet::hd::HdWalletStatus> {
     let guard = state.wallet.lock().unwrap();
     let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
     Ok(wallet.hd_status())
+}
+
+#[tauri::command]
+pub fn export_hd_xpub(state: State<'_, AppState>) -> Result<String> {
+    let guard = state.wallet.lock().unwrap();
+    let wallet = guard.as_ref().ok_or(TauriError::WalletNotInitialized)?;
+    wallet.export_hd_xpub().map_err(TauriError::from)
 }
 
 fn ensure_node_stopped_for_hd(
@@ -898,6 +965,34 @@ pub fn generate_hd_address(
         kind: "p2pkh".into(),
         watch_only: false,
     })
+}
+
+#[tauri::command]
+pub async fn scan_watch_only_xpub(
+    state: State<'_, AppState>,
+    xpub: String,
+    gap_limit: Option<u32>,
+) -> Result<vtorrent_wallet::hd::HdScanResult> {
+    let chain = {
+        let guard = state.node.lock().await;
+        guard
+            .as_ref()
+            .ok_or_else(|| TauriError::NodeError("Node not running".into()))?
+            .rpc_state
+            .chain
+            .clone()
+    };
+    let chain = chain.lock().await;
+    let _selection = state.lock_wallet_selection()?;
+    let mut wallet_guard = state.wallet.lock().unwrap();
+    let wallet = wallet_guard
+        .as_mut()
+        .ok_or(TauriError::WalletNotInitialized)?;
+    let result = wallet
+        .scan_watch_only_xpub(&xpub, &chain, gap_limit)
+        .map_err(TauriError::from)?;
+    persist_wallet(&state, wallet)?;
+    Ok(result)
 }
 
 #[tauri::command]

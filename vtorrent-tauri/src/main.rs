@@ -31,12 +31,18 @@ fn main() {
             // Address management
             commands::generate_address,
             commands::get_hd_status,
+            commands::export_hd_xpub,
             commands::enable_hd_wallet,
             commands::restore_hd_wallet,
             commands::generate_hd_address,
             commands::scan_hd_wallet,
             commands::add_watch_only_address,
             commands::remove_watch_only_address,
+            commands::get_watch_only_xpubs,
+            commands::add_watch_only_xpub,
+            commands::remove_watch_only_xpub,
+            commands::scan_watch_only_xpub,
+            commands::generate_watch_only_xpub_address,
             commands::get_addresses,
             // 2FA security
             commands::enable_2fa,

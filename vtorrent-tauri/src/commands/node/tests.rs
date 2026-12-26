@@ -877,6 +877,143 @@ fn hd_wallet_enable_creates_receive_address_and_status() {
 }
 
 #[tokio::test]
+async fn hd_export_and_watch_only_xpub_commands_stay_public_and_persist() {
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::TempDir::new().unwrap();
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let mnemonic = vtorrent_wallet::hd::Mnemonic::from_phrase(phrase).unwrap();
+    let xpub = "xpub6CtjAbob73tijYg9GjXukXKoUeF4ciuS1Adr7YucbJGKJUrGr3EjaZTrMfnRRBjGQ2DzaLpURxWuSf3YWhNoWPEHvwtewFfDdYDvazkSBpf";
+
+    let hd_path = dir.path().join("hd.vtr");
+    let mut hd_wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    hd_wallet.restore_hd_mnemonic(phrase).unwrap();
+    hd_wallet.save(&hd_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(hd_wallet);
+    *state.wallet_path.lock().unwrap() = Some(hd_path);
+    assert_eq!(
+        crate::commands::wallet::export_hd_xpub(state.clone()).unwrap(),
+        xpub
+    );
+
+    let watch_path = dir.path().join("watch.vtr");
+    let watch_wallet = vtorrent_wallet::wallet::Wallet::create("test-pass").unwrap();
+    watch_wallet.save(&watch_path).unwrap();
+    *state.wallet.lock().unwrap() = Some(watch_wallet);
+    *state.wallet_path.lock().unwrap() = Some(watch_path.clone());
+    assert!(crate::commands::wallet::get_watch_only_xpubs(state.clone())
+        .unwrap()
+        .is_empty());
+    assert!(crate::commands::wallet::add_watch_only_xpub(
+        state.clone(),
+        "not-an-xpub".into(),
+        None
+    )
+    .is_err());
+    let account = crate::commands::wallet::add_watch_only_xpub(
+        state.clone(),
+        xpub.into(),
+        Some("Treasury".into()),
+    )
+    .unwrap();
+    assert_eq!(account.xpub, xpub);
+    assert_eq!(account.label.as_deref(), Some("Treasury"));
+    assert_eq!(account.receive_next, 0);
+
+    let rpc = vtorrent_rpc::state::AppState::new();
+    {
+        let mut chain = rpc.chain.lock().await;
+        *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+        for (hd_chain, index) in [
+            (vtorrent_wallet::hd::HdChain::Receive, 0),
+            (vtorrent_wallet::hd::HdChain::Receive, 5),
+            (vtorrent_wallet::hd::HdChain::Change, 1),
+        ] {
+            let address = mnemonic.derive_vtr_key(hd_chain, index).unwrap().address;
+            chain.mint_to_address(&address, 10_000_000).unwrap();
+        }
+    }
+    let (stop, _stop_rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc,
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+
+    let scanned = crate::commands::wallet::scan_watch_only_xpub(state.clone(), xpub.into(), None)
+        .await
+        .unwrap();
+    assert_eq!(scanned.receive_used, vec![0, 5]);
+    assert_eq!(scanned.change_used, vec![1]);
+    assert_eq!(scanned.receive_next, 6);
+    assert_eq!(scanned.change_next, 2);
+    let addresses = crate::commands::wallet::get_addresses(state.clone())
+        .await
+        .unwrap();
+    let watched: Vec<_> = addresses.iter().filter(|entry| entry.watch_only).collect();
+    assert_eq!(watched.len(), 3);
+    assert!(watched.iter().all(|entry| entry.balance == 10_000_000));
+    assert!(watched.iter().all(|entry| entry.kind == "watch-only"));
+    assert!(watched
+        .iter()
+        .any(|entry| entry.label == "Treasury Receive #5"));
+
+    let next_receive = crate::commands::wallet::generate_watch_only_xpub_address(
+        state.clone(),
+        xpub.into(),
+        Some(false),
+    )
+    .unwrap();
+    assert_eq!(next_receive.label, "Treasury Receive #6");
+    assert!(next_receive.watch_only);
+    assert_eq!(next_receive.kind, "watch-only");
+    assert_eq!(
+        next_receive.address,
+        mnemonic
+            .derive_vtr_key(vtorrent_wallet::hd::HdChain::Receive, 6)
+            .unwrap()
+            .address
+    );
+    let next_change = crate::commands::wallet::generate_watch_only_xpub_address(
+        state.clone(),
+        xpub.into(),
+        Some(true),
+    )
+    .unwrap();
+    assert_eq!(next_change.label, "Treasury Change #2");
+    let xpubs = crate::commands::wallet::get_watch_only_xpubs(state.clone()).unwrap();
+    assert_eq!(xpubs.len(), 1);
+    assert_eq!(xpubs[0].receive_next, 7);
+    assert_eq!(xpubs[0].change_next, 3);
+
+    let reloaded = vtorrent_wallet::wallet::Wallet::load(&watch_path, "test-pass", None).unwrap();
+    assert_eq!(reloaded.watch_only_xpubs().len(), 1);
+    assert_eq!(reloaded.watch_only_xpubs()[0].receive_next, 7);
+    assert_eq!(reloaded.watch_only_xpubs()[0].change_next, 3);
+    assert_eq!(reloaded.watch_only_entries().len(), 5);
+    assert_eq!(reloaded.all_wifs().len(), reloaded.key_count());
+
+    assert!(crate::commands::wallet::remove_watch_only_xpub(state.clone(), xpub.into()).unwrap());
+    assert!(crate::commands::wallet::get_watch_only_xpubs(state.clone())
+        .unwrap()
+        .is_empty());
+    let addresses = crate::commands::wallet::get_addresses(state).await.unwrap();
+    assert!(addresses.iter().all(|entry| !entry.watch_only));
+    let reloaded = vtorrent_wallet::wallet::Wallet::load(&watch_path, "test-pass", None).unwrap();
+    assert!(reloaded.watch_only_xpubs().is_empty());
+    assert!(reloaded.watch_only_entries().is_empty());
+}
+
+#[tokio::test]
 async fn hd_wallet_restore_persists_and_scan_discovers_addresses() {
     use crate::state::{NodeHandle, NodeTasks};
     use tauri::Manager;
