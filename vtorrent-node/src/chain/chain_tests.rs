@@ -5,6 +5,23 @@ use crate::consensus::{check_stake_kernel, compute_pos_reward, compute_stake_mod
 use vtorrent_script::standard::{build_p2pkh, build_p2sh};
 
 fn make_block(prev_hash: [u8; 32], prev_stake_modifier: u64, height: u32) -> Block {
+    make_block_paying(
+        prev_hash,
+        prev_stake_modifier,
+        height,
+        vec![
+            0x76, 0xa9, 0x14, 0xab, 0xcd, 0xef, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0x88, 0xac,
+        ],
+    )
+}
+
+fn make_block_paying(
+    prev_hash: [u8; 32],
+    prev_stake_modifier: u64,
+    height: u32,
+    script_pubkey: Vec<u8>,
+) -> Block {
     let transactions = vec![Transaction {
         version: 1,
         tx_type: TxType::Coinbase,
@@ -16,10 +33,7 @@ fn make_block(prev_hash: [u8; 32], prev_stake_modifier: u64, height: u32) -> Blo
         }],
         outputs: vec![TxOutput {
             value: 1_000_000,
-            script_pubkey: vec![
-                0x76, 0xa9, 0x14, 0xab, 0xcd, 0xef, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0x88, 0xac,
-            ],
+            script_pubkey,
         }],
         lock_time: height, // height is encoded in the first tx's lock_time
         claim_address: None,
@@ -2356,6 +2370,71 @@ fn find_addresses_with_outputs_scans_history_once_and_ignores_unused() {
     assert!(found.contains(first));
     assert!(found.contains(second));
     assert!(!found.contains(unused));
+}
+
+#[test]
+fn find_addresses_with_outputs_survives_pruned_bodies_via_index() {
+    let mut chain = Chain::new_regtest().unwrap();
+    chain.set_max_reorg_depth(4);
+    chain.set_block_body_cache(8);
+    let first = "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k";
+    let other = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+    chain.mint_to_address(other, 100).unwrap();
+    chain.mint_to_address(first, 100).unwrap();
+    for _ in 0..20 {
+        chain.mint_to_address(other, 100).unwrap();
+    }
+    assert!(
+        chain.get_block_at_height(2).is_none(),
+        "history block body should be pruned"
+    );
+    let found = chain.find_addresses_with_outputs(&[first.to_string()]);
+    assert_eq!(found.len(), 1);
+    assert!(found.contains(first));
+}
+
+#[test]
+fn find_addresses_with_outputs_tracks_reorg_script_index() {
+    let mut chain = Chain::new_regtest().unwrap();
+    let genesis_hash = chain.best_hash().unwrap();
+    let genesis_modifier = chain.get_header(&genesis_hash).unwrap().stake_modifier;
+    let hash_a = [0x11u8; 20];
+    let hash_b = [0x22u8; 20];
+    let script_a = vtorrent_script::standard::build_p2pkh(&hash_a)
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let script_b = vtorrent_script::standard::build_p2pkh(&hash_b)
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let address_a = vtorrent_core::address::Address::from_hash160(&hash_a, 70)
+        .unwrap()
+        .to_string();
+    let address_b = vtorrent_core::address::Address::from_hash160(&hash_b, 70)
+        .unwrap()
+        .to_string();
+
+    let main_block = make_block_paying(genesis_hash, genesis_modifier, 1, script_a);
+    assert!(matches!(
+        chain.add_block(main_block).unwrap(),
+        BlockAcceptance::MainChain { .. }
+    ));
+    let found = chain.find_addresses_with_outputs(&[address_a.clone(), address_b.clone()]);
+    assert!(found.contains(&address_a));
+    assert!(!found.contains(&address_b));
+
+    let fork_block = make_block_paying(genesis_hash, genesis_modifier, 1, script_b.clone());
+    let fork_hash = fork_block.hash();
+    let _ = chain.add_block(fork_block).unwrap();
+    let fork_modifier = chain.get_header(&fork_hash).unwrap().stake_modifier;
+    let fork_tip = make_block_paying(fork_hash, fork_modifier, 2, script_b);
+    let _ = chain.add_block(fork_tip).unwrap();
+    assert_eq!(chain.best_height(), 2);
+
+    let found = chain.find_addresses_with_outputs(&[address_a.clone(), address_b.clone()]);
+    assert!(!found.contains(&address_a));
+    assert!(found.contains(&address_b));
 }
 
 #[test]

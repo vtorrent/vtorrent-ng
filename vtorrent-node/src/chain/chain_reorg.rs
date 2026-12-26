@@ -290,17 +290,50 @@ pub(crate) fn rollback_one_block(chain: &mut Chain) -> Result<(Vec<Transaction>,
 pub(crate) fn index_block_transactions(chain: &mut Chain, block_hash: [u8; 32], block: &Block) {
     for (tx_offset, tx) in block.transactions.iter().enumerate() {
         chain.tx_index.insert(tx.txid(), (block_hash, tx_offset));
+        for output in &tx.outputs {
+            if output.script_pubkey.is_empty() {
+                continue;
+            }
+            *chain
+                .script_output_counts
+                .entry(output.script_pubkey.clone())
+                .or_insert(0) += 1;
+        }
     }
 }
 
 pub(crate) fn remove_block_transactions(chain: &mut Chain, block_hash: [u8; 32]) {
-    let txids: Vec<[u8; 32]> = chain
-        .blocks
-        .get(&block_hash)
+    let block = chain.blocks.get(&block_hash).cloned();
+    let txids: Vec<[u8; 32]> = block
+        .as_ref()
         .map(|block| block.transactions.iter().map(Transaction::txid).collect())
         .unwrap_or_default();
     for txid in txids {
         chain.tx_index.remove(&txid);
+    }
+    if let Some(block) = block {
+        for tx in &block.transactions {
+            for output in &tx.outputs {
+                if output.script_pubkey.is_empty() {
+                    continue;
+                }
+                let remove = if let Some(count) =
+                    chain.script_output_counts.get_mut(&output.script_pubkey)
+                {
+                    if *count <= 1 {
+                        true
+                    } else {
+                        *count -= 1;
+                        false
+                    }
+                } else {
+                    false
+                };
+                if remove {
+                    chain.script_output_counts.remove(&output.script_pubkey);
+                }
+            }
+        }
     }
 }
 
@@ -964,6 +997,7 @@ pub(crate) fn reorganize_to(
 )> {
     let height_index = chain.height_index.clone();
     let tx_index = chain.tx_index.clone();
+    let script_output_counts = chain.script_output_counts.clone();
     let utxo_set = chain.utxo_set.clone();
     let claimed_addresses = chain.claimed_addresses.clone();
     let journals = chain.journals.clone();
@@ -982,6 +1016,7 @@ pub(crate) fn reorganize_to(
         Err(error) => {
             chain.height_index = height_index;
             chain.tx_index = tx_index;
+            chain.script_output_counts = script_output_counts;
             chain.utxo_set = utxo_set;
             chain.claimed_addresses = claimed_addresses;
             chain.journals = journals;

@@ -262,6 +262,10 @@ pub struct Chain {
     /// Main-chain transaction index: txid → (containing block hash, transaction offset).
     /// Fork-only transactions are intentionally excluded until their branch becomes active.
     tx_index: HashMap<[u8; 32], ([u8; 32], usize)>,
+    /// Main-chain output-script occurrence counts for address-activity scans.
+    /// Maintained through block acceptance, reorgs, and rollbacks so scans do
+    /// not need to re-read historical block bodies.
+    script_output_counts: HashMap<Vec<u8>, u32>,
     /// UTXO set: (txid, vout) → Utxo.
     utxo_set: BTreeMap<([u8; 32], u32), Utxo>,
     /// Set of legacy addresses that have already been claimed.
@@ -345,6 +349,7 @@ impl Chain {
             utxo_tree: MerkleScratch::new(),
             height_index: Vec::new(),
             tx_index: HashMap::new(),
+            script_output_counts: HashMap::new(),
             utxo_set: BTreeMap::new(),
             claimed_addresses: HashSet::new(),
             journals: VecDeque::new(),
@@ -1382,43 +1387,30 @@ impl Chain {
     }
 
     /// Return the subset of `addresses` that appear in any transaction output
-    /// on the main chain, scanning full history from genesis to tip once.
+    /// on the active main chain.
     ///
     /// Outputs are enough to detect address use even after they are spent,
-    /// unlike a UTXO-only query. Missing pruned block bodies are skipped.
+    /// unlike a UTXO-only query. Uses the maintained output-script activity
+    /// index, so it is independent of pruned block bodies and does not scan
+    /// historical blocks while holding the chain lock.
     pub fn find_addresses_with_outputs(&self, addresses: &[String]) -> HashSet<String> {
         if addresses.is_empty() {
             return HashSet::new();
         }
         let mut seen = HashSet::new();
-        let mut candidates: HashMap<Vec<u8>, String> = HashMap::new();
+        let mut found = HashSet::new();
         for address in addresses {
-            if !seen.insert(address.clone()) {
+            if !seen.insert(address) {
                 continue;
             }
             let script = self.address_to_script(address);
-            if !script.is_empty() {
-                candidates.insert(script, address.clone());
-            }
-        }
-        if candidates.is_empty() {
-            return HashSet::new();
-        }
-        let mut found = HashSet::new();
-        let tip = self.best_height();
-        for height in (0..=tip).rev() {
-            let Some(block) = self.block_at_height_with_source(height) else {
-                continue;
-            };
-            for tx in &block.transactions {
-                for output in &tx.outputs {
-                    if let Some(address) = candidates.get(&output.script_pubkey) {
-                        found.insert(address.clone());
-                        if found.len() == candidates.len() {
-                            return found;
-                        }
-                    }
-                }
+            if !script.is_empty()
+                && self
+                    .script_output_counts
+                    .get(&script)
+                    .is_some_and(|count| *count > 0)
+            {
+                found.insert(address.clone());
             }
         }
         found
