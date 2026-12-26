@@ -185,8 +185,17 @@ spendable addresses and sign with all WIF/PQ keys; `V…` change returns to the
 primary `V…` address and `Q…` recipient change to the primary `Q…` address.
 `/wallet/preview` accepts `V…` or `Q…` recipients, prices P2PQH inputs and
 outputs exactly, and mirrors the send path's staking-reserve selection and
-entire-reserve rejection. Swap/DEX/governance/torrent/chat/incentive and
-message-proof identity flows remain bound to the primary key.
+entire-reserve rejection.
+
+Identity-bound flows resolve the owning signing key across the primary and
+additional hot-wallet keys: DEX orders/cancellation/match use any owned maker
+`V…`/`Q…` key; swaps, claims, refunds, reconciliation and recovery restore the
+key matching the recorded maker/taker addresses (all unlocked keys restore
+their recovery records); governance propose/vote and `/wallet/sign-message`
+accept an optional owned `address` (default primary); torrent add/adopt,
+receipt signing, incentive payments and catalog publication use the session or
+publisher address key; chat address proofs accept any owned `V…` address. Chat
+profiles and chat secrets remain wallet-level per network in this release.
 
 ### Watch-only addresses and xpubs (hot wallet v4+)
 
@@ -606,7 +615,7 @@ Prepares the exact domain-separated address-proof message for an accepted contac
 }
 ```
 
-Signs the prepared message only after verifying the unlocked hot wallet owns `address`, using the wallet message signer (not chat signing keys), and sends it to the accepted contact. Returns `{ "address": "<V…>", "message": "<exact signed message>" }`. A non-owned address returns 400; a locked wallet returns 403. The recipient verifies the signature and expiry and stores the verified address.
+Signs the prepared message only after verifying the unlocked hot wallet owns `address` (primary or additional key), using the wallet message signer (not chat signing keys), and sends it to the accepted contact. Returns `{ "address": "<V…>", "message": "<exact signed message>" }`. A non-owned address returns 400; a locked wallet returns 403. The recipient verifies the signature and expiry and stores the verified address.
 
 ### Errors and limits
 
@@ -727,9 +736,13 @@ Place a new DEX order.
 }
 ```
 
+The maker address must belong to the unlocked wallet (primary or additional
+hot-wallet key); the returned `maker_pq_address` is derived from that key.
+
 ### DELETE /api/v1/dex/order/:id
 
-Cancel a DEX order.
+Cancel a DEX order whose maker address belongs to the unlocked wallet (primary
+or additional key).
 
 ### POST /api/v1/dex/match
 
@@ -747,7 +760,9 @@ Match an open order as the taker and fund the VTR HTLC.
 ```
 
 `taker_pq_address` is the taker's ML-DSA claim key. The maker's refund key is
-recorded in the order (`maker_pq_address`).
+recorded in the order (`maker_pq_address`). The maker funds from the key owning
+the order's `maker_address` (primary or additional hot-wallet key); the
+recorded `maker_pq_address` must match that key.
 
 ---
 
@@ -809,10 +824,12 @@ Add a torrent by magnet link or .torrent file.
 }
 ```
 
-`source_type` is `file` or `magnet`. `wallet_address` is required and must be a
-valid VTR P2PKH address; it is the address the engine signs and addresses
-bandwidth receipts with. A duplicate live info-hash is rejected, and a seeding
-session with a malformed address is rejected.
+`source_type` is `file` or `magnet`. `wallet_address` is required and must be an
+owned VTR address (primary or additional hot-wallet key); it is the address the
+engine signs and addresses bandwidth receipts with, and the matching key is
+used for session incentive payments and catalog publication. A duplicate live
+info-hash is rejected, and a seeding session with a malformed or unowned
+address is rejected.
 
 ### POST /api/v1/torrent/adopt
 
@@ -1100,12 +1117,18 @@ bounded to the most recent 200,000 blocks.
 
 ## Atomic Swap
 
+Swap operations resolve the signing key from the recorded maker/taker `V…`/`Q…`
+addresses across the primary and additional hot-wallet keys. Recovery records
+are encrypted per owning key and all unlocked keys are restored on unlock or
+restart.
+
 ### POST /api/v1/swap/import-btc-funding
 
 Import the taker's confirmed BTC funding terms on the maker's separate node.
 Protected by the configured API key and maker wallet authentication (passphrase
 plus optional TOTP). The local order must exist, hold the maker preimage, and
-belong to the unlocked wallet's `V…` address.
+belong to a `V…` address owned by the unlocked wallet (primary or additional
+key).
 
 **Request:**
 ```json
