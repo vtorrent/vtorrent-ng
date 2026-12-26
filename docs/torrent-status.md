@@ -317,7 +317,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,653 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,655 passed, 0 failed, 15 ignored across 76 targets**.
 - RPC multi-address hot wallet v5: encrypted `extra_keys`, authenticated
   address import/remove endpoints, multi-key balance/address listing/send/
   consolidation/cold-stake/staking/history, watch-only cleanup, and
@@ -326,8 +326,13 @@ claim more than the shipped code.
   claims/refunds/reconciliation/auto-claim, governance and message-signing
   optional address selection, torrent add/receipt signing/incentive payments/
   catalog publication, and chat address proofs; recovery records restore for
-  every unlocked key with cross-key duplicate conflict rejection; chat profiles
-  and chat secrets remain wallet-level per network.
+  every unlocked key with cross-key duplicate conflict rejection.
+- RPC hot-wallet v6 and per-key chat identity: `extra_keys` store per-network
+  encrypted `chat_secrets`, v1-v5 payloads upgrade on authenticated writes,
+  `/api/v1/chat/identity` selects an owned primary/additional V address
+  (lock/expiry/removal clears selection), and chat host/worker resolve the
+  selected identity's profile for status, enable/disable, orphan detection and
+  profile snapshot rebuilds.
 - RPC multi-address hardening: persisted staking-intent removal guard,
   public-only address listing metadata, multi-key preview with exact P2PQH input
   sizing/Q-recipient change/staking-reserve mirroring, default all-key UTXO and

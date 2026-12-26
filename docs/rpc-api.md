@@ -19,20 +19,18 @@ New hot-wallet imports encrypt the WIF and optional TOTP secret together, so
 2FA remains enforced after restart. Older WIF-only files remain readable, but
 they contain no saved TOTP configuration: re-import with the original TOTP
 secret to persist 2FA. Old binaries cannot unlock the new encrypted payload.
-`HotWalletData` version 5 stores per-network encrypted chat secrets,
+`HotWalletData` version 6 stores per-network encrypted primary chat secrets,
 public-only watch-only addresses/xpub accounts, and additional spendable
-hot-wallet key entries (`extra_keys`: WIF plus optional label) alongside the
-primary WIF, PQ seed, and TOTP state. New hot-wallet imports always write v5.
-Any successful authenticated verification of an existing v1/v2/v3/v4 JSON
-payload (unlock, import overwrite, or another authenticated wallet operation
-such as send, swap, watch-only management, or address import/remove) upgrades
-it to v5 and persists the migration; RPC chat-secret persistence also writes
-v5. Existing v1-v4 JSON payloads remain readable by current binaries, but older
-daemons that only accept v1/v2/v3/v4 cannot unlock a v5 `wallet.json` —
-including one written by a fresh import or an authenticated operation before
-any watch-only or extra-key data exists. RPC watch-only storage is public-only
-(addresses and xpubs); mnemonic/HD-key import is intentionally unsupported
-over RPC.
+hot-wallet key entries (`extra_keys`: WIF, optional label, and per-network
+`chat_secrets`) alongside the primary WIF, PQ seed, and TOTP state. New
+hot-wallet imports always write v6. Any successful authenticated verification
+of an existing v1-v5 JSON payload (unlock, import overwrite, or another
+authenticated wallet operation such as send, swap, watch-only management, or
+address import/remove) upgrades it to v6 and persists the migration; RPC
+chat-secret persistence also writes v6. Existing v1-v5 JSON payloads remain
+readable by current binaries, but older daemons that only accept v1-v5 cannot
+unlock a v6 `wallet.json`. RPC watch-only storage is public-only (addresses and
+xpubs); mnemonic/HD-key import is intentionally unsupported over RPC.
 
 ---
 
@@ -195,7 +193,8 @@ their recovery records); governance propose/vote and `/wallet/sign-message`
 accept an optional owned `address` (default primary); torrent add/adopt,
 receipt signing, incentive payments and catalog publication use the session or
 publisher address key; chat address proofs accept any owned `V…` address. Chat
-profiles and chat secrets remain wallet-level per network in this release.
+profiles and per-key chat secrets can be selected per owned `V…` address via
+`/api/v1/chat/identity` (see Chat).
 
 ### Watch-only addresses and xpubs (hot wallet v4+)
 
@@ -480,6 +479,10 @@ Return the compressed hex public key to pin on the offline machine.
 Chat is an online, direct, end-to-end encrypted overlay feature. The daemon starts the same shared runtime as the desktop on every profile. Public testnet enables the overlay; mainnet and legacy `--testnet` disable it when `--isolated` is set; regtest is isolated with no overlay route, so it can only list existing local history and disable chat. RPC clients poll status, messages, and thread summaries; there are no chat WebSocket events. All chat routes are protected by the configured API key and follow the daemon's loopback/no-key rules.
 
 **Data handling.** Contact signing keys, QR invitations, aliases, message bodies, message IDs, thread labels, magnet cards, and proof challenges are sent in JSON request bodies, never in URLs. Request/response bodies and sensitive values are not logged; errors return safe messages without echoing payloads, secrets, or whether an unrelated contact exists. Treat a contact QR and message content as private.
+
+### GET/POST /api/v1/chat/identity
+
+Read or select the active RPC chat identity. `GET` returns `{address, primary_address}`; `POST` accepts `{address}` where a null/empty/primary address resets to the primary key and any other address must be an owned `V…` primary or additional hot-wallet key. Requires an unlocked wallet; selection is runtime-only and cleared on wallet lock/expiry (and when the selected extra key is removed). Each identity uses its own encrypted `chat_secrets` profile; switching identity rebuilds the chat worker profile snapshot so contacts, threads, and messages stay per-key.
 
 ### GET /api/v1/chat/status
 
