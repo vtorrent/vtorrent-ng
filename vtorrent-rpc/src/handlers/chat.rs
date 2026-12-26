@@ -164,7 +164,9 @@ pub async fn set_chat_identity(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ChatIdentityRequest>,
 ) -> RpcResult<Json<ChatIdentityResponse>> {
-    if !state.is_wallet_unlocked().await {
+    let _wallet_operation = state.wallet_operation_lock.lock().await;
+    let _wallet_chat = state.wallet_chat_lock.lock().await;
+    if !state.wallet_unlocked_under_lock().await {
         return Err(RpcError::WalletLocked);
     }
     let primary = state.wallet_change_address.read().await.clone();

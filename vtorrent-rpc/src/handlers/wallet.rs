@@ -698,6 +698,20 @@ async fn commit_hot_wallet_data(
     if state.wallet_unlocked_under_lock().await {
         let extra_keys = build_extra_key_materials(data)?;
         *state.wallet_extra_keys.write().await = extra_keys;
+        let selected = state.chat_identity.read().await.clone();
+        if let Some(address) = selected {
+            let primary = state.wallet_change_address.read().await.clone();
+            let valid = primary.as_deref() == Some(address.as_str())
+                || state
+                    .wallet_extra_keys
+                    .read()
+                    .await
+                    .iter()
+                    .any(|key| key.address == address);
+            if !valid {
+                *state.chat_identity.write().await = None;
+            }
+        }
     }
     Ok(())
 }

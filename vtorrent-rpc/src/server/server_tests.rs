@@ -3703,6 +3703,17 @@ async fn chat_identity_selection_accepts_only_owned_addresses() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
+    let (status, removed) = post_json(
+        app.clone(),
+        "/api/v1/wallet/address/remove",
+        serde_json::json!({"address": extra, "passphrase": MULTI_KEY_PASS}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    let (status, after_removal) = get(app.clone(), "/api/v1/chat/identity").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(after_removal["address"].is_null());
+
     let (status, reset) = post_json(
         app,
         "/api/v1/chat/identity",
