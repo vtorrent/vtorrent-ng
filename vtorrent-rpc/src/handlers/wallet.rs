@@ -616,6 +616,32 @@ async fn commit_hot_wallet_data(
     Ok(())
 }
 
+pub(crate) async fn generate_fresh_consolidation_address(
+    state: &AppState,
+    passphrase: &str,
+    otp_code: Option<&str>,
+) -> RpcResult<String> {
+    mutate_hot_wallet_data(state, passphrase, otp_code, |data| {
+        let material = super::generate_hot_wallet_key_material(Some("Consolidation".into()))?;
+        let existing = hot_wallet_spendable_addresses(data);
+        if existing.contains(&material.address) || existing.contains(&material.pq_address) {
+            return Err(RpcError::Internal(
+                "Generated duplicate consolidation key; retry".into(),
+            ));
+        }
+        let address = material.address;
+        let pq_address = material.pq_address;
+        data.watch_only
+            .retain(|entry| entry.address != address && entry.address != pq_address);
+        data.extra_keys.push(HotWalletExtraKey {
+            wif: material.wif,
+            label: material.label,
+        });
+        Ok(address)
+    })
+    .await
+}
+
 /// POST /api/v1/wallet/address/import
 pub async fn import_wallet_address(
     State(state): State<Arc<AppState>>,

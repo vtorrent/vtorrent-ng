@@ -1795,6 +1795,17 @@ impl Wallet {
         Ok(address)
     }
 
+    /// Generate/persist a fresh receive address for internal wallet flows such
+    /// as consolidation: the next HD receive address when HD is enabled, else a
+    /// newly generated random key.
+    pub fn fresh_receive_address(&mut self, label: &str) -> Result<String> {
+        if self.data.hd.is_some() {
+            self.hd_next_address(crate::hd::HdChain::Receive)
+        } else {
+            self.generate_key(Some(label))
+        }
+    }
+
     /// Export the current HD account's public extended key at `m/44'/198'/0'`.
     pub fn export_hd_xpub(&self) -> Result<String> {
         let hd = self
@@ -2680,6 +2691,40 @@ mod tests {
         assert_eq!(loaded.hd_status().change_next, 1);
         assert!(loaded.is_watch_only_address(&watched));
         assert!(loaded.wif_for_address(&watched).is_none());
+    }
+
+    #[test]
+    fn fresh_receive_address_uses_next_hd_or_new_random_key() {
+        let mut wallet = Wallet::create("test-pass").unwrap();
+        let original = wallet.default_address().unwrap().to_string();
+        let fresh = wallet.fresh_receive_address("Consolidation").unwrap();
+        assert_ne!(fresh, original);
+        assert!(wallet.wif_for_address(&fresh).is_some());
+
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mnemonic = crate::hd::Mnemonic::from_phrase(phrase).unwrap();
+        let mut hd_wallet = Wallet::create("test-pass").unwrap();
+        hd_wallet.restore_hd_mnemonic(phrase).unwrap();
+        let first = hd_wallet.fresh_receive_address("Consolidation").unwrap();
+        assert_eq!(
+            first,
+            mnemonic
+                .derive_vtr_key(crate::hd::HdChain::Receive, 0)
+                .unwrap()
+                .address
+        );
+        assert_eq!(hd_wallet.hd_status().receive_next, 1);
+        let second = hd_wallet.fresh_receive_address("Consolidation").unwrap();
+        assert_eq!(
+            second,
+            mnemonic
+                .derive_vtr_key(crate::hd::HdChain::Receive, 1)
+                .unwrap()
+                .address
+        );
+        assert_eq!(hd_wallet.hd_status().receive_next, 2);
+        assert!(hd_wallet.wif_for_address(&first).is_some());
+        assert!(hd_wallet.wif_for_address(&second).is_some());
     }
 
     #[test]

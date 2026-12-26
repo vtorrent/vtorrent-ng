@@ -312,6 +312,26 @@ pub(crate) fn derive_hot_wallet_v_address(wif: &str) -> RpcResult<String> {
         .map_err(|error| RpcError::Internal(format!("Failed to derive VTR address: {error}")))
 }
 
+pub(crate) fn generate_hot_wallet_key_material(
+    label: Option<String>,
+) -> RpcResult<crate::state::UnlockedHotWalletKey> {
+    use rand::RngCore;
+    use secp256k1::SecretKey;
+    let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+    for _ in 0..1_000 {
+        rand::thread_rng().fill_bytes(&mut *bytes);
+        if SecretKey::from_slice(&*bytes).is_ok() {
+            let key = vtorrent_core::keys::PrivateKey::from_bytes(*bytes, true)
+                .map_err(|error| RpcError::Internal(format!("Generated key invalid: {error}")))?;
+            let wif = key.to_wif(vtorrent_core::network::mainnet::SECRET_KEY_PREFIX);
+            return derive_hot_wallet_key_material(&wif, label);
+        }
+    }
+    Err(RpcError::Internal(
+        "Could not generate wallet key after 1000 attempts".into(),
+    ))
+}
+
 pub(crate) fn derive_hot_wallet_key_material(
     wif: &str,
     label: Option<String>,

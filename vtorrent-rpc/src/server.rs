@@ -197,6 +197,11 @@ pub fn build_router(state: AppState) -> Router {
             post(crate::consolidation::quote_consolidation),
         )
         .route(
+            "/api/v1/wallet/consolidation/policy",
+            get(crate::consolidation::get_consolidation_policy)
+                .post(crate::consolidation::set_consolidation_policy),
+        )
+        .route(
             "/api/v1/wallet/consolidation",
             post(crate::consolidation::consolidate_dust),
         )
