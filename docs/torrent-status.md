@@ -317,7 +317,12 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,625 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,627 passed, 0 failed, 15 ignored across 76 targets**.
+- RPC hot-wallet v4 watch-only parity: protected watch-only address/xpub
+  add/remove/list/scan/generate endpoints, encrypted public-only v4 payload
+  with v1-v3 migration, separate `watch_only` balance/address flags, locked
+  public visibility after unlock/import, and no-spend isolation tests (no RPC
+  mnemonic import).
 - Transmission 4.1.5 interop: **PASS in both directions** on 2026-12-14, with
   MSE/PE active. vTorrent downloaded an 8 MiB torrent from Transmission
   (`encrypted=true`) and seeded the same payload back to Transmission using its

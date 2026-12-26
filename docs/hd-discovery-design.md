@@ -1,10 +1,11 @@
 # HD Account Discovery (Gap-Limit Scan) — Design
 
 Status: PARTIAL IMPLEMENTATION (`86e72855`, `631ae9ee`, `c0a3eb37`,
-`2958099a`, `f83867aa`, `06128446`; no consensus change; desktop wallet
-shipped, RPC hot-wallet watch-only parity pending)
+`2958099a`, `f83867aa`, `06128446`, `5e7c23f1`; no consensus change; desktop
+wallet and RPC hot-wallet watch-only xpub parity shipped, long-scan
+lock-yield/index optimization pending)
 Scope: `vtorrent-wallet` (`hd.rs`, wallet), `vtorrent-node` (read-only history
-query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc` (pending).
+query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc`.
 Motivation: `HdAccount` (`hd.rs:16`) stores only the **mnemonic + word count** —
 there is **no derivation index and no gap-limit scan**. So a restored HD wallet
 cannot find the addresses it previously used (it doesn't know how far the chain
@@ -30,9 +31,11 @@ import (`docs/watch-only-wallets-design.md`).
   receive/change addresses, one-time phrase backup display, and scan. Enable or
   restore stops the node, refuses wallets with legacy/missing/unverifiable or
   recorded BTC state history, and creates initial BTC states for the new seed.
-- RPC hot-wallet watch-only xpub parity and long-scan lock yielding/an address
-  index remain pending. RPC mnemonic/HD-key import is intentionally out of
-  scope for the watch-only parity work.
+- RPC hot-wallet v4 watch-only address/xpub parity is implemented (`5e7c23f1`):
+  encrypted public-only watch entries and xpubs, protected management/scan/
+  generate endpoints, separate watched balance, and no spend path. RPC
+  mnemonic/HD-key import is intentionally out of scope. Long-scan lock
+  yielding/an address index remain pending.
 
 ## 2. Design
 

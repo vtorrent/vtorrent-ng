@@ -47,13 +47,13 @@ capability gaps and their priorities.
 
 | Design | Depends on | Notes |
 |---|---|---|
-| `watch-only-wallets-design.md` | — | **PARTIAL** (`86e72855`, `2958099a`, `f83867aa`, `06128446`): encrypted single-address watch-only entries and v7 encrypted account-level xpub storage, public-only xpub export/import/derive/scan/generate/remove without signing material, separate watched balance/counts, no-sign isolation, desktop management UI, full-history address scan, and UI/desktop tests shipped; RPC hot-wallet parity pending |
+| `watch-only-wallets-design.md` | — | **IMPLEMENTED** (`86e72855`, `2958099a`, `f83867aa`, `06128446`, `5e7c23f1`): encrypted desktop v7 and RPC hot-wallet v4 single-address/xpub watch-only storage, public-only BIP32 derivation/scan/generate/remove, separate watched balances and address flags, no-sign/send isolation, desktop UI, RPC endpoints, full-history scan, and tests shipped; locked watch-only visibility over RPC is in-process after unlock/import (restart requires unlock/auth) |
 | `hardware-wallet-signing-design.md` | watch-only | Signer trait + PSBT-lite |
 | `multisig-wallets-design.md` | hardware-signing | P2SH P2MS; partial signing |
 | `wallet-backup-recovery-design.md` | — | seed vs file; verify; OTP hygiene |
 | `passphrase-rotation-design.md` | backup-recovery | **PARTIAL**: passphrase re-encryption shipped (wallet/RPC/desktop/UI); key rotation sweep pending |
 | `message-signing-design.md` | — | **SHIPPED** (`961710d`): sign/verify-message RPC |
-| `hd-discovery-design.md` | backup-recovery | **PARTIAL** (`86e72855`, `631ae9ee`, `c0a3eb37`, `2958099a`, `f83867aa`, `06128446`): encrypted v7 HD indices, BIP44 VTR derivation, gap-limit receive/change discovery with cached roots and address-only candidate derivation, full-history single-pass output scan, fixed BIP32/BIP44/xpub vectors, public-only account xpub export/derivation, next-index persistence, desktop enable/restore/generate/scan UI, and BTC-seed safety guard (node stopped; legacy/missing/history state refused) shipped; RPC hot-wallet watch-only xpub parity and long-scan lock-yield/index optimization pending (RPC mnemonic import remains intentionally unsupported) |
+| `hd-discovery-design.md` | backup-recovery | **PARTIAL** (`86e72855`, `631ae9ee`, `c0a3eb37`, `2958099a`, `f83867aa`, `06128446`, `5e7c23f1`): encrypted v7 HD indices, BIP44 VTR derivation, gap-limit receive/change discovery with cached roots and address-only candidate derivation, full-history single-pass output scan, fixed BIP32/BIP44/xpub vectors, public-only account xpub export/derivation, next-index persistence, desktop enable/restore/generate/scan UI, RPC hot-wallet v4 watch-only xpub parity, and BTC-seed safety guard (node stopped; legacy/missing/history state refused) shipped; long-scan lock-yield/index optimization pending (RPC mnemonic/HD-key import remains intentionally unsupported) |
 | `transaction-preview-design.md` | — | **SHIPPED** (`1ce1fe3`): `POST /wallet/preview` dry-run |
 
 ## 5. Wallet & UX (Tier 1)

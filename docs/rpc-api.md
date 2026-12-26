@@ -19,15 +19,18 @@ New hot-wallet imports encrypt the WIF and optional TOTP secret together, so
 2FA remains enforced after restart. Older WIF-only files remain readable, but
 they contain no saved TOTP configuration: re-import with the original TOTP
 secret to persist 2FA. Old binaries cannot unlock the new encrypted payload.
-`HotWalletData` version 3 stores per-network encrypted chat secrets alongside
-the WIF, PQ seed, and TOTP state. New hot-wallet imports always write v3. Any
-successful authenticated verification of an existing v1/v2 JSON payload
-(unlock, import overwrite, or another authenticated wallet operation such as
-send or swap) upgrades it to v3 and persists the migration, and RPC
-chat-secret persistence writes v3. Existing v1/v2 JSON payloads remain
-readable by current binaries, but older daemons that only accept v1/v2 cannot
-unlock a v3 `wallet.json` — including one written by a fresh import or an
-authenticated operation before any chat secrets exist.
+`HotWalletData` version 4 stores per-network encrypted chat secrets and
+public-only watch-only addresses/xpub accounts alongside the WIF, PQ seed, and
+TOTP state. New hot-wallet imports always write v4. Any successful
+authenticated verification of an existing v1/v2/v3 JSON payload (unlock,
+import overwrite, or another authenticated wallet operation such as send,
+swap, or watch-only management) upgrades it to v4 and persists the migration;
+RPC chat-secret persistence also writes v4. Existing v1-v3 JSON payloads remain
+readable by current binaries, but older daemons that only accept v1/v2/v3
+cannot unlock a v4 `wallet.json` — including one written by a fresh import or
+an authenticated operation before any watch-only data exists. RPC watch-only
+storage is public-only (addresses and xpubs); mnemonic/HD-key import is
+intentionally unsupported over RPC.
 
 ---
 
@@ -141,13 +144,39 @@ UTXOs, plus the amount currently at the staking address.
 {
   "confirmed": 100000000,
   "unconfirmed": 0,
-  "immature": 0
+  "staking": 0,
+  "display": "1.000000 VTR",
+  "watch_only": 0
 }
 ```
 
+`watch_only` is the confirmed balance of public watch-only addresses/xpub
+entries, reported separately and never counted as spendable `confirmed`,
+staking, holding-qualified, or unconfirmed funds.
+
 ### GET /api/v1/wallet/addresses
 
-Returns the hot wallet's `V…` and `Q…` addresses with their confirmed balances.
+Returns the hot wallet's `V…` and `Q…` addresses with their confirmed balances,
+plus watched entries from the public watch-only list. Each entry includes
+`watch_only` (`false` for spendable `V…`/`Q…` addresses, `true` for watched
+addresses). Watched entries remain visible in-process while the wallet is
+locked after an unlock/import; after a daemon restart they become visible when
+the encrypted hot wallet is unlocked or authenticated by a watch-only mutation.
+
+### Watch-only addresses and xpubs (hot wallet v4)
+
+All mutation endpoints require the hot-wallet `passphrase` (and `otp_code`
+when 2FA is enabled) and persist changes into the encrypted `wallet.json`.
+Watched addresses and xpub-derived addresses are public-only: they can be
+queried and listed, but `POST /api/v1/wallet/send` never spends them.
+
+- `POST /api/v1/wallet/watch-only/address` — body `{address, label?, passphrase, otp_code?}`; validates a `V…`/`Q…` address, rejects spendable hot-wallet addresses, and returns an `AddressInfo` with `watch_only: true`.
+- `POST /api/v1/wallet/watch-only/address/remove` — body `{address, passphrase, otp_code?}`; returns `{ "removed": bool }`.
+- `POST /api/v1/wallet/watch-only/xpub` — body `{xpub, label?, passphrase, otp_code?}`; accepts a standard BIP32 account-level `xpub` (VTR path `m/44'/198'/0'`), validates checksum/version/key, rejects spendable collisions and duplicates update label; returns the stored xpub record.
+- `POST /api/v1/wallet/watch-only/xpub/scan` — body `{xpub, gap_limit?, passphrase, otp_code?}`; full-history public derivation and gap-limit scan (default 20, allowed 1-1000, max 10,000). Materializes used addresses as watched entries and returns `{receive_used, change_used, receive_next, change_next}`.
+- `POST /api/v1/wallet/watch-only/xpub/address` — body `{xpub, change?, passphrase, otp_code?}`; derives and stores the next watched receive (`/0/i`) or change (`/1/i`) address, returning `AddressInfo` with `watch_only: true`.
+- `POST /api/v1/wallet/watch-only/xpub/remove` — body `{xpub, passphrase, otp_code?}`; removes the account and all entries derived from it, returning `{ "removed": bool }`.
+- `GET /api/v1/wallet/watch-only/xpubs` — lists stored xpub accounts with labels and next receive/change indices.
 
 ### GET /api/v1/wallet/utxos
 

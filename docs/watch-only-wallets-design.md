@@ -1,10 +1,10 @@
 # Watch-Only Wallets — Design
 
-Status: PARTIAL IMPLEMENTATION (`86e72855`, `2958099a`, `f83867aa`, `06128446`;
-no consensus change; desktop single-address and xpub tracking shipped, RPC
-hot-wallet parity pending)
+Status: IMPLEMENTED (`86e72855`, `2958099a`, `f83867aa`, `06128446`, `5e7c23f1`;
+no consensus change; desktop v7 and RPC hot-wallet v4 watch-only tracking
+shipped; locked visibility over RPC is in-process after unlock/import)
 Scope: `vtorrent-wallet` (key model), `vtorrent-node` (read-only history
-query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc` (pending).
+query), `vtorrent-tauri`, `vtorrent-ui`, `vtorrent-rpc`.
 Motivation: monitor balances without holding keys — for cold-staking setups
 (the hot node watches the cold wallet), for an accountant/observer, and for
 importing an external address. Pairs directly with
@@ -24,7 +24,12 @@ xpub input; watched entries stay out of `all_wifs`, signing, and send paths.
 The desktop `get_addresses` command marks entries `watch_only`, the UI reports
 watched balances and address counts separately, hides Send, excludes watched
 addresses from staking/legacy-claim selectors, and exposes xpub management plus
-HD xpub export. RPC hot-wallet parity remains pending.
+HD xpub export. The RPC hot wallet v4 stores the same public-only fields
+encrypted in `HotWalletData`, exposes protected add/remove/list/scan/generate
+endpoints, reports a separate `watch_only` confirmed balance, flags watched
+entries in `/wallet/addresses`, keeps watched entries visible in-process while
+locked after unlock/import, and never spends watched funds. RPC mnemonic/HD-key
+import is intentionally unsupported.
 
 ## 1. Problem
 
