@@ -197,7 +197,13 @@ async fn explicit_legacy_pending_id_identifies_the_confirmed_installment() {
 }
 
 async fn add_live(state: &RpcAppState, hash: [u8; 20], epoch: u64) -> String {
-    let mut session = TorrentSession::new(test_metainfo(hash), "VWallet".into());
+    let wallet_address = state
+        .wallet_change_address
+        .read()
+        .await
+        .clone()
+        .unwrap_or_else(|| "VWallet".into());
+    let mut session = TorrentSession::new(test_metainfo(hash), wallet_address);
     session
         .incentive_accounts
         .insert(PEER.into(), debt(epoch, 10_000));

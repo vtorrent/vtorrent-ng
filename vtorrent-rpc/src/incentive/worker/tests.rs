@@ -279,13 +279,13 @@ async fn pending_payment_survives_restart() {
         let mut chain = Chain::new_regtest().unwrap();
         chain.mint_to_address(&address, 100_000_000).unwrap();
         *state.chain.lock().await = chain;
-        *state.wallet_change_address.write().await = Some(address);
+        *state.wallet_change_address.write().await = Some(address.clone());
         *state.wallet_wif.write().await = Some(key.to_wif(198).into());
         let hash = [23; 20];
         let mut account = PeerBandwidthAccount::new(peer.into());
         account.unpaid_satoshis = 3 * cap;
         if live {
-            let mut s = TorrentSession::new(test_metainfo(hash), "VWallet".into());
+            let mut s = TorrentSession::new(test_metainfo(hash), address.clone());
             s.incentive_accounts.insert(peer.into(), account);
             state.torrent_sessions.write().await.add_session(s).unwrap();
         } else {
