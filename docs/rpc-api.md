@@ -298,13 +298,15 @@ key is derived from the imported WIF and installed on unlock.
 Requires an unlocked wallet. Accepts a JSON body
 `{fresh_address?, passphrase?, otp_code?}` (all fields optional; `{}` retains
 the legacy behavior and quotes to the hot-wallet change address). With
-`fresh_address: true`, an authenticated request generates and persists a fresh
-receive address before quoting: the RPC path requires `passphrase` (and
-`otp_code` when 2FA is enabled), adds a new encrypted v5 extra key labeled
-`Consolidation`, removes matching watch-only entries, and uses that key's `V…`
-address as `destination`. The desktop `quote_consolidation` command uses the
-next HD receive address when HD is enabled, otherwise a new random key, and
-persists the same way.
+`fresh_address: true`, the RPC path authenticates first and validates that a
+dust quote can be prepared before generating/persisting the destination; a
+failed preview (bad auth, stopped desktop node, no eligible dust, or invalid
+quote) leaves wallet state unchanged. On success, the RPC path requires
+`passphrase` (and `otp_code` when 2FA is enabled), adds a new encrypted v5 extra
+key labeled `Consolidation`, removes matching watch-only entries, and uses that
+key's `V…` address as `destination`. The desktop `quote_consolidation` command
+uses the next HD receive address when HD is enabled, otherwise a new random
+key, and persists it only after the quote succeeds.
 
 Selects spendable dust UTXOs (at or above the dust threshold and below the
 minimum stake amount, capped at 256 inputs) across the hot wallet's `V…` and

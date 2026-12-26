@@ -3,7 +3,8 @@
 Status: PARTIAL (no consensus change; wallet + RPC + UI). Stake health,
 quote-bound confirmed dust consolidation, fresh-address consolidation, and an
 opt-in local proposal policy are implemented (`a2244261`, `777540ab`,
-`c5ad1ada`, `57da3826`, `5e8190d2`, `9adbbf6e`, `c38c3ab4`, `6d72e73b`).
+`c5ad1ada`, `57da3826`, `5e8190d2`, `9adbbf6e`, `c38c3ab4`, `6d72e73b`,
+`1a1a49d2`).
 Automatic execution is intentionally not shipped: policies only propose a
 preview and never sign, broadcast, or spend silently.
 Scope: `vtorrent-wallet` (coin selection/consolidation), `vtorrent-rpc`, UI.

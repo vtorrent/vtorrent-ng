@@ -317,7 +317,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,636 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,645 passed, 0 failed, 15 ignored across 76 targets**.
 - RPC multi-address hot wallet v5: encrypted `extra_keys`, authenticated
   address import/remove endpoints, multi-key balance/address listing/send/
   consolidation/cold-stake/staking/history, watch-only cleanup, and
@@ -335,6 +335,11 @@ claim more than the shipped code.
   with disabled fallback) exposed through GET/POST policy routes and desktop
   commands; the UI shows a threshold proposal banner and fee-cap warning and
   never auto-sends.
+- Consolidation preview hardening: failed fresh previews no longer persist an
+  RPC extra key or desktop HD/random key; RPC request `Debug` redacts passphrase
+  and OTP; desktop policy inputs clamp to integer backend bounds; tests cover
+  auth/TOTP rejection, watch-only cleanup, sidecar private mode/temp cleanup,
+  and desktop stopped-node/no-dust/HD-index failures.
 - Wallet scan optimization: main-chain output-script activity index maintained
   across reorgs/rollbacks (pruned-body safe) plus lazy gap-batch HD/xpub
   derivation; tests cover pruned-history discovery and reorg index updates.
@@ -386,7 +391,7 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **392 tests**, including the earnings summary/CSV helper, period
+- Frontend: **393 tests**, including the earnings summary/CSV helper, period
   statement panel, Activity full-history exports, browser/desktop private save
   flow, Discover local favorites/watchlist persistence and filters, watch-only
   balance separation/management and selector filtering, watch-only xpub
@@ -409,7 +414,7 @@ claim more than the shipped code.
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
   and restored the index after a restart.
-- Desktop settlement and tools: **222 Tauri tests**, including the
+- Desktop settlement and tools: **225 Tauri tests**, including the
   journal/ledger/intents/worker, period statement/export and private export
   file commands, stake-health, quote-bound dust-consolidation (including 2FA,
   minimum-output rejection, fresh-address persistence, and proposal policy
@@ -419,7 +424,7 @@ claim more than the shipped code.
   commands, startup reconciliation, the removal guard, the stop/app-exit
   flush, creator/tracker/adopt command validation, stale tracker cleanup, and
   persisted settlement limits.
-- UI: **392 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+- UI: **393 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
   chunk warnings only), including the period statement, Activity export,
   Discover favorites/watchlist, watch-only settings/balance/count separation
   and xpub management, HD wallet setup/restore/generate/scan and xpub export,
