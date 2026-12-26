@@ -5,7 +5,10 @@ use axum::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use super::{now_secs, truncate_chars, verify_wallet_auth};
+use super::{
+    now_secs, persist_hot_wallet_payload, truncate_chars, verify_wallet_auth,
+    verify_wallet_auth_details, HotWalletData,
+};
 use crate::error::{RpcError, RpcResult};
 use crate::models::*;
 use crate::state::AppState;
@@ -15,11 +18,12 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
     let staking_address = state.staking_address.read().await.clone();
     let change_address = state.wallet_change_address.read().await.clone();
     let pq_address = state.wallet_pq_address.read().await.clone();
+    let watch_only_entries = state.watch_only_entries.read().await.clone();
 
     // Compute confirmed + staking + our UTXO map under the chain lock, then
     // release it before locking the mempool. The hot wallet owns a `V…` change
     // address and a `Q…` P2PQH address; both count toward the balance.
-    let (confirmed, staking, our_utxos, our_scripts) = {
+    let (confirmed, staking, our_utxos, our_scripts, watch_only) = {
         let chain = state.chain.lock().await;
         let our_scripts: Vec<Vec<u8>> = [change_address.as_ref(), pq_address.as_ref()]
             .into_iter()
@@ -32,6 +36,19 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
             .map(|script| {
                 chain
                     .get_utxos_for_script(script)
+                    .iter()
+                    .map(|u| u.value)
+                    .sum::<u64>()
+            })
+            .sum();
+        let watch_only: u64 = watch_only_entries
+            .iter()
+            .filter_map(|entry| {
+                vtorrent_wallet::tx_builder::output_script_for_address(&entry.address).ok()
+            })
+            .map(|script| {
+                chain
+                    .get_utxos_for_script(&script)
                     .iter()
                     .map(|u| u.value)
                     .sum::<u64>()
@@ -64,7 +81,7 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
             }
         }
 
-        (confirmed, staking, our_utxos, our_scripts)
+        (confirmed, staking, our_utxos, our_scripts, watch_only)
     };
 
     // Unconfirmed = net pending activity for the hot wallet: mempool outputs
@@ -99,6 +116,7 @@ pub async fn get_balance(State(state): State<Arc<AppState>>) -> RpcResult<Json<B
         unconfirmed,
         staking,
         display: format!("{:.6} VTR", confirmed as f64 / 100_000_000.0),
+        watch_only,
     }))
 }
 
@@ -293,6 +311,7 @@ pub async fn get_addresses(
     // Return only the hot wallet's addresses, not the entire network UTXO set
     // (which would leak the full chain address/balance map and scale with
     // network size rather than wallet size).
+    let watch_only_entries = state.watch_only_entries.read().await.clone();
     let chain = state.chain.lock().await;
     let wallet_addr = state.wallet_change_address.read().await.clone();
 
@@ -308,6 +327,7 @@ pub async fn get_addresses(
                 label: None,
                 balance,
                 is_change: false,
+                watch_only: false,
             }]
         }
         None => Vec::new(),
@@ -330,6 +350,26 @@ pub async fn get_addresses(
             label: Some("PQ hot-wallet address".into()),
             balance,
             is_change: false,
+            watch_only: false,
+        });
+    }
+    for entry in watch_only_entries {
+        let balance = vtorrent_wallet::tx_builder::output_script_for_address(&entry.address)
+            .ok()
+            .map(|script| {
+                chain
+                    .get_utxos_for_script(&script)
+                    .iter()
+                    .map(|utxo| utxo.value)
+                    .sum()
+            })
+            .unwrap_or(0);
+        addresses.push(AddressInfo {
+            address: entry.address,
+            label: entry.label,
+            balance,
+            is_change: false,
+            watch_only: true,
         });
     }
 
@@ -419,12 +459,14 @@ pub async fn import_wallet(
         .address()
         .encode();
     let data = super::HotWalletData {
-        version: 3,
+        version: 4,
         wif: req.wif,
         pq_seed: Some(zeroize::Zeroizing::new(hex::encode(pq_seed))),
         otp_secret: req.otp_secret,
         last_totp_step: None,
         chat_secrets: std::collections::BTreeMap::new(),
+        watch_only: Vec::new(),
+        watch_only_xpubs: Vec::new(),
     };
     let mut plaintext = zeroize::Zeroizing::new(Vec::with_capacity(4096));
     serde_json::to_writer(&mut *plaintext, &data)
@@ -433,6 +475,8 @@ pub async fn import_wallet(
         .map_err(|e| RpcError::Internal(format!("Wallet encryption failed: {}", e)))?;
 
     state.clear_unlocked_wallet_state().await;
+    state.watch_only_entries.write().await.clear();
+    state.watch_only_xpubs.write().await.clear();
     *state.wallet_encrypted.write().await = Some(encrypted);
     *state.wallet_change_address.write().await = Some(address.clone());
     *state.wallet_totp_secret.write().await = totp_secret;
@@ -451,6 +495,333 @@ pub async fn import_wallet(
         address,
         pq_address,
         success: true,
+    }))
+}
+
+fn wallet_bad_request(error: vtorrent_wallet::error::WalletError) -> RpcError {
+    RpcError::BadRequest(error.to_string())
+}
+
+fn normalize_watch_label(label: Option<&str>) -> Option<String> {
+    label
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn hot_wallet_spendable_addresses(data: &HotWalletData) -> std::collections::HashSet<String> {
+    let mut spendable = std::collections::HashSet::new();
+    if let Ok(key) = vtorrent_core::keys::PrivateKey::from_wif(data.wif.as_str()) {
+        if let Ok(secret) = secp256k1::SecretKey::from_slice(key.as_bytes()) {
+            let secp = secp256k1::Secp256k1::new();
+            let pubkey = secp256k1::PublicKey::from_secret_key(&secp, &secret);
+            if let Ok(address) =
+                vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(&pubkey.serialize())
+            {
+                spendable.insert(address);
+            }
+        }
+    }
+    let seed_bytes = data
+        .pq_seed
+        .as_ref()
+        .and_then(|seed| hex::decode(seed.as_str()).ok())
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
+    let seed = seed_bytes.unwrap_or_else(|| super::derive_hot_wallet_pq_seed(data.wif.as_str()));
+    spendable.insert(vtorrent_pq::PqKeypair::from_seed(seed).address().encode());
+    spendable
+}
+
+async fn verify_and_decrypt_hot_wallet(
+    state: &AppState,
+    passphrase: &str,
+    otp_code: Option<&str>,
+) -> RpcResult<(vtorrent_wallet::encryption::EncryptedWallet, HotWalletData)> {
+    verify_wallet_auth_details(state, passphrase, otp_code).await?;
+    let before = state
+        .wallet_encrypted
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| RpcError::BadRequest("No wallet imported".into()))?;
+    let plaintext =
+        vtorrent_wallet::encryption::decrypt_wallet(&before, passphrase).map_err(|_| {
+            RpcError::Unauthorized("Incorrect passphrase — wallet decryption failed".into())
+        })?;
+    let text = std::str::from_utf8(&plaintext).map_err(|_| {
+        RpcError::Internal(
+            "Wallet decryption produced invalid UTF-8 data — key may be corrupted".into(),
+        )
+    })?;
+    if !text.starts_with('{') {
+        return Err(RpcError::BadRequest(
+            "Legacy hot-wallet payloads do not support watch-only metadata; re-import the wallet"
+                .into(),
+        ));
+    }
+    let data: HotWalletData = serde_json::from_str(text)
+        .map_err(|_| RpcError::Internal("Encrypted wallet payload is corrupted".into()))?;
+    if !(1..=4).contains(&data.version) {
+        return Err(RpcError::Internal(
+            "Unsupported hot wallet payload version".into(),
+        ));
+    }
+    Ok((before, data))
+}
+
+async fn commit_hot_wallet_data(
+    state: &AppState,
+    before: &vtorrent_wallet::encryption::EncryptedWallet,
+    data: &HotWalletData,
+    passphrase: &str,
+) -> RpcResult<()> {
+    persist_hot_wallet_payload(state, before, data, passphrase).await?;
+    *state.watch_only_entries.write().await = data.watch_only.clone();
+    *state.watch_only_xpubs.write().await = data.watch_only_xpubs.clone();
+    Ok(())
+}
+
+async fn mutate_hot_wallet_data<T>(
+    state: &AppState,
+    passphrase: &str,
+    otp_code: Option<&str>,
+    mutate: impl FnOnce(&mut HotWalletData) -> RpcResult<T>,
+) -> RpcResult<T> {
+    let _wallet_operation = state.wallet_operation_lock.lock().await;
+    let _wallet_chat = state.wallet_chat_lock.lock().await;
+    let (before, mut data) = verify_and_decrypt_hot_wallet(state, passphrase, otp_code).await?;
+    let result = mutate(&mut data)?;
+    commit_hot_wallet_data(state, &before, &data, passphrase).await?;
+    Ok(result)
+}
+
+/// POST /api/v1/wallet/watch-only/address
+pub async fn add_watch_only_address(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WatchOnlyAddressRequest>,
+) -> RpcResult<Json<AddressInfo>> {
+    let address = req.address.trim().to_string();
+    vtorrent_core::address::validate_vtr_address(&address)
+        .map_err(|error| RpcError::BadRequest(format!("Invalid address: {error}")))?;
+    let label = normalize_watch_label(req.label.as_deref());
+    mutate_hot_wallet_data(
+        &state,
+        &req.passphrase,
+        req.otp_code.as_deref(),
+        move |data| {
+            let spendable = hot_wallet_spendable_addresses(data);
+            if spendable.contains(&address) {
+                return Err(RpcError::BadRequest(
+                    "address is already a spendable hot-wallet address".into(),
+                ));
+            }
+            if let Some(existing) = data
+                .watch_only
+                .iter_mut()
+                .find(|entry| entry.address == address)
+            {
+                if label.is_some() {
+                    existing.label = label.clone();
+                }
+                return Ok(AddressInfo {
+                    address: existing.address.clone(),
+                    label: existing.label.clone(),
+                    balance: 0,
+                    is_change: false,
+                    watch_only: true,
+                });
+            }
+            data.watch_only
+                .push(vtorrent_wallet::wallet::WatchOnlyEntry {
+                    address: address.clone(),
+                    label: label.clone(),
+                    xpub: None,
+                    created_at: now_secs(),
+                    balance: 0,
+                });
+            Ok(AddressInfo {
+                address,
+                label,
+                balance: 0,
+                is_change: false,
+                watch_only: true,
+            })
+        },
+    )
+    .await
+    .map(Json)
+}
+
+/// POST /api/v1/wallet/watch-only/address/remove
+pub async fn remove_watch_only_address(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WatchOnlyAddressRemoveRequest>,
+) -> RpcResult<Json<WatchOnlyRemovedResponse>> {
+    let address = req.address.trim().to_string();
+    mutate_hot_wallet_data(
+        &state,
+        &req.passphrase,
+        req.otp_code.as_deref(),
+        move |data| {
+            let before = data.watch_only.len();
+            data.watch_only.retain(|entry| entry.address != address);
+            Ok(WatchOnlyRemovedResponse {
+                removed: data.watch_only.len() != before,
+            })
+        },
+    )
+    .await
+    .map(Json)
+}
+
+/// POST /api/v1/wallet/watch-only/xpub
+pub async fn add_watch_only_xpub(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WatchOnlyXpubRequest>,
+) -> RpcResult<Json<vtorrent_wallet::wallet::WatchOnlyXpub>> {
+    let xpub = req.xpub;
+    let label = req.label;
+    mutate_hot_wallet_data(
+        &state,
+        &req.passphrase,
+        req.otp_code.as_deref(),
+        move |data| {
+            let spendable = hot_wallet_spendable_addresses(data);
+            vtorrent_wallet::wallet::add_watch_only_xpub_record(
+                &mut data.watch_only_xpubs,
+                &xpub,
+                label.as_deref(),
+                None,
+                |address| spendable.contains(address),
+            )
+            .map_err(wallet_bad_request)
+        },
+    )
+    .await
+    .map(Json)
+}
+
+/// POST /api/v1/wallet/watch-only/xpub/remove
+pub async fn remove_watch_only_xpub(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WatchOnlyXpubRemoveRequest>,
+) -> RpcResult<Json<WatchOnlyRemovedResponse>> {
+    let xpub = req.xpub;
+    mutate_hot_wallet_data(
+        &state,
+        &req.passphrase,
+        req.otp_code.as_deref(),
+        move |data| {
+            Ok(WatchOnlyRemovedResponse {
+                removed: vtorrent_wallet::wallet::remove_watch_only_xpub_records(
+                    &mut data.watch_only_xpubs,
+                    &mut data.watch_only,
+                    &xpub,
+                ),
+            })
+        },
+    )
+    .await
+    .map(Json)
+}
+
+/// POST /api/v1/wallet/watch-only/xpub/scan
+pub async fn scan_watch_only_xpub(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WatchOnlyXpubScanRequest>,
+) -> RpcResult<Json<vtorrent_wallet::hd::HdScanResult>> {
+    let _wallet_operation = state.wallet_operation_lock.lock().await;
+    let _wallet_chat = state.wallet_chat_lock.lock().await;
+    let (before, mut data) =
+        verify_and_decrypt_hot_wallet(&state, &req.passphrase, req.otp_code.as_deref()).await?;
+    let canonical = vtorrent_wallet::hd::XpubDeriver::parse(&req.xpub)
+        .map_err(wallet_bad_request)?
+        .canonical_xpub()
+        .to_string();
+    let account_idx = data
+        .watch_only_xpubs
+        .iter()
+        .position(|entry| entry.xpub == canonical)
+        .ok_or_else(|| RpcError::BadRequest("Watch-only xpub not found".into()))?;
+    let spendable = hot_wallet_spendable_addresses(&data);
+    let result = {
+        let chain = state.chain.lock().await;
+        let HotWalletData {
+            watch_only_xpubs,
+            watch_only,
+            ..
+        } = &mut data;
+        vtorrent_wallet::wallet::scan_watch_only_xpub_records(
+            &mut watch_only_xpubs[account_idx],
+            watch_only,
+            &chain,
+            req.gap_limit,
+            |address| spendable.contains(address),
+        )
+        .map_err(wallet_bad_request)?
+    };
+    commit_hot_wallet_data(&state, &before, &data, &req.passphrase).await?;
+    Ok(Json(result))
+}
+
+/// POST /api/v1/wallet/watch-only/xpub/address
+pub async fn generate_watch_only_xpub_address(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WatchOnlyXpubAddressRequest>,
+) -> RpcResult<Json<AddressInfo>> {
+    let xpub = req.xpub;
+    let change = req.change;
+    mutate_hot_wallet_data(
+        &state,
+        &req.passphrase,
+        req.otp_code.as_deref(),
+        move |data| {
+            let canonical = vtorrent_wallet::hd::XpubDeriver::parse(&xpub)
+                .map_err(wallet_bad_request)?
+                .canonical_xpub()
+                .to_string();
+            let account_idx = data
+                .watch_only_xpubs
+                .iter()
+                .position(|entry| entry.xpub == canonical)
+                .ok_or_else(|| RpcError::BadRequest("Watch-only xpub not found".into()))?;
+            let spendable = hot_wallet_spendable_addresses(data);
+            let chain = if change {
+                vtorrent_wallet::hd::HdChain::Change
+            } else {
+                vtorrent_wallet::hd::HdChain::Receive
+            };
+            let HotWalletData {
+                watch_only_xpubs,
+                watch_only,
+                ..
+            } = data;
+            let entry = vtorrent_wallet::wallet::generate_watch_only_xpub_record(
+                &mut watch_only_xpubs[account_idx],
+                watch_only,
+                chain,
+                |address| spendable.contains(address),
+            )
+            .map_err(wallet_bad_request)?;
+            Ok(AddressInfo {
+                address: entry.address,
+                label: entry.label,
+                balance: entry.balance,
+                is_change: false,
+                watch_only: true,
+            })
+        },
+    )
+    .await
+    .map(Json)
+}
+
+/// GET /api/v1/wallet/watch-only/xpubs
+pub async fn get_watch_only_xpubs(
+    State(state): State<Arc<AppState>>,
+) -> RpcResult<Json<WatchOnlyXpubsResponse>> {
+    Ok(Json(WatchOnlyXpubsResponse {
+        xpubs: state.watch_only_xpubs.read().await.clone(),
     }))
 }
 
@@ -1252,6 +1623,8 @@ mod auto_unlock_tests {
             otp_secret: None,
             last_totp_step: None,
             chat_secrets: std::collections::BTreeMap::new(),
+            watch_only: Vec::new(),
+            watch_only_xpubs: Vec::new(),
         };
         let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
         let encrypted =
@@ -1988,6 +2361,8 @@ mod chat_wallet_lifecycle_tests {
             otp_secret: None,
             last_totp_step: None,
             chat_secrets: chat_map,
+            watch_only: Vec::new(),
+            watch_only_xpubs: Vec::new(),
         };
         let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
         let encrypted =
@@ -2237,6 +2612,254 @@ mod chat_wallet_lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn watch_only_xpub_endpoints_scan_generate_and_never_spend() {
+        use crate::handlers::{wallet::*, HotWalletData};
+        use vtorrent_core::keys::PrivateKey;
+
+        let state = Arc::new(AppState::new());
+        let wif = PrivateKey::from_bytes([7u8; 32], true).unwrap().to_wif(198);
+        let pass = "test-passphrase";
+        let _ = import_wallet(
+            State(state.clone()),
+            Json(ImportWalletRequest {
+                wif: zeroize::Zeroizing::new(wif.clone()),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_secret: None,
+                overwrite: false,
+                current_passphrase: zeroize::Zeroizing::new(String::new()),
+                current_otp_code: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let mnemonic = vtorrent_wallet::hd::Mnemonic::from_phrase(phrase).unwrap();
+        let xpub = "xpub6CtjAbob73tijYg9GjXukXKoUeF4ciuS1Adr7YucbJGKJUrGr3EjaZTrMfnRRBjGQ2DzaLpURxWuSf3YWhNoWPEHvwtewFfDdYDvazkSBpf";
+
+        assert!(add_watch_only_xpub(
+            State(state.clone()),
+            Json(WatchOnlyXpubRequest {
+                xpub: "not-an-xpub".into(),
+                label: None,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .is_err());
+        let added = add_watch_only_xpub(
+            State(state.clone()),
+            Json(WatchOnlyXpubRequest {
+                xpub: xpub.into(),
+                label: Some("Treasury".into()),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(added.xpub, xpub);
+        assert_eq!(added.label.as_deref(), Some("Treasury"));
+        assert_eq!(state.watch_only_xpubs.read().await.len(), 1);
+
+        {
+            let mut chain = state.chain.lock().await;
+            *chain = vtorrent_node::chain::Chain::new_regtest().unwrap();
+            for (hd_chain, index) in [
+                (vtorrent_wallet::hd::HdChain::Receive, 0),
+                (vtorrent_wallet::hd::HdChain::Receive, 5),
+                (vtorrent_wallet::hd::HdChain::Change, 1),
+            ] {
+                let address = mnemonic.derive_vtr_key(hd_chain, index).unwrap().address;
+                chain.mint_to_address(&address, 10_000_000).unwrap();
+            }
+        }
+        let scanned = scan_watch_only_xpub(
+            State(state.clone()),
+            Json(WatchOnlyXpubScanRequest {
+                xpub: xpub.into(),
+                gap_limit: None,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(scanned.receive_used, vec![0, 5]);
+        assert_eq!(scanned.change_used, vec![1]);
+        assert_eq!(scanned.receive_next, 6);
+        assert_eq!(scanned.change_next, 2);
+        assert_eq!(state.watch_only_entries.read().await.len(), 3);
+
+        let addresses = get_addresses(State(state.clone()))
+            .await
+            .unwrap()
+            .0
+            .addresses;
+        let watched: Vec<_> = addresses.iter().filter(|entry| entry.watch_only).collect();
+        assert_eq!(watched.len(), 3);
+        assert!(watched.iter().all(|entry| entry.balance == 10_000_000));
+        assert!(watched
+            .iter()
+            .any(|entry| entry.label.as_deref() == Some("Treasury Receive #5")));
+        assert!(addresses
+            .iter()
+            .filter(|entry| !entry.watch_only)
+            .all(|entry| !entry.address.is_empty()));
+        let balance = get_balance(State(state.clone())).await.unwrap().0;
+        assert_eq!(balance.watch_only, 30_000_000);
+        assert_eq!(balance.confirmed, 0);
+
+        let generated = generate_watch_only_xpub_address(
+            State(state.clone()),
+            Json(WatchOnlyXpubAddressRequest {
+                xpub: xpub.into(),
+                change: false,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(generated.label.as_deref(), Some("Treasury Receive #6"));
+        assert!(generated.watch_only);
+        assert_eq!(
+            generated.address,
+            mnemonic
+                .derive_vtr_key(vtorrent_wallet::hd::HdChain::Receive, 6)
+                .unwrap()
+                .address
+        );
+        let generated_change = generate_watch_only_xpub_address(
+            State(state.clone()),
+            Json(WatchOnlyXpubAddressRequest {
+                xpub: xpub.into(),
+                change: true,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            generated_change.label.as_deref(),
+            Some("Treasury Change #2")
+        );
+        let accounts = get_watch_only_xpubs(State(state.clone()))
+            .await
+            .unwrap()
+            .0
+            .xpubs;
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].receive_next, 7);
+        assert_eq!(accounts[0].change_next, 3);
+
+        let single = mnemonic
+            .derive_vtr_key(vtorrent_wallet::hd::HdChain::Receive, 40)
+            .unwrap()
+            .address;
+        let single_added = add_watch_only_address(
+            State(state.clone()),
+            Json(WatchOnlyAddressRequest {
+                address: single.clone(),
+                label: Some("Single".into()),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(single_added.watch_only);
+        assert_eq!(single_added.label.as_deref(), Some("Single"));
+        let removed = remove_watch_only_address(
+            State(state.clone()),
+            Json(WatchOnlyAddressRemoveRequest {
+                address: single.clone(),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(removed.removed);
+        assert!(!state
+            .watch_only_entries
+            .read()
+            .await
+            .iter()
+            .any(|entry| entry.address == single));
+
+        unlock_with_passphrase(&state, pass, None, 60)
+            .await
+            .unwrap();
+        let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
+        let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, pass).unwrap();
+        let stored: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(stored.version, 4);
+        assert_eq!(stored.watch_only.len(), 5);
+        assert_eq!(stored.watch_only_xpubs.len(), 1);
+        assert_eq!(stored.watch_only_xpubs[0].receive_next, 7);
+
+        let send_error = send_vtr(
+            State(state.clone()),
+            Json(SendRequest {
+                to_address: mnemonic
+                    .derive_vtr_key(vtorrent_wallet::hd::HdChain::Receive, 90)
+                    .unwrap()
+                    .address,
+                amount_satoshis: 1_000_000,
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+                memo: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(send_error, RpcError::BadRequest(message) if message.contains("No spendable UTXOs"))
+        );
+
+        state.lock_wallet().await;
+        let locked_addresses = get_addresses(State(state.clone()))
+            .await
+            .unwrap()
+            .0
+            .addresses;
+        assert_eq!(
+            locked_addresses
+                .iter()
+                .filter(|entry| entry.watch_only)
+                .count(),
+            5,
+            "watch-only entries are public and remain visible while locked"
+        );
+        let removed_xpub = remove_watch_only_xpub(
+            State(state.clone()),
+            Json(WatchOnlyXpubRemoveRequest {
+                xpub: xpub.into(),
+                passphrase: zeroize::Zeroizing::new(pass.to_string()),
+                otp_code: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(removed_xpub.removed);
+        assert!(state.watch_only_xpubs.read().await.is_empty());
+        assert!(state.watch_only_entries.read().await.is_empty());
+        let addresses = get_addresses(State(state)).await.unwrap().0.addresses;
+        assert!(addresses.iter().all(|entry| !entry.watch_only));
+        let _ = wif;
+    }
+
+    #[tokio::test]
     async fn import_overwrite_clears_old_chat_secrets_and_passphrase() {
         let state = Arc::new(AppState::new());
         let old_wif = test_wif(4);
@@ -2285,7 +2908,7 @@ mod chat_wallet_lifecycle_tests {
         let plaintext =
             vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "new-passphrase").unwrap();
         let stored: super::super::HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(stored.version, 3);
+        assert_eq!(stored.version, 4);
         assert!(stored.chat_secrets.is_empty());
         assert_eq!(stored.wif.as_str(), new_wif.as_str());
 

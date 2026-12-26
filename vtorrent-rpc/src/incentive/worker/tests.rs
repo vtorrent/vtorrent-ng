@@ -122,6 +122,8 @@ async fn funded_daemon_wallet_fixture() -> (
         otp_secret: None,
         last_totp_step: None,
         chat_secrets: Default::default(),
+        watch_only: Vec::new(),
+        watch_only_xpubs: Vec::new(),
     };
     let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&wallet_data).unwrap());
     *state.wallet_encrypted.write().await =

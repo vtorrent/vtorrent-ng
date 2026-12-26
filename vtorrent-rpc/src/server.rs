@@ -117,6 +117,28 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/wallet/balance", get(get_balance))
         .route("/api/v1/wallet/addresses", get(get_addresses))
+        .route(
+            "/api/v1/wallet/watch-only/address",
+            post(add_watch_only_address),
+        )
+        .route(
+            "/api/v1/wallet/watch-only/address/remove",
+            post(remove_watch_only_address),
+        )
+        .route("/api/v1/wallet/watch-only/xpub", post(add_watch_only_xpub))
+        .route(
+            "/api/v1/wallet/watch-only/xpub/remove",
+            post(remove_watch_only_xpub),
+        )
+        .route(
+            "/api/v1/wallet/watch-only/xpub/scan",
+            post(scan_watch_only_xpub),
+        )
+        .route(
+            "/api/v1/wallet/watch-only/xpub/address",
+            post(generate_watch_only_xpub_address),
+        )
+        .route("/api/v1/wallet/watch-only/xpubs", get(get_watch_only_xpubs))
         .route("/api/v1/wallet/utxos", get(get_wallet_utxos))
         .route("/api/v1/wallet/transactions", get(get_transactions))
         .route("/api/v1/wallet/activity", get(get_activity))

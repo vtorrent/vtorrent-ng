@@ -531,6 +531,8 @@ mod tests {
             otp_secret: None,
             last_totp_step: None,
             chat_secrets: BTreeMap::new(),
+            watch_only: Vec::new(),
+            watch_only_xpubs: Vec::new(),
         };
         let plaintext = Zeroizing::new(serde_json::to_vec(&data).unwrap());
         *state.wallet_encrypted.write().await =
@@ -2191,6 +2193,8 @@ mod tests {
             otp_secret: None,
             last_totp_step: None,
             chat_secrets: BTreeMap::new(),
+            watch_only: Vec::new(),
+            watch_only_xpubs: Vec::new(),
         };
         let plaintext = Zeroizing::new(serde_json::to_vec(&data).unwrap());
         *state.wallet_encrypted.write().await =

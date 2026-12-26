@@ -156,6 +156,10 @@ pub struct BalanceResponse {
     pub unconfirmed: u64,
     pub staking: u64,
     pub display: String,
+    /// Confirmed balance of watch-only addresses, reported separately from
+    /// spendable funds.
+    #[serde(default)]
+    pub watch_only: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -169,6 +173,8 @@ pub struct AddressInfo {
     pub label: Option<String>,
     pub balance: u64,
     pub is_change: bool,
+    #[serde(default)]
+    pub watch_only: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -630,6 +636,74 @@ pub struct ImportWalletResponse {
     /// The derived ML-DSA authorisation address for VTR swaps.
     pub pq_address: String,
     pub success: bool,
+}
+
+// ─── Watch-only xpub/address management (hot wallet v4) ─────────────────────
+
+#[derive(Serialize, Deserialize)]
+pub struct WatchOnlyAddressRequest {
+    pub address: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WatchOnlyAddressRemoveRequest {
+    pub address: String,
+    pub passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WatchOnlyXpubRequest {
+    pub xpub: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WatchOnlyXpubRemoveRequest {
+    pub xpub: String,
+    pub passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WatchOnlyXpubScanRequest {
+    pub xpub: String,
+    #[serde(default)]
+    pub gap_limit: Option<u32>,
+    pub passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WatchOnlyXpubAddressRequest {
+    pub xpub: String,
+    #[serde(default)]
+    pub change: bool,
+    pub passphrase: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WatchOnlyXpubsResponse {
+    pub xpubs: Vec<vtorrent_wallet::wallet::WatchOnlyXpub>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WatchOnlyRemovedResponse {
+    pub removed: bool,
 }
 
 // ─── DEX Matching ───────────────────────────────────────────────────────────

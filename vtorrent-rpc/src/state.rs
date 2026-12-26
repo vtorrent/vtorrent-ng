@@ -337,6 +337,10 @@ pub struct AppState {
     pub wallet_totp_last_step: Arc<RwLock<Option<u64>>>,
     /// Derived change address for the hot wallet (from `wallet_wif`).
     pub wallet_change_address: Arc<RwLock<Option<String>>>,
+    /// Public watch-only addresses and xpub accounts from the hot wallet.
+    /// These contain no signing material and remain visible while locked.
+    pub watch_only_entries: Arc<RwLock<Vec<vtorrent_wallet::wallet::WatchOnlyEntry>>>,
+    pub watch_only_xpubs: Arc<RwLock<Vec<vtorrent_wallet::wallet::WatchOnlyXpub>>>,
     /// Directory for the encrypted RPC-wallet chat store.
     pub chat_data_dir: Option<PathBuf>,
     /// Chat network selected by the host.
@@ -514,6 +518,8 @@ impl AppState {
             wallet_totp_secret: Arc::new(RwLock::new(None)),
             wallet_totp_last_step: Arc::new(RwLock::new(None)),
             wallet_change_address: Arc::new(RwLock::new(None)),
+            watch_only_entries: Arc::new(RwLock::new(Vec::new())),
+            watch_only_xpubs: Arc::new(RwLock::new(Vec::new())),
             chat_data_dir: None,
             chat_network: None,
             hot_wallet_passphrase: Arc::new(RwLock::new(None)),
@@ -636,6 +642,8 @@ impl AppState {
             wallet_totp_secret: Arc::new(RwLock::new(None)),
             wallet_totp_last_step: Arc::new(RwLock::new(None)),
             wallet_change_address: Arc::new(RwLock::new(None)),
+            watch_only_entries: Arc::new(RwLock::new(Vec::new())),
+            watch_only_xpubs: Arc::new(RwLock::new(Vec::new())),
             chat_data_dir: None,
             chat_network: None,
             hot_wallet_passphrase: Arc::new(RwLock::new(None)),
