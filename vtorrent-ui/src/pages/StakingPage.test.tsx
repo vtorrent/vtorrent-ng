@@ -26,6 +26,13 @@ vi.mock('../hooks/useNode', () => ({
   useStakeHealth: () => ({ data: null, loading: false, error: null, refresh: vi.fn() }),
   quoteConsolidation: vi.fn(),
   consolidateDust: vi.fn(),
+  getConsolidationPolicy: async () => ({
+    enabled: false,
+    minDustUtxos: 2,
+    maxFeeRate: 10,
+    freshAddress: true,
+  }),
+  setConsolidationPolicy: async (policy: unknown) => policy,
   startStaking: backend.start,
   stopStaking: vi.fn(),
   createColdStake: backend.create,

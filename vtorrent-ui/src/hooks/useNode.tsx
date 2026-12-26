@@ -326,6 +326,13 @@ export interface ConsolidationResult {
   outputSats: number
 }
 
+export interface ConsolidationPolicy {
+  enabled: boolean
+  minDustUtxos: number
+  maxFeeRate: number
+  freshAddress: boolean
+}
+
 export interface ClaimCheckResult {
   address: string
   claimableSatoshis: number
@@ -500,11 +507,47 @@ export function useStakeHealth(address?: string, intervalMs = 15_000) {
   return usePoll<StakeHealth | null>(fetcher, null, intervalMs)
 }
 
-export async function quoteConsolidation(): Promise<ConsolidationQuote> {
+export async function quoteConsolidation(input?: {
+  freshAddress?: boolean
+  passphrase?: string
+  otpCode?: string
+}): Promise<ConsolidationQuote> {
   if (isTauri()) {
-    return camel(await tauriInvoke<ConsolidationQuote>('quote_consolidation')) as ConsolidationQuote
+    return camel(
+      await tauriInvoke<ConsolidationQuote>('quote_consolidation', {
+        freshAddress: input?.freshAddress ?? false,
+      })
+    ) as ConsolidationQuote
   }
-  return camel(await rpcPost<unknown>('/api/v1/wallet/consolidation/quote', {})) as ConsolidationQuote
+  return camel(
+    await rpcPost<unknown>('/api/v1/wallet/consolidation/quote', {
+      fresh_address: input?.freshAddress ?? false,
+      passphrase: input?.passphrase ?? null,
+      otp_code: input?.otpCode ?? null,
+    })
+  ) as ConsolidationQuote
+}
+
+export async function getConsolidationPolicy(): Promise<ConsolidationPolicy> {
+  if (isTauri()) {
+    return camel(await tauriInvoke<ConsolidationPolicy>('get_consolidation_policy')) as ConsolidationPolicy
+  }
+  return camel(await rpcGet<unknown>('/api/v1/wallet/consolidation/policy')) as ConsolidationPolicy
+}
+
+export async function setConsolidationPolicy(policy: ConsolidationPolicy): Promise<ConsolidationPolicy> {
+  const wire = {
+    enabled: policy.enabled,
+    min_dust_utxos: policy.minDustUtxos,
+    max_fee_rate: policy.maxFeeRate,
+    fresh_address: policy.freshAddress,
+  }
+  if (isTauri()) {
+    return camel(
+      await tauriInvoke<ConsolidationPolicy>('set_consolidation_policy', { policy: wire })
+    ) as ConsolidationPolicy
+  }
+  return camel(await rpcPost<unknown>('/api/v1/wallet/consolidation/policy', wire)) as ConsolidationPolicy
 }
 
 export async function consolidateDust(input: {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import StakeHealthPanel from './StakeHealthPanel'
 import type { StakeHealth } from '../../hooks/useNode'
 
@@ -14,6 +14,8 @@ const state = vi.hoisted(() => ({
 const backend = vi.hoisted(() => ({
   quote: vi.fn(),
   consolidate: vi.fn(),
+  getPolicy: vi.fn(),
+  setPolicy: vi.fn(),
 }))
 
 vi.mock('../../hooks/useNode', () => ({
@@ -25,11 +27,18 @@ vi.mock('../../hooks/useNode', () => ({
   }),
   quoteConsolidation: backend.quote,
   consolidateDust: backend.consolidate,
+  getConsolidationPolicy: backend.getPolicy,
+  setConsolidationPolicy: backend.setPolicy,
 }))
 
 vi.mock('../../hooks/useWallet', () => ({
   formatVTR: (satoshis: number) => `${satoshis / 100_000_000} VTR`,
 }))
+
+vi.mock('../../api', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../api')>()
+  return { ...actual, isTauri: () => true }
+})
 
 const health: StakeHealth = {
   address: 'VStakingAddress',
@@ -109,6 +118,18 @@ const health: StakeHealth = {
     },
   ],
 }
+
+beforeEach(() => {
+  backend.getPolicy.mockReset()
+  backend.setPolicy.mockReset()
+  backend.getPolicy.mockResolvedValue({
+    enabled: false,
+    minDustUtxos: 2,
+    maxFeeRate: 10,
+    freshAddress: true,
+  })
+  backend.setPolicy.mockImplementation(async (policy: unknown) => policy)
+})
 
 afterEach(cleanup)
 
@@ -264,5 +285,70 @@ describe('StakeHealthPanel', () => {
 
     expect(screen.getByText(/Node unavailable/)).toBeInTheDocument()
     expect(screen.queryByText(/No staking UTXOs/)).not.toBeInTheDocument()
+  })
+
+  it('proposes consolidation under policy and previews a fresh destination', async () => {
+    state.health = health
+    state.error = null
+    state.loading = false
+    backend.quote.mockReset()
+    backend.consolidate.mockReset()
+    backend.getPolicy.mockResolvedValue({
+      enabled: true,
+      minDustUtxos: 2,
+      maxFeeRate: 10,
+      freshAddress: true,
+    })
+    backend.quote.mockResolvedValueOnce({
+      ...quote,
+      destination: 'VFreshConsolidationAddress',
+      feeRate: 12,
+    })
+    render(<StakeHealthPanel />)
+    expect(await screen.findByTestId('consolidation-policy-proposal')).toHaveTextContent(
+      '2 dust UTXO(s) at or above the 2-UTXO threshold'
+    )
+    const fresh = await screen.findByRole('checkbox', {
+      name: 'Send consolidated output to a fresh address',
+    })
+    await waitFor(() => expect(fresh).toBeChecked())
+    fireEvent.click(screen.getByRole('button', { name: 'Preview dust consolidation' }))
+    await waitFor(() => expect(backend.quote).toHaveBeenCalledWith({ freshAddress: true }))
+    expect(await screen.findByText('VFreshConsolidationAddress')).toBeInTheDocument()
+    expect(screen.getByTestId('consolidation-policy-fee-warning')).toHaveTextContent(
+      'Fee rate 12 sat/vbyte exceeds the policy maximum of 10'
+    )
+  })
+
+  it('saves the local proposal policy without sending funds', async () => {
+    state.health = health
+    state.error = null
+    state.loading = false
+    backend.setPolicy.mockReset()
+    backend.setPolicy.mockImplementation(async (policy: unknown) => policy)
+    render(<StakeHealthPanel />)
+    fireEvent.click(
+      await screen.findByRole('checkbox', {
+        name: 'Suggest consolidation when dust threshold is met',
+      })
+    )
+    fireEvent.change(screen.getByLabelText(/Minimum dust UTXOs/), {
+      target: { value: '4' },
+    })
+    fireEvent.change(screen.getByLabelText(/Max fee rate/), {
+      target: { value: '3' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }))
+    await waitFor(() =>
+      expect(backend.setPolicy).toHaveBeenCalledWith({
+        enabled: true,
+        minDustUtxos: 4,
+        maxFeeRate: 3,
+        freshAddress: true,
+      })
+    )
+    expect(
+      await screen.findByText(/Consolidation proposal policy saved/)
+    ).toBeInTheDocument()
   })
 })

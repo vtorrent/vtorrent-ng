@@ -1,11 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertCircle, CheckCircle, Clock, Coins, Info, RefreshCw } from 'lucide-react'
-import { describeError } from '../../api'
+import { describeError, isTauri } from '../../api'
 import { formatVTR } from '../../hooks/useWallet'
 import {
   consolidateDust,
+  getConsolidationPolicy,
   quoteConsolidation,
+  setConsolidationPolicy,
   useStakeHealth,
+  type ConsolidationPolicy,
   type ConsolidationQuote,
   type StakeHealthUtxo,
 } from '../../hooks/useNode'
@@ -96,6 +99,47 @@ export default function StakeHealthPanel({ address, onConsolidated }: StakeHealt
   const [consented, setConsented] = useState(false)
   const [passphrase, setPassphrase] = useState('')
   const [otpCode, setOtpCode] = useState('')
+  const [policy, setPolicy] = useState<ConsolidationPolicy | null>(null)
+  const [policyDraft, setPolicyDraft] = useState<ConsolidationPolicy | null>(null)
+  const [policyBusy, setPolicyBusy] = useState(false)
+  const [policyError, setPolicyError] = useState<string | null>(null)
+  const [policyMessage, setPolicyMessage] = useState<string | null>(null)
+  const [freshAddress, setFreshAddress] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    getConsolidationPolicy()
+      .then(loaded => {
+        if (cancelled) return
+        setPolicy(loaded)
+        setPolicyDraft(loaded)
+        setFreshAddress(loaded.freshAddress && isTauri())
+      })
+      .catch(() => {
+        /* Policy is optional; consolidate still works without it. */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const savePolicy = async () => {
+    if (!policyDraft) return
+    setPolicyBusy(true)
+    setPolicyError(null)
+    setPolicyMessage(null)
+    try {
+      const saved = await setConsolidationPolicy(policyDraft)
+      setPolicy(saved)
+      setPolicyDraft(saved)
+      setFreshAddress(saved.freshAddress && isTauri())
+      setPolicyMessage('Consolidation proposal policy saved. Nothing is sent automatically.')
+    } catch (reason: unknown) {
+      setPolicyError(describeError(reason, 'Could not save consolidation policy'))
+    } finally {
+      setPolicyBusy(false)
+    }
+  }
 
   const loadQuote = async () => {
     setQuoteLoading(true)
@@ -105,7 +149,11 @@ export default function StakeHealthPanel({ address, onConsolidated }: StakeHealt
     setPassphrase('')
     setOtpCode('')
     try {
-      setQuote(await quoteConsolidation())
+      setQuote(
+        await quoteConsolidation({
+          freshAddress: isTauri() ? freshAddress : false,
+        })
+      )
     } catch (reason: unknown) {
       setQuote(null)
       setConsolidationError(describeError(reason, 'Could not prepare consolidation'))
@@ -283,6 +331,101 @@ export default function StakeHealthPanel({ address, onConsolidated }: StakeHealt
               </p>
             </div>
 
+            {policy?.enabled && health.dustUtxos >= policy.minDustUtxos && (
+              <div
+                data-testid="consolidation-policy-proposal"
+                className="rounded-lg border border-amber-700/40 bg-amber-900/10 px-3 py-2 text-xs text-amber-200"
+              >
+                Consolidation policy threshold met: {health.dustUtxos} dust UTXO(s) at or above
+                the {policy.minDustUtxos}-UTXO threshold. Preview consolidation below; nothing
+                is sent automatically.
+              </div>
+            )}
+
+            {policyDraft && (
+              <div className="border-t border-vtorrent-900/20 pt-3 space-y-2">
+                <div className="text-xs font-medium text-gray-300">
+                  Consolidation proposal policy
+                </div>
+                <p className="text-[11px] text-gray-400">
+                  Local preference only. Enabled policies propose a preview when the threshold
+                  is met and never sign or broadcast automatically.
+                </p>
+                <div className="flex flex-wrap items-center gap-3 text-[11px] text-gray-300">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={policyDraft.enabled}
+                      onChange={event =>
+                        setPolicyDraft({ ...policyDraft, enabled: event.target.checked })
+                      }
+                      disabled={policyBusy}
+                    />
+                    Suggest consolidation when dust threshold is met
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    Minimum dust UTXOs
+                    <input
+                      type="number"
+                      min={1}
+                      max={256}
+                      className="input-field w-20 text-xs"
+                      value={policyDraft.minDustUtxos}
+                      onChange={event =>
+                        setPolicyDraft({
+                          ...policyDraft,
+                          minDustUtxos: Math.max(1, Number(event.target.value) || 1),
+                        })
+                      }
+                      disabled={policyBusy}
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    Max fee rate (sat/vbyte)
+                    <input
+                      type="number"
+                      min={1}
+                      className="input-field w-20 text-xs"
+                      value={policyDraft.maxFeeRate}
+                      onChange={event =>
+                        setPolicyDraft({
+                          ...policyDraft,
+                          maxFeeRate: Math.max(1, Number(event.target.value) || 1),
+                        })
+                      }
+                      disabled={policyBusy}
+                    />
+                  </label>
+                  {isTauri() && (
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={policyDraft.freshAddress}
+                        onChange={event =>
+                          setPolicyDraft({
+                            ...policyDraft,
+                            freshAddress: event.target.checked,
+                          })
+                        }
+                        disabled={policyBusy}
+                      />
+                      Use a fresh receive address by default
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary text-xs"
+                    onClick={() => void savePolicy()}
+                    disabled={policyBusy}
+                  >
+                    {policyBusy ? 'Saving…' : 'Save policy'}
+                  </button>
+                </div>
+                {policyError && <p className="text-xs text-red-400">{policyError}</p>}
+                {policyMessage && <p className="text-xs text-emerald-400">{policyMessage}</p>}
+              </div>
+            )}
+
             {health.dustUtxos > 0 && (
               <div className="border-t border-vtorrent-900/20 pt-3 space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
@@ -294,6 +437,17 @@ export default function StakeHealthPanel({ address, onConsolidated }: StakeHealt
                   >
                     {quoteLoading ? 'Preparing quote…' : 'Preview dust consolidation'}
                   </button>
+                  {isTauri() && (
+                    <label className="flex items-center gap-1.5 text-[11px] text-gray-300">
+                      <input
+                        type="checkbox"
+                        checked={freshAddress}
+                        onChange={event => setFreshAddress(event.target.checked)}
+                        disabled={quoteLoading || consolidating}
+                      />
+                      Send consolidated output to a fresh address
+                    </label>
+                  )}
                   <span className="text-[11px] text-gray-500">
                     Nothing is signed or sent until you confirm below.
                   </span>
@@ -326,6 +480,15 @@ export default function StakeHealthPanel({ address, onConsolidated }: StakeHealt
                         <span className="font-mono break-all">{quote.destination}</span>
                       </p>
                     </div>
+                    {policy?.enabled && quote.feeRate > policy.maxFeeRate && (
+                      <div
+                        data-testid="consolidation-policy-fee-warning"
+                        className="rounded border border-amber-800/30 bg-amber-900/20 px-2 py-1.5 text-[11px] text-amber-300"
+                      >
+                        Fee rate {quote.feeRate} sat/vbyte exceeds the policy maximum of{' '}
+                        {policy.maxFeeRate} sat/vbyte.
+                      </div>
+                    )}
                     {!quote.meetsMinimum && (
                       <div className="rounded border border-red-800/30 bg-red-900/20 px-2 py-1.5 text-[11px] text-red-300">
                         {quote.warning ??
