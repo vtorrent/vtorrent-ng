@@ -65,9 +65,58 @@ impl RpcChatHost {
     }
 }
 
-fn profiles_match(existing: &[String], wallet_profile: Option<&str>) -> bool {
-    existing.is_empty()
-        || wallet_profile.is_some_and(|profile| existing.iter().all(|item| item == profile))
+fn profiles_match(existing: &[String], known: &std::collections::BTreeSet<String>) -> bool {
+    existing.is_empty() || existing.iter().all(|profile| known.contains(profile))
+}
+
+async fn known_profiles(
+    state: &AppState,
+    network: ChatNetwork,
+) -> std::collections::BTreeSet<String> {
+    let mut profiles = std::collections::BTreeSet::new();
+    if let Some(secret) = state.chat_secrets.read().await.get(network.as_str()) {
+        profiles.insert(secret.profile_id.clone());
+    }
+    for key in state.wallet_extra_keys.read().await.iter() {
+        if let Some(secret) = key.chat_secrets.get(network.as_str()) {
+            profiles.insert(secret.profile_id.clone());
+        }
+    }
+    profiles
+}
+
+async fn selected_chat_secrets(
+    state: &AppState,
+    network: ChatNetwork,
+) -> Option<vtorrent_chat::ChatSecrets> {
+    let selected = state.chat_identity.read().await.clone();
+    let primary_address = state.wallet_change_address.read().await.clone();
+    match selected
+        .as_deref()
+        .map(str::trim)
+        .filter(|address| !address.is_empty())
+    {
+        None => state
+            .chat_secrets
+            .read()
+            .await
+            .get(network.as_str())
+            .cloned(),
+        Some(address) if primary_address.as_deref() == Some(address) => state
+            .chat_secrets
+            .read()
+            .await
+            .get(network.as_str())
+            .cloned(),
+        Some(address) => state
+            .wallet_extra_keys
+            .read()
+            .await
+            .iter()
+            .find(|key| key.address == address)
+            .and_then(|key| key.chat_secrets.get(network.as_str()))
+            .cloned(),
+    }
 }
 
 fn map_rpc_error(error: RpcError) -> ChatRuntimeError {
@@ -112,32 +161,8 @@ impl ChatHost for RpcChatHost {
             }
             let (data_dir, network) = self.chat_config()?;
             let existing = existing_profiles(&data_dir, network)?;
-            let secrets = self
-                .state
-                .chat_secrets
-                .read()
-                .await
-                .get(network.as_str())
-                .cloned();
-            let Some(secrets) = secrets else {
-                if !existing.is_empty() {
-                    return Ok(ChatStatus {
-                        state: ChatAccessState::Disabled,
-                        message: Self::orphan_message(&data_dir, network),
-                        required_sats: required,
-                        balance_sats: balance,
-                        restore_required: true,
-                    });
-                }
-                return Ok(ChatStatus {
-                    state: ChatAccessState::Disabled,
-                    message: "Chat is not enabled.".into(),
-                    required_sats: required,
-                    balance_sats: balance,
-                    restore_required: false,
-                });
-            };
-            if !profiles_match(&existing, Some(&secrets.profile_id)) {
+            let known = known_profiles(&self.state, network).await;
+            if !profiles_match(&existing, &known) {
                 return Ok(ChatStatus {
                     state: ChatAccessState::Disabled,
                     message: Self::orphan_message(&data_dir, network),
@@ -146,6 +171,15 @@ impl ChatHost for RpcChatHost {
                     restore_required: true,
                 });
             }
+            let Some(secrets) = selected_chat_secrets(&self.state, network).await else {
+                return Ok(ChatStatus {
+                    state: ChatAccessState::Disabled,
+                    message: "Chat is not enabled.".into(),
+                    required_sats: required,
+                    balance_sats: balance,
+                    restore_required: false,
+                });
+            };
             let store = ChatStore::new(&data_dir, network, &secrets)?;
             if !store.exists() {
                 return Ok(ChatStatus {
@@ -204,24 +238,13 @@ impl ChatHost for RpcChatHost {
                 ));
             }
             let existing = existing_profiles(&data_dir, network)?;
-            let secrets = self
-                .state
-                .chat_secrets
-                .read()
-                .await
-                .get(network.as_str())
-                .cloned();
-            let secrets = match secrets {
-                Some(current) => {
-                    if !profiles_match(&existing, Some(&current.profile_id)) {
-                        return Err(Self::orphan_error(&data_dir, network));
-                    }
-                    current
-                }
+            let known = known_profiles(&self.state, network).await;
+            if !profiles_match(&existing, &known) {
+                return Err(Self::orphan_error(&data_dir, network));
+            }
+            let secrets = match selected_chat_secrets(&self.state, network).await {
+                Some(current) => current,
                 None if create => {
-                    if !profiles_match(&existing, None) {
-                        return Err(Self::orphan_error(&data_dir, network));
-                    }
                     require_vtr_holding(&self.state, "Using chat")
                         .await
                         .map_err(ChatRuntimeError::Ineligible)?;
@@ -229,12 +252,7 @@ impl ChatHost for RpcChatHost {
                         .await
                         .map_err(map_rpc_error)?
                 }
-                None => {
-                    if !profiles_match(&existing, None) {
-                        return Err(Self::orphan_error(&data_dir, network));
-                    }
-                    return Err(ChatError::Disabled.into());
-                }
+                None => return Err(ChatError::Disabled.into()),
             };
             let identity = ChatIdentity::from_secrets(&secrets)?;
             let store = ChatStore::new(&data_dir, network, &secrets)?;
@@ -251,14 +269,7 @@ impl ChatHost for RpcChatHost {
                 return Err(ChatRuntimeError::Locked);
             }
             let (data_dir, network) = self.chat_config()?;
-            let Some(secrets) = self
-                .state
-                .chat_secrets
-                .read()
-                .await
-                .get(network.as_str())
-                .cloned()
-            else {
+            let Some(secrets) = selected_chat_secrets(&self.state, network).await else {
                 return Ok(());
             };
             let store = ChatStore::new(&data_dir, network, &secrets)?;
@@ -278,13 +289,9 @@ impl ChatHost for RpcChatHost {
         Box::pin(async move {
             let _guard = self.state.wallet_chat_lock.lock().await;
             let wallet_path = self.state.wallet_path.clone();
-            let profile_id = self
-                .state
-                .chat_secrets
-                .read()
+            let profile_id = selected_chat_secrets(&self.state, network)
                 .await
-                .get(network.as_str())
-                .map(|secrets| secrets.profile_id.clone());
+                .map(|secrets| secrets.profile_id);
             Ok(WalletSnapshot {
                 wallet_path,
                 network: Some(network),
@@ -336,7 +343,7 @@ mod tests {
         state.wallet_path = Some(dir.join("wallet.json"));
         let (wif, address) = test_wif_key();
         let data = HotWalletData {
-            version: 5,
+            version: 6,
             wif: Zeroizing::new(wif.clone()),
             pq_seed: Some(Zeroizing::new(hex::encode(
                 crate::handlers::derive_hot_wallet_pq_seed(&wif),

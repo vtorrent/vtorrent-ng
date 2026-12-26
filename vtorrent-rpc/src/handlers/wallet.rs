@@ -445,7 +445,7 @@ pub async fn import_wallet(
         .address()
         .encode();
     let data = super::HotWalletData {
-        version: 5,
+        version: super::HOT_WALLET_VERSION,
         wif: req.wif,
         pq_seed: Some(zeroize::Zeroizing::new(hex::encode(pq_seed))),
         otp_secret: req.otp_secret,
@@ -576,6 +576,7 @@ pub(crate) fn signing_key_from_wif(wif: &str) -> Option<crate::state::UnlockedHo
         address,
         pq_key,
         pq_address,
+        chat_secrets: std::collections::BTreeMap::new(),
     })
 }
 
@@ -676,11 +677,12 @@ async fn verify_and_decrypt_hot_wallet(
     }
     let data: HotWalletData = serde_json::from_str(text)
         .map_err(|_| RpcError::Internal("Encrypted wallet payload is corrupted".into()))?;
-    if !(1..=5).contains(&data.version) {
+    if !(1..=super::HOT_WALLET_VERSION).contains(&data.version) {
         return Err(RpcError::Internal(
             "Unsupported hot wallet payload version".into(),
         ));
     }
+    super::validate_hot_wallet_chat_secrets(&data)?;
     Ok((before, data))
 }
 
@@ -3180,7 +3182,7 @@ mod chat_wallet_lifecycle_tests {
         let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
         let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, pass).unwrap();
         let stored: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(stored.version, 5);
+        assert_eq!(stored.version, 6);
         assert_eq!(stored.watch_only.len(), 5);
         assert_eq!(stored.watch_only_xpubs.len(), 1);
         assert_eq!(stored.watch_only_xpubs[0].receive_next, 7);
@@ -3466,7 +3468,7 @@ mod chat_wallet_lifecycle_tests {
         let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
         let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, pass).unwrap();
         let stored: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(stored.version, 5);
+        assert_eq!(stored.version, 6);
         assert_eq!(stored.extra_keys.len(), 1);
         assert_eq!(stored.extra_keys[0].label.as_deref(), Some("Treasury"));
         assert_eq!(stored.extra_keys[0].wif.as_str(), extra_wif.as_str());
@@ -3709,7 +3711,7 @@ mod chat_wallet_lifecycle_tests {
         let plaintext =
             vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "new-passphrase").unwrap();
         let stored: super::super::HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(stored.version, 5);
+        assert_eq!(stored.version, 6);
         assert!(stored.chat_secrets.is_empty());
         assert_eq!(stored.wif.as_str(), new_wif.as_str());
 

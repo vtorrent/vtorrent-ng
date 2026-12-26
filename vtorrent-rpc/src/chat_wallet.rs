@@ -19,7 +19,31 @@ pub(crate) async fn ensure_chat_secrets(
         .await
         .clone()
         .ok_or(RpcError::WalletLocked)?;
-    if let Some(secret) = state
+    let selected_identity = state
+        .chat_identity
+        .read()
+        .await
+        .clone()
+        .map(|address| address.trim().to_string())
+        .filter(|address| !address.is_empty());
+    let primary_address = state.wallet_change_address.read().await.clone();
+    let extra_address = selected_identity
+        .as_deref()
+        .filter(|address| primary_address.as_deref() != Some(*address))
+        .map(str::to_string);
+    if let Some(address) = &extra_address {
+        if let Some(secret) = state
+            .wallet_extra_keys
+            .read()
+            .await
+            .iter()
+            .find(|key| key.address == *address)
+            .and_then(|key| key.chat_secrets.get(network.as_str()))
+            .cloned()
+        {
+            return Ok(secret);
+        }
+    } else if let Some(secret) = state
         .chat_secrets
         .read()
         .await
@@ -43,16 +67,12 @@ pub(crate) async fn ensure_chat_secrets(
     let mut data = if text.starts_with('{') {
         let data: HotWalletData = serde_json::from_str(text)
             .map_err(|_| RpcError::Internal("Encrypted wallet payload is corrupted".into()))?;
-        if !(1..=5).contains(&data.version) {
+        if !(1..=crate::handlers::HOT_WALLET_VERSION).contains(&data.version) {
             return Err(RpcError::Internal(
                 "Unsupported hot wallet payload version".into(),
             ));
         }
-        for stored in data.chat_secrets.values() {
-            stored.validate().map_err(|_| {
-                RpcError::Internal("Encrypted wallet chat secrets are corrupted".into())
-            })?;
-        }
+        crate::handlers::validate_hot_wallet_chat_secrets(&data)?;
         data
     } else {
         let wif = zeroize::Zeroizing::new(text.to_owned());
@@ -79,16 +99,47 @@ pub(crate) async fn ensure_chat_secrets(
     secret
         .validate()
         .map_err(|_| RpcError::Internal("Generated chat secrets are invalid".into()))?;
-    data.version = 5;
-    data.chat_secrets
-        .insert(network.as_str().to_string(), secret.clone());
-    crate::handlers::persist_hot_wallet_payload(state, &encrypted, &data, passphrase.as_str())
-        .await?;
-    state
-        .chat_secrets
-        .write()
-        .await
-        .insert(network.as_str().to_string(), secret.clone());
+    if let Some(address) = extra_address {
+        let entry = data
+            .extra_keys
+            .iter_mut()
+            .find(|extra| {
+                crate::handlers::derive_hot_wallet_key_material(extra.wif.as_str(), None)
+                    .is_ok_and(|material| material.address == address)
+            })
+            .ok_or_else(|| {
+                RpcError::BadRequest(
+                    "selected chat identity is not owned by the unlocked wallet".into(),
+                )
+            })?;
+        entry
+            .chat_secrets
+            .insert(network.as_str().to_string(), secret.clone());
+        data.version = crate::handlers::HOT_WALLET_VERSION;
+        crate::handlers::persist_hot_wallet_payload(state, &encrypted, &data, passphrase.as_str())
+            .await?;
+        if let Some(key) = state
+            .wallet_extra_keys
+            .write()
+            .await
+            .iter_mut()
+            .find(|key| key.address == address)
+        {
+            key.chat_secrets
+                .insert(network.as_str().to_string(), secret.clone());
+        }
+    } else {
+        data.chat_secrets
+            .insert(network.as_str().to_string(), secret.clone());
+        data.version = crate::handlers::HOT_WALLET_VERSION;
+        crate::handlers::persist_hot_wallet_payload(state, &encrypted, &data, passphrase.as_str())
+            .await?;
+        state
+            .chat_secrets
+            .write()
+            .await
+            .insert(network.as_str().to_string(), secret.clone());
+    }
     Ok(secret)
 }
 
@@ -97,7 +148,7 @@ mod tests {
     use super::*;
     use crate::error::RpcError;
     use crate::handlers::wallet::unlock_with_passphrase;
-    use crate::handlers::HotWalletData;
+    use crate::handlers::{HotWalletData, HotWalletExtraKey};
     use crate::state::AppState;
     use std::collections::BTreeMap;
     use vtorrent_chat::{ChatNetwork, ChatSecrets};
@@ -126,7 +177,7 @@ mod tests {
             chat_secrets.insert(ChatNetwork::Testnet.as_str().to_string(), secrets);
         }
         HotWalletData {
-            version: 5,
+            version: 6,
             wif: zeroize::Zeroizing::new(wif.to_string()),
             pq_seed: Some(zeroize::Zeroizing::new(hex::encode(
                 crate::handlers::derive_hot_wallet_pq_seed(wif),
@@ -179,7 +230,7 @@ mod tests {
             assert_eq!(held.signing_seed.as_str(), created.signing_seed.as_str());
         }
         let persisted = read_persisted_hot_wallet(&wallet_path, "pass");
-        assert_eq!(persisted.version, 5);
+        assert_eq!(persisted.version, 6);
         let stored = persisted
             .chat_secrets
             .get(ChatNetwork::Testnet.as_str())
@@ -263,7 +314,7 @@ mod tests {
         let unsupported = AppState::new();
         let secret_marker = test_secrets(12);
         let value = serde_json::json!({
-            "version": 6,
+            "version": 7,
             "wif": wif,
             "pq_seed": null,
             "otp_secret": null,
@@ -356,7 +407,7 @@ mod tests {
         created.validate().unwrap();
 
         let persisted = read_persisted_hot_wallet(&wallet_path, "pass");
-        assert_eq!(persisted.version, 5);
+        assert_eq!(persisted.version, 6);
         let stored = persisted
             .chat_secrets
             .get(ChatNetwork::Testnet.as_str())
@@ -371,6 +422,86 @@ mod tests {
                 .get(ChatNetwork::Testnet.as_str())
                 .map(|s| s.profile_id.clone()),
             Some(created.profile_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_chat_secrets_separates_primary_and_extra_key_identities() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet_path = dir.path().join("wallet.json");
+        let wif = test_wif(9);
+        let extra_wif = test_wif(10);
+        let extra_address = crate::handlers::derive_hot_wallet_key_material(&extra_wif, None)
+            .unwrap()
+            .address;
+        let mut data = v3_payload(&wif, None);
+        data.version = 5;
+        data.extra_keys.push(HotWalletExtraKey {
+            wif: zeroize::Zeroizing::new(extra_wif),
+            label: Some("Extra".into()),
+            chat_secrets: BTreeMap::new(),
+        });
+        let mut state = AppState::new();
+        state.wallet_path = Some(wallet_path.clone());
+        let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&data).unwrap());
+        *state.wallet_encrypted.write().await = Some(encrypt_wallet(&plaintext, "pass").unwrap());
+        unlock_with_passphrase(&state, "pass", None, 60)
+            .await
+            .unwrap();
+        *state.chat_identity.write().await = Some(extra_address.clone());
+
+        let extra_secret = ensure_chat_secrets(&state, ChatNetwork::Testnet, 1_700_000_111)
+            .await
+            .unwrap();
+        extra_secret.validate().unwrap();
+        assert!(state.chat_secrets.read().await.is_empty());
+        assert_eq!(
+            state.wallet_extra_keys.read().await[0]
+                .chat_secrets
+                .get(ChatNetwork::Testnet.as_str())
+                .map(|secret| secret.profile_id.clone()),
+            Some(extra_secret.profile_id.clone())
+        );
+        let persisted = read_persisted_hot_wallet(&wallet_path, "pass");
+        assert_eq!(persisted.version, 6);
+        assert!(persisted.chat_secrets.is_empty());
+        assert_eq!(
+            persisted.extra_keys[0]
+                .chat_secrets
+                .get(ChatNetwork::Testnet.as_str())
+                .map(|secret| secret.profile_id.clone()),
+            Some(extra_secret.profile_id.clone())
+        );
+
+        *state.chat_identity.write().await = None;
+        let primary_secret = ensure_chat_secrets(&state, ChatNetwork::Testnet, 1_700_000_222)
+            .await
+            .unwrap();
+        assert_ne!(primary_secret.profile_id, extra_secret.profile_id);
+        assert_eq!(
+            state
+                .chat_secrets
+                .read()
+                .await
+                .get(ChatNetwork::Testnet.as_str())
+                .map(|secret| secret.profile_id.clone()),
+            Some(primary_secret.profile_id.clone())
+        );
+        let persisted = read_persisted_hot_wallet(&wallet_path, "pass");
+        assert_eq!(persisted.version, 6);
+        assert_eq!(
+            persisted.extra_keys[0]
+                .chat_secrets
+                .get(ChatNetwork::Testnet.as_str())
+                .map(|secret| secret.profile_id.clone()),
+            Some(extra_secret.profile_id)
+        );
+        assert_eq!(
+            persisted
+                .chat_secrets
+                .get(ChatNetwork::Testnet.as_str())
+                .map(|secret| secret.profile_id.clone()),
+            Some(primary_secret.profile_id)
         );
     }
 

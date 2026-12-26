@@ -3673,6 +3673,47 @@ async fn multi_key_fixture(
 }
 
 #[tokio::test]
+async fn chat_identity_selection_accepts_only_owned_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_state, app, primary, _extra_wif, extra, _extra_pq) = multi_key_fixture(dir.path()).await;
+
+    let (status, initial) = get(app.clone(), "/api/v1/chat/identity").await;
+    assert_eq!(status, StatusCode::OK, "{initial}");
+    assert!(initial["address"].is_null());
+    assert_eq!(initial["primary_address"], primary);
+
+    let (status, selected) = post_json(
+        app.clone(),
+        "/api/v1/chat/identity",
+        serde_json::json!({"address": extra}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(selected["address"], extra);
+    let (status, current) = get(app.clone(), "/api/v1/chat/identity").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(current["address"], extra);
+
+    let (_foreign_wif, foreign, _) = multi_key_identity(33);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/chat/identity",
+        serde_json::json!({"address": foreign}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, reset) = post_json(
+        app,
+        "/api/v1/chat/identity",
+        serde_json::json!({"address": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reset}");
+    assert!(reset["address"].is_null());
+}
+
+#[tokio::test]
 async fn multi_key_sign_message_and_governance_use_extra_address() {
     let dir = tempfile::tempdir().unwrap();
     let (state, app, _primary, _extra_wif, extra, _extra_pq) = multi_key_fixture(dir.path()).await;

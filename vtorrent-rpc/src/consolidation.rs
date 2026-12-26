@@ -834,7 +834,7 @@ mod tests {
         let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
         let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, pass).unwrap();
         let stored: crate::handlers::HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(stored.version, 5);
+        assert_eq!(stored.version, 6);
         assert_eq!(stored.extra_keys.len(), 1);
         assert_eq!(stored.extra_keys[0].label.as_deref(), Some("Consolidation"));
 

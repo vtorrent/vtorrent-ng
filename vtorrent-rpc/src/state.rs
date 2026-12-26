@@ -173,6 +173,7 @@ pub struct UnlockedHotWalletKey {
     pub address: String,
     pub pq_key: vtorrent_pq::PqKeypair,
     pub pq_address: String,
+    pub chat_secrets: std::collections::BTreeMap<String, vtorrent_chat::ChatSecrets>,
 }
 
 impl std::fmt::Debug for UnlockedHotWalletKey {
@@ -373,6 +374,8 @@ pub struct AppState {
     pub hot_wallet_passphrase: Arc<RwLock<Option<zeroize::Zeroizing<String>>>>,
     /// Chat secrets decrypted from the hot wallet while unlocked, keyed by network.
     pub chat_secrets: Arc<RwLock<std::collections::BTreeMap<String, vtorrent_chat::ChatSecrets>>>,
+    /// RPC chat identity selected for chat commands (owned V address; `None` = primary).
+    pub chat_identity: Arc<RwLock<Option<String>>>,
     /// Serializes unlock, lock, import, and chat-secret writes end-to-end.
     /// Always acquired before `wallet_chat_lock`; no path holds swap/order-book
     /// locks while acquiring it.
@@ -549,6 +552,7 @@ impl AppState {
             chat_network: None,
             hot_wallet_passphrase: Arc::new(RwLock::new(None)),
             chat_secrets: Arc::new(RwLock::new(std::collections::BTreeMap::new())),
+            chat_identity: Arc::new(RwLock::new(None)),
             wallet_operation_lock: Arc::new(Mutex::new(())),
             wallet_chat_lock: Arc::new(Mutex::new(())),
             chat_sends: Arc::default(),
@@ -674,6 +678,7 @@ impl AppState {
             chat_network: None,
             hot_wallet_passphrase: Arc::new(RwLock::new(None)),
             chat_secrets: Arc::new(RwLock::new(std::collections::BTreeMap::new())),
+            chat_identity: Arc::new(RwLock::new(None)),
             wallet_operation_lock: Arc::new(Mutex::new(())),
             wallet_chat_lock: Arc::new(Mutex::new(())),
             chat_sends: Arc::default(),
@@ -757,6 +762,7 @@ impl AppState {
         *self.wallet_unlock_expiry.write().await = None;
         *self.hot_wallet_passphrase.write().await = None;
         self.chat_secrets.write().await.clear();
+        *self.chat_identity.write().await = None;
     }
 
     /// Arm a fresh unsigned-payment generation after a successful unlock or

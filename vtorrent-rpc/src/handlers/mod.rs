@@ -284,11 +284,28 @@ pub fn validate_p2pkh(addr: &str) -> RpcResult<()> {
         })
 }
 
+pub(crate) const HOT_WALLET_VERSION: u8 = 6;
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HotWalletExtraKey {
     pub wif: zeroize::Zeroizing<String>,
     #[serde(default)]
     pub label: Option<String>,
+    #[serde(default)]
+    pub chat_secrets: std::collections::BTreeMap<String, vtorrent_chat::ChatSecrets>,
+}
+
+pub(crate) fn validate_hot_wallet_chat_secrets(data: &HotWalletData) -> RpcResult<()> {
+    for stored in data.chat_secrets.values().chain(
+        data.extra_keys
+            .iter()
+            .flat_map(|key| key.chat_secrets.values()),
+    ) {
+        stored.validate().map_err(|_| {
+            RpcError::Internal("Encrypted wallet chat secrets are corrupted".into())
+        })?;
+    }
+    Ok(())
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -371,6 +388,7 @@ pub(crate) fn derive_hot_wallet_key_material(
         address,
         pq_key,
         pq_address,
+        chat_secrets: std::collections::BTreeMap::new(),
     })
 }
 
@@ -396,7 +414,7 @@ pub(crate) fn build_extra_key_materials(
     let mut seen_pq = std::collections::HashSet::from([primary_pq_address]);
     let mut materials = Vec::with_capacity(data.extra_keys.len());
     for extra in &data.extra_keys {
-        let material = derive_hot_wallet_key_material(extra.wif.as_str(), extra.label.clone())
+        let mut material = derive_hot_wallet_key_material(extra.wif.as_str(), extra.label.clone())
             .map_err(|_| RpcError::Internal("Encrypted wallet extra key is corrupted".into()))?;
         if !seen_v.insert(material.address.clone()) || !seen_pq.insert(material.pq_address.clone())
         {
@@ -404,6 +422,7 @@ pub(crate) fn build_extra_key_materials(
                 "Encrypted wallet contains duplicate extra keys".into(),
             ));
         }
+        material.chat_secrets = extra.chat_secrets.clone();
         materials.push(material);
     }
     Ok(materials)
@@ -418,6 +437,7 @@ pub(crate) fn install_hot_wallet_extra_key(
     data.extra_keys.push(HotWalletExtraKey {
         wif: material.wif,
         label: material.label,
+        chat_secrets: material.chat_secrets,
     });
 }
 
@@ -467,16 +487,12 @@ pub(crate) async fn verify_wallet_auth_details(
         if text.starts_with('{') {
             let data: HotWalletData = serde_json::from_str(text)
                 .map_err(|_| RpcError::Internal("Encrypted wallet payload is corrupted".into()))?;
-            if !(1..=5).contains(&data.version) {
+            if !(1..=HOT_WALLET_VERSION).contains(&data.version) {
                 return Err(RpcError::Internal(
                     "Unsupported hot wallet payload version".into(),
                 ));
             }
-            for stored in data.chat_secrets.values() {
-                stored.validate().map_err(|_| {
-                    RpcError::Internal("Encrypted wallet chat secrets are corrupted".into())
-                })?;
-            }
+            validate_hot_wallet_chat_secrets(&data)?;
             for entry in &data.watch_only_xpubs {
                 vtorrent_wallet::hd::XpubDeriver::parse(&entry.xpub).map_err(|_| {
                     RpcError::Internal("Encrypted wallet watch-only xpub is corrupted".into())
@@ -519,11 +535,12 @@ pub(crate) async fn verify_wallet_auth_details(
         };
 
     // Every hot wallet has a deterministic PQ authorisation key derived from
-    // its WIF. Older payloads are upgraded to v5 on successful verification.
+    // its WIF. Older payloads are upgraded to the current format on successful
+    // verification.
     let mut needs_persist = false;
     if let Some(data) = payload.as_mut() {
-        if data.version < 5 {
-            data.version = 5;
+        if data.version < HOT_WALLET_VERSION {
+            data.version = HOT_WALLET_VERSION;
             needs_persist = true;
         }
     }
@@ -539,7 +556,7 @@ pub(crate) async fn verify_wallet_auth_details(
         _ => {
             let seed = derive_hot_wallet_pq_seed(wif.as_str());
             if let Some(data) = payload.as_mut() {
-                data.version = 5;
+                data.version = HOT_WALLET_VERSION;
                 data.pq_seed = Some(zeroize::Zeroizing::new(hex::encode(seed)));
                 needs_persist = true;
             }
@@ -1006,7 +1023,7 @@ mod pq_hot_wallet_tests {
         let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
         let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "pass").unwrap();
         let upgraded: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(upgraded.version, 5);
+        assert_eq!(upgraded.version, 6);
         assert!(upgraded.pq_seed.is_some());
         assert!(upgraded.chat_secrets.is_empty());
         assert!(upgraded.watch_only.is_empty());
@@ -1145,6 +1162,7 @@ mod hot_wallet_v3_tests {
             extra_keys: vec![HotWalletExtraKey {
                 wif: zeroize::Zeroizing::new(extra_wif.clone()),
                 label: Some("Imported".into()),
+                chat_secrets: std::collections::BTreeMap::new(),
             }],
         };
         let state = AppState::new();
@@ -1163,7 +1181,7 @@ mod hot_wallet_v3_tests {
         let encrypted = state.wallet_encrypted.read().await.clone().unwrap();
         let plaintext = vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "pass").unwrap();
         let stored: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-        assert_eq!(stored.version, 5);
+        assert_eq!(stored.version, 6);
         assert_eq!(stored.watch_only.len(), 1);
         assert_eq!(stored.watch_only_xpubs[0].change_next, 2);
         assert_eq!(stored.extra_keys.len(), 1);
@@ -1189,7 +1207,7 @@ mod hot_wallet_v3_tests {
             let plaintext =
                 vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "pass").unwrap();
             let upgraded: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-            assert_eq!(upgraded.version, 5);
+            assert_eq!(upgraded.version, 6);
             assert!(upgraded.watch_only.is_empty());
             assert!(upgraded.watch_only_xpubs.is_empty());
             assert!(upgraded.extra_keys.is_empty());
@@ -1261,7 +1279,7 @@ mod hot_wallet_v3_tests {
             let plaintext =
                 vtorrent_wallet::encryption::decrypt_wallet(&encrypted, "pass").unwrap();
             let upgraded: HotWalletData = serde_json::from_slice(&plaintext).unwrap();
-            assert_eq!(upgraded.version, 5);
+            assert_eq!(upgraded.version, 6);
             assert!(upgraded.chat_secrets.is_empty());
             assert!(upgraded.pq_seed.is_some());
             assert!(upgraded.watch_only.is_empty());

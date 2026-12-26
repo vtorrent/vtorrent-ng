@@ -210,6 +210,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/wallet/sign-message", post(sign_message))
         .route("/api/v1/wallet/verify-message", post(verify_message))
         .route("/api/v1/wallet/cold-stake", post(create_cold_stake))
+        .route(
+            "/api/v1/chat/identity",
+            get(chat::get_chat_identity).post(chat::set_chat_identity),
+        )
         .route("/api/v1/chat/status", get(chat::get_chat_status))
         .route("/api/v1/chat/profile", get(chat::get_chat_profile))
         .route("/api/v1/chat/enable", post(chat::enable_chat))

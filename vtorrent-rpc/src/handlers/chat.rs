@@ -4,7 +4,7 @@ use axum::{
     extract::{rejection::JsonRejection, State},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use vtorrent_chat::{
@@ -89,6 +89,18 @@ pub struct ChatPrepareProofRequest {
     pub address: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ChatIdentityRequest {
+    #[serde(default)]
+    pub address: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChatIdentityResponse {
+    pub address: Option<String>,
+    pub primary_address: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ChatSendProofRequest {
     pub contact_signing_key: String,
@@ -135,6 +147,48 @@ async fn dispatch<T>(
     rx.await
         .map_err(|_| RpcError::BadRequest("chat is offline/unavailable".into()))?
         .map_err(map_runtime_error)
+}
+
+/// GET /api/v1/chat/identity
+pub async fn get_chat_identity(
+    State(state): State<Arc<AppState>>,
+) -> RpcResult<Json<ChatIdentityResponse>> {
+    Ok(Json(ChatIdentityResponse {
+        address: state.chat_identity.read().await.clone(),
+        primary_address: state.wallet_change_address.read().await.clone(),
+    }))
+}
+
+/// POST /api/v1/chat/identity
+pub async fn set_chat_identity(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ChatIdentityRequest>,
+) -> RpcResult<Json<ChatIdentityResponse>> {
+    if !state.is_wallet_unlocked().await {
+        return Err(RpcError::WalletLocked);
+    }
+    let primary = state.wallet_change_address.read().await.clone();
+    let requested = req
+        .address
+        .map(|address| address.trim().to_string())
+        .filter(|address| !address.is_empty());
+    if let Some(address) = requested.as_deref() {
+        if primary.as_deref() != Some(address)
+            && crate::handlers::wallet::wallet_signing_key_for_v_address(&state, address)
+                .await
+                .is_none()
+        {
+            return Err(RpcError::BadRequest(
+                "address is not owned by the unlocked wallet".into(),
+            ));
+        }
+    }
+    let selected = requested.filter(|address| primary.as_deref() != Some(address.as_str()));
+    *state.chat_identity.write().await = selected.clone();
+    Ok(Json(ChatIdentityResponse {
+        address: selected,
+        primary_address: primary,
+    }))
 }
 
 /// GET /api/v1/chat/status
