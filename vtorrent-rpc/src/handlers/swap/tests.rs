@@ -2921,3 +2921,78 @@ async fn import_match_accepts_extra_taker_key() {
         .unwrap();
     assert!(state.swaps.read().await.contains_key(&order_id));
 }
+
+#[tokio::test]
+async fn extra_key_swap_recovery_is_restored_with_all_wallet_keys() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, id, taker) = recovery_fixture(directory.path()).await;
+    let extra_wif = state.wallet_wif.read().await.clone().unwrap();
+    let extra_key =
+        crate::handlers::derive_hot_wallet_key_material(extra_wif.as_str(), Some("Extra".into()))
+            .unwrap();
+    let (primary_wif, primary_address) = vtr_identity(7);
+    let primary_pq =
+        vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&primary_wif));
+    *state.wallet_wif.write().await = Some(primary_wif.clone());
+    *state.wallet_change_address.write().await = Some(primary_address);
+    *state.wallet_pq_key.write().await = Some(primary_pq.clone());
+    *state.wallet_pq_address.write().await = Some(primary_pq.address().encode());
+    *state.wallet_extra_keys.write().await = vec![extra_key];
+    let (taker_wif, _) = vtr_identity(2);
+    let taker_pq =
+        vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&taker_wif))
+            .address()
+            .encode();
+    match_dex_order_with_wif(
+        &state,
+        MatchOrderRequest {
+            order_id: id.clone(),
+            taker_address: taker,
+            taker_pq_address: taker_pq,
+            passphrase: String::new().into(),
+            otp_code: None,
+        },
+        primary_wif.as_str(),
+    )
+    .await
+    .unwrap();
+
+    let restored_state = || async {
+        let mut restored = AppState::new_with_shared(
+            state.chain.clone(),
+            Arc::new(tokio::sync::Mutex::new(
+                vtorrent_node::mempool::Mempool::new(10_000),
+            )),
+        );
+        restored.swap_recovery_dir = state.swap_recovery_dir.clone();
+        *restored.mock_time.write().await = *state.mock_time.read().await;
+        *restored.btc_network.write().await = *state.btc_network.read().await;
+        restored
+    };
+
+    let restored_primary = restored_state().await;
+    crate::swap_recovery::restore_with_wif(&restored_primary, primary_wif.as_str())
+        .await
+        .unwrap();
+    assert!(restored_primary
+        .order_book
+        .read()
+        .await
+        .get_order(&id)
+        .is_none());
+
+    let restored_all = restored_state().await;
+    crate::swap_recovery::restore_with_wifs(
+        &restored_all,
+        &[primary_wif.to_string(), extra_wif.to_string()],
+    )
+    .await
+    .unwrap();
+    assert!(restored_all
+        .order_book
+        .read()
+        .await
+        .get_order(&id)
+        .is_some());
+    assert!(restored_all.swaps.read().await.contains_key(&id));
+}

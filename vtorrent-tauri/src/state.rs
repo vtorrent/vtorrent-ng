@@ -274,7 +274,7 @@ impl AppState {
 
     pub async fn sync_swap_wallet(&self, rpc: &RpcAppState) -> crate::error::Result<()> {
         self.wallet_access()?;
-        let (wif, address, pq_key, pq_address) = {
+        let (wif, address, pq_key, pq_address, restore_wifs) = {
             let guard = self
                 .wallet
                 .lock()
@@ -301,7 +301,9 @@ impl AppState {
                     )
                 })?;
             let pq_address = pq_key.address().encode();
-            (wif, address, pq_key, pq_address)
+            let restore_wifs: Vec<String> =
+                wallet.all_wifs().into_iter().map(str::to_owned).collect();
+            (wif, address, pq_key, pq_address, restore_wifs)
         };
         let wallet_path = self
             .wallet_path
@@ -333,7 +335,8 @@ impl AppState {
                 return Ok(());
             }
         }
-        if let Err(error) = vtorrent_rpc::swap_recovery::restore_with_wif(rpc, &wif).await {
+        if let Err(error) = vtorrent_rpc::swap_recovery::restore_with_wifs(rpc, &restore_wifs).await
+        {
             rpc.lock_wallet().await;
             return Err(error.into());
         }

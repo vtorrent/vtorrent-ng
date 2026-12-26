@@ -1294,6 +1294,33 @@ mod hot_wallet_v3_tests {
         assert!(!err.to_string().contains("not-hex-value"));
     }
 
+    #[tokio::test]
+    async fn synced_pq_key_is_preferred_for_vq_resolution() {
+        let key = PrivateKey::from_bytes([15u8; 32], true).unwrap();
+        let wif = key.to_wif(198);
+        let address = vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(
+            &key.public_key().unwrap().serialize(),
+        )
+        .unwrap();
+        let custom_pq = vtorrent_pq::PqKeypair::from_seed([77u8; 32]);
+        let custom_pq_address = custom_pq.address().encode();
+        let state = AppState::new();
+        *state.wallet_wif.write().await = Some(zeroize::Zeroizing::new(wif.clone()));
+        *state.wallet_change_address.write().await = Some(address.clone());
+        *state.wallet_pq_key.write().await = Some(custom_pq.clone());
+        *state.wallet_pq_address.write().await = Some(custom_pq_address.clone());
+        let resolved = crate::handlers::wallet::wallet_signing_key_for_vq_address(
+            &state,
+            &address,
+            Some(&custom_pq_address),
+            Some(&wif),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved.pq_address, custom_pq_address);
+        assert_eq!(resolved.pq_key.address().encode(), custom_pq_address);
+    }
+
     #[test]
     fn install_extra_key_cleans_matching_watch_only_entries() {
         let wif = test_wif(11);

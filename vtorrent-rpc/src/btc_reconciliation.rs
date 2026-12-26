@@ -126,17 +126,7 @@ pub(crate) async fn reconcile_with_scan(
         .get_order(order_id)
         .cloned()
         .ok_or_else(|| RpcError::NotFound("Swap order not found".into()))?;
-    let mut wallet_identity =
-        crate::handlers::wallet::wallet_wif_for_address(state, &order.maker_address).await;
-    if wallet_identity.is_none() {
-        if let Some(taker_address) = order.taker_address.as_deref() {
-            wallet_identity =
-                crate::handlers::wallet::wallet_wif_for_address(state, taker_address).await;
-        }
-    }
-    if wallet_identity.is_none() {
-        wallet_identity = state.wallet_wif.read().await.clone();
-    }
+    let wallet_identity = crate::swap_recovery::recovery_wif_for_order(state, &order).await;
     if state.swap_recovery_dir.is_some() && wallet_identity.is_none() {
         return Err(RpcError::WalletLocked);
     }

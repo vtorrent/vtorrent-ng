@@ -40,9 +40,11 @@ impl TorrentSeeder {
             Arc::new(move |address: String| {
                 let state = resolver_state.clone();
                 Box::pin(async move {
-                    let wif = crate::handlers::wallet::wallet_wif_for_address(&state, &address)
-                        .await
-                        .or(state.wallet_wif.read().await.clone())?;
+                    let wif = if address.trim().is_empty() {
+                        state.wallet_wif.read().await.clone()?
+                    } else {
+                        crate::handlers::wallet::wallet_wif_for_address(&state, &address).await?
+                    };
                     vtorrent_core::keys::PrivateKey::from_wif(&wif).ok()
                 })
             });

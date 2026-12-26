@@ -131,13 +131,48 @@ fn read_record(path: &Path, password: &str) -> RpcResult<Option<Record>> {
     Ok(Some(record))
 }
 
+async fn recovery_identity(
+    state: &AppState,
+    order: &SwapOrder,
+    fallback: Option<&str>,
+) -> Option<Zeroizing<String>> {
+    if let Some(wif) =
+        crate::handlers::wallet::wallet_wif_for_address(state, &order.maker_address).await
+    {
+        return Some(wif);
+    }
+    if let Some(taker) = order.taker_address.as_deref() {
+        if let Some(wif) = crate::handlers::wallet::wallet_wif_for_address(state, taker).await {
+            return Some(wif);
+        }
+    }
+    if let Some(wif) = fallback {
+        return Some(Zeroizing::new(wif.to_string()));
+    }
+    state.wallet_wif.read().await.clone()
+}
+
+pub(crate) async fn recovery_wif_for_order(
+    state: &AppState,
+    order: &SwapOrder,
+) -> Option<Zeroizing<String>> {
+    recovery_identity(state, order, None).await
+}
+
 /// Durably save the complete local recovery state before admitting or broadcasting funds.
 pub async fn persist(
     state: &AppState,
     order: &SwapOrder,
     swap: Option<&SwapState>,
 ) -> RpcResult<()> {
-    persist_for_wallet(state, order, swap, None).await
+    let identity = recovery_identity(state, order, None).await;
+    persist_for_wallet(
+        state,
+        order,
+        swap,
+        identity.as_ref().map(|wif| wif.as_str()),
+    )
+    .await
 }
 
 /// Remove the recovery record for an order whose funding admission failed.
@@ -259,6 +294,10 @@ async fn persist_for_wallet_inner(
         }
         None => primary_wif.ok_or(RpcError::WalletLocked)?,
     };
+    let fallback = wif.clone();
+    let wif = recovery_identity(state, order, Some(fallback.as_str()))
+        .await
+        .unwrap_or(fallback);
     let Some((directory, password)) = context(state, &wif).await? else {
         return Ok(());
     };
@@ -378,36 +417,62 @@ async fn persist_for_wallet_inner(
 
 /// Authenticate all recovery records before installing any of them on wallet unlock.
 pub async fn restore_with_wif(state: &AppState, wif: &str) -> RpcResult<()> {
-    let Some((directory, password)) = context(state, wif).await? else {
-        return Ok(());
-    };
-    let records = {
-        let guard = state.swap_recovery_lock.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            let entries = match std::fs::read_dir(&directory) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(e) => return Err(failure(e)),
-            };
-            let mut records = Vec::new();
-            for entry in entries {
-                let path = entry.map_err(failure)?.path();
-                if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                    continue;
+    restore_with_wifs(state, &[wif.to_string()]).await
+}
+
+/// Authenticate recovery records for every unlocked wallet key before installing
+/// any of them.
+pub async fn restore_with_wifs(state: &AppState, wifs: &[String]) -> RpcResult<()> {
+    let mut records = Vec::new();
+    for wif in wifs {
+        let Some((directory, password)) = context(state, wif).await? else {
+            continue;
+        };
+        let loaded = {
+            let guard = state.swap_recovery_lock.clone().lock_owned().await;
+            tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                let entries = match std::fs::read_dir(&directory) {
+                    Ok(entries) => entries,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                    Err(e) => return Err(failure(e)),
+                };
+                let mut records = Vec::new();
+                for entry in entries {
+                    let path = entry.map_err(failure)?.path();
+                    if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                        continue;
+                    }
+                    if records.len() >= 10_000 {
+                        return Err(failure("too many records"));
+                    }
+                    records.push(
+                        read_record(&path, &password)?
+                            .ok_or_else(|| failure("record disappeared"))?,
+                    );
                 }
-                if records.len() >= 10_000 {
-                    return Err(failure("too many records"));
-                }
-                records.push(
-                    read_record(&path, &password)?.ok_or_else(|| failure("record disappeared"))?,
-                );
+                Ok(records)
+            })
+            .await
+            .map_err(failure)??
+        };
+        records.extend(loaded);
+    }
+    let mut seen: std::collections::HashMap<String, &Record> = std::collections::HashMap::new();
+    for record in &records {
+        let id = hex::encode(record.order.order_id);
+        if let Some(previous) = seen.get(&id) {
+            if !same_order_recovery_terms(previous, record)
+                || !swap_recovery_compatible(previous.swap.as_ref(), record.swap.as_ref())
+            {
+                return Err(failure(
+                    "recovered duplicate order conflicts across wallet keys",
+                ));
             }
-            Ok(records)
-        })
-        .await
-        .map_err(failure)??
-    };
+        } else {
+            seen.insert(id, record);
+        }
+    }
     let mut orders = state.order_book.write().await;
     let mut swaps = state.swaps.write().await;
     for record in &records {
@@ -526,6 +591,65 @@ pub async fn restore_with_wif(state: &AppState, wif: &str) -> RpcResult<()> {
         }
     }
     Ok(())
+}
+
+fn same_order_recovery_terms(a: &Record, b: &Record) -> bool {
+    let terms = |order: &SwapOrder| {
+        (
+            order.maker_address.clone(),
+            order.vtr_amount,
+            order.target_asset.clone(),
+            order.target_amount,
+            order.expiry,
+            order.hash_lock,
+            order.preimage,
+            order.funding_txid,
+            order.taker_address.clone(),
+            order.taker_pq_address.clone(),
+            order.maker_pq_address.clone(),
+            order.maker_btc_address.clone(),
+        )
+    };
+    terms(&a.order) == terms(&b.order)
+}
+
+fn swap_recovery_compatible(a: Option<&SwapState>, b: Option<&SwapState>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return true;
+    };
+    if !crate::refund_lineage::is_prefix(&a.vtr_refund_replacements, &b.vtr_refund_replacements)
+        && !crate::refund_lineage::is_prefix(&b.vtr_refund_replacements, &a.vtr_refund_replacements)
+    {
+        return false;
+    }
+    if !crate::btc_claim_lineage::is_prefix(&a.btc_claim_replacements, &b.btc_claim_replacements)
+        && !crate::btc_claim_lineage::is_prefix(
+            &b.btc_claim_replacements,
+            &a.btc_claim_replacements,
+        )
+    {
+        return false;
+    }
+    a.order_id == b.order_id
+        && a.hash_lock == b.hash_lock
+        && (a.vtr_funding_txid.is_none()
+            || b.vtr_funding_txid.is_none()
+            || a.vtr_funding_txid == b.vtr_funding_txid)
+        && (a.btc_funding_txid.is_none()
+            || b.btc_funding_txid.is_none()
+            || a.btc_funding_txid == b.btc_funding_txid)
+        && (a.vtr_claim_txid.is_none()
+            || b.vtr_claim_txid.is_none()
+            || a.vtr_claim_txid == b.vtr_claim_txid)
+        && (a.btc_claim_txid.is_none()
+            || b.btc_claim_txid.is_none()
+            || a.btc_claim_txid == b.btc_claim_txid)
+        && (a.vtr_refund_txid.is_none()
+            || b.vtr_refund_txid.is_none()
+            || a.vtr_refund_txid == b.vtr_refund_txid)
+        && (a.btc_refund_txid.is_none()
+            || b.btc_refund_txid.is_none()
+            || a.btc_refund_txid == b.btc_refund_txid)
 }
 
 /// Whether `new` is a valid fee-bumped replacement of `old` for the same HTLC.

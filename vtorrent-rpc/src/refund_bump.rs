@@ -214,9 +214,24 @@ pub async fn bump_with_wif(
         .get_order(&req.order_id)
         .cloned()
         .ok_or_else(|| RpcError::NotFound("Swap order not found".into()))?;
-    let maker_wif = crate::handlers::wallet::wallet_wif_for_address(state, &order.maker_address)
-        .await
-        .unwrap_or_else(|| zeroize::Zeroizing::new(maker_wif.to_string()));
+    let maker_wif = if let Some(wif) =
+        crate::handlers::wallet::wallet_wif_for_address(state, &order.maker_address).await
+    {
+        wif
+    } else {
+        let fallback =
+            crate::handlers::wallet::signing_key_from_wif(maker_wif).ok_or_else(|| {
+                RpcError::Unauthorized(
+                    "The unlocked wallet does not control the order maker address".into(),
+                )
+            })?;
+        if fallback.address != order.maker_address {
+            return Err(RpcError::Unauthorized(
+                "The unlocked wallet does not control the order maker address".into(),
+            ));
+        }
+        fallback.wif
+    };
     let max_fee = order.vtr_amount.saturating_mul(2_000) / 10_000;
     if req.total_fee_satoshis > max_fee {
         return Err(RpcError::BadRequest(format!(

@@ -382,10 +382,14 @@ pub async fn import_match_with_wif(
     let hash_lock = parse_hash32(&req.hash_lock, "hash_lock")?;
     let funding_txid = parse_hash32(&req.funding_txid, "funding_txid")?;
 
+    vtorrent_pq::PqAddress::parse(&req.maker_pq_address)
+        .map_err(|error| RpcError::BadRequest(format!("Invalid maker PQ address: {error}")))?;
+    vtorrent_pq::PqAddress::parse(&req.taker_pq_address)
+        .map_err(|error| RpcError::BadRequest(format!("Invalid taker PQ address: {error}")))?;
     let taker_key = crate::handlers::wallet::wallet_signing_key_for_vq_address(
         state,
         &req.taker_address,
-        None,
+        Some(&req.taker_pq_address),
         Some(wif),
     )
     .await
@@ -394,15 +398,6 @@ pub async fn import_match_with_wif(
             "The unlocked wallet does not control the imported taker address".into(),
         )
     })?;
-    vtorrent_pq::PqAddress::parse(&req.maker_pq_address)
-        .map_err(|error| RpcError::BadRequest(format!("Invalid maker PQ address: {error}")))?;
-    vtorrent_pq::PqAddress::parse(&req.taker_pq_address)
-        .map_err(|error| RpcError::BadRequest(format!("Invalid taker PQ address: {error}")))?;
-    if taker_key.pq_address != req.taker_pq_address {
-        return Err(RpcError::Unauthorized(
-            "The unlocked wallet does not control the imported taker PQ address".into(),
-        ));
-    }
     let taker_wif = taker_key.wif;
 
     let existing = state
@@ -1020,7 +1015,7 @@ pub async fn vtr_claim_with_state(
         .maker_pq_address
         .clone()
         .ok_or_else(|| RpcError::BadRequest("Order has no maker PQ address".into()))?;
-    let (taker_wif, taker_pq_key) = if let Some(primary_wif) = verified_primary_wif {
+    let (_, taker_pq_key) = if let Some(primary_wif) = verified_primary_wif {
         let taker_key = crate::handlers::wallet::wallet_signing_key_for_vq_address(
             state,
             &taker_address,
@@ -1038,11 +1033,8 @@ pub async fn vtr_claim_with_state(
         let pq_key = pq_key_for_address(state, &wif, &taker_pq_address).await?;
         (wif, pq_key)
     };
-    let recovery_wif = if override_taker_wif {
-        None
-    } else {
-        Some(taker_wif.as_str())
-    };
+    let recovery_wif = crate::swap_recovery::recovery_wif_for_order(state, &order).await;
+    let recovery_expected = recovery_wif.as_ref().map(|wif| wif.as_str());
 
     // The preimage may be supplied directly, or recovered from the taker's own
     // BTC settlement observation of the maker's claim. The latter is what lets
@@ -1113,7 +1105,7 @@ pub async fn vtr_claim_with_state(
                                 state,
                                 &order,
                                 swap,
-                                recovery_wif,
+                                recovery_expected,
                             )
                             .await?;
                             let admitted =
@@ -1124,7 +1116,7 @@ pub async fn vtr_claim_with_state(
                                     state,
                                     &order,
                                     Some(swap),
-                                    recovery_wif,
+                                    recovery_expected,
                                 )
                                 .await?;
                             }
@@ -1143,11 +1135,12 @@ pub async fn vtr_claim_with_state(
             .as_ref()
             .ok_or_else(|| RpcError::BadRequest("Signed VTR claim recovery data missing".into()))?
             .clone();
-        crate::swap_recovery::persist_for_wallet(state, &order, Some(swap), recovery_wif).await?;
+        crate::swap_recovery::persist_for_wallet(state, &order, Some(swap), recovery_expected)
+            .await?;
         let admitted = crate::swap_recovery::submit_vtr(state, &transaction).await?;
         if !admitted {
             swap.vtr_claim_conflicted = true;
-            crate::swap_recovery::persist_for_wallet(state, &order, Some(swap), recovery_wif)
+            crate::swap_recovery::persist_for_wallet(state, &order, Some(swap), recovery_expected)
                 .await?;
         }
         return Ok(SwapActionResponse {
@@ -1194,11 +1187,12 @@ pub async fn vtr_claim_with_state(
     swap.vtr_claim_tx = Some(claim_tx.clone());
     swap.vtr_claim_conflicted = false;
     swap.refresh_status();
-    crate::swap_recovery::persist_for_wallet(state, &order, Some(swap), recovery_wif).await?;
+    crate::swap_recovery::persist_for_wallet(state, &order, Some(swap), recovery_expected).await?;
     let admitted = crate::swap_recovery::submit_vtr(state, &claim_tx).await?;
     if !admitted {
         swap.vtr_claim_conflicted = true;
-        crate::swap_recovery::persist_for_wallet(state, &order, Some(swap), recovery_wif).await?;
+        crate::swap_recovery::persist_for_wallet(state, &order, Some(swap), recovery_expected)
+            .await?;
     }
 
     Ok(SwapActionResponse {

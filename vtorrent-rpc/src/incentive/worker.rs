@@ -156,15 +156,18 @@ pub async fn start(
                         .find(|session| session.metainfo.info_hash == payment.info_hash)
                         .map(|session| session.wallet_address.clone())
                 };
-                let (wif, change_address) = if let Some(address) = session_wallet_address {
-                    match crate::handlers::wallet::wallet_wif_for_address(
-                        &payment_lock_state,
-                        &address,
-                    )
-                    .await
-                    {
-                        Some(wif) => (wif, address),
-                        None => (
+                let (wif, change_address) =
+                    match session_wallet_address.as_deref().map(str::trim) {
+                        Some(address) if !address.is_empty() => {
+                            let wif = crate::handlers::wallet::wallet_wif_for_address(
+                                &payment_lock_state,
+                                address,
+                            )
+                            .await
+                            .ok_or(vtorrent_wallet_service::IncentivePaymentError::WalletLocked)?;
+                            (wif, address.to_string())
+                        }
+                        _ => (
                             payment_lock_state.wallet_wif.read().await.clone().ok_or(
                                 vtorrent_wallet_service::IncentivePaymentError::WalletLocked,
                             )?,
@@ -177,25 +180,7 @@ pub async fn start(
                                     vtorrent_wallet_service::IncentivePaymentError::NoChangeAddress,
                                 )?,
                         ),
-                    }
-                } else {
-                    (
-                        payment_lock_state
-                            .wallet_wif
-                            .read()
-                            .await
-                            .clone()
-                            .ok_or(vtorrent_wallet_service::IncentivePaymentError::WalletLocked)?,
-                        payment_lock_state
-                            .wallet_change_address
-                            .read()
-                            .await
-                            .clone()
-                            .ok_or(
-                                vtorrent_wallet_service::IncentivePaymentError::NoChangeAddress,
-                            )?,
-                    )
-                };
+                    };
                 let wif_lock = tokio::sync::RwLock::new(Some(wif));
                 let change_lock = tokio::sync::RwLock::new(Some(change_address));
                 vtorrent_wallet_service::prepare_incentive_payment(

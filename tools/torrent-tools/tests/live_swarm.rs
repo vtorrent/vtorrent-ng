@@ -52,6 +52,7 @@ async fn seeder_state(
         limits: Arc::new(TorrentRateLimiter::new(0, 0)),
         seed_ratio_target: Arc::new(RwLock::new(0.0)),
         wallet_wif: Arc::new(RwLock::new(None)),
+        wallet_key_resolver: None,
         our_peer_id: peer_id,
         receipt_throttle: Arc::new(std::sync::Mutex::new(HashMap::new())),
         cancel,

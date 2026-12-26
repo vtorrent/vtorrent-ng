@@ -943,25 +943,36 @@ pub async fn announce_catalog_with_wif(
                     .into(),
             )
         })?;
-    let publisher_address = if crate::handlers::wallet::wallet_signing_key_for_v_address(
-        state,
-        &current.wallet_address,
-    )
-    .await
-    .is_some()
-    {
-        current.wallet_address.clone()
-    } else {
+    let requested_publisher = current.wallet_address.trim();
+    let publisher_address = if requested_publisher.is_empty() {
         state
             .wallet_change_address
             .read()
             .await
             .clone()
             .ok_or(RpcError::WalletLocked)?
-    };
-    let publisher_wif = crate::handlers::wallet::wallet_wif_for_address(state, &publisher_address)
+    } else if crate::handlers::wallet::wallet_signing_key_for_v_address(state, requested_publisher)
         .await
-        .unwrap_or_else(|| zeroize::Zeroizing::new(wif.to_string()));
+        .is_some()
+    {
+        requested_publisher.to_string()
+    } else {
+        return Err(RpcError::BadRequest(
+            "The selected torrent wallet address is not owned by the unlocked wallet".into(),
+        ));
+    };
+    let publisher_wif = if requested_publisher.is_empty() {
+        zeroize::Zeroizing::new(wif.to_string())
+    } else {
+        crate::handlers::wallet::wallet_wif_for_address(state, &publisher_address)
+            .await
+            .ok_or_else(|| {
+                RpcError::BadRequest(
+                    "The selected torrent wallet address is not owned by the unlocked wallet"
+                        .into(),
+                )
+            })?
+    };
     let (spendable, stakeable) = super::spendable_and_stakeable(state, &publisher_address).await;
     let script = announcement_script(&info_hash, &name, total_size, category)
         .map_err(RpcError::BadRequest)?;

@@ -559,6 +559,26 @@ pub(crate) async fn wallet_signing_key_for_v_address(
         .cloned()
 }
 
+pub(crate) fn signing_key_from_wif(wif: &str) -> Option<crate::state::UnlockedHotWalletKey> {
+    let key = vtorrent_core::keys::PrivateKey::from_wif(wif).ok()?;
+    let pubkey = key.public_key().ok()?;
+    let pubkey_bytes = if key.is_compressed() {
+        pubkey.serialize().to_vec()
+    } else {
+        pubkey.serialize_uncompressed().to_vec()
+    };
+    let address = vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(&pubkey_bytes).ok()?;
+    let pq_key = vtorrent_pq::PqKeypair::from_seed(super::derive_hot_wallet_pq_seed(wif));
+    let pq_address = pq_key.address().encode();
+    Some(crate::state::UnlockedHotWalletKey {
+        wif: zeroize::Zeroizing::new(wif.to_string()),
+        label: None,
+        address,
+        pq_key,
+        pq_address,
+    })
+}
+
 pub(crate) async fn wallet_signing_key_for_vq_address(
     state: &AppState,
     v_address: &str,
@@ -566,7 +586,7 @@ pub(crate) async fn wallet_signing_key_for_vq_address(
     fallback_wif: Option<&str>,
 ) -> Option<crate::state::UnlockedHotWalletKey> {
     if let Some(wif) = fallback_wif {
-        if let Ok(key) = derive_hot_wallet_key_material(wif, None) {
+        if let Some(key) = signing_key_from_wif(wif) {
             if key.address == v_address && q_address.is_none_or(|q| key.pq_address == q) {
                 return Some(key);
             }
@@ -1535,21 +1555,24 @@ pub async fn unlock_with_passphrase(
         Some(now_secs().saturating_add(timeout_secs))
     };
 
+    let mut restore_wifs = vec![wif.to_string()];
+    restore_wifs.extend(extra_keys.iter().map(|key| key.wif.to_string()));
+
     if state.swap_recovery_dir.is_some() {
-        // `restore_with_wif` takes order-book and swap locks. Release the chat
+        // `restore_with_wifs` takes order-book and swap locks. Release the chat
         // lock first: swap paths call `is_wallet_unlocked()` while holding the
         // swaps lock, so holding `wallet_chat_lock` across restore would invert
         // the lock order and deadlock. `wallet_operation_lock` keeps lock/import
         // and chat-secret writes serialized across this gap, and the unlocked
         // state was cleared above so expiry checks observe a locked wallet.
         wallet_chat_guard.take();
-        if let Err(error) = crate::swap_recovery::restore_with_wif(state, &wif).await {
+        if let Err(error) = crate::swap_recovery::restore_with_wifs(state, &restore_wifs).await {
             let _guard = state.wallet_chat_lock.lock().await;
             state.clear_unlocked_wallet_state().await;
             return Err(error);
         }
         wallet_chat_guard = Some(state.wallet_chat_lock.lock().await);
-    } else if let Err(error) = crate::swap_recovery::restore_with_wif(state, &wif).await {
+    } else if let Err(error) = crate::swap_recovery::restore_with_wifs(state, &restore_wifs).await {
         state.clear_unlocked_wallet_state().await;
         return Err(error);
     }

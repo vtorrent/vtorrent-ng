@@ -767,11 +767,11 @@ pub async fn spawn_torrent_engine(
             .ok()
             .map(|session| session.wallet_address.clone())
     };
-    let local_wif = match session_wallet_address.as_deref() {
-        Some(address) => crate::handlers::wallet::wallet_wif_for_address(&state, address)
-            .await
-            .or(state.wallet_wif.read().await.clone()),
-        None => state.wallet_wif.read().await.clone(),
+    let local_wif = match session_wallet_address.as_deref().map(str::trim) {
+        Some(address) if !address.is_empty() => {
+            crate::handlers::wallet::wallet_wif_for_address(&state, address).await
+        }
+        _ => state.wallet_wif.read().await.clone(),
     };
     let metadata_path = {
         let info_hash = {
