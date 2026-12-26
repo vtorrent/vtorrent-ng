@@ -295,6 +295,12 @@ pub(crate) fn derive_hot_wallet_v_address(wif: &str) -> RpcResult<String> {
             "Invalid WIF key: {error} — expected base58 with valid checksum"
         ))
     })?;
+    if !key.is_compressed() {
+        return Err(RpcError::BadRequest(
+            "Invalid WIF key: uncompressed WIF keys are not supported — use a compressed WIF"
+                .into(),
+        ));
+    }
     let secret_key = SecretKey::from_slice(key.as_bytes()).map_err(|error| {
         RpcError::BadRequest(format!(
             "Invalid key bytes: {error} — WIF decoded but secret key is malformed"

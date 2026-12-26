@@ -288,23 +288,34 @@ pub async fn get_stake_health(
         .address
         .map(|address| address.trim().to_string())
         .filter(|address| !address.is_empty());
+    let staking = state.staking_address.read().await.clone();
+    let multi_addresses = if requested.is_none() && staking.is_none() {
+        crate::handlers::wallet::wallet_spendable_v_addresses(&state).await
+    } else {
+        Vec::new()
+    };
     let address = match requested {
         Some(address) => Some(address),
         None => {
-            let staking = state.staking_address.read().await.clone();
-            if staking.is_some() {
-                staking
-            } else {
-                state.wallet_change_address.read().await.clone()
-            }
+            staking.or_else(|| (multi_addresses.len() == 1).then(|| multi_addresses[0].clone()))
         }
     };
     let chain = state.chain.lock().await;
     let params = chain.params();
-    let utxos = address
-        .as_deref()
-        .map(|address| chain.get_utxos_for_staking_address(address))
-        .unwrap_or_default();
+    let utxos = if let Some(address) = address.as_deref() {
+        chain.get_utxos_for_staking_address(address)
+    } else {
+        let mut seen = std::collections::HashSet::new();
+        let mut utxos = Vec::new();
+        for address in &multi_addresses {
+            for utxo in chain.get_utxos_for_staking_address(address) {
+                if seen.insert((utxo.txid, utxo.vout)) {
+                    utxos.push(utxo.clone());
+                }
+            }
+        }
+        utxos
+    };
     let now = vtorrent_core::time::now_secs() as u32;
     let snapshot = vtorrent_node::staking::staking_snapshot_from_utxos(&params, &utxos, now);
     Ok(Json(build_stake_health(address, &utxos, &snapshot, now)))

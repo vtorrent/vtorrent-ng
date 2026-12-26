@@ -116,6 +116,8 @@ pub struct WalletUtxoResponse {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WalletUtxosResponse {
     pub address: String,
+    #[serde(default)]
+    pub addresses: Vec<String>,
     pub total_satoshis: u64,
     pub utxos: Vec<WalletUtxoResponse>,
 }
