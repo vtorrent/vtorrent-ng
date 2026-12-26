@@ -88,6 +88,7 @@ pub async fn submit_governance_proposal(
             activation_delay_blocks,
             passphrase: zeroize::Zeroizing::new(passphrase),
             otp_code,
+            address: None,
         }),
     )
     .await?;
@@ -194,6 +195,7 @@ pub async fn submit_governance_vote(
                 choice,
                 passphrase,
                 otp_code,
+                address: None,
             }),
         )
         .await?;

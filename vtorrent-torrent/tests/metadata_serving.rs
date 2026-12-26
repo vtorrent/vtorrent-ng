@@ -111,6 +111,7 @@ async fn seeder_serves_the_exact_registered_info_dict() {
             limits: Arc::new(TorrentRateLimiter::new(0, 0)),
             seed_ratio_target: Arc::new(RwLock::new(0.0)),
             wallet_wif: Arc::new(RwLock::new(None)),
+            wallet_key_resolver: None,
             our_peer_id: [0xAB; 20],
             receipt_throttle: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             cancel: cancel.clone(),

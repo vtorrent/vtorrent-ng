@@ -889,14 +889,7 @@ pub async fn announce_catalog_with_wif(
             "total_size must be greater than zero".into(),
         ));
     }
-    let change_address = state
-        .wallet_change_address
-        .read()
-        .await
-        .clone()
-        .ok_or(RpcError::WalletLocked)?;
     let category = category_code(category.unwrap_or("other"));
-    let (spendable, stakeable) = super::spendable_and_stakeable(state, &change_address).await;
     let selected = selection.ok_or_else(|| {
         RpcError::BadRequest(
             "Review a matching complete public torrent and tracker selection before announcing"
@@ -950,6 +943,26 @@ pub async fn announce_catalog_with_wif(
                     .into(),
             )
         })?;
+    let publisher_address = if crate::handlers::wallet::wallet_signing_key_for_v_address(
+        state,
+        &current.wallet_address,
+    )
+    .await
+    .is_some()
+    {
+        current.wallet_address.clone()
+    } else {
+        state
+            .wallet_change_address
+            .read()
+            .await
+            .clone()
+            .ok_or(RpcError::WalletLocked)?
+    };
+    let publisher_wif = crate::handlers::wallet::wallet_wif_for_address(state, &publisher_address)
+        .await
+        .unwrap_or_else(|| zeroize::Zeroizing::new(wif.to_string()));
+    let (spendable, stakeable) = super::spendable_and_stakeable(state, &publisher_address).await;
     let script = announcement_script(&info_hash, &name, total_size, category)
         .map_err(RpcError::BadRequest)?;
     let mut scripts = vec![(script, 1u64)];
@@ -962,13 +975,13 @@ pub async fn announce_catalog_with_wif(
         &spendable,
         &stakeable,
         &scripts,
-        &change_address,
+        &publisher_address,
         vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
-        &[wif],
+        &[publisher_wif.as_str()],
     )
     .map_err(|error| RpcError::BadRequest(error.to_string()))?;
     let reserved_at =
-        check_announce_cooldown(state, &change_address).map_err(RpcError::BadRequest)?;
+        check_announce_cooldown(state, &publisher_address).map_err(RpcError::BadRequest)?;
     let fee_satoshis: u64 = tx
         .inputs
         .iter()
@@ -983,7 +996,7 @@ pub async fn announce_catalog_with_wif(
     let submitted = match super::blockchain::admit_and_relay(state, tx).await {
         Ok(submitted) => submitted,
         Err(error) => {
-            release_announce_cooldown(state, &change_address, reserved_at);
+            release_announce_cooldown(state, &publisher_address, reserved_at);
             return Err(error);
         }
     };

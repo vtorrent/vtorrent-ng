@@ -152,6 +152,9 @@ pub struct SubmitProposalRequest {
     pub activation_delay_blocks: u32,
     pub passphrase: zeroize::Zeroizing<String>,
     pub otp_code: Option<String>,
+    /// Optional owned V address selecting a primary or additional wallet key.
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -213,18 +216,33 @@ pub async fn submit_proposal(
         let chain = state.chain.lock().await;
         chain.best_height().saturating_add(1)
     };
-    let change_address = state
-        .wallet_change_address
-        .read()
-        .await
-        .clone()
-        .ok_or(RpcError::WalletLocked)?;
-    let wif = state
-        .wallet_wif
-        .read()
-        .await
-        .clone()
-        .ok_or(RpcError::WalletLocked)?;
+    let requested_address = req
+        .address
+        .as_deref()
+        .map(str::trim)
+        .filter(|address| !address.is_empty());
+    let (change_address, wif) = if let Some(address) = requested_address {
+        let wif = crate::handlers::wallet::wallet_wif_for_address(&state, address)
+            .await
+            .ok_or_else(|| {
+                RpcError::BadRequest("address is not owned by the unlocked wallet".into())
+            })?;
+        (address.to_string(), wif)
+    } else {
+        let change_address = state
+            .wallet_change_address
+            .read()
+            .await
+            .clone()
+            .ok_or(RpcError::WalletLocked)?;
+        let wif = state
+            .wallet_wif
+            .read()
+            .await
+            .clone()
+            .ok_or(RpcError::WalletLocked)?;
+        (change_address, wif)
+    };
     let proposal = Proposal {
         param,
         new_value: req.new_value,
@@ -271,6 +289,9 @@ pub struct SubmitVoteRequest {
     pub choice: String,
     pub passphrase: zeroize::Zeroizing<String>,
     pub otp_code: Option<String>,
+    /// Optional owned V address selecting a primary or additional wallet key.
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -307,12 +328,25 @@ pub async fn submit_vote(
             )))
         }
     };
-    let wif = state
-        .wallet_wif
-        .read()
-        .await
-        .clone()
-        .ok_or(RpcError::WalletLocked)?;
+    let requested_address = req
+        .address
+        .as_deref()
+        .map(str::trim)
+        .filter(|address| !address.is_empty());
+    let wif = if let Some(address) = requested_address {
+        crate::handlers::wallet::wallet_wif_for_address(&state, address)
+            .await
+            .ok_or_else(|| {
+                RpcError::BadRequest("address is not owned by the unlocked wallet".into())
+            })?
+    } else {
+        state
+            .wallet_wif
+            .read()
+            .await
+            .clone()
+            .ok_or(RpcError::WalletLocked)?
+    };
     let key = vtorrent_core::keys::PrivateKey::from_wif(&wif)
         .map_err(|error| RpcError::BadRequest(error.to_string()))?;
     let (height, genesis, voter_utxos) = {
@@ -353,12 +387,16 @@ pub async fn submit_vote(
     let script = vote
         .script()
         .map_err(|error| RpcError::BadRequest(error.to_string()))?;
-    let change_address = state
-        .wallet_change_address
-        .read()
-        .await
-        .clone()
-        .ok_or(RpcError::WalletLocked)?;
+    let change_address = if let Some(address) = requested_address {
+        address.to_string()
+    } else {
+        state
+            .wallet_change_address
+            .read()
+            .await
+            .clone()
+            .ok_or(RpcError::WalletLocked)?
+    };
     let (spendable, stakeable) =
         super::spendable_and_stakeable(state.as_ref(), &change_address).await;
     let tx = vtorrent_wallet_service::build_governance_payments_with_reserve(

@@ -214,6 +214,9 @@ pub async fn bump_with_wif(
         .get_order(&req.order_id)
         .cloned()
         .ok_or_else(|| RpcError::NotFound("Swap order not found".into()))?;
+    let maker_wif = crate::handlers::wallet::wallet_wif_for_address(state, &order.maker_address)
+        .await
+        .unwrap_or_else(|| zeroize::Zeroizing::new(maker_wif.to_string()));
     let max_fee = order.vtr_amount.saturating_mul(2_000) / 10_000;
     if req.total_fee_satoshis > max_fee {
         return Err(RpcError::BadRequest(format!(
@@ -276,7 +279,7 @@ pub async fn bump_with_wif(
             .as_deref()
             .ok_or_else(|| RpcError::BadRequest("Missing maker PQ key".into()))?;
         let maker_pq_key =
-            crate::handlers::swap::pq_key_for_address(state, maker_wif, maker_pq_address).await?;
+            crate::handlers::swap::pq_key_for_address(state, &maker_wif, maker_pq_address).await?;
         let tx = vtorrent_wallet_service::build_vtr_htlc_refund_replacement(
             vtorrent_wallet_service::VtrRefundParams {
                 hash_lock: swap.hash_lock,
@@ -309,8 +312,13 @@ pub async fn bump_with_wif(
             approved_at: now,
             transaction: tx,
         });
-        crate::swap_recovery::persist_for_wallet(state, &order, Some(&updated), Some(maker_wif))
-            .await?;
+        crate::swap_recovery::persist_for_wallet(
+            state,
+            &order,
+            Some(&updated),
+            Some(maker_wif.as_str()),
+        )
+        .await?;
         *swap = updated;
     }
     let txid = submit_latest(state, swap).await?;

@@ -35,12 +35,24 @@ impl TorrentSeeder {
             std::sync::atomic::Ordering::Relaxed,
         );
         let cancel = CancellationToken::new();
+        let resolver_state = state.clone();
+        let wallet_key_resolver: vtorrent_torrent::seed::WalletKeyResolver =
+            Arc::new(move |address: String| {
+                let state = resolver_state.clone();
+                Box::pin(async move {
+                    let wif = crate::handlers::wallet::wallet_wif_for_address(&state, &address)
+                        .await
+                        .or(state.wallet_wif.read().await.clone())?;
+                    vtorrent_core::keys::PrivateKey::from_wif(&wif).ok()
+                })
+            });
         let seeder = SeederState {
             registry,
             sessions: Arc::clone(&state.torrent_sessions),
             limits: Arc::clone(&state.torrent_limits),
             seed_ratio_target: Arc::clone(&state.seed_ratio_target),
             wallet_wif: Arc::clone(&state.wallet_wif),
+            wallet_key_resolver: Some(wallet_key_resolver),
             our_peer_id: vtorrent_torrent::peer_wire::random_peer_id(),
             receipt_throttle: Default::default(),
             cancel: cancel.clone(),

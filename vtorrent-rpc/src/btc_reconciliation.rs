@@ -119,10 +119,6 @@ pub(crate) async fn reconcile_with_scan(
     if state.swap_recovery_dir.is_some() && !state.is_wallet_unlocked().await {
         return Err(RpcError::WalletLocked);
     }
-    let wallet_identity = state.wallet_wif.read().await.clone();
-    if state.swap_recovery_dir.is_some() && wallet_identity.is_none() {
-        return Err(RpcError::WalletLocked);
-    }
     let order = state
         .order_book
         .read()
@@ -130,6 +126,20 @@ pub(crate) async fn reconcile_with_scan(
         .get_order(order_id)
         .cloned()
         .ok_or_else(|| RpcError::NotFound("Swap order not found".into()))?;
+    let mut wallet_identity =
+        crate::handlers::wallet::wallet_wif_for_address(state, &order.maker_address).await;
+    if wallet_identity.is_none() {
+        if let Some(taker_address) = order.taker_address.as_deref() {
+            wallet_identity =
+                crate::handlers::wallet::wallet_wif_for_address(state, taker_address).await;
+        }
+    }
+    if wallet_identity.is_none() {
+        wallet_identity = state.wallet_wif.read().await.clone();
+    }
+    if state.swap_recovery_dir.is_some() && wallet_identity.is_none() {
+        return Err(RpcError::WalletLocked);
+    }
     let original = state
         .swaps
         .read()
@@ -513,7 +523,7 @@ pub async fn run_btc_reconciler(state: AppState) {
         if !state.is_wallet_unlocked().await {
             continue;
         }
-        let local_address = local_claim_address(&state).await;
+        let local_addresses = crate::handlers::wallet::wallet_spendable_v_addresses(&state).await;
         let candidates: Vec<(String, Option<[u8; 32]>)> = {
             let order_book = state.order_book.read().await;
             let swaps = state.swaps.read().await;
@@ -521,7 +531,10 @@ pub async fn run_btc_reconciler(state: AppState) {
                 .iter()
                 .filter_map(|(id, swap)| {
                     let is_local_taker = order_book.get_order(id).is_some_and(|order| {
-                        order.taker_address.as_deref() == local_address.as_deref()
+                        order
+                            .taker_address
+                            .as_deref()
+                            .is_some_and(|taker| local_addresses.iter().any(|owned| owned == taker))
                     });
                     let vtr_settled = swap.vtr_observation.as_ref().is_some_and(|observation| {
                         matches!(
@@ -584,26 +597,11 @@ pub(crate) async fn reconcile_and_maybe_claim(state: &AppState, order_id: &str) 
     maybe_auto_claim_vtr(state, order_id, scan_ok).await;
 }
 
-/// The VTR address controlled by the currently loaded hot wallet.
-async fn local_claim_address(state: &AppState) -> Option<String> {
-    let wif = state.wallet_wif.read().await.clone()?;
-    let key = vtorrent_core::keys::PrivateKey::from_wif(&wif).ok()?;
-    let pubkey = key.public_key().ok()?;
-    Some(
-        vtorrent_core::address::Address::from_pubkey(
-            &pubkey,
-            key.is_compressed(),
-            vtorrent_core::network::mainnet::PUBKEY_ADDRESS_PREFIX,
-        )
-        .to_string(),
-    )
-}
-
 /// After the maker's BTC claim reveals the preimage, submit the taker's VTR
 /// claim automatically instead of relying on an operator to press Claim before
 /// the VTR refund deadline.
 pub(crate) async fn maybe_auto_claim_vtr(state: &AppState, order_id: &str, scan_ok: bool) {
-    let (order, ready, wif) = {
+    let (order, ready) = {
         let order_book = state.order_book.read().await;
         let Some(order) = order_book.get_order(order_id).cloned() else {
             return;
@@ -636,8 +634,7 @@ pub(crate) async fn maybe_auto_claim_vtr(state: &AppState, order_id: &str, scan_
             && swap.vtr_refund_txid.is_none()
             && !vtr_settled
             && (scan_ok || final_claim);
-        let wif = state.wallet_wif.read().await.clone();
-        (order, ready, wif)
+        (order, ready)
     };
     if !ready {
         return;
@@ -645,23 +642,22 @@ pub(crate) async fn maybe_auto_claim_vtr(state: &AppState, order_id: &str, scan_
     if !state.is_wallet_unlocked().await {
         return;
     }
-    let Some(wif) = wif else {
-        return;
-    };
-    let Some(address) = local_claim_address(state).await else {
+    let Some(taker_address) = order.taker_address.as_deref() else {
         return;
     };
     // Only the taker can claim the VTR HTLC; the maker's wallet key does not
     // control the taker address.
-    if order.taker_address.as_deref() != Some(address.as_str()) {
+    let Some(taker_key) =
+        crate::handlers::wallet::wallet_signing_key_for_v_address(state, taker_address).await
+    else {
         return;
-    }
+    };
     let request = crate::models::VtrClaimRequest {
         order_id: order_id.to_string(),
         preimage: String::new(),
         passphrase: zeroize::Zeroizing::new(String::new()),
         otp_code: None,
-        taker_wif: zeroize::Zeroizing::new(wif.to_string()),
+        taker_wif: taker_key.wif,
     };
     match crate::handlers::swap::vtr_claim_with_state(state, request).await {
         Ok(response) => tracing::info!(

@@ -20,6 +20,7 @@ async fn shutdown_releases_a_full_listener_and_stalled_handshake() {
         limits: Arc::new(vtorrent_torrent::limits::TorrentRateLimiter::new(0, 0)),
         seed_ratio_target: Default::default(),
         wallet_wif: Default::default(),
+        wallet_key_resolver: None,
         our_peer_id: [0x61; 20],
         receipt_throttle: Default::default(),
         cancel: Default::default(),

@@ -70,12 +70,14 @@ pub async fn place_dex_order_with_state(
     if !state.is_wallet_unlocked().await {
         return Err(RpcError::WalletLocked);
     }
-    let maker = state.wallet_change_address.read().await.clone();
-    if maker.as_deref() != Some(req.maker_address.as_str()) {
-        return Err(RpcError::Unauthorized(
-            "The maker address must belong to the unlocked wallet".into(),
-        ));
-    }
+    let maker_key =
+        crate::handlers::wallet::wallet_signing_key_for_v_address(state, req.maker_address.trim())
+            .await
+            .ok_or_else(|| {
+                RpcError::Unauthorized(
+                    "The maker address must belong to the unlocked wallet".into(),
+                )
+            })?;
     if req.offer_amount_satoshis == 0 || req.request_amount_satoshis == 0 {
         return Err(RpcError::BadRequest(format!(
             "DEX order amounts must be greater than zero (offer: {} sats, request: {} sats)",
@@ -145,24 +147,23 @@ pub async fn place_dex_order_with_state(
     );
     order.hash_lock = Some(swap.hash_lock);
     order.preimage = Some(swap.preimage);
-    order.maker_pq_address = state.wallet_pq_address.read().await.clone();
+    order.maker_pq_address = Some(maker_key.pq_address.clone());
     if let Some(btc_addr) = req.maker_btc_address.clone() {
         order.maker_btc_address = Some(btc_addr);
     }
     order.order_id =
         vtorrent_node::atomic_swap::OrderAnnouncement::from_order(&order).compute_order_id();
     let order_id = hex::encode(order.order_id);
-    crate::swap_recovery::persist(state, &order, None).await?;
+    crate::swap_recovery::persist_for_wallet(state, &order, None, Some(maker_key.wif.as_str()))
+        .await?;
     state.order_book.write().await.add_order(order.clone());
     // Announce the signed terms so other nodes can discover the order. The
     // signature is over the announcement, not the wallet passphrase.
-    if let Some(wif) = state.wallet_wif.read().await.clone() {
-        if let Ok(key) = vtorrent_core::keys::PrivateKey::from_wif(&wif) {
-            let mut ann = vtorrent_node::atomic_swap::OrderAnnouncement::from_order(&order);
-            if ann.sign(&key).is_ok() {
-                if let Some(sender) = &state.order_submit {
-                    let _ = sender.try_send(ann);
-                }
+    if let Ok(key) = vtorrent_core::keys::PrivateKey::from_wif(maker_key.wif.as_str()) {
+        let mut ann = vtorrent_node::atomic_swap::OrderAnnouncement::from_order(&order);
+        if ann.sign(&key).is_ok() {
+            if let Some(sender) = &state.order_submit {
+                let _ = sender.try_send(ann);
             }
         }
     }
@@ -205,7 +206,10 @@ pub async fn cancel_dex_order(
             "Wallet locked — unlock the maker's wallet to cancel this order".into(),
         )
     })?;
-    if order.maker_address != maker {
+    let maker_key =
+        crate::handlers::wallet::wallet_signing_key_for_v_address(&state, &order.maker_address)
+            .await;
+    if maker_key.is_none() {
         return Err(RpcError::Unauthorized(format!(
             "Only the maker ({}) may cancel order {} — your wallet address ({}) does not match",
             truncate_chars(&order.maker_address, 64),
@@ -213,6 +217,7 @@ pub async fn cancel_dex_order(
             truncate_chars(&maker, 64)
         )));
     }
+    let maker_wif = maker_key.as_ref().map(|key| key.wif.clone());
     let mut book = state.order_book.write().await;
     let mut cancelled_order = book
         .get_order(&id)
@@ -220,7 +225,13 @@ pub async fn cancel_dex_order(
         .ok_or_else(|| RpcError::NotFound("Order disappeared".into()))?;
     if cancelled_order.status == vtorrent_node::atomic_swap::OrderStatus::Open {
         cancelled_order.status = vtorrent_node::atomic_swap::OrderStatus::Cancelled;
-        crate::swap_recovery::persist(&state, &cancelled_order, None).await?;
+        crate::swap_recovery::persist_for_wallet(
+            &state,
+            &cancelled_order,
+            None,
+            maker_wif.as_deref().map(|wif| wif.as_str()),
+        )
+        .await?;
     }
     let cancelled = book.cancel_order(&id);
     if !cancelled {

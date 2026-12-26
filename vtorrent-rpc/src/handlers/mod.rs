@@ -120,6 +120,32 @@ mod tests {
     }
 }
 
+/// Verify the wallet credentials and return the signing key for the requested
+/// owned V address (or the primary key when no address is supplied).
+pub(crate) async fn verify_wallet_auth_key_for_address(
+    state: &AppState,
+    passphrase: &str,
+    otp_code: Option<&str>,
+    address: Option<&str>,
+) -> RpcResult<zeroize::Zeroizing<String>> {
+    let (primary_wif, _, extra_keys) =
+        verify_wallet_auth_details(state, passphrase, otp_code).await?;
+    let Some(address) = address.map(str::trim).filter(|address| !address.is_empty()) else {
+        return Ok(primary_wif);
+    };
+    if derive_hot_wallet_key_material(primary_wif.as_str(), None)
+        .is_ok_and(|key| key.address == address)
+    {
+        return Ok(primary_wif);
+    }
+    if let Some(key) = extra_keys.into_iter().find(|key| key.address == address) {
+        return Ok(key.wif);
+    }
+    Err(RpcError::BadRequest(
+        "address is not owned by the unlocked wallet".into(),
+    ))
+}
+
 /// Require an unlocked wallet and reauthenticate whenever the wallet is encrypted.
 pub async fn authorize_wallet_operation(
     state: &AppState,

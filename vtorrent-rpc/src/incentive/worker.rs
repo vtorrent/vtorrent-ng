@@ -126,8 +126,6 @@ pub async fn start(
     let mut owned = settlement.recover().await?;
 
     let (payment_sender, mut payment_receiver) = PaymentSender::channel();
-    let payment_wif = Arc::clone(&rpc_state.wallet_wif);
-    let payment_change = Arc::clone(&rpc_state.wallet_change_address);
     let payment_chain = Arc::clone(&rpc_state.chain);
     let payment_mempool = Arc::clone(&rpc_state.mempool);
     let payment_staking_address = Arc::clone(&rpc_state.staking_address);
@@ -150,9 +148,59 @@ pub async fn start(
             let peer_address = payment.peer_address.clone();
             let prepare = async {
                 let staking_address = payment_staking_address.read().await.clone();
+                let session_wallet_address = {
+                    let sessions = payment_lock_state.torrent_sessions.read().await;
+                    sessions
+                        .list_sessions()
+                        .iter()
+                        .find(|session| session.metainfo.info_hash == payment.info_hash)
+                        .map(|session| session.wallet_address.clone())
+                };
+                let (wif, change_address) = if let Some(address) = session_wallet_address {
+                    match crate::handlers::wallet::wallet_wif_for_address(
+                        &payment_lock_state,
+                        &address,
+                    )
+                    .await
+                    {
+                        Some(wif) => (wif, address),
+                        None => (
+                            payment_lock_state.wallet_wif.read().await.clone().ok_or(
+                                vtorrent_wallet_service::IncentivePaymentError::WalletLocked,
+                            )?,
+                            payment_lock_state
+                                .wallet_change_address
+                                .read()
+                                .await
+                                .clone()
+                                .ok_or(
+                                    vtorrent_wallet_service::IncentivePaymentError::NoChangeAddress,
+                                )?,
+                        ),
+                    }
+                } else {
+                    (
+                        payment_lock_state
+                            .wallet_wif
+                            .read()
+                            .await
+                            .clone()
+                            .ok_or(vtorrent_wallet_service::IncentivePaymentError::WalletLocked)?,
+                        payment_lock_state
+                            .wallet_change_address
+                            .read()
+                            .await
+                            .clone()
+                            .ok_or(
+                                vtorrent_wallet_service::IncentivePaymentError::NoChangeAddress,
+                            )?,
+                    )
+                };
+                let wif_lock = tokio::sync::RwLock::new(Some(wif));
+                let change_lock = tokio::sync::RwLock::new(Some(change_address));
                 vtorrent_wallet_service::prepare_incentive_payment(
-                    &payment_wif,
-                    &payment_change,
+                    &wif_lock,
+                    &change_lock,
                     &payment_chain,
                     &payment_mempool,
                     &vtorrent_wallet_service::IncentivePayment {

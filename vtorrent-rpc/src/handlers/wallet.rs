@@ -524,12 +524,31 @@ pub(crate) async fn wallet_spendable_v_addresses(state: &AppState) -> Vec<String
     addresses
 }
 
-pub(crate) async fn wallet_wif_for_address(
+pub(crate) async fn wallet_signing_key_for_v_address(
     state: &AppState,
     address: &str,
-) -> Option<zeroize::Zeroizing<String>> {
-    if state.wallet_change_address.read().await.as_deref() == Some(address) {
-        return state.wallet_wif.read().await.clone();
+) -> Option<crate::state::UnlockedHotWalletKey> {
+    if let Some(wif) = state.wallet_wif.read().await.clone() {
+        if let Ok(derived) = derive_hot_wallet_key_material(wif.as_str(), None) {
+            let stored_address = state.wallet_change_address.read().await.clone();
+            if stored_address.as_deref() == Some(address) {
+                let mut key = derived;
+                key.address = address.to_string();
+                if let Some(pq_key) = state.wallet_pq_key.read().await.clone() {
+                    key.pq_address = pq_key.address().encode();
+                    key.pq_key = pq_key;
+                }
+                if let Some(pq_address) = state.wallet_pq_address.read().await.clone() {
+                    key.pq_address = pq_address;
+                }
+                return Some(key);
+            }
+            if derived.address == address {
+                let mut key = derived;
+                key.address = address.to_string();
+                return Some(key);
+            }
+        }
     }
     state
         .wallet_extra_keys
@@ -537,7 +556,52 @@ pub(crate) async fn wallet_wif_for_address(
         .await
         .iter()
         .find(|key| key.address == address)
-        .map(|key| key.wif.clone())
+        .cloned()
+}
+
+pub(crate) async fn wallet_signing_key_for_vq_address(
+    state: &AppState,
+    v_address: &str,
+    q_address: Option<&str>,
+    fallback_wif: Option<&str>,
+) -> Option<crate::state::UnlockedHotWalletKey> {
+    if let Some(wif) = fallback_wif {
+        if let Ok(key) = derive_hot_wallet_key_material(wif, None) {
+            if key.address == v_address && q_address.is_none_or(|q| key.pq_address == q) {
+                return Some(key);
+            }
+        }
+        let authorized = state
+            .wallet_wif
+            .read()
+            .await
+            .as_deref()
+            .is_some_and(|primary| primary.as_str() == wif)
+            || state
+                .wallet_extra_keys
+                .read()
+                .await
+                .iter()
+                .any(|key| key.wif.as_str() == wif);
+        if !authorized {
+            return None;
+        }
+    }
+    if let Some(key) = wallet_signing_key_for_v_address(state, v_address).await {
+        if q_address.is_none_or(|q| key.pq_address == q) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+pub(crate) async fn wallet_wif_for_address(
+    state: &AppState,
+    address: &str,
+) -> Option<zeroize::Zeroizing<String>> {
+    wallet_signing_key_for_v_address(state, address)
+        .await
+        .map(|key| key.wif)
 }
 
 pub(crate) async fn wallet_spendable_pq_addresses(state: &AppState) -> Vec<String> {
@@ -2164,6 +2228,8 @@ pub struct SignMessageRequest {
     pub passphrase: zeroize::Zeroizing<String>,
     #[serde(default)]
     pub otp_code: Option<String>,
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -2180,7 +2246,13 @@ pub async fn sign_message(
     if req.message.is_empty() {
         return Err(RpcError::BadRequest("message is required".into()));
     }
-    let wif = verify_wallet_auth(&state, &req.passphrase, req.otp_code.as_deref()).await?;
+    let wif = super::verify_wallet_auth_key_for_address(
+        &state,
+        &req.passphrase,
+        req.otp_code.as_deref(),
+        req.address.as_deref(),
+    )
+    .await?;
     let key = vtorrent_core::keys::PrivateKey::from_wif(&wif)
         .map_err(|e| RpcError::Internal(format!("wallet key decode failed: {e}")))?;
     let signed = vtorrent_core::message::sign_message(&key, &req.message)

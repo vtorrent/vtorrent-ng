@@ -2861,3 +2861,63 @@ async fn import_btc_funding_accepts_capped_long_order_expiry() {
         "the taker's funded expiry must not be recomputed from import time"
     );
 }
+
+#[tokio::test]
+async fn match_funds_order_from_extra_wallet_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, id, taker) = recovery_fixture(directory.path()).await;
+    let extra_wif = state.wallet_wif.read().await.clone().unwrap();
+    let extra_key =
+        crate::handlers::derive_hot_wallet_key_material(extra_wif.as_str(), Some("Extra".into()))
+            .unwrap();
+    let (primary_wif, primary_address) = vtr_identity(7);
+    let primary_pq =
+        vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&primary_wif));
+    *state.wallet_wif.write().await = Some(primary_wif.clone());
+    *state.wallet_change_address.write().await = Some(primary_address);
+    *state.wallet_pq_key.write().await = Some(primary_pq.clone());
+    *state.wallet_pq_address.write().await = Some(primary_pq.address().encode());
+    *state.wallet_extra_keys.write().await = vec![extra_key];
+
+    let (taker_wif, _) = vtr_identity(2);
+    let taker_pq =
+        vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&taker_wif))
+            .address()
+            .encode();
+    match_dex_order_with_wif(
+        &state,
+        MatchOrderRequest {
+            order_id: id.clone(),
+            taker_address: taker,
+            taker_pq_address: taker_pq,
+            passphrase: String::new().into(),
+            otp_code: None,
+        },
+        primary_wif.as_str(),
+    )
+    .await
+    .unwrap();
+    assert!(state.swaps.read().await.contains_key(&id));
+}
+
+#[tokio::test]
+async fn import_match_accepts_extra_taker_key() {
+    let (state, request, taker_wif, _) = import_match_fixture(false).await;
+    let order_id = request.order_id.clone();
+    let extra_key =
+        crate::handlers::derive_hot_wallet_key_material(taker_wif.as_str(), Some("Extra".into()))
+            .unwrap();
+    let (primary_wif, primary_address) = vtr_identity(8);
+    let primary_pq =
+        vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&primary_wif));
+    *state.wallet_wif.write().await = Some(primary_wif.clone());
+    *state.wallet_change_address.write().await = Some(primary_address);
+    *state.wallet_pq_key.write().await = Some(primary_pq.clone());
+    *state.wallet_pq_address.write().await = Some(primary_pq.address().encode());
+    *state.wallet_extra_keys.write().await = vec![extra_key];
+
+    import_match_with_wif(&state, request, primary_wif.as_str())
+        .await
+        .unwrap();
+    assert!(state.swaps.read().await.contains_key(&order_id));
+}

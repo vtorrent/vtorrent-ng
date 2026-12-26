@@ -402,6 +402,15 @@ impl SeederConfig {
     }
 }
 
+pub type WalletKeyResolver = Arc<
+    dyn Fn(
+            String,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<PrivateKey>> + Send + 'static>,
+        > + Send
+        + Sync,
+>;
+
 /// Shared state for every inbound connection.
 #[derive(Clone)]
 pub struct SeederState {
@@ -412,6 +421,8 @@ pub struct SeederState {
     /// Hot-wallet WIF, read per receipt so seeding can sign once the wallet is
     /// unlocked and stops signing when it is locked again.
     pub wallet_wif: Arc<RwLock<Option<zeroize::Zeroizing<String>>>>,
+    /// Optional owning-key resolver for per-session multi-address wallets.
+    pub wallet_key_resolver: Option<WalletKeyResolver>,
     pub our_peer_id: [u8; 20],
     /// Last accepted receipt per peer address, shared across that peer's
     /// connections so reconnecting cannot reset the verification budget.
@@ -893,12 +904,16 @@ async fn serve_connection(stream: TcpStream, addr: SocketAddr, state: SeederStat
                 && peer_receipt_id.is_some()
                 && last_receipt_at.is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
             {
-                let receipt_key = state
-                    .wallet_wif
-                    .read()
-                    .await
-                    .as_deref()
-                    .and_then(|wif| PrivateKey::from_wif(wif).ok());
+                let receipt_key = if let Some(resolver) = state.wallet_key_resolver.as_ref() {
+                    resolver(our_address.clone()).await
+                } else {
+                    state
+                        .wallet_wif
+                        .read()
+                        .await
+                        .as_deref()
+                        .and_then(|wif| PrivateKey::from_wif(wif).ok())
+                };
                 if send_bandwidth_receipt(
                     &mut conn,
                     info_hash,
@@ -1267,6 +1282,7 @@ mod tests {
             limits: Arc::new(TorrentRateLimiter::new(0, 0)),
             seed_ratio_target: Default::default(),
             wallet_wif: Default::default(),
+            wallet_key_resolver: None,
             our_peer_id: [1; 20],
             receipt_throttle: Default::default(),
             cancel: CancellationToken::new(),

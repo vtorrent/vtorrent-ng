@@ -141,16 +141,38 @@ pub async fn persist(
 }
 
 /// Remove the recovery record for an order whose funding admission failed.
-pub(crate) async fn remove(state: &AppState, order_id: &str) -> RpcResult<()> {
+pub(crate) async fn remove(
+    state: &AppState,
+    order_id: &str,
+    expected_wif: Option<&str>,
+) -> RpcResult<()> {
     // Nothing was persisted when recovery is not configured, so there is
     // nothing to remove and no identity check is needed.
     if state.swap_recovery_dir.is_none() {
         return Ok(());
     }
-    let Some(wif) = state.wallet_wif.read().await.clone() else {
-        return Err(failure(
-            "wallet is locked; cannot remove the failed funding recovery record",
-        ));
+    let wif = match expected_wif {
+        Some(expected) => {
+            let owned = state
+                .wallet_wif
+                .read()
+                .await
+                .as_deref()
+                .is_some_and(|primary| primary.as_str() == expected)
+                || state
+                    .wallet_extra_keys
+                    .read()
+                    .await
+                    .iter()
+                    .any(|key| key.wif.as_str() == expected);
+            if !owned {
+                return Err(failure("wallet changed before removing the funding record"));
+            }
+            Zeroizing::new(expected.to_string())
+        }
+        None => state.wallet_wif.read().await.clone().ok_or_else(|| {
+            failure("wallet is locked; cannot remove the failed funding recovery record")
+        })?,
     };
     let (directory, _password) = context(state, &wif)
         .await?
@@ -181,8 +203,9 @@ pub(crate) async fn persist_vtr_claim_replacement(
     state: &AppState,
     order: &SwapOrder,
     swap: &SwapState,
+    expected_wif: Option<&str>,
 ) -> RpcResult<()> {
-    persist_for_wallet_inner(state, order, Some(swap), None, true, false).await
+    persist_for_wallet_inner(state, order, Some(swap), expected_wif, true, false).await
 }
 
 /// Persist the removal of a refund that was never admitted. The recovery guard
@@ -192,8 +215,9 @@ pub(crate) async fn persist_failed_refund_clear(
     state: &AppState,
     order: &SwapOrder,
     swap: &SwapState,
+    expected_wif: Option<&str>,
 ) -> RpcResult<()> {
-    persist_for_wallet_inner(state, order, Some(swap), None, false, true).await
+    persist_for_wallet_inner(state, order, Some(swap), expected_wif, false, true).await
 }
 
 async fn persist_for_wallet_inner(
@@ -214,17 +238,27 @@ async fn persist_for_wallet_inner(
     if !state.is_wallet_unlocked().await {
         return Err(RpcError::WalletLocked);
     }
-    let wif = state
-        .wallet_wif
-        .read()
-        .await
-        .clone()
-        .ok_or(RpcError::WalletLocked)?;
-    if expected_wif.is_some_and(|expected| expected != wif.as_str()) {
-        return Err(RpcError::BadRequest(
-            "Wallet changed during swap observation; retry".into(),
-        ));
-    }
+    let primary_wif = state.wallet_wif.read().await.clone();
+    let wif = match expected_wif {
+        Some(expected) => {
+            let owned = primary_wif
+                .as_ref()
+                .is_some_and(|primary| primary.as_str() == expected)
+                || state
+                    .wallet_extra_keys
+                    .read()
+                    .await
+                    .iter()
+                    .any(|key| key.wif.as_str() == expected);
+            if !owned {
+                return Err(RpcError::BadRequest(
+                    "Wallet changed during swap observation; retry".into(),
+                ));
+            }
+            Zeroizing::new(expected.to_string())
+        }
+        None => primary_wif.ok_or(RpcError::WalletLocked)?,
+    };
     let Some((directory, password)) = context(state, &wif).await? else {
         return Ok(());
     };

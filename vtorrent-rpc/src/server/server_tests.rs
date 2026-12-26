@@ -3613,3 +3613,233 @@ async fn payment_requests_persist_and_match_confirmed_payments_exactly() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+const MULTI_KEY_PASS: &str = "multi-key-passphrase";
+
+fn multi_key_identity(byte: u8) -> (String, String, String) {
+    let key = vtorrent_core::keys::PrivateKey::from_bytes([byte; 32], true).unwrap();
+    let wif = key.to_wif(198);
+    let address = vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(
+        &key.public_key().unwrap().serialize(),
+    )
+    .unwrap();
+    let pq_address =
+        vtorrent_pq::PqKeypair::from_seed(crate::handlers::derive_hot_wallet_pq_seed(&wif))
+            .address()
+            .encode();
+    (wif, address, pq_address)
+}
+
+async fn multi_key_fixture(
+    dir: &std::path::Path,
+) -> (AppState, axum::Router, String, String, String, String) {
+    let mut state = AppState::new();
+    state.wallet_path = Some(dir.join("wallet.json"));
+    *state.chain.lock().await = vtorrent_node::chain::Chain::new_regtest().unwrap();
+    let app = build_router(state.clone());
+    let (primary_wif, _primary_address, _) = multi_key_identity(31);
+    let (extra_wif, extra_address, extra_pq) = multi_key_identity(32);
+    let (status, imported) = post_json(
+        app.clone(),
+        "/api/v1/wallet/import",
+        serde_json::json!({"wif": primary_wif, "passphrase": MULTI_KEY_PASS}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/unlock",
+        serde_json::json!({"passphrase": MULTI_KEY_PASS, "timeout_secs": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, added) = post_json(
+        app.clone(),
+        "/api/v1/wallet/address/import",
+        serde_json::json!({"wif": extra_wif, "passphrase": MULTI_KEY_PASS}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(added["address"], extra_address);
+    assert_eq!(added["pq_address"], extra_pq);
+    (
+        state,
+        app,
+        imported["address"].as_str().unwrap().to_string(),
+        extra_wif,
+        extra_address,
+        extra_pq,
+    )
+}
+
+#[tokio::test]
+async fn multi_key_sign_message_and_governance_use_extra_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, app, _primary, _extra_wif, extra, _extra_pq) = multi_key_fixture(dir.path()).await;
+
+    let (status, signed) = post_json(
+        app.clone(),
+        "/api/v1/wallet/sign-message",
+        serde_json::json!({
+            "message": "multi-key proof",
+            "passphrase": MULTI_KEY_PASS,
+            "address": extra,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{signed}");
+    assert_eq!(signed["address"], extra);
+
+    let (_foreign_wif, foreign, _) = multi_key_identity(33);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/wallet/sign-message",
+        serde_json::json!({
+            "message": "foreign proof",
+            "passphrase": MULTI_KEY_PASS,
+            "address": foreign,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let deposit_utxo = state
+        .chain
+        .lock()
+        .await
+        .mint_to_address(&extra, 150 * vtorrent_node::consensus::COIN)
+        .unwrap();
+    let (status, proposal) = post_json(
+        app.clone(),
+        "/api/v1/governance/propose",
+        serde_json::json!({
+            "param": "TargetBlockTime",
+            "new_value": 30,
+            "voting_blocks": 2880,
+            "activation_delay_blocks": 2016,
+            "passphrase": MULTI_KEY_PASS,
+            "address": extra,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{proposal}");
+    let txid: [u8; 32] = hex::decode(proposal["txid"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let tx = state
+        .mempool
+        .lock()
+        .await
+        .get_transaction(&txid)
+        .unwrap()
+        .clone();
+    assert!(tx
+        .inputs
+        .iter()
+        .any(|input| input.prev_txid == deposit_utxo && input.prev_vout == 0));
+    let extra_script = vtorrent_wallet::tx_builder::output_script_for_address(&extra).unwrap();
+    assert!(tx
+        .outputs
+        .iter()
+        .any(|output| output.script_pubkey == extra_script));
+
+    let vote_utxo = state
+        .chain
+        .lock()
+        .await
+        .mint_to_address(&extra, 5 * vtorrent_node::consensus::COIN)
+        .unwrap();
+    let (status, vote) = post_json(
+        app.clone(),
+        "/api/v1/governance/vote",
+        serde_json::json!({
+            "proposal_id": proposal["proposal_id"],
+            "choice": "yes",
+            "passphrase": MULTI_KEY_PASS,
+            "address": extra,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{vote}");
+    let vote_txid: [u8; 32] = hex::decode(vote["txid"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let vote_tx = state
+        .mempool
+        .lock()
+        .await
+        .get_transaction(&vote_txid)
+        .unwrap()
+        .clone();
+    assert!(vote_tx
+        .inputs
+        .iter()
+        .any(|input| input.prev_txid == vote_utxo && input.prev_vout == 0));
+
+    let (status, _) = post_json(
+        app,
+        "/api/v1/governance/propose",
+        serde_json::json!({
+            "param": "TargetBlockTime",
+            "new_value": 30,
+            "voting_blocks": 2880,
+            "activation_delay_blocks": 2016,
+            "passphrase": MULTI_KEY_PASS,
+            "address": foreign,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn multi_key_dex_order_and_cancel_accept_extra_maker_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_state, app, _primary, _extra_wif, extra, extra_pq) = multi_key_fixture(dir.path()).await;
+
+    let (status, order) = post_json(
+        app.clone(),
+        "/api/v1/dex/order",
+        serde_json::json!({
+            "maker_address": extra,
+            "offer_asset": "VTR",
+            "offer_amount_satoshis": 1_000_000,
+            "request_asset": "BTC",
+            "request_amount_satoshis": 100_000,
+            "expiry_secs": 3600,
+            "passphrase": MULTI_KEY_PASS,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert_eq!(order["maker_pq_address"], extra_pq);
+    let order_id = order["order_id"].as_str().unwrap().to_string();
+    let (status, orders) = get(app.clone(), "/api/v1/dex/orders").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(orders
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["id"] == order_id && entry["maker_address"] == extra));
+    let (status, cancelled) = delete(app.clone(), &format!("/api/v1/dex/order/{order_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+
+    let (_foreign_wif, foreign, _) = multi_key_identity(33);
+    let (status, _) = post_json(
+        app,
+        "/api/v1/dex/order",
+        serde_json::json!({
+            "maker_address": foreign,
+            "offer_asset": "VTR",
+            "offer_amount_satoshis": 1_000_000,
+            "request_asset": "BTC",
+            "request_amount_satoshis": 100_000,
+            "expiry_secs": 3600,
+            "passphrase": MULTI_KEY_PASS,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

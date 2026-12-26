@@ -415,21 +415,17 @@ pub async fn send_chat_address_proof(
         })?;
     validate_proof_address(&req.address)?;
 
-    let (owned_address, wif) = {
+    let wif = {
         let _guard = state.wallet_chat_lock.lock().await;
         if !state.wallet_unlocked_under_lock().await {
             return Err(RpcError::WalletLocked);
         }
-        let owned_address = state.wallet_change_address.read().await.clone();
-        let wif = state.wallet_wif.read().await.clone();
-        (owned_address, wif)
+        crate::handlers::wallet::wallet_wif_for_address(&state, &req.address)
+            .await
+            .ok_or_else(|| {
+                RpcError::BadRequest("address is not owned by the unlocked wallet".into())
+            })?
     };
-    if owned_address.as_deref() != Some(req.address.as_str()) {
-        return Err(RpcError::BadRequest(
-            "address is not owned by the unlocked wallet".into(),
-        ));
-    }
-    let wif = wif.ok_or(RpcError::WalletLocked)?;
     let key = PrivateKey::from_wif(wif.as_str())
         .map_err(|_| RpcError::Internal("wallet key decode failed".into()))?;
     let signed = vtorrent_core::message::sign_message(&key, &proof.message)
@@ -2057,6 +2053,70 @@ mod tests {
             .unwrap();
         assert_eq!(contact.verified_address.as_deref(), Some(address.as_str()));
         assert_eq!(contact.verified_at, Some(handled_at));
+    }
+
+    #[tokio::test]
+    async fn chat_address_proof_accepts_extra_wallet_key() {
+        let (
+            state,
+            _dir,
+            _b_dir,
+            _handle,
+            _b_engine,
+            _worker_overlay_hex,
+            worker_key,
+            b_overlay_hex,
+            b_key,
+            _wif,
+            mut sent_rx,
+            _transport_tx,
+        ) = accepted_worker_fixture().await;
+        let extra_wif = PrivateKey::from_bytes([0x73; 32], true)
+            .unwrap()
+            .to_wif(198);
+        let extra_key =
+            crate::handlers::derive_hot_wallet_key_material(&extra_wif, Some("Extra".into()))
+                .unwrap();
+        let extra_address = extra_key.address.clone();
+        state.wallet_extra_keys.write().await.push(extra_key);
+        drain_frames(&mut sent_rx).await;
+
+        let (status, preview) = post(
+            &state,
+            "/api/v1/chat/proofs/prepare",
+            serde_json::json!({
+                "contact_signing_key": b_key,
+                "address": extra_address,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        let challenge = preview["challenge_hex"].as_str().unwrap().to_string();
+        let issued_at = preview["issued_at"].as_u64().unwrap();
+        let expires_at = preview["expires_at"].as_u64().unwrap();
+        let expected = format!(
+            "vtorrent-chat-address-proof-v1\nvtorrent-testnet\n{}\n{}\n{}\n{}\n{}\n{}",
+            worker_key, b_key, extra_address, challenge, issued_at, expires_at
+        );
+        assert_eq!(preview["message"], expected);
+
+        let (status, sent) = post(
+            &state,
+            "/api/v1/chat/proofs/send",
+            serde_json::json!({
+                "contact_signing_key": b_key,
+                "address": extra_address,
+                "challenge_hex": challenge,
+                "issued_at": issued_at,
+                "expires_at": expires_at,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        assert_eq!(sent["address"], extra_address);
+        assert_eq!(sent["message"], expected);
+        let (to_proof, _) = recv_frame(&mut sent_rx).await;
+        assert_eq!(to_proof, b_overlay_hex);
     }
 
     #[tokio::test]

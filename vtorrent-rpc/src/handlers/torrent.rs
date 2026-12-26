@@ -252,7 +252,11 @@ pub async fn set_torrent_settings(
 /// the hot key does not own would produce unpayable receipts. When the wallet
 /// is locked there is no key to check against, so a caller-supplied address is
 /// refused rather than trusted.
-fn resolve_torrent_wallet_address(requested: &str, hot: Option<&str>) -> Result<String, String> {
+fn resolve_torrent_wallet_address(
+    requested: &str,
+    hot: Option<&str>,
+    owned: &[String],
+) -> Result<String, String> {
     let requested = requested.trim();
     if requested.is_empty() {
         return hot.map(str::to_owned).ok_or_else(|| {
@@ -260,16 +264,19 @@ fn resolve_torrent_wallet_address(requested: &str, hot: Option<&str>) -> Result<
                 .to_string()
         });
     }
-    match hot {
-        Some(hot) if requested == hot => Ok(requested.to_owned()),
-        Some(_) => Err(
-            "wallet_address must match the unlocked hot wallet; unlock that wallet or omit wallet_address"
+    if owned.iter().any(|address| address == requested) || hot == Some(requested) {
+        return Ok(requested.to_owned());
+    }
+    if hot.is_some() {
+        Err(
+            "wallet_address must belong to the unlocked wallet; unlock that wallet or omit wallet_address"
                 .to_string(),
-        ),
-        None => Err(
+        )
+    } else {
+        Err(
             "wallet is locked or no wallet is imported; unlock/import the wallet that owns wallet_address so receipts can be signed"
                 .to_string(),
-        ),
+        )
     }
 }
 
@@ -753,7 +760,19 @@ pub async fn spawn_torrent_engine(
         .await
         .insert(session_id.clone(), Arc::clone(&limits));
     let seed_ratio_target = Arc::clone(&state.seed_ratio_target);
-    let local_wif = state.wallet_wif.read().await.clone();
+    let session_wallet_address = {
+        let guard = state.torrent_sessions.read().await;
+        guard
+            .get_session(&session_id)
+            .ok()
+            .map(|session| session.wallet_address.clone())
+    };
+    let local_wif = match session_wallet_address.as_deref() {
+        Some(address) => crate::handlers::wallet::wallet_wif_for_address(&state, address)
+            .await
+            .or(state.wallet_wif.read().await.clone()),
+        None => state.wallet_wif.read().await.clone(),
+    };
     let metadata_path = {
         let info_hash = {
             let guard = state.torrent_sessions.read().await;
@@ -1640,11 +1659,13 @@ async fn add_torrent_metainfo(
         ));
     }
     let hot_address = state.wallet_change_address.read().await.clone();
-    let wallet_address = resolve_torrent_wallet_address(requested_address, hot_address.as_deref())
-        .map_err(RpcError::BadRequest)?;
+    let owned_addresses = crate::handlers::wallet::wallet_spendable_v_addresses(state).await;
+    let wallet_address =
+        resolve_torrent_wallet_address(requested_address, hot_address.as_deref(), &owned_addresses)
+            .map_err(RpcError::BadRequest)?;
     vtorrent_core::address::validate_p2pkh(&wallet_address)
         .map_err(|error| RpcError::BadRequest(format!("invalid wallet_address: {error}")))?;
-    let live_wif = state.wallet_wif.read().await.clone();
+    let live_wif = crate::handlers::wallet::wallet_wif_for_address(state, &wallet_address).await;
     if live_wif.is_none() {
         return Err(RpcError::BadRequest(
             "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
@@ -2133,18 +2154,30 @@ mod tests {
     #[test]
     fn torrent_wallet_address_must_match_the_unlocked_hot_wallet() {
         let hot = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT";
+        let extra = "VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUU";
         let other = "VH6w62jDRYpYHjR2eJjFzJxRC4MQvvs93a6";
-        assert_eq!(resolve_torrent_wallet_address("", Some(hot)).unwrap(), hot);
-        assert_eq!(resolve_torrent_wallet_address(hot, Some(hot)).unwrap(), hot);
+        let owned = vec![hot.to_string(), extra.to_string()];
+        assert_eq!(
+            resolve_torrent_wallet_address("", Some(hot), &owned).unwrap(),
+            hot
+        );
+        assert_eq!(
+            resolve_torrent_wallet_address(hot, Some(hot), &owned).unwrap(),
+            hot
+        );
+        assert_eq!(
+            resolve_torrent_wallet_address(extra, Some(hot), &owned).unwrap(),
+            extra
+        );
         assert!(
-            resolve_torrent_wallet_address(other, Some(hot)).is_err(),
+            resolve_torrent_wallet_address(other, Some(hot), &owned).is_err(),
             "a foreign address would produce receipts the hot key cannot sign"
         );
         assert!(
-            resolve_torrent_wallet_address(other, None).is_err(),
+            resolve_torrent_wallet_address(other, None, &[]).is_err(),
             "ownership cannot be checked while the wallet is locked"
         );
-        assert!(resolve_torrent_wallet_address("", None).is_err());
+        assert!(resolve_torrent_wallet_address("", None, &[]).is_err());
     }
 
     #[tokio::test(start_paused = true)]
@@ -2790,6 +2823,58 @@ mod tests {
             "a locked wallet has no signing key for incentive receipts"
         );
         assert!(state.torrent_sessions.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn add_torrent_accepts_an_extra_wallet_key_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new();
+        *state.download_dir.write().await = dir.path().to_owned();
+        let (extra_wif, _) = {
+            let key = vtorrent_core::keys::PrivateKey::from_bytes([45u8; 32], true).unwrap();
+            let wif = key.to_wif(198);
+            let address = vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(
+                &key.public_key().unwrap().serialize(),
+            )
+            .unwrap();
+            (wif, address)
+        };
+        let extra_key =
+            crate::handlers::derive_hot_wallet_key_material(&extra_wif, Some("Extra".into()))
+                .unwrap();
+        let extra_address = extra_key.address.clone();
+        let (primary_wif, primary_address) = {
+            let key = vtorrent_core::keys::PrivateKey::from_bytes([44u8; 32], true).unwrap();
+            let wif = key.to_wif(198);
+            let address = vtorrent_wallet::tx_builder::pubkey_to_vtorrent_address(
+                &key.public_key().unwrap().serialize(),
+            )
+            .unwrap();
+            (wif, address)
+        };
+        *state.wallet_wif.write().await = Some(zeroize::Zeroizing::new(primary_wif));
+        *state.wallet_change_address.write().await = Some(primary_address);
+        *state.wallet_extra_keys.write().await = vec![extra_key];
+        *state.wallet_unlock_expiry.write().await = Some(0);
+        let state = Arc::new(state);
+
+        let _added = add_torrent(
+            State(Arc::clone(&state)),
+            Json(AddTorrentRequest {
+                source: "magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=test"
+                    .into(),
+                source_type: "magnet".into(),
+                wallet_address: extra_address.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        let sessions = state.torrent_sessions.read().await;
+        let listed = sessions.list_sessions();
+        let session = listed.first().unwrap();
+        assert_eq!(session.wallet_address, extra_address);
+        drop(sessions);
+        crate::services::cancel_torrents(&state).await;
     }
 
     #[tokio::test]
