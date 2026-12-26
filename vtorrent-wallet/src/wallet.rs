@@ -475,6 +475,53 @@ pub fn remove_watch_only_xpub_records(
     accounts.len() != before_accounts || entries.len() != before_entries
 }
 
+fn scan_derived_chain(
+    chain: &vtorrent_node::chain::Chain,
+    gap_limit: u32,
+    existing_next: u32,
+    mut derive: impl FnMut(u32) -> Result<String>,
+) -> Result<(Vec<u32>, u32)> {
+    let mut used = Vec::new();
+    let mut highest_used: Option<u32> = None;
+    let mut consecutive_unused = 0u32;
+    let mut index = 0u32;
+    while index < crate::hd::HD_MAX_SCAN_INDEX {
+        let batch_end = index
+            .saturating_add(gap_limit)
+            .min(crate::hd::HD_MAX_SCAN_INDEX);
+        let mut batch = Vec::with_capacity((batch_end - index) as usize);
+        for candidate in index..batch_end {
+            batch.push((candidate, derive(candidate)?));
+        }
+        let addresses: Vec<String> = batch.iter().map(|(_, address)| address.clone()).collect();
+        let active = chain.find_addresses_with_outputs(&addresses);
+        let mut stop = false;
+        for (candidate, address) in batch {
+            if active.contains(&address) {
+                consecutive_unused = 0;
+                highest_used = Some(candidate);
+                used.push(candidate);
+            } else {
+                consecutive_unused = consecutive_unused.saturating_add(1);
+                if consecutive_unused >= gap_limit {
+                    stop = true;
+                    break;
+                }
+            }
+            index = candidate.saturating_add(1);
+        }
+        if stop || index >= crate::hd::HD_MAX_SCAN_INDEX {
+            break;
+        }
+    }
+    let next = highest_used
+        .map(|value| value.saturating_add(1))
+        .unwrap_or(0)
+        .max(existing_next)
+        .min(crate::hd::HD_MAX_SCAN_INDEX);
+    Ok((used, next))
+}
+
 /// Scan an account-level xpub with the gap limit, materializing only used
 /// watch-only entries and preserving monotonic next indices.
 pub fn scan_watch_only_xpub_records(
@@ -488,60 +535,18 @@ pub fn scan_watch_only_xpub_records(
     let deriver = crate::hd::XpubDeriver::parse(&account.xpub)?;
     let canonical = deriver.canonical_xpub().to_string();
     account.xpub = canonical.clone();
-    let existing_receive_next = account.receive_next;
-    let existing_change_next = account.change_next;
-    let receive_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
-        .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Receive, index))
-        .collect::<Result<Vec<_>>>()?;
-    let change_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
-        .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Change, index))
-        .collect::<Result<Vec<_>>>()?;
-    let mut candidates = Vec::with_capacity(
-        receive_addresses
-            .len()
-            .saturating_add(change_addresses.len()),
-    );
-    candidates.extend(receive_addresses.iter().cloned());
-    candidates.extend(change_addresses.iter().cloned());
-    let active = chain.find_addresses_with_outputs(&candidates);
-
     let mut receive_used = Vec::new();
     let mut change_used = Vec::new();
     let mut used_entries: Vec<(crate::hd::HdChain, u32, String)> = Vec::new();
-    for (hd_chain, addresses, existing_next) in [
-        (
-            crate::hd::HdChain::Receive,
-            &receive_addresses,
-            existing_receive_next,
-        ),
-        (
-            crate::hd::HdChain::Change,
-            &change_addresses,
-            existing_change_next,
-        ),
-    ] {
-        let mut used = Vec::new();
-        let mut highest_used: Option<u32> = None;
-        let mut consecutive_unused = 0u32;
-        for (index, address) in addresses.iter().enumerate() {
-            let index = index as u32;
-            if active.contains(address) {
-                consecutive_unused = 0;
-                highest_used = Some(index);
-                used.push(index);
-                used_entries.push((hd_chain, index, address.clone()));
-            } else {
-                consecutive_unused = consecutive_unused.saturating_add(1);
-                if consecutive_unused >= gap_limit {
-                    break;
-                }
-            }
+    for hd_chain in [crate::hd::HdChain::Receive, crate::hd::HdChain::Change] {
+        let (used, next) =
+            scan_derived_chain(chain, gap_limit, account.next_index(hd_chain), |index| {
+                deriver.derive_vtr_address(hd_chain, index)
+            })?;
+        for index in &used {
+            let address = deriver.derive_vtr_address(hd_chain, *index)?;
+            used_entries.push((hd_chain, *index, address));
         }
-        let next = highest_used
-            .map(|value| value.saturating_add(1))
-            .unwrap_or(0)
-            .max(existing_next)
-            .min(crate::hd::HD_MAX_SCAN_INDEX);
         account.set_next_index(hd_chain, next);
         match hd_chain {
             crate::hd::HdChain::Receive => receive_used = used,
@@ -1814,7 +1819,7 @@ impl Wallet {
     }
 
     /// Scan both HD chains with the standard consecutive-unused gap limit,
-    /// import every used derived key, and persist next indices in the v6 wallet.
+    /// import every used derived key, and persist next indices in the v7 wallet.
     pub fn scan_hd_addresses(
         &mut self,
         chain: &vtorrent_node::chain::Chain,
@@ -1827,62 +1832,28 @@ impl Wallet {
             .clone()
             .ok_or(WalletError::HdError("No HD mnemonic configured".into()))?;
         let deriver = crate::hd::HdKeyDeriver::from_account(&hd)?;
-        let receive_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
-            .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Receive, index))
-            .collect::<Result<Vec<_>>>()?;
-        let change_addresses = (0..crate::hd::HD_MAX_SCAN_INDEX)
-            .map(|index| deriver.derive_vtr_address(crate::hd::HdChain::Change, index))
-            .collect::<Result<Vec<_>>>()?;
-        let mut candidates = Vec::with_capacity(
-            receive_addresses
-                .len()
-                .saturating_add(change_addresses.len()),
-        );
-        candidates.extend(receive_addresses.iter().cloned());
-        candidates.extend(change_addresses.iter().cloned());
-        let active = chain.find_addresses_with_outputs(&candidates);
-
-        let mut receive_used = Vec::new();
-        let mut change_used = Vec::new();
-        let mut used_keys: Vec<(crate::hd::HdChain, u32)> = Vec::new();
-        for hd_chain in [crate::hd::HdChain::Receive, crate::hd::HdChain::Change] {
-            let addresses = match hd_chain {
-                crate::hd::HdChain::Receive => &receive_addresses,
-                crate::hd::HdChain::Change => &change_addresses,
-            };
-            let existing_next = hd.next_index(hd_chain);
-            let mut used = Vec::new();
-            let mut highest_used: Option<u32> = None;
-            let mut consecutive_unused = 0u32;
-            for (index, address) in addresses.iter().enumerate() {
-                let index = index as u32;
-                if active.contains(address) {
-                    consecutive_unused = 0;
-                    highest_used = Some(index);
-                    used.push(index);
-                    used_keys.push((hd_chain, index));
-                } else {
-                    consecutive_unused = consecutive_unused.saturating_add(1);
-                    if consecutive_unused >= gap_limit {
-                        break;
-                    }
-                }
-            }
-            let next = highest_used
-                .map(|value| value.saturating_add(1))
-                .unwrap_or(0)
-                .max(existing_next)
-                .min(crate::hd::HD_MAX_SCAN_INDEX);
-            if let Some(account) = self.data.hd.as_mut() {
-                account.set_next_index(hd_chain, next);
-            }
-            match hd_chain {
-                crate::hd::HdChain::Receive => receive_used = used,
-                crate::hd::HdChain::Change => change_used = used,
-            }
+        let (receive_used, receive_next) = scan_derived_chain(
+            chain,
+            gap_limit,
+            hd.next_index(crate::hd::HdChain::Receive),
+            |index| deriver.derive_vtr_address(crate::hd::HdChain::Receive, index),
+        )?;
+        let (change_used, change_next) = scan_derived_chain(
+            chain,
+            gap_limit,
+            hd.next_index(crate::hd::HdChain::Change),
+            |index| deriver.derive_vtr_address(crate::hd::HdChain::Change, index),
+        )?;
+        if let Some(account) = self.data.hd.as_mut() {
+            account.set_next_index(crate::hd::HdChain::Receive, receive_next);
+            account.set_next_index(crate::hd::HdChain::Change, change_next);
         }
-        for (hd_chain, index) in used_keys {
-            let key = deriver.derive_vtr_key(hd_chain, index)?;
+        for index in &receive_used {
+            let key = deriver.derive_vtr_key(crate::hd::HdChain::Receive, *index)?;
+            self.import_hd_key(&key);
+        }
+        for index in &change_used {
+            let key = deriver.derive_vtr_key(crate::hd::HdChain::Change, *index)?;
             self.import_hd_key(&key);
         }
         let hd = self
