@@ -106,9 +106,7 @@ pub fn build_testnet_block(
         }
         Err(error) => return Err(TestnetBlockError::Chain(error.to_string())),
     }
-    for txid in &included {
-        mempool.remove_transaction(txid);
-    }
+    mempool.handle_confirmed_block(&included, &[]);
     Ok((block, height))
 }
 

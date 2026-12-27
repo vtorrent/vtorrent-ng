@@ -21,7 +21,10 @@ use crate::{
     consensus::{validate_transaction, MAX_BLOCK_SIGOPS},
     error::{NodeError, Result},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+mod packages;
+use packages::Rate;
 
 #[cfg(test)]
 mod cpfp_tests;
@@ -241,38 +244,6 @@ impl Mempool {
                     )));
                 }
             }
-
-            for conflict_txid in &conflicts {
-                tracing::info!(
-                    "RBF: replacing {} with {} (fee rate {} sat/byte)",
-                    hex::encode(conflict_txid),
-                    hex::encode(txid),
-                    fee_rate
-                );
-                self.remove_entry(conflict_txid);
-            }
-
-            // Evict descendants: entries spending outputs of the replaced
-            // transactions become orphaned (their parent no longer exists).
-            // The frontier is a set so each level is O(spent_inputs) rather
-            // than O(spent_inputs * frontier), which was quadratic.
-            let mut frontier: std::collections::HashSet<[u8; 32]> =
-                conflicts.iter().copied().collect();
-            while !frontier.is_empty() {
-                let doomed: Vec<[u8; 32]> = self
-                    .spent_inputs
-                    .iter()
-                    .filter(|((prev_txid, _), _)| frontier.contains(prev_txid))
-                    .map(|(_, owner)| *owner)
-                    .collect();
-                if doomed.is_empty() {
-                    break;
-                }
-                for txid in &doomed {
-                    self.remove_entry(txid);
-                }
-                frontier = doomed.into_iter().collect();
-            }
         }
 
         // A single transaction larger than the whole byte budget can never be
@@ -285,61 +256,7 @@ impl Mempool {
             )));
         }
 
-        // If the mempool is at either limit, evict lowest-fee-rate entries
-        // until the new tx fits. The byte budget matters independently of the
-        // count cap: a peer can otherwise fill `max_size` slots with 1 MB
-        // transactions.
-        loop {
-            let over_count = self.entries.len() >= self.max_size;
-            let over_bytes = self.total_bytes().saturating_add(size_bytes as u64) > self.max_bytes;
-            if !over_count && !over_bytes {
-                break;
-            }
-            let Some(lowest_txid) = self.lowest_fee_rate_txid() else {
-                break;
-            };
-            let lowest_rate = self.entries[&lowest_txid].fee_rate();
-            if fee_rate <= lowest_rate {
-                return Err(NodeError::Chain(format!(
-                    "Mempool full; minimum fee rate is now {} sat/byte",
-                    self.min_fee_rate
-                )));
-            }
-            tracing::debug!(
-                "Mempool full (count={} bytes={}): evicting {} ({} sat/byte) for {} ({} sat/byte)",
-                self.entries.len(),
-                self.total_bytes(),
-                hex::encode(lowest_txid),
-                lowest_rate,
-                hex::encode(txid),
-                fee_rate
-            );
-            self.remove_entry(&lowest_txid);
-            // Evict descendants of the removed entry too: without this they
-            // are left spending a non-existent parent's outputs, can never
-            // confirm, and occupy capacity until the TTL — an attacker can
-            // permanently consume slots by pairing a low-fee tx with a child
-            // (mirrors the RBF frontier eviction above).
-            let mut frontier: std::collections::HashSet<[u8; 32]> =
-                std::iter::once(lowest_txid).collect();
-            while !frontier.is_empty() {
-                let doomed: Vec<[u8; 32]> = self
-                    .spent_inputs
-                    .iter()
-                    .filter(|((prev_txid, _), _)| frontier.contains(prev_txid))
-                    .map(|(_, owner)| *owner)
-                    .collect();
-                if doomed.is_empty() {
-                    break;
-                }
-                for txid in &doomed {
-                    self.remove_entry(txid);
-                }
-                frontier = doomed.into_iter().collect();
-            }
-            // Raise the dynamic minimum fee rate
-            self.min_fee_rate = lowest_rate + 1;
-        }
+        self.make_room(&tx, Rate::new(fee_sats, size_bytes), conflicts)?;
         if self.entries.len() < self.max_size / 2 && self.min_fee_rate > 1 {
             // Decay the dynamic minimum fee rate back toward the base once the
             // mempool has drained below half capacity. Without this, a burst
@@ -384,9 +301,12 @@ impl Mempool {
         Ok(())
     }
 
-    /// Remove a transaction from the mempool (after inclusion in a block).
+    /// Drop an unconfirmed transaction and its dependents. Use
+    /// `handle_confirmed_block` when the transaction confirms.
     pub fn remove_transaction(&mut self, txid: &[u8; 32]) {
-        self.remove_entry(txid);
+        for id in self.with_descendants(vec![*txid]) {
+            self.remove_entry(&id);
+        }
     }
 
     /// Update the mempool after a block was confirmed on the main chain.
@@ -415,7 +335,7 @@ impl Mempool {
             })
             .map(|(_, owner)| *owner)
             .collect();
-        for txid in doomed {
+        for txid in self.with_descendants(doomed) {
             tracing::debug!(
                 "Evicting mempool tx {} (inputs confirmed in block)",
                 hex::encode(txid)
@@ -492,12 +412,17 @@ impl Mempool {
 
         // Ready set ordered by fee rate (descending), then txid for determinism
         // across nodes with identical mempools.
-        let mut ready: std::collections::BTreeSet<(std::cmp::Reverse<u64>, [u8; 32])> =
-            std::collections::BTreeSet::new();
+        let mut ready = std::collections::BTreeSet::new();
         for (txid, degree) in &in_degree {
             if *degree == 0 {
                 if let Some(entry) = self.entries.get(txid) {
-                    ready.insert((std::cmp::Reverse(entry.fee_rate()), *txid));
+                    let own = Rate::from(entry);
+                    let priority = children
+                        .get(txid)
+                        .and_then(|ids| ids.first())
+                        .map(|child| own.combine(&self.entries[child]).max(own))
+                        .unwrap_or(own);
+                    ready.insert((std::cmp::Reverse(priority), *txid));
                 }
             }
         }
@@ -513,7 +438,7 @@ impl Mempool {
                         *degree = degree.saturating_sub(1);
                         if *degree == 0 {
                             if let Some(entry) = self.entries.get(kid) {
-                                ready.insert((std::cmp::Reverse(entry.fee_rate()), *kid));
+                                ready.insert((std::cmp::Reverse(Rate::from(entry)), *kid));
                             }
                         }
                     }
@@ -754,6 +679,7 @@ impl Mempool {
             .filter(|(_, e)| now_secs.saturating_sub(e.received_at) > Self::STALE_TX_TTL_SECS)
             .map(|(txid, _)| *txid)
             .collect();
+        let stale = self.with_descendants(stale);
         let count = stale.len();
         for txid in &stale {
             self.remove_entry(txid);
@@ -865,18 +791,6 @@ impl Mempool {
     /// Whether a confirmed outpoint is already spent by a mempool transaction.
     pub fn is_outpoint_spent(&self, txid: &[u8; 32], vout: u32) -> bool {
         self.spent_inputs.contains_key(&(*txid, vout))
-    }
-
-    /// Find the txid of the entry with the lowest fee rate.
-    ///
-    /// Ties are broken by txid so eviction is deterministic: with random
-    /// tie-breaking (HashMap order), two nodes with identical mempools could
-    /// evict different entries and build divergent block templates.
-    fn lowest_fee_rate_txid(&self) -> Option<[u8; 32]> {
-        self.entries
-            .iter()
-            .min_by_key(|(txid, e)| (e.fee_rate(), e.tx.serialized_size(), **txid))
-            .map(|(txid, _)| *txid)
     }
 }
 

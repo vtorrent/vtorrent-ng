@@ -63,6 +63,130 @@ fn pair(chain: &mut Chain) -> (Transaction, Transaction) {
     (parent, child)
 }
 
+fn ids(pool: &Mempool) -> Vec<[u8; 32]> {
+    pool.get_transactions()
+        .iter()
+        .map(Transaction::txid)
+        .collect()
+}
+
+fn admit(pool: &mut Mempool, chain: &Chain, txs: &[&Transaction]) {
+    for tx in txs {
+        pool.admit_with_chain_fee(chain, (*tx).clone()).unwrap();
+    }
+}
+
+#[test]
+fn cpfp_priority() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let other = funded(&mut chain, 3_000);
+    let mut pool = Mempool::new(10);
+    admit(&mut pool, &chain, &[&p, &other, &c]);
+    let expected = [p.txid(), c.txid(), other.txid()];
+    assert_eq!(ids(&pool), expected);
+    let (block, _) =
+        crate::testnet::build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+    assert_eq!(
+        block.transactions[1..]
+            .iter()
+            .map(Transaction::txid)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(pool.size(), 0);
+}
+
+#[test]
+fn cpfp_lower_rate_child_does_not_demote_parent() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let p = funded(&mut chain, 9_000);
+    let c = spend(p.txid(), 90_000);
+    let other = funded(&mut chain, 7_000);
+    let mut pool = Mempool::new(10);
+    admit(&mut pool, &chain, &[&p, &other, &c]);
+    assert_eq!(ids(&pool), [p.txid(), other.txid(), c.txid()]);
+    let mut tied = Mempool::new(10);
+    for tx in [&p, &other] {
+        tied.add_transaction_with_fee(tx.clone(), tx.serialized_size() as u64 * 10)
+            .unwrap();
+    }
+    let mut expected = [p.txid(), other.txid()];
+    expected.sort();
+    assert_eq!(ids(&tied), expected);
+}
+
+#[test]
+fn cpfp_capacity() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let other = funded(&mut chain, 3_000);
+    let high = funded(&mut chain, 20_000);
+    let mut one = Mempool::new(1);
+    admit(&mut one, &chain, &[&p]);
+    assert!(one.admit_with_chain_fee(&chain, c.clone()).is_err());
+    assert_eq!(ids(&one), [p.txid()]);
+    for mut pool in [
+        Mempool::new(2),
+        Mempool::with_byte_limit(10, (p.serialized_size() + c.serialized_size()) as u64 + 5),
+    ] {
+        admit(&mut pool, &chain, &[&p, &other, &c]);
+        assert_eq!(ids(&pool), [p.txid(), c.txid()]);
+        assert!(pool.admit_with_chain_fee(&chain, other.clone()).is_err());
+        assert_eq!(ids(&pool), [p.txid(), c.txid()]);
+        admit(&mut pool, &chain, &[&high]);
+        assert_eq!(ids(&pool), [high.txid()]);
+    }
+}
+
+#[test]
+fn cpfp_replacement_is_atomic() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let mut pool = Mempool::with_byte_limit(10, 500);
+    admit(&mut pool, &chain, &[&p, &c]);
+    let mut replacement = spend(p.inputs[0].prev_txid, 50_000);
+    let mut large = replacement.clone();
+    large.outputs.extend(vec![
+        TxOutput {
+            value: 600,
+            script_pubkey: address().p2pkh_script_pubkey()
+        };
+        12
+    ]);
+    sign(&mut large);
+    assert!(pool.admit_with_chain_fee(&chain, large).is_err());
+    assert_eq!(ids(&pool), [p.txid(), c.txid()]);
+    replacement.inputs[0].sequence = u32::MAX;
+    sign(&mut replacement);
+    assert!(pool.admit_with_chain_fee(&chain, replacement).is_err());
+    let rbf = spend(p.inputs[0].prev_txid, 50_000);
+    admit(&mut pool, &chain, &[&rbf]);
+    assert_eq!(ids(&pool), [rbf.txid()]);
+}
+
+#[test]
+fn cpfp_cleanup() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let mut pool = Mempool::new(10);
+    admit(&mut pool, &chain, &[&p, &c]);
+    let mut removed = pool.clone();
+    removed.remove_transaction(&p.txid());
+    assert_eq!(removed.size(), 0);
+    let mut conflict = pool.clone();
+    conflict.handle_confirmed_block(&[], &[(p.inputs[0].prev_txid, 0)]);
+    assert_eq!(conflict.size(), 0);
+    for (id, count) in [(p.txid(), 2), (c.txid(), 1)] {
+        let mut stale = pool.clone();
+        stale.entries.get_mut(&id).unwrap().received_at = 0;
+        assert_eq!(stale.evict_stale(Mempool::STALE_TX_TTL_SECS + 1), count);
+        assert_eq!(stale.size(), 2 - count);
+    }
+    pool.handle_confirmed_block(&[p.txid()], &[(p.inputs[0].prev_txid, 0)]);
+    assert_eq!(ids(&pool), [c.txid()]);
+}
+
 #[test]
 fn cpfp_signed_admission() {
     let mut chain = Chain::new_regtest_fast().unwrap();
