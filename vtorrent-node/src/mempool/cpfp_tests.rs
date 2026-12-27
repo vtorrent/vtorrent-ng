@@ -93,6 +93,32 @@ fn cpfp_recovery() {
 }
 
 #[test]
+fn cpfp_reorg_competitors_face_the_intact_pair() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let competitors = [funded(&mut chain, 3_000), funded(&mut chain, 3_000)];
+    let mut pool = Mempool::new(2);
+    admit(&mut pool, &chain, &[&p, &c]);
+    pool.handle_reorg(&chain, &competitors);
+    assert_eq!(ids(&pool), [p.txid(), c.txid()]);
+    assert_eq!(pool.total_fees(), 10_000);
+}
+
+#[test]
+fn cpfp_reorg_preserves_valid_child_below_new_floor() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let p = funded(&mut chain, 9_000);
+    let c = spend(p.txid(), 90_000);
+    let mut pool = Mempool::new(2);
+    admit(&mut pool, &chain, &[&p, &c]);
+    pool.entries.get_mut(&c.txid()).unwrap().received_at = 123;
+    pool.min_fee_rate = pool.entries[&c.txid()].fee_rate() + 1;
+    pool.handle_reorg(&chain, &[]);
+    assert_eq!(ids(&pool), [p.txid(), c.txid()]);
+    assert_eq!(pool.entries[&c.txid()].received_at, 123);
+}
+
+#[test]
 fn cpfp_parent_rollback() {
     let mut chain = Chain::new_regtest_fast().unwrap();
     let (p, c) = pair(&mut chain);

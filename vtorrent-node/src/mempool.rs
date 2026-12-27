@@ -349,19 +349,23 @@ impl Mempool {
         chain: &crate::chain::Chain,
         rolled_back_txs: &[Transaction],
     ) {
-        let height = chain.best_height();
-        let timestamp = chain
-            .get_block_at_height(height)
-            .map(|block| block.header.timestamp)
-            .unwrap_or(0);
+        // Revalidate without applying today's admission floor to survivors.
+        // A newly confirmed parent can disappear while its child stays valid.
+        let invalid: HashSet<_> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| self.verified_fee(chain, &entry.tx).ok() != Some(entry.fee_sats))
+            .map(|(id, _)| *id)
+            .collect();
         let mut retry: Vec<_> = self
             .entries
             .iter()
-            .filter(|(_, entry)| {
-                chain.compute_tx_fee(&entry.tx) != Some(entry.fee_sats)
-                    || chain
-                        .verify_tx_scripts(&entry.tx, height, timestamp)
-                        .is_err()
+            .filter(|(id, entry)| {
+                invalid.contains(*id)
+                    || entry.tx.inputs.iter().any(|input| {
+                        invalid.contains(&input.prev_txid)
+                            && chain.get_utxo(&input.prev_txid, input.prev_vout).is_none()
+                    })
             })
             .map(|(txid, entry)| (*txid, entry.tx.clone(), entry.received_at))
             .collect();
@@ -525,11 +529,35 @@ impl Mempool {
         tx: Transaction,
     ) -> Result<u64> {
         let txid = tx.txid();
+        let fee = self.verified_fee(chain, &tx)?;
+        match self.add_transaction_with_fee(tx, fee) {
+            Ok(()) => {
+                tracing::info!(
+                    txid = %hex::encode(txid),
+                    fee_sats = %fee,
+                    mempool_size = %self.entries.len(),
+                    "Admitted transaction to mempool"
+                );
+                Ok(fee)
+            }
+            Err(e) => {
+                tracing::warn!(
+                    txid = %hex::encode(txid),
+                    reason = %e,
+                    mempool_size = %self.entries.len(),
+                    "Rejected transaction"
+                );
+                Err(e)
+            }
+        }
+    }
+
+    fn verified_fee(&self, chain: &crate::chain::Chain, tx: &Transaction) -> Result<u64> {
         let mut pending = None;
-        let fee = match chain.compute_tx_fee(&tx) {
+        let fee = match chain.compute_tx_fee(tx) {
             Some(f) => f,
             None => {
-                let output = self.pending_output(&tx).ok_or_else(|| {
+                let output = self.pending_output(tx).ok_or_else(|| {
                     NodeError::Chain("Transaction inputs not found in UTXO set".into())
                 })?;
                 let input = &tx.inputs[0];
@@ -590,7 +618,7 @@ impl Mempool {
                 .map(|b| b.header.timestamp)
                 .unwrap_or(0),
         );
-        chain.verify_scripts_with_prevout(&tx, height, timestamp, pending.as_ref())?;
+        chain.verify_scripts_with_prevout(tx, height, timestamp, pending.as_ref())?;
         // Block validation requires the cold spending key for ordinary P2CS
         // spends. The script's hot branch is valid for any transaction, so a
         // delegate could otherwise reserve the owner's outpoint with a
@@ -605,11 +633,7 @@ impl Mempool {
                     &input.script_sig,
                 )
                 .is_some()
-                    && !crate::chain::chain_reorg::p2cs_cold_spend_authorized(
-                        &tx,
-                        input_index,
-                        utxo,
-                    )
+                    && !crate::chain::chain_reorg::p2cs_cold_spend_authorized(tx, input_index, utxo)
                 {
                     return Err(NodeError::PolicyRejected(
                         "P2CS spend must be authorized by the cold spending key".into(),
@@ -617,26 +641,7 @@ impl Mempool {
                 }
             }
         }
-        match self.add_transaction_with_fee(tx, fee) {
-            Ok(()) => {
-                tracing::info!(
-                    txid = %hex::encode(txid),
-                    fee_sats = %fee,
-                    mempool_size = %self.entries.len(),
-                    "Admitted transaction to mempool"
-                );
-                Ok(fee)
-            }
-            Err(e) => {
-                tracing::warn!(
-                    txid = %hex::encode(txid),
-                    reason = %e,
-                    mempool_size = %self.entries.len(),
-                    "Rejected transaction"
-                );
-                Err(e)
-            }
-        }
+        Ok(fee)
     }
 
     /// Persist all entries to `path` as JSON. Best-effort durability for
