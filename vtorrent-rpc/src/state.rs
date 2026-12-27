@@ -239,6 +239,8 @@ pub struct AppState {
     pub torrent_catalog: Arc<RwLock<TorrentCatalog>>,
     /// Cached local `.vtr` name registry, rebuilt when the chain tip changes.
     pub name_registry: Arc<RwLock<crate::names::NameRegistry>>,
+    /// Serializes privileged admin operations (reindex/rescan).
+    pub admin_operation_lock: Arc<Mutex<()>>,
     /// Short-lived tracker scrape results, keyed by info hash and tracker.
     pub catalog_availability_cache:
         Arc<Mutex<std::collections::HashMap<String, (u64, CatalogAvailability)>>>,
@@ -498,6 +500,7 @@ impl AppState {
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             name_registry: Arc::new(RwLock::new(crate::names::NameRegistry::default())),
+            admin_operation_lock: Arc::new(Mutex::new(())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             catalog_tracker_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_catalog_path: None,
@@ -625,6 +628,7 @@ impl AppState {
             incentive_retry_requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             torrent_catalog: Arc::new(RwLock::new(TorrentCatalog::default())),
             name_registry: Arc::new(RwLock::new(crate::names::NameRegistry::default())),
+            admin_operation_lock: Arc::new(Mutex::new(())),
             catalog_availability_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             catalog_tracker_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             torrent_catalog_path: None,
