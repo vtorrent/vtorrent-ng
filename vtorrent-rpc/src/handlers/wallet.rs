@@ -1189,7 +1189,7 @@ pub(super) async fn persist_wallet(state: &AppState) -> RpcResult<()> {
 ///   4. The txid is returned immediately; propagation to peers happens async
 pub async fn send_vtr(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<SendRequest>,
+    Json(mut req): Json<SendRequest>,
 ) -> RpcResult<Json<SendResponse>> {
     if !state.is_wallet_unlocked().await {
         return Err(RpcError::WalletLocked);
@@ -1203,6 +1203,11 @@ pub async fn send_vtr(
         return Err(RpcError::BadRequest(
             "Recipient address is required — provide a valid VTR address".into(),
         ));
+    }
+    if req.to_address.trim().to_ascii_lowercase().ends_with(".vtr") {
+        req.to_address = crate::names::resolve_name(&state, &req.to_address)
+            .await?
+            .address;
     }
 
     // Re-verify the passphrase (and TOTP if 2FA is enabled) before signing.
@@ -2037,7 +2042,7 @@ pub struct PreviewResponse {
 /// the preview matches the real transaction. See `docs/transaction-preview-design.md`.
 pub async fn preview_payment(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<PreviewRequest>,
+    Json(mut req): Json<PreviewRequest>,
 ) -> RpcResult<Json<PreviewResponse>> {
     if req.amount_satoshis == 0 {
         return Err(RpcError::BadRequest("amount must be greater than 0".into()));
@@ -2048,6 +2053,11 @@ pub async fn preview_payment(
             req.amount_satoshis,
             vtorrent_node::consensus::MAX_SUPPLY
         )));
+    }
+    if req.to_address.trim().to_ascii_lowercase().ends_with(".vtr") {
+        req.to_address = crate::names::resolve_name(&state, &req.to_address)
+            .await?
+            .address;
     }
     // Validate the recipient up front (V… or Q…).
     vtorrent_core::address::validate_vtr_address(&req.to_address)

@@ -39,6 +39,7 @@ pub mod incentive;
 pub mod incentive_failures;
 pub mod metrics;
 pub mod models;
+pub mod names;
 pub mod payment_requests;
 pub mod ratelimit;
 pub mod refund_bump;

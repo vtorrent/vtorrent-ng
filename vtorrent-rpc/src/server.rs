@@ -174,6 +174,13 @@ pub fn build_router(state: AppState) -> Router {
             get(list_contacts).post(add_contact),
         )
         .route("/api/v1/wallet/contacts/delete", post(delete_contact))
+        .route("/api/v1/names", get(crate::names::list_names))
+        .route(
+            "/api/v1/names/resolve/:name",
+            get(crate::names::resolve_name_endpoint),
+        )
+        .route("/api/v1/names/register", post(crate::names::register_name))
+        .route("/api/v1/names/update", post(crate::names::update_name))
         .route("/api/v1/wallet/notes", get(list_notes).post(set_note))
         .route(
             "/api/v1/wallet/payment-request",

@@ -109,16 +109,22 @@ pub async fn add_contact(
     if req.name.trim().is_empty() || req.address.trim().is_empty() {
         return Err(RpcError::BadRequest("name and address are required".into()));
     }
-    // Validate the address so a typo can't be saved as a contact.
-    vtorrent_core::address::validate_p2pkh(&req.address)
-        .map_err(|e| RpcError::BadRequest(format!("invalid address: {e}")))?;
+    // Contacts may store either a VTR address or a canonical .vtr name.
+    let raw_address = req.address.trim();
+    let address = if raw_address.to_ascii_lowercase().ends_with(".vtr") {
+        format!("{}.vtr", crate::names::normalize_name(raw_address)?)
+    } else {
+        vtorrent_core::address::validate_p2pkh(raw_address)
+            .map_err(|e| RpcError::BadRequest(format!("invalid address: {e}")))?;
+        raw_address.to_string()
+    };
     let Some(path) = meta_path(&state) else {
         return Err(RpcError::Internal("wallet is not persisted".into()));
     };
     let mut meta = load_meta(&path);
     let contact = Contact {
         name: req.name.trim().to_string(),
-        address: req.address.trim().to_string(),
+        address,
         note: req.note,
         created_at: vtorrent_core::time::now_secs(),
     };

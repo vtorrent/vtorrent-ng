@@ -197,7 +197,7 @@ pub async fn broadcast_transaction(
     Ok(Json(result))
 }
 
-pub(super) async fn admit_and_relay(
+pub(crate) async fn admit_and_relay(
     state: &AppState,
     tx: vtorrent_node::block::Transaction,
 ) -> RpcResult<BroadcastTransactionResponse> {
