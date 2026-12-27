@@ -403,6 +403,7 @@ pub struct AppState {
     pub ws_tokens: Arc<RwLock<std::collections::HashMap<String, u64>>>,
     /// Short-lived, single-use dust-consolidation quotes keyed by quote id.
     pub consolidation_quotes: crate::consolidation::ConsolidationQuoteStore,
+    pub(crate) cpfp_quotes: crate::cpfp::QuoteStore,
     /// Best block height reported by any connected peer (used for sync % calculation).
     pub best_peer_height: Arc<RwLock<u64>>,
     /// Channel for submitting locally-created transactions into the node's event loop.
@@ -566,6 +567,7 @@ impl AppState {
             cold_stake_scripts: Arc::new(RwLock::new(std::collections::HashSet::new())),
             ws_tokens: Arc::new(RwLock::new(std::collections::HashMap::new())),
             consolidation_quotes: crate::consolidation::new_consolidation_quote_store(),
+            cpfp_quotes: Default::default(),
             best_peer_height: Arc::new(RwLock::new(0)),
             tx_submit: None,
             block_submit: None,
@@ -694,6 +696,7 @@ impl AppState {
             cold_stake_scripts: Arc::new(RwLock::new(std::collections::HashSet::new())),
             ws_tokens: Arc::new(RwLock::new(std::collections::HashMap::new())),
             consolidation_quotes: crate::consolidation::new_consolidation_quote_store(),
+            cpfp_quotes: Default::default(),
             best_peer_height: Arc::new(RwLock::new(0)),
             tx_submit: None,
             block_submit: None,
@@ -758,6 +761,7 @@ impl AppState {
     /// Clear in-memory unlocked wallet state. Caller must hold
     /// `wallet_chat_lock`.
     pub(crate) async fn clear_unlocked_wallet_state(&self) {
+        self.cpfp_quotes.lock().await.clear();
         let cancel = self.incentive_lock_cancel.read().await.clone();
         cancel.cancel();
         self.chat_sends.lock().await.revoke().await;

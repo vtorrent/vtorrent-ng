@@ -109,6 +109,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/wallet/address/import", post(import_wallet_address))
         .route("/api/v1/wallet/address/remove", post(remove_wallet_address))
         .route("/api/v1/wallet/send", post(send_vtr))
+        .route("/api/v1/wallet/cpfp/quote", post(crate::cpfp::quote))
+        .route("/api/v1/wallet/cpfp", post(crate::cpfp::confirm))
         .route("/api/v1/wallet/fund-cold-stake", post(fund_cold_stake))
         .route("/api/v1/ws-token", post(create_ws_token))
         .route("/api/v1/wallet/unlock", post(unlock_wallet))

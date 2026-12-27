@@ -6,6 +6,8 @@ use axum::{
 };
 use tower::ServiceExt; // for `oneshot`
 
+mod cpfp;
+
 async fn get(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
     let response = app
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())

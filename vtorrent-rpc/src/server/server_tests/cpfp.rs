@@ -1,0 +1,200 @@
+use super::*;
+use serde_json::{json, Value};
+use vtorrent_node::block::Transaction;
+
+const QUOTE: &str = "/api/v1/wallet/cpfp/quote";
+const CONFIRM: &str = "/api/v1/wallet/cpfp";
+
+async fn parent(state: &AppState, address: &str) -> Transaction {
+    let (wif, source, _) = multi_key_identity(37);
+    let mut chain = state.chain.lock().await;
+    chain.mint_to_address(&source, 10_000_000).unwrap();
+    let utxo = chain.get_utxos_for_address(&source).pop().unwrap();
+    let mut tx = chain.get_block_at_height(utxo.height).unwrap().transactions[0].clone();
+    tx.tx_type = vtorrent_node::block::TxType::Standard;
+    tx.inputs[0].prev_txid = utxo.txid;
+    tx.inputs[0].prev_vout = utxo.vout;
+    tx.inputs[0].script_sig.clear();
+    tx.outputs[0].value = 9_999_000;
+    tx.outputs[0].script_pubkey =
+        vtorrent_wallet::tx_builder::output_script_for_address(address).unwrap();
+    let tx = vtorrent_wallet::tx_builder::sign_custom_transaction(tx, &[utxo], &wif).unwrap();
+    state
+        .mempool
+        .lock()
+        .await
+        .admit_with_chain_fee(&chain, tx.clone())
+        .unwrap();
+    tx
+}
+
+fn request(tx: &Transaction) -> Value {
+    json!({"txid":hex::encode(tx.txid()),"vout":0,"fee_sats":9000})
+}
+
+async fn preview(app: &axum::Router, tx: &Transaction) -> Value {
+    let (status, body) = post_json(app.clone(), QUOTE, request(tx)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["fee_sats"], 9000);
+    assert_eq!(body["return_sats"], 9_990_000);
+    assert_eq!(body["parent_fee_sats"], 1000);
+    let mut confirm = request(tx);
+    confirm["quote_id"] = body["quote_id"].clone();
+    confirm["confirm"] = json!(true);
+    confirm["passphrase"] = json!(MULTI_KEY_PASS);
+    confirm
+}
+
+#[tokio::test]
+async fn cpfp_protected_and_locked() {
+    let mut state = AppState::new();
+    state.rpc_api_key = Some("test-key".into());
+    let app = build_router(state);
+    for path in [QUOTE, CONFIRM] {
+        assert_eq!(
+            post_json(app.clone(), path, json!({})).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let data = json!({"txid":"00".repeat(32),"vout":0,"fee_sats":9000});
+    assert_eq!(
+        post_json_from(app, QUOTE, data, &[("x-api-key", "test-key")])
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn cpfp_exact_fee_extra_key_and_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, _, _, _, address, _) = multi_key_fixture(dir.path()).await;
+    let (sender, mut rx) = tokio::sync::mpsc::channel(1);
+    state.tx_submit = Some(sender);
+    let app = build_router(state.clone());
+    let p = parent(&state, &address).await;
+    let confirm = preview(&app, &p).await;
+    assert_eq!(state.mempool.lock().await.size(), 1);
+    assert!(rx.try_recv().is_err());
+    for (field, value, expected) in [
+        ("fee_sats", json!(9200), StatusCode::BAD_REQUEST),
+        ("confirm", json!(false), StatusCode::BAD_REQUEST),
+        ("passphrase", json!("wrong"), StatusCode::UNAUTHORIZED),
+    ] {
+        let mut bad = confirm.clone();
+        bad[field] = value;
+        assert_eq!(post_json(app.clone(), CONFIRM, bad).await.0, expected);
+    }
+    let (status, body) = post_json(app.clone(), CONFIRM, confirm.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let child = rx.try_recv().unwrap();
+    assert_eq!(child.inputs.len(), 1);
+    assert_eq!(child.inputs[0].prev_txid, p.txid());
+    assert!(!child.signals_rbf());
+    assert_eq!(child.outputs.len(), 1);
+    assert_eq!(child.outputs[0].script_pubkey, p.outputs[0].script_pubkey);
+    assert_eq!(child.outputs[0].value, 9_990_000);
+    assert_eq!(body["child_txid"], hex::encode(child.txid()));
+    assert_eq!(body["relay_queued"], true);
+    assert_eq!(body["child_bytes"], child.serialized_size());
+    assert_eq!(state.mempool.lock().await.total_fees(), 10_000);
+    state.mempool.lock().await.remove_transaction(&child.txid());
+    assert_eq!(
+        post_json(app, CONFIRM, confirm).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn cpfp_bounds_expiry_and_confirmed_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, app, address, _, _, _) = multi_key_fixture(dir.path()).await;
+    let p = parent(&state, &address).await;
+    for fee in [999, 1000, 5_000_000, 9_998_455, u64::MAX] {
+        let mut bad = request(&p);
+        bad["fee_sats"] = json!(fee);
+        assert_eq!(
+            post_json(app.clone(), QUOTE, bad).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    *state.mock_time.write().await = Some(1000);
+    let expired = preview(&app, &p).await;
+    *state.mock_time.write().await = Some(1300);
+    assert_eq!(
+        post_json(app.clone(), CONFIRM, expired).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let confirm = preview(&app, &p).await;
+    {
+        let mut chain = state.chain.lock().await;
+        let mut pool = state.mempool.lock().await;
+        vtorrent_node::testnet::build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+        assert!(chain.get_utxo(&p.txid(), 0).is_some());
+    }
+    assert_eq!(
+        post_json(app, CONFIRM, confirm).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(state.mempool.lock().await.size(), 0);
+}
+
+#[tokio::test]
+async fn cpfp_rechecks_spends_and_reports_unavailable_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, app, address, _, _, _) = multi_key_fixture(dir.path()).await;
+    let foreign = parent(&state, &multi_key_identity(38).1).await;
+    assert_eq!(
+        post_json(app.clone(), QUOTE, request(&foreign)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let p = parent(&state, &address).await;
+    let first = preview(&app, &p).await;
+    let second = preview(&app, &p).await;
+    let (status, body) = post_json(app.clone(), CONFIRM, first).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["relay_queued"], false);
+    assert_eq!(
+        post_json(app.clone(), CONFIRM, second.clone()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(state.mempool.lock().await.size(), 3);
+    let id: [u8; 32] = hex::decode(body["child_txid"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    state.mempool.lock().await.remove_transaction(&id);
+    assert_eq!(
+        post_json(app, CONFIRM, second).await.0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn cpfp_requires_enabled_totp_and_lock_invalidates_quotes() {
+    let state = testnet_state();
+    let (wif, address, _) = multi_key_identity(39);
+    let secret = vtorrent_wallet::otp::TotpSecret::generate();
+    *state.wallet_encrypted.write().await =
+        Some(vtorrent_wallet::encryption::encrypt_wallet(wif.as_bytes(), MULTI_KEY_PASS).unwrap());
+    *state.wallet_totp_secret.write().await = Some(secret.clone());
+    *state.wallet_change_address.write().await = Some(address.clone());
+    *state.wallet_unlock_expiry.write().await = Some(0);
+    let app = build_router(state.clone());
+    let p = parent(&state, &address).await;
+    let mut confirm = preview(&app, &p).await;
+    assert_eq!(
+        post_json(app.clone(), CONFIRM, confirm.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    confirm["otp_code"] = json!(secret.current_code().unwrap());
+    assert_eq!(
+        post_json(app.clone(), CONFIRM, confirm).await.0,
+        StatusCode::OK
+    );
+    let fresh = parent(&state, &address).await;
+    preview(&app, &fresh).await;
+    state.lock_wallet().await;
+    assert!(state.cpfp_quotes.lock().await.is_empty());
+}
