@@ -545,9 +545,6 @@ enum Commands {
         /// Start height (default 0).
         #[arg(long)]
         from_height: Option<u32>,
-        /// Wallet passphrase to unlock first if locked.
-        #[arg(long)]
-        passphrase: Option<String>,
     },
     /// Rebuild the store's derived state from its blocks (offline; stop the
     /// daemon first). Repairs a corrupt tx index / UTXO set / commitment.
@@ -830,6 +827,12 @@ fn parse_pair(pair: &str) -> Result<(&str, &str)> {
         ));
     }
     Ok((base, quote))
+}
+
+#[test]
+fn rescan_requires_an_already_unlocked_wallet() {
+    assert!(Cli::try_parse_from(["vtorrent-cli", "rescan", "--from-height", "42"]).is_ok());
+    assert!(Cli::try_parse_from(["vtorrent-cli", "rescan", "--passphrase", "example"]).is_err());
 }
 
 fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
@@ -1365,22 +1368,7 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
                 format::print_peers(&data);
             }
         }
-        Commands::Rescan {
-            from_height,
-            passphrase,
-        } => {
-            if let Some(passphrase) = passphrase {
-                let unlock = client.post(
-                    "/api/v1/wallet/unlock",
-                    &serde_json::json!({ "passphrase": passphrase, "timeout_secs": 300 }),
-                );
-                let mut owned = passphrase.clone();
-                owned.zeroize();
-                let unlock = unlock?;
-                if !unlock["success"].as_bool().unwrap_or(false) {
-                    return Err(anyhow::anyhow!("Failed to unlock wallet"));
-                }
-            }
+        Commands::Rescan { from_height } => {
             let data = client.post(
                 "/api/v1/admin/rescan",
                 &serde_json::json!({ "from_height": from_height, "confirm": true }),

@@ -87,6 +87,9 @@ impl RpcClient {
     pub fn post(&self, path: &str, body: &Value) -> Result<Value> {
         let url = format!("{}{}", self.base_url, path);
         let mut request = self.client.post(&url).json(body);
+        if path == "/api/v1/admin/rescan" {
+            request = request.timeout(std::time::Duration::from_secs(3600));
+        }
         if let Some((name, value)) = self.auth() {
             request = request.header(name, value);
         }

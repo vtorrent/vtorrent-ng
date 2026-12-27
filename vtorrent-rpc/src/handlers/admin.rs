@@ -40,35 +40,49 @@ pub async fn rescan_wallet(
             "confirm must be true to rescan wallet history".into(),
         ));
     }
-    if !state.is_wallet_unlocked().await {
-        return Err(RpcError::WalletLocked);
-    }
-    let _admin_guard = state
+    let admin_guard = state
         .admin_operation_lock
-        .try_lock()
+        .clone()
+        .try_lock_owned()
         .map_err(|_| RpcError::BadRequest("another admin operation is already running".into()))?;
-    let addresses = crate::handlers::wallet::wallet_history_addresses(&state).await;
-    let extra_scripts = crate::handlers::wallet::wallet_history_scripts(&state).await;
+    let (addresses, extra_scripts) = {
+        let _operation = state.wallet_operation_lock.lock().await;
+        let _chat = state.wallet_chat_lock.lock().await;
+        if !state.wallet_unlocked_under_lock().await {
+            return Err(RpcError::WalletLocked);
+        }
+        let addresses = super::wallet::wallet_history_addresses(&state).await;
+        let scripts = super::wallet::collect_history_scripts(&state, true).await;
+        (addresses, scripts)
+    };
     let mut scripts: HashSet<Vec<u8>> = extra_scripts
         .iter()
         .filter(|script| !script.is_empty())
         .cloned()
         .collect();
     for address in &addresses {
-        if let Ok(script) = vtorrent_wallet::tx_builder::output_script_for_address(address) {
-            if !script.is_empty() {
-                scripts.insert(script);
-            }
-        }
+        let script = vtorrent_wallet::tx_builder::output_script_for_address(address)
+            .ok()
+            .filter(|script| !script.is_empty())
+            .ok_or_else(|| RpcError::Internal("invalid wallet history address".into()))?;
+        scripts.insert(script);
     }
-    if !addresses.is_empty() && scripts.is_empty() {
+    if scripts.is_empty() {
         return Err(RpcError::Internal(
             "wallet addresses could not be converted to scripts".into(),
         ));
     }
-    let tip_height = state.chain.lock().await.best_height();
+    let (tip_height, tip_hash) = {
+        let chain = state.chain.lock().await;
+        (
+            chain.best_height(),
+            chain
+                .best_hash()
+                .ok_or_else(|| RpcError::Internal("missing chain tip".into()))?,
+        )
+    };
     let best_peer = *state.best_peer_height.read().await;
-    if best_peer != 0 && u64::from(tip_height) + 2 < best_peer {
+    if *state.syncing.read().await || u64::from(tip_height) < best_peer {
         return Err(RpcError::BadRequest(
             "node is syncing; retry the rescan after sync completes".into(),
         ));
@@ -82,7 +96,30 @@ pub async fn rescan_wallet(
         Some(height) => height,
         None => 0,
     };
-    let mut matched: HashSet<String> = HashSet::new();
+    tokio::task::spawn_blocking(move || {
+        let _guard = admin_guard;
+        scan_history(
+            &state,
+            scripts,
+            addresses.len(),
+            scanned_from,
+            tip_height,
+            tip_hash,
+        )
+    })
+    .await
+    .map_err(|_| RpcError::Internal("rescan worker failed".into()))?
+}
+
+fn scan_history(
+    state: &AppState,
+    scripts: HashSet<Vec<u8>>,
+    wallet_addresses: usize,
+    scanned_from: u32,
+    tip_height: u32,
+    tip_hash: [u8; 32],
+) -> RpcResult<Json<RescanResponse>> {
+    let mut matched = HashSet::new();
     let mut received_sats = 0u64;
     let mut spent_sats = 0u64;
     let mut first_height = None;
@@ -90,35 +127,46 @@ pub async fn rescan_wallet(
     // Lock the chain only for one block at a time so the node can keep
     // accepting blocks and serving requests during a long rescan.
     for height in scanned_from..=tip_height {
-        let block_result = {
-            let chain = state.chain.lock().await;
-            let block = chain.get_block_at_height_owned(height).ok_or_else(|| {
+        if (height - scanned_from).is_multiple_of(1000) || height == tip_height {
+            tracing::info!(height, tip_height, "scanning wallet history");
+        }
+        let chain = state.chain.blocking_lock();
+        if chain.block_hash_at_height(tip_height) != Some(tip_hash) {
+            return Err(RpcError::BadRequest(
+                "chain changed during rescan; retry".into(),
+            ));
+        }
+        let block = chain
+            .block_at_height_with_source(height)
+            .filter(|block| Some(block.hash()) == chain.block_hash_at_height(height))
+            .ok_or_else(|| {
                 RpcError::Internal(format!(
                     "rescan block history is unavailable at height {height}"
                 ))
             })?;
-            let mut block_matches = Vec::new();
-            for tx in &block.transactions {
-                let mut matched_tx = false;
-                let mut received = 0u64;
-                for output in &tx.outputs {
-                    if scripts.contains(&output.script_pubkey) {
-                        received = received.saturating_add(output.value);
-                        matched_tx = true;
-                    }
+        for tx in &block.transactions {
+            let mut matched_tx = false;
+            let mut received = 0u64;
+            for output in &tx.outputs {
+                if scripts.contains(&output.script_pubkey) {
+                    received = received.saturating_add(output.value);
+                    matched_tx = true;
                 }
-                let mut spent = 0u64;
+            }
+            let mut spent = 0u64;
+            if !tx.is_coinbase() {
                 for input in &tx.inputs {
-                    if input.prev_vout == u32::MAX {
-                        continue;
-                    }
-                    let (previous, _, _) = chain
-                        .get_transaction_owned(&input.prev_txid)
+                    let previous = chain
+                        .get_transaction(&input.prev_txid)
+                        .map(|(tx, _, _)| std::borrow::Cow::Borrowed(tx))
+                        .or_else(|| {
+                            chain
+                                .get_transaction_owned(&input.prev_txid)
+                                .filter(|(tx, _, _)| tx.txid() == input.prev_txid)
+                                .map(|(tx, _, _)| std::borrow::Cow::Owned(tx))
+                        })
                         .ok_or_else(|| {
-                            RpcError::Internal(
-                                "rescan input history is unavailable; refusing partial result"
-                                    .into(),
-                            )
+                            RpcError::Internal("rescan input history is unavailable".into())
                         })?;
                     let output =
                         previous
@@ -134,18 +182,11 @@ pub async fn rescan_wallet(
                         matched_tx = true;
                     }
                 }
-                if matched_tx {
-                    block_matches.push((hex::encode(tx.txid()), received, spent));
-                }
             }
-            (block_matches, height)
-        };
-        let (block_matches, block_height) = block_result;
-        if !block_matches.is_empty() {
-            first_height.get_or_insert(block_height);
-            last_height = Some(block_height);
-            for (txid, received, spent) in block_matches {
-                matched.insert(txid);
+            if matched_tx {
+                first_height.get_or_insert(height);
+                last_height = Some(height);
+                matched.insert(tx.txid());
                 received_sats = received_sats.saturating_add(received);
                 spent_sats = spent_sats.saturating_add(spent);
             }
@@ -154,7 +195,7 @@ pub async fn rescan_wallet(
     Ok(Json(RescanResponse {
         scanned_from,
         tip_height,
-        wallet_addresses: addresses.len(),
+        wallet_addresses,
         wallet_scripts: scripts.len(),
         matched_transactions: matched.len(),
         received_sats,
@@ -177,6 +218,94 @@ mod tests {
         )
         .unwrap();
         (wif, address)
+    }
+
+    fn confirmed() -> Json<RescanRequest> {
+        Json(RescanRequest {
+            from_height: None,
+            confirm: true,
+        })
+    }
+
+    #[tokio::test]
+    async fn rejects_replaced_tip_before_reading_history() {
+        let state = Arc::new(AppState::new());
+        let address = identity(61).1;
+        *state.wallet_change_address.write().await = Some(address.clone());
+        *state.wallet_unlock_expiry.write().await = Some(0);
+        let mut original = vtorrent_node::chain::Chain::new_regtest_fast().unwrap();
+        original.mint_to_address(&address, 10_000).unwrap();
+        let mut replacement = vtorrent_node::chain::Chain::new_regtest_fast().unwrap();
+        replacement.mint_to_address(&address, 20_000).unwrap();
+        assert_ne!(original.best_hash(), replacement.best_hash());
+        *state.chain.lock().await = original;
+        let barrier = state.best_peer_height.write().await;
+        let scan = rescan_wallet(State(state.clone()), confirmed());
+        tokio::pin!(scan);
+        tokio::select! {
+            biased;
+            result = &mut scan => panic!("unexpected early result: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        *state.chain.lock().await = replacement;
+        drop(barrier);
+        assert!(
+            matches!(scan.await, Err(RpcError::BadRequest(message)) if message.contains("chain changed"))
+        );
+    }
+
+    #[tokio::test]
+    async fn counts_spend_of_earlier_output_without_counting_unrelated_receipts() {
+        let state = Arc::new(AppState::new());
+        let (wif, address) = identity(61);
+        let recipient = identity(62).1;
+        let mut chain = vtorrent_node::chain::Chain::new_regtest_fast().unwrap();
+        chain.mint_to_address(&address, 10_000).unwrap();
+        let spend = vtorrent_wallet_service::build_governance_payments(
+            &chain.get_utxos_for_address(&address),
+            &[(
+                vtorrent_wallet::tx_builder::output_script_for_address(&recipient).unwrap(),
+                5_000,
+            )],
+            &recipient,
+            1,
+            &[wif.as_str()],
+        )
+        .unwrap();
+        let mut pool = vtorrent_node::mempool::Mempool::new(100);
+        pool.admit_with_chain_fee(&chain, spend).unwrap();
+        chain.mint_to_address(&recipient, 1).unwrap();
+        vtorrent_node::testnet::build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+        let tip = chain.best_hash();
+        *state.chain.lock().await = chain;
+        *state.wallet_change_address.write().await = Some(address);
+        *state.wallet_unlock_expiry.write().await = Some(0);
+        let report = rescan_wallet(
+            State(state.clone()),
+            Json(RescanRequest {
+                from_height: Some(2),
+                confirm: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(report.matched_transactions, 1);
+        assert_eq!(report.first_height, Some(3));
+        assert_eq!(report.received_sats, 0);
+        assert_eq!(report.spent_sats, 10_000);
+        assert_eq!(state.chain.lock().await.best_hash(), tip);
+    }
+
+    #[tokio::test]
+    async fn refuses_syncing_even_without_a_peer_height() {
+        let state = Arc::new(AppState::new());
+        *state.wallet_change_address.write().await = Some(identity(61).1);
+        *state.wallet_unlock_expiry.write().await = Some(0);
+        *state.syncing.write().await = true;
+        assert!(
+            matches!(rescan_wallet(State(state), confirmed()).await, Err(RpcError::BadRequest(message)) if message.contains("syncing"))
+        );
     }
 
     #[tokio::test]

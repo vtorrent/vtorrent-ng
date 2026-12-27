@@ -1771,6 +1771,10 @@ pub(crate) async fn wallet_history_addresses(state: &AppState) -> Vec<String> {
 
 pub(crate) async fn wallet_history_scripts(state: &AppState) -> Vec<Vec<u8>> {
     let unlocked = state.is_wallet_unlocked().await;
+    collect_history_scripts(state, unlocked).await
+}
+
+pub(super) async fn collect_history_scripts(state: &AppState, unlocked: bool) -> Vec<Vec<u8>> {
     let mut scripts: Vec<Vec<u8>> = state
         .cold_stake_scripts
         .read()
