@@ -1294,6 +1294,7 @@ pub async fn quote_vtr(
     to_address: String,
     amount_satoshis: u64,
 ) -> Result<VtrQuote> {
+    let mut to_address = to_address;
     if to_address.trim().is_empty() {
         return Err(TauriError::InvalidInput(
             "Recipient address is required".into(),
@@ -1333,6 +1334,12 @@ pub async fn quote_vtr(
     let handle = guard
         .as_ref()
         .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    if to_address.trim().to_ascii_lowercase().ends_with(".vtr") {
+        to_address = vtorrent_rpc::names::resolve_name(&handle.rpc_state, &to_address)
+            .await
+            .map_err(|error| TauriError::InvalidInput(error.to_string()))?
+            .address;
+    }
     // The chain does not reflect mempool spends; without this filter a second
     // send before the first confirms re-selects the same outpoint and is
     // rejected as a conflict.
@@ -1694,6 +1701,7 @@ pub async fn send_vtr(
     passphrase: String,
     otp_code: Option<String>,
 ) -> Result<String> {
+    let mut to_address = to_address;
     if to_address.trim().is_empty() {
         return Err(TauriError::InvalidInput(
             "Recipient address is required".into(),
@@ -1753,6 +1761,12 @@ pub async fn send_vtr(
     let handle = guard
         .as_ref()
         .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
+    if to_address.trim().to_ascii_lowercase().ends_with(".vtr") {
+        to_address = vtorrent_rpc::names::resolve_name(&handle.rpc_state, &to_address)
+            .await
+            .map_err(|error| TauriError::InvalidInput(error.to_string()))?
+            .address;
+    }
 
     // The chain does not reflect mempool spends; without this filter a second
     // send before the first confirms re-selects the same outpoint and is

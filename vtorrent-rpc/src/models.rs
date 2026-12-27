@@ -202,6 +202,12 @@ pub struct SendResponse {
     pub txid: String,
     pub amount_satoshis: u64,
     pub fee_satoshis: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_fresh: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_warning: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

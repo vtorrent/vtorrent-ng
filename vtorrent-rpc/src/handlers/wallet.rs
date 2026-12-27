@@ -1204,10 +1204,11 @@ pub async fn send_vtr(
             "Recipient address is required — provide a valid VTR address".into(),
         ));
     }
+    let mut name_resolution = None;
     if req.to_address.trim().to_ascii_lowercase().ends_with(".vtr") {
-        req.to_address = crate::names::resolve_name(&state, &req.to_address)
-            .await?
-            .address;
+        let record = crate::names::resolve_name(&state, &req.to_address).await?;
+        req.to_address = record.address.clone();
+        name_resolution = Some(record);
     }
 
     // Re-verify the passphrase (and TOTP if 2FA is enabled) before signing.
@@ -1360,6 +1361,18 @@ pub async fn send_vtr(
         txid,
         amount_satoshis: req.amount_satoshis,
         fee_satoshis,
+        resolved_from: name_resolution
+            .as_ref()
+            .map(|record| format!("{}.vtr", record.name)),
+        name_fresh: name_resolution.as_ref().map(|record| record.fresh),
+        name_warning: name_resolution.and_then(|record| {
+            record.fresh.then(|| {
+                format!(
+                    "{} was recently updated; verify the resolved address {}",
+                    record.name, record.address
+                )
+            })
+        }),
     }))
 }
 
@@ -1502,6 +1515,9 @@ pub async fn fund_cold_stake(
         txid,
         amount_satoshis: req.amount_satoshis,
         fee_satoshis,
+        resolved_from: None,
+        name_fresh: None,
+        name_warning: None,
     }))
 }
 
@@ -2035,6 +2051,15 @@ pub struct PreviewResponse {
     pub change_address: String,
     /// Fee as a fraction of the amount (for fat-finger warnings).
     pub fee_pct_of_amount: f64,
+    /// `.vtr` name resolved for this preview, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_fresh: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_warning: Option<String>,
 }
 
 /// Dry-run a payment: select coins and report inputs/outputs/fee/change without
@@ -2054,10 +2079,11 @@ pub async fn preview_payment(
             vtorrent_node::consensus::MAX_SUPPLY
         )));
     }
+    let mut name_resolution = None;
     if req.to_address.trim().to_ascii_lowercase().ends_with(".vtr") {
-        req.to_address = crate::names::resolve_name(&state, &req.to_address)
-            .await?
-            .address;
+        let record = crate::names::resolve_name(&state, &req.to_address).await?;
+        req.to_address = record.address.clone();
+        name_resolution = Some(record);
     }
     // Validate the recipient up front (V… or Q…).
     vtorrent_core::address::validate_vtr_address(&req.to_address)
@@ -2225,6 +2251,21 @@ pub async fn preview_payment(
         change_sats,
         change_address,
         fee_pct_of_amount,
+        resolved_from: name_resolution
+            .as_ref()
+            .map(|record| format!("{}.vtr", record.name)),
+        resolved_address: name_resolution
+            .as_ref()
+            .map(|record| record.address.clone()),
+        name_fresh: name_resolution.as_ref().map(|record| record.fresh),
+        name_warning: name_resolution.and_then(|record| {
+            record.fresh.then(|| {
+                format!(
+                    "{} was recently updated; verify the resolved address {}",
+                    record.name, record.address
+                )
+            })
+        }),
     }))
 }
 

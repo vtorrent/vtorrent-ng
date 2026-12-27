@@ -78,16 +78,20 @@ fn op_return_payload(script: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let rest = &script[1..];
-    match *rest.first()? {
-        0x00 => Some(&[]),
-        1..=75 => rest.get(1..1 + *rest.first()? as usize),
-        0x4c => rest.get(2..2 + *rest.get(1)? as usize),
-        0x4d => {
-            let len = u16::from_le_bytes([*rest.get(1)?, *rest.get(2)?]) as usize;
-            rest.get(3..3 + len)
-        }
-        _ => None,
+    let (len, header) = match *rest.first()? {
+        0x00 => return (rest.len() == 1).then_some(&[]),
+        1..=75 => (*rest.first()? as usize, 1),
+        0x4c => (*rest.get(1)? as usize, 2),
+        0x4d => (
+            u16::from_le_bytes([*rest.get(1)?, *rest.get(2)?]) as usize,
+            3,
+        ),
+        _ => return None,
+    };
+    if rest.len() != header + len {
+        return None;
     }
+    rest.get(header..header + len)
 }
 
 pub fn encode_registration(name: &str, address: &str) -> RpcResult<Vec<u8>> {
@@ -110,6 +114,9 @@ fn decode_registration(payload: &[u8]) -> Option<(String, String)> {
     }
     let rest = &payload[PREFIX.len()..];
     let name_len = *rest.first()? as usize;
+    if rest.len() != 1 + name_len + 21 + 1 {
+        return None;
+    }
     let name_bytes = rest.get(1..1 + name_len)?;
     let name = std::str::from_utf8(name_bytes).ok()?;
     if normalize_name(name).ok().as_deref() != Some(name) {
@@ -130,27 +137,64 @@ fn decode_registration(payload: &[u8]) -> Option<(String, String)> {
     Some((name.to_string(), address.to_string()))
 }
 
-fn tx_spends_from(chain: &Chain, tx: &Transaction, address: &str) -> bool {
+fn tx_spends_from(chain: &Chain, tx: &Transaction, address: &str) -> RpcResult<bool> {
+    if tx.tx_type == vtorrent_node::block::TxType::Coinbase {
+        return Ok(false);
+    }
     let Ok(address) = validate_p2pkh(address) else {
-        return false;
+        return Ok(false);
     };
     let script = address.p2pkh_script_pubkey();
-    tx.inputs.iter().any(|input| {
-        chain
-            .get_transaction(&input.prev_txid)
-            .and_then(|(previous, _, _)| previous.outputs.get(input.prev_vout as usize))
-            .is_some_and(|output| output.script_pubkey == script)
-    })
+    let mut spends = false;
+    for input in &tx.inputs {
+        if input.prev_vout == u32::MAX {
+            continue;
+        }
+        let (previous, _, _) = chain
+            .get_transaction_owned(&input.prev_txid)
+            .ok_or_else(|| {
+                RpcError::Internal(
+                    "name registry input history is unavailable; refusing partial resolution"
+                        .into(),
+                )
+            })?;
+        if !matches!(
+            previous.outputs.get(input.prev_vout as usize),
+            Some(output) if output.script_pubkey == script
+        ) {
+            continue;
+        }
+        spends = true;
+    }
+    Ok(spends)
 }
 
-pub fn build_registry(chain: &Chain) -> NameRegistry {
+pub fn build_registry(chain: &Chain) -> RpcResult<NameRegistry> {
+    build_registry_from(chain, None)
+}
+
+fn build_registry_from(chain: &Chain, cached: Option<&NameRegistry>) -> RpcResult<NameRegistry> {
     let height = chain.best_height();
     let tip = chain.best_hash();
-    let mut entries: BTreeMap<String, NameRecord> = BTreeMap::new();
-    for block_height in 0..=height {
-        let Some(block) = chain.get_block_at_height(block_height).cloned() else {
-            continue;
-        };
+    let (start_height, mut entries) = match cached {
+        Some(cached)
+            if cached.height <= height
+                && cached.tip.is_some_and(|cached_tip| {
+                    chain.block_hash_at_height(cached.height) == Some(cached_tip)
+                }) =>
+        {
+            (cached.height.saturating_add(1), cached.entries.clone())
+        }
+        _ => (0, BTreeMap::new()),
+    };
+    for block_height in start_height..=height {
+        let block = chain
+            .get_block_at_height_owned(block_height)
+            .ok_or_else(|| {
+                RpcError::Internal(format!(
+                    "name registry block history is unavailable at height {block_height}"
+                ))
+            })?;
         for tx in &block.transactions {
             let txid = hex::encode(tx.txid());
             for output in &tx.outputs {
@@ -162,7 +206,7 @@ pub fn build_registry(chain: &Chain) -> NameRegistry {
                 };
                 match entries.get(&name) {
                     Some(existing) => {
-                        if tx_spends_from(chain, tx, &existing.address) {
+                        if tx_spends_from(chain, tx, &existing.address)? {
                             let updated = NameRecord {
                                 name: name.clone(),
                                 address: address.clone(),
@@ -176,7 +220,7 @@ pub fn build_registry(chain: &Chain) -> NameRegistry {
                         }
                     }
                     None => {
-                        if tx_spends_from(chain, tx, &address) {
+                        if tx_spends_from(chain, tx, &address)? {
                             entries.insert(
                                 name.clone(),
                                 NameRecord {
@@ -198,22 +242,21 @@ pub fn build_registry(chain: &Chain) -> NameRegistry {
     for record in entries.values_mut() {
         record.fresh = height.saturating_sub(record.updated_height) < FRESH_NAME_BLOCKS;
     }
-    NameRegistry {
+    Ok(NameRegistry {
         tip,
         height,
         entries,
-    }
+    })
 }
 
 pub async fn registry_for_state(state: &AppState) -> RpcResult<NameRegistry> {
     let chain = state.chain.lock().await;
-    {
-        let cached = state.name_registry.read().await;
-        if cached.tip == chain.best_hash() && cached.height == chain.best_height() {
-            return Ok(cached.clone());
-        }
+    let cached = state.name_registry.read().await.clone();
+    if cached.tip == chain.best_hash() && cached.height == chain.best_height() {
+        return Ok(cached);
     }
-    let registry = build_registry(&chain);
+    let registry = build_registry_from(&chain, Some(&cached))?;
+    drop(chain);
     *state.name_registry.write().await = registry.clone();
     Ok(registry)
 }
@@ -329,12 +372,13 @@ async fn submit_name_tx(
         .to_vec();
     let (spendable, stakeable) =
         crate::handlers::spendable_and_stakeable(state, &spend_address).await;
+    let fee_rate = state.mempool.lock().await.recommended_fee_rate().max(1);
     let tx = vtorrent_wallet_service::build_governance_payments_with_reserve(
         &spendable,
         &stakeable,
         &[(script, 1)],
         &spend_address,
-        vtorrent_wallet::tx_builder::DEFAULT_FEE_RATE,
+        fee_rate,
         &[key.wif.as_str()],
     )
     .map_err(|error| RpcError::BadRequest(error.to_string()))?;
@@ -395,6 +439,9 @@ mod tests {
                 "VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k".to_string()
             )
         );
+        let mut trailing = payload.clone();
+        trailing.push(0);
+        assert!(decode_registration(&trailing).is_none());
     }
 
     async fn mine_pending(state: &AppState, txid: [u8; 32]) {
@@ -510,12 +557,13 @@ mod tests {
         mempool.admit_with_chain_fee(&chain, tx.clone()).unwrap();
         vtorrent_node::testnet::build_testnet_block(&mut chain, &mut mempool, &[0x51], 1).unwrap();
         mempool.remove_transaction(&tx.txid());
-        let registry = build_registry(&chain);
+        let registry = build_registry(&chain).unwrap();
         let record = registry.entries.get("alice").unwrap();
         assert_eq!(record.address, address_a);
         assert!(record.fresh);
 
         // Non-owner update is ignored by the resolver.
+        chain.mint_to_address(&address_b, 200_000_000).unwrap();
         let b_utxos = chain.get_utxos_for_address(&address_b);
         if !b_utxos.is_empty() {
             let payload_b = encode_registration("alice", &address_b).unwrap();
@@ -538,7 +586,12 @@ mod tests {
                 .unwrap();
             mempool.remove_transaction(&bad.txid());
             assert_eq!(
-                build_registry(&chain).entries.get("alice").unwrap().address,
+                build_registry(&chain)
+                    .unwrap()
+                    .entries
+                    .get("alice")
+                    .unwrap()
+                    .address,
                 address_a
             );
         }
@@ -565,7 +618,11 @@ mod tests {
             .unwrap();
         vtorrent_node::testnet::build_testnet_block(&mut chain, &mut mempool, &[0x51], 1).unwrap();
         mempool.remove_transaction(&update.txid());
-        let updated = build_registry(&chain).entries.remove("alice").unwrap();
+        let updated = build_registry(&chain)
+            .unwrap()
+            .entries
+            .remove("alice")
+            .unwrap();
         assert_eq!(updated.address, address_b);
         assert!(updated.updated_height > updated.registered_height);
     }
