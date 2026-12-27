@@ -1,6 +1,9 @@
 # Human-Readable Names (VTR Name Service) — Design
 
-Status: DRAFT (registry convention; no consensus change if OP_RETURN-based)
+Status: PARTIAL (v1 implemented in `24ea0a72`/`4a4ee1e2`: OP_RETURN registry,
+resolver, register/update RPC, `.vtr` contact storage and RPC/desktop send
+resolution; desktop registration UI, fee/auction pricing, punycode and
+consolidated name display remain deferred)
 Scope: `vtorrent-node`/`vtorrent-rpc` (registry + resolver), `vtorrent-wallet`,
 UI.
 Motivation: addresses are base58 `V…` strings — unmemorable and error-prone to

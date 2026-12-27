@@ -317,7 +317,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,655 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,658 passed, 0 failed, 15 ignored across 76 targets**.
 - RPC multi-address hot wallet v5: encrypted `extra_keys`, authenticated
   address import/remove endpoints, multi-key balance/address listing/send/
   consolidation/cold-stake/staking/history, watch-only cleanup, and
@@ -333,6 +333,12 @@ claim more than the shipped code.
   (lock/expiry/removal clears selection), and chat host/worker resolve the
   selected identity's profile for status, enable/disable, orphan detection and
   profile snapshot rebuilds.
+- `.vtr` name service: local source-aware OP_RETURN registry/resolver with
+  canonical lowercase-ASCII names, reserved list, 144-block freshness warning,
+  input-from-owner registration/update proof, fail-closed pruned-history
+  handling, cached incremental scanning, `/api/v1/names` resolve/register/update
+  endpoints, `.vtr` contact storage, and `.vtr` resolution in RPC preview/send
+  and desktop `quote_vtr`/`send_vtr`.
 - RPC multi-address hardening: persisted staking-intent removal guard,
   public-only address listing metadata, multi-key preview with exact P2PQH input
   sizing/Q-recipient change/staking-reserve mirroring, default all-key UTXO and

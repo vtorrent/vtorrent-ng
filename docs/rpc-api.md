@@ -474,6 +474,59 @@ Return the compressed hex public key to pin on the offline machine.
 
 ---
 
+## VTR Name Service (`.vtr`)
+
+Local resolver for the OP_RETURN name convention (no consensus change). The
+resolver scans chain blocks (source-aware for pruned bodies, incremental when
+the cached tip extends the chain and fail-closed on unavailable history) and
+caches `name → address` records.
+
+- Payload: `VTRN1 | name_len(u8) | name | address(21) | flags(0)`.
+- Names normalize to lowercase ASCII `[a-z0-9-]`, 3–32 characters (optional
+  `.vtr` suffix stripped), with no leading/trailing or consecutive hyphens;
+  non-ASCII and reserved names (`vtr`, `www`, `admin`, `support`, `root`,
+  `seed`, `seed1`–`seed3`, `faucet`, `explorer`, `official`) are rejected.
+- First registration by block/tx order wins and must spend an input from the
+  target P2PKH address; updates must spend an input from the current owner P2PKH
+  address and may move to any valid P2PKH target. Invalid/unauthorized
+  registrations are ignored by the resolver; coinbase inputs and incomplete
+  history never prove ownership.
+- Cost is the normal transaction fee with a 1-sat OP_RETURN output (no protocol
+  burn or auction).
+
+### GET /api/v1/names
+
+Returns all resolved name records: `name`, `address`, `owner`,
+`registered_height`, `updated_height`, `registration_txid`, and `fresh` (true
+when updated in the last 144 blocks).
+
+### GET /api/v1/names/resolve/:name
+
+Resolves an optional `.vtr`-suffixed name and returns the record above. Unknown
+names return 404.
+
+### POST /api/v1/names/register
+
+Body `{name, address?, passphrase, otp_code?}`. Registers a new name for an
+owned target address (default primary V address) by building/admitting a
+transaction that spends from that address to a 1-sat OP_RETURN output. Returns
+`{txid, accepted, relayed, name, address}`.
+
+### POST /api/v1/names/update
+
+Body `{name, address?, passphrase, otp_code?}`. Updates an existing name by
+spending from the current owner address to a new target (default existing
+address). Returns the same shape as register.
+
+Contacts may store canonical `.vtr` names, and `POST /api/v1/wallet/send` plus
+`/wallet/preview` resolve `.vtr` recipients through this registry. Preview and
+send responses include optional `resolved_from`, `name_fresh`, `name_warning`
+fields (preview also `resolved_address`) so callers can show the resolved
+address and freshness warning; desktop `quote_vtr`/`send_vtr` also resolve
+`.vtr` names.
+
+---
+
 ## Chat
 
 Chat is an online, direct, end-to-end encrypted overlay feature. The daemon starts the same shared runtime as the desktop on every profile. Public testnet enables the overlay; mainnet and legacy `--testnet` disable it when `--isolated` is set; regtest is isolated with no overlay route, so it can only list existing local history and disable chat. RPC clients poll status, messages, and thread summaries; there are no chat WebSocket events. All chat routes are protected by the configured API key and follow the daemon's loopback/no-key rules.
