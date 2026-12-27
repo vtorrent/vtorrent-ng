@@ -317,7 +317,10 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,658 passed, 0 failed, 15 ignored across 76 targets**.
+  **2,663 passed, 0 failed, 15 ignored across 76 targets** at `2b2b555c`.
+- Wallet rescan tests cover confirmation, unlock, sync and concurrency checks,
+  range bounds, replacement of the pinned tip, and a spend of an earlier output.
+  The CLI test checks height parsing and rejects a passphrase argument.
 - RPC multi-address hot wallet v5: encrypted `extra_keys`, authenticated
   address import/remove endpoints, multi-key balance/address listing/send/
   consolidation/cold-stake/staking/history, watch-only cleanup, and

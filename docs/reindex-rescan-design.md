@@ -1,13 +1,10 @@
 # Reindex / Rescan — Design
 
-Status: DRAFT (no consensus change; store + CLI/RPC)
+Status: Partially implemented at `2b2b555c`. No consensus change.
 Scope: `vtorrent-store`, `vtorrent-cli`, `vtorrent-rpc`, `vtorrent-daemon`.
-Motivation: the store has the machinery to rebuild derived state
-(`clear_derived_state` `store.rs:787`, `truncate_above` `:768`,
-`rebuild_from_blocks` `:608`) but there is **no operator-facing command** to
-reindex or rescan. When derived state is suspected corrupt (a wrong UTXO root, a
-bad tx index, a wallet that can't find its txs), recovery means writing code.
-This exposes safe, bounded reindex/rescan operations.
+
+Operators can rebuild derived chain state offline or check wallet history
+against the running node. The two operations have different safety requirements.
 
 ## 1. What exists
 
@@ -15,11 +12,17 @@ This exposes safe, bounded reindex/rescan operations.
 - `truncate_above(keep)` (`:768`) — roll the store back to a height.
 - `rebuild_from_blocks` (`:608`) — replay a block list to rebuild state.
 - The daemon's event-bridge reconciliation rebuilds a lagging store.
-- No CLI/RPC command surfaces these.
+- `vtorrent-cli reindex` rebuilds the full store offline. Stop the daemon and
+  back up the store first. Height bounds and checkpoint replay remain pending.
+- `vtorrent-cli rescan [--from-height H]` calls the protected
+  [wallet rescan RPC](rpc-api.md#post-apiv1adminrescan). The daemon derives
+  wallet history on demand. Rescan reports totals without writing wallet state.
+  It uses the shared RPC key when configured. Separate admin tokens and
+  `POST /api/v1/admin/reindex` remain pending.
 
 ## 2. Design
 
-### 2.1 Reindex (rebuild derived state from blocks)
+### 2.1 Proposed bounded reindex
 
 - `vtorrent-cli reindex [--from-height H] [--to-height H]`: replay the stored
   blocks and rebuild the derived state (UTXO set, tx index, headers, commitment).
@@ -30,12 +33,13 @@ This exposes safe, bounded reindex/rescan operations.
 
 ### 2.2 Rescan (wallet)
 
-- `vtorrent-cli rescan [--from-height H]`: rescan the chain for wallet-relevant
-  txs (rebuild the wallet's tx history / balances). Needed after an import or an
-  HD gap-limit scan (`docs/hd-discovery-design.md`).
-- Distinct from reindex: rescan is **wallet-scoped**; reindex is **chain-scoped**.
+The handler snapshots the unlocked wallet's addresses and scripts under the
+wallet locks. A blocking worker checks the starting tip hash under the chain
+lock for each block. New blocks can extend the chain during a scan. If a reorg
+replaces the starting tip, the worker rejects the report. It logs progress
+and holds the admin lock until it finishes, even if the client disconnects.
 
-### 2.3 RPC
+### 2.3 Target RPC policy
 
 - `POST /api/v1/admin/reindex` and `/admin/rescan` — **admin-scoped** (not the
   read token), require the wallet unlocked + explicit confirmation, and run
@@ -71,7 +75,7 @@ This exposes safe, bounded reindex/rescan operations.
 - Reindex from a checkpoint rebuilds the UTXO set + tx index; the tip and
   `utxo_root` match the pre-reindex values.
 - Full reindex from genesis reproduces the tip.
-- Rescan rebuilds wallet history/balances without touching chain state.
+- Rescan reports wallet receipts and spends without changing chain or wallet state.
 - Interrupted reindex leaves a resumable state; resuming completes correctly.
 - Refuses while syncing or if another reindex runs; requires admin auth.
 - No consensus/chain change.

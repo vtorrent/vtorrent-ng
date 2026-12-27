@@ -5,7 +5,7 @@ Base URL: `http://127.0.0.1:22525`
 All request/response bodies are JSON. Authentication via `X-Api-Key` header.
 
 **Auth scope.** When `--rpc-api-key-file` or `VTORRENT_RPC_API_KEY` is set, every wallet, staking, DEX,
-torrent, swap, claim, broadcast, SPV, and `/api/v1/chat` endpoint requires the
+torrent, swap, claim, broadcast, SPV, `/api/v1/admin/rescan`, and `/api/v1/chat` endpoint requires the
 key — including the read-only wallet/staking/DEX/chat endpoints, which expose
 the hot wallet address, balances, UTXO set, order book, and chat profiles or
 local history. Only node-info, blockchain lookups, mempool, fee estimate,
@@ -473,6 +473,44 @@ Return the compressed hex public key to pin on the offline machine.
 ```
 
 ---
+
+### POST /api/v1/admin/rescan
+
+This protected endpoint requires an unlocked wallet. It reports confirmed
+transactions for spendable V and Q addresses and known cold-stake scripts.
+It does not discover keys, rebuild indexes, or change wallet balances.
+
+```json
+{"confirm": true, "from_height": 100}
+```
+
+`from_height` defaults to zero. The range includes both the start height and
+the tip at the start of the scan. The CLI sends confirmation automatically:
+`vtorrent-cli rescan --from-height 100`. `vtorrent-cli --json rescan` returns
+the full report from genesis. The CLI waits up to one hour. The daemon logs
+progress at the start, every 1,000 blocks, and at the final height. The worker
+can continue after the client disconnects.
+
+Example response:
+
+```json
+{
+  "scanned_from": 100, "tip_height": 120,
+  "wallet_addresses": 2, "wallet_scripts": 2,
+  "matched_transactions": 1, "received_sats": 0, "spent_sats": 10000,
+  "first_height": 105, "last_height": 105
+}
+```
+
+`spent_sats` counts the full value of matching inputs, including outputs
+received before `from_height`. `received_sats` includes change. A transaction
+matching both sides counts once. Both match heights are `null` if no transaction
+matches. The report can omit cold-stake scripts from an unreadable registry.
+
+The handler returns 400 for missing or false confirmation, a start above the tip,
+sync in progress, another active scan, or replacement of the pinned tip.
+A locked wallet returns 403. Missing block or input history returns 500 without
+partial totals. The scan does not independently verify stored Merkle roots.
 
 ## VTR Name Service (`.vtr`)
 
