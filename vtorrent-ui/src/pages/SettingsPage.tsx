@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
 import BtcRepairCard from '../components/BtcRepairCard'
+import NameServicePanel from '../components/NameServicePanel'
 import {
   useWallet,
   type WalletHdStatus,
@@ -877,6 +878,8 @@ export default function SettingsPage() {
       )}
 
       <BtcRepairCard />
+
+      <NameServicePanel />
 
       <div className="card space-y-3">
         <h2 className="text-sm font-medium text-gray-300 flex items-center gap-2">

@@ -90,6 +90,10 @@ vi.mock('../hooks/useNode', () => ({
   getDiagnostics: backend.diagnostics,
   setBtcPeer: backend.setPeer,
   restartApp: backend.restart,
+  listNames: vi.fn().mockResolvedValue([]),
+  resolveName: vi.fn(),
+  registerName: vi.fn(),
+  updateName: vi.fn(),
 }))
 
 vi.mock('../api', async importOriginal => ({

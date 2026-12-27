@@ -550,6 +550,92 @@ export async function setConsolidationPolicy(policy: ConsolidationPolicy): Promi
   return camel(await rpcPost<unknown>('/api/v1/wallet/consolidation/policy', wire)) as ConsolidationPolicy
 }
 
+export interface NameRecord {
+  name: string
+  address: string
+  owner: string
+  registeredHeight: number
+  updatedHeight: number
+  registrationTxid: string
+  fresh: boolean
+}
+
+export interface NameSubmissionResponse {
+  txid: string
+  accepted: boolean
+  relayed: boolean
+  name: string
+  address: string
+}
+
+export async function listNames(): Promise<NameRecord[]> {
+  if (isTauri()) {
+    return camel(await tauriInvoke<NameRecord[]>('list_names')) as NameRecord[]
+  }
+  return camel(await rpcGet<unknown[]>('/api/v1/names')) as NameRecord[]
+}
+
+export async function resolveName(name: string): Promise<NameRecord> {
+  if (isTauri()) {
+    return camel(await tauriInvoke<NameRecord>('resolve_name', { name })) as NameRecord
+  }
+  return camel(
+    await rpcGet<unknown>(`/api/v1/names/resolve/${encodeURIComponent(name)}`)
+  ) as NameRecord
+}
+
+export async function registerName(input: {
+  name: string
+  address?: string
+  passphrase: string
+  otpCode?: string
+}): Promise<NameSubmissionResponse> {
+  if (isTauri()) {
+    return camel(
+      await tauriInvoke<NameSubmissionResponse>('register_name', {
+        name: input.name,
+        address: input.address ?? null,
+        passphrase: input.passphrase,
+        otpCode: input.otpCode ?? null,
+      })
+    ) as NameSubmissionResponse
+  }
+  return camel(
+    await rpcPost<unknown>('/api/v1/names/register', {
+      name: input.name,
+      address: input.address ?? null,
+      passphrase: input.passphrase,
+      otp_code: input.otpCode ?? null,
+    })
+  ) as NameSubmissionResponse
+}
+
+export async function updateName(input: {
+  name: string
+  address?: string
+  passphrase: string
+  otpCode?: string
+}): Promise<NameSubmissionResponse> {
+  if (isTauri()) {
+    return camel(
+      await tauriInvoke<NameSubmissionResponse>('update_name', {
+        name: input.name,
+        address: input.address ?? null,
+        passphrase: input.passphrase,
+        otpCode: input.otpCode ?? null,
+      })
+    ) as NameSubmissionResponse
+  }
+  return camel(
+    await rpcPost<unknown>('/api/v1/names/update', {
+      name: input.name,
+      address: input.address ?? null,
+      passphrase: input.passphrase,
+      otp_code: input.otpCode ?? null,
+    })
+  ) as NameSubmissionResponse
+}
+
 export async function consolidateDust(input: {
   quoteId: string
   passphrase: string
