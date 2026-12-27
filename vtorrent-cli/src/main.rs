@@ -22,6 +22,7 @@ use serde_json::Value;
 ///   balance                  Show wallet balance
 ///   addresses                List wallet addresses
 ///   send <to> <amount>       Send VTR to an address
+///   accelerate <txid> <vout> --fee-sats N   Preview a CPFP self-payment
 ///   unlock <passphrase>      Unlock wallet for 5 minutes
 ///   lock                     Lock wallet immediately
 ///   staking status           Show staking status
@@ -539,6 +540,19 @@ enum Commands {
     Metrics,
     /// List connected P2P peers.
     Peers,
+    /// Preview or confirm an exact-fee CPFP payment back to the same V address.
+    Accelerate {
+        /// Pending parent transaction ID.
+        txid: String,
+        /// Index of the wallet-owned parent output.
+        vout: u32,
+        /// Exact child fee in satoshis.
+        #[arg(long)]
+        fee_sats: u64,
+        /// Authorize a previously reviewed quote. Prompts for wallet credentials.
+        #[arg(long, value_name = "QUOTE_ID")]
+        confirm: Option<String>,
+    },
     /// Rescan wallet-relevant transactions over an optional height range
     /// (wallet-scoped, read-only; requires an unlocked wallet).
     Rescan {
@@ -827,6 +841,25 @@ fn parse_pair(pair: &str) -> Result<(&str, &str)> {
         ));
     }
     Ok((base, quote))
+}
+
+#[test]
+fn cpfp_cli_requires_exact_fee_and_keeps_credentials_out_of_argv() {
+    let id = "ab".repeat(32);
+    let base = ["vtorrent-cli", "accelerate", id.as_str(), "1"];
+    assert!(Cli::try_parse_from(base).is_err());
+    let preview = [base.as_slice(), &["--fee-sats", "9000"]].concat();
+    Cli::try_parse_from(&preview).unwrap();
+    Cli::try_parse_from(
+        preview
+            .iter()
+            .copied()
+            .chain(["--confirm", &"cd".repeat(16)]),
+    )
+    .unwrap();
+    for flag in ["--passphrase", "--otp-code"] {
+        assert!(Cli::try_parse_from(preview.iter().copied().chain([flag, "example"])).is_err());
+    }
 }
 
 #[test]
@@ -1366,6 +1399,74 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&data)?);
             } else {
                 format::print_peers(&data);
+            }
+        }
+        Commands::Accelerate {
+            txid,
+            vout,
+            fee_sats,
+            confirm,
+        } => {
+            hex::decode_to_slice(txid, &mut [0; 32])
+                .map_err(|_| anyhow::anyhow!("Invalid parent txid"))?;
+            let mut body = serde_json::json!({"txid": txid, "vout": vout, "fee_sats":fee_sats});
+            let data = if let Some(id) = confirm {
+                hex::decode_to_slice(id, &mut [0; 16])
+                    .map_err(|_| anyhow::anyhow!("Invalid quote ID"))?;
+                let mut pass =
+                    zeroize::Zeroizing::new(rpassword::prompt_password("Wallet passphrase: ")?);
+                let mut code = zeroize::Zeroizing::new(rpassword::prompt_password(
+                    "TOTP code (blank if disabled): ",
+                )?);
+                body["quote_id"] = Value::String(id.clone());
+                body["confirm"] = Value::Bool(true);
+                body["passphrase"] = Value::String(std::mem::take(&mut *pass));
+                if !code.is_empty() {
+                    body["otp_code"] = Value::String(std::mem::take(&mut *code));
+                }
+                let response = client.post("/api/v1/wallet/cpfp", &body);
+                for field in ["passphrase", "otp_code"] {
+                    if let Some(Value::String(secret)) = body.get_mut(field) {
+                        secret.zeroize();
+                    }
+                }
+                response?
+            } else {
+                client.post("/api/v1/wallet/cpfp/quote", &body)?
+            };
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&data)?);
+            } else {
+                println!(
+                    "Parent {txid}:{vout} ({} sats fee, {} bytes, signals RBF: {})",
+                    data["parent_fee_sats"], data["parent_bytes"], data["parent_signals_rbf"]
+                );
+                println!(
+                    "Spend {} sats, pay {} sats in fees, return {} sats to {}",
+                    data["input_sats"],
+                    data["fee_sats"],
+                    data["return_sats"],
+                    data["address"].as_str().unwrap_or_default()
+                );
+                if confirm.is_some() {
+                    println!(
+                        "Admitted child {} ({} bytes), combined rate {} sat/byte",
+                        data["child_txid"].as_str().unwrap_or_default(),
+                        data["child_bytes"],
+                        data["package_sat_per_byte"]
+                    );
+                    println!("Relay queued: {}", data["relay_queued"]);
+                } else {
+                    println!(
+                        "Estimated combined rate: {} sat/byte (up to {} child bytes)",
+                        data["estimated_package_sat_per_byte"], data["max_child_bytes"]
+                    );
+                    println!("{}", data["warning"].as_str().unwrap_or_default());
+                    println!(
+                        "Preview only. To sign within five minutes, repeat with --confirm {}",
+                        data["quote_id"].as_str().unwrap_or_default()
+                    );
+                }
             }
         }
         Commands::Rescan { from_height } => {
