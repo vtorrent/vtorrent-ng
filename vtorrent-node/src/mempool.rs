@@ -23,6 +23,9 @@ use crate::{
 };
 use std::collections::HashMap;
 
+#[cfg(test)]
+mod cpfp_tests;
+
 /// Minimum fee rate increase (sat/byte) required for an RBF replacement.
 pub const MIN_RBF_FEE_BUMP: u64 = 1;
 
@@ -542,6 +545,33 @@ impl Mempool {
         entries
     }
 
+    fn pending_output(&self, tx: &Transaction) -> Option<&crate::block::TxOutput> {
+        use crate::block::TxType;
+        let [input] = tx.inputs.as_slice() else {
+            return None;
+        };
+        let parent = self.entries.get(&input.prev_txid)?;
+        if tx.tx_type != TxType::Standard
+            || parent.tx.tx_type != TxType::Standard
+            || parent.fee_sats < MIN_RELAY_FEE
+            || parent
+                .tx
+                .inputs
+                .iter()
+                .any(|i| self.entries.contains_key(&i.prev_txid))
+            || self
+                .spent_inputs
+                .keys()
+                .any(|&(id, index)| id == input.prev_txid && index != input.prev_vout)
+        {
+            return None;
+        }
+        let output = parent.tx.outputs.get(input.prev_vout as usize)?;
+        let script = vtorrent_script::Script::from_bytes(output.script_pubkey.clone()).ok()?;
+        (vtorrent_script::classify_script(&script) == vtorrent_script::ScriptType::P2PKH)
+            .then_some(output)
+    }
+
     /// Verify a transaction against the chain UTXO set and admit it with the
     /// chain-verified fee. Every mempool admission path must use this (or
     /// `add_transaction_with_fee` with an independently verified fee) so
@@ -554,17 +584,31 @@ impl Mempool {
         tx: Transaction,
     ) -> Result<u64> {
         let txid = tx.txid();
+        let mut pending = None;
         let fee = match chain.compute_tx_fee(&tx) {
             Some(f) => f,
             None => {
-                tracing::warn!(
-                    txid = %hex::encode(txid),
-                    mempool_size = %self.entries.len(),
-                    "Rejected: inputs not found in UTXO set"
-                );
-                return Err(NodeError::Chain(
-                    "Transaction inputs not found in UTXO set".into(),
-                ));
+                let output = self.pending_output(&tx).ok_or_else(|| {
+                    NodeError::Chain("Transaction inputs not found in UTXO set".into())
+                })?;
+                let input = &tx.inputs[0];
+                let parent = &self.entries[&input.prev_txid];
+                if chain.compute_tx_fee(&parent.tx) != Some(parent.fee_sats) {
+                    return Err(NodeError::PolicyRejected("Parent no longer funded".into()));
+                }
+                pending = Some(crate::chain::Utxo {
+                    txid: input.prev_txid,
+                    vout: input.prev_vout,
+                    value: output.value,
+                    script_pubkey: output.script_pubkey.clone(),
+                    height: chain.best_height(),
+                    timestamp: chain
+                        .get_header_at_height(chain.best_height())
+                        .map_or(0, |h| h.timestamp),
+                });
+                output.value.checked_sub(tx.total_output()).ok_or_else(|| {
+                    NodeError::InvalidTransaction("Child spends more than parent output".into())
+                })?
             }
         };
         // A transaction that alone exceeds the block sigop limit can never be
@@ -605,7 +649,7 @@ impl Mempool {
                 .map(|b| b.header.timestamp)
                 .unwrap_or(0),
         );
-        chain.verify_tx_scripts(&tx, height, timestamp)?;
+        chain.verify_scripts_with_prevout(&tx, height, timestamp, pending.as_ref())?;
         // Block validation requires the cold spending key for ordinary P2CS
         // spends. The script's hot branch is valid for any transaction, so a
         // delegate could otherwise reserve the owner's outpoint with a

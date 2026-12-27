@@ -1086,6 +1086,16 @@ impl Chain {
     /// poison stakers' block templates. Mirrors the per-input checks in
     /// `apply_transaction_journaled`.
     pub fn verify_tx_scripts(&self, tx: &Transaction, height: u32, timestamp: u32) -> Result<()> {
+        self.verify_scripts_with_prevout(tx, height, timestamp, None)
+    }
+
+    pub(crate) fn verify_scripts_with_prevout(
+        &self,
+        tx: &Transaction,
+        height: u32,
+        timestamp: u32,
+        pending: Option<&Utxo>,
+    ) -> Result<()> {
         use vtorrent_script::{Engine, Script, ScriptEnv};
 
         if tx.is_legacy_claim() {
@@ -1105,6 +1115,9 @@ impl Chain {
             let utxo = self
                 .utxo_set
                 .get(&(input.prev_txid, input.prev_vout))
+                .or_else(|| {
+                    pending.filter(|u| u.txid == input.prev_txid && u.vout == input.prev_vout)
+                })
                 .ok_or_else(|| {
                     NodeError::InvalidTransaction(format!(
                         "input {}:{} not in UTXO set",
