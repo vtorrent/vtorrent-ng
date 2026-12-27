@@ -124,11 +124,16 @@ Broadcast a signed transaction.
 
 ### GET /api/v1/mempool
 
-Returns all transactions currently in the mempool.
+Returns `count`, `size_bytes` (the sum of JSON transaction sizes), and `txids`
+in block candidate order. A child can raise its parent's priority under the
+[CPFP policy](fee-market-design.md#child-pays-for-parent). The parent appears first.
 
 ### GET /api/v1/fee/estimate
 
-Returns fee estimate in sat/vB.
+Returns `recommended_sat_per_byte`, `minimum_sat_per_byte`, `median_sat_per_byte`,
+`mempool_transactions`, and `targets`. Each target has `target_blocks` (1, 2, 3,
+or 6) and `sat_per_byte`. Estimates use individual mempool fees per serialized
+transaction byte. They do not quote the combined rate of a parent and child.
 
 ---
 

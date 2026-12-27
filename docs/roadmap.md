@@ -91,7 +91,7 @@ capability gaps and their priorities.
 | `dex-orderbook-design.md` | — | price-time priority, partial fills |
 | `privacy-design.md` | — | Dandelion++, strict onion-only, PEX/torrent hardening |
 | `name-service-design.md` | op-return | **PARTIAL** (`24ea0a72`, `4a4ee1e2`, `287a1eec`): `.vtr` OP_RETURN registry, resolver, register/update RPC, contact names and send resolution shipped; desktop name panel shipped; pricing/auctions and punycode deferred |
-| `fee-market-design.md` | — | **PARTIAL** (`fee_estimates` shipped): target-based estimates; CPFP pending |
+| `fee-market-design.md` | — | **PARTIAL** (`2103f809`): target-based mempool estimates and node CPFP for one standard parent and one P2PKH child. Wallet acceleration and historical estimates remain pending. |
 
 ## 8. Dependency highlights
 
