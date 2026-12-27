@@ -354,21 +354,38 @@ impl Mempool {
             .get_block_at_height(height)
             .map(|block| block.header.timestamp)
             .unwrap_or(0);
-        let invalid: Vec<_> = self
+        let mut retry: Vec<_> = self
             .entries
             .iter()
-            .filter_map(|(txid, entry)| {
-                (chain.compute_tx_fee(&entry.tx) != Some(entry.fee_sats)
+            .filter(|(_, entry)| {
+                chain.compute_tx_fee(&entry.tx) != Some(entry.fee_sats)
                     || chain
                         .verify_tx_scripts(&entry.tx, height, timestamp)
-                        .is_err())
-                .then_some(*txid)
+                        .is_err()
             })
+            .map(|(txid, entry)| (*txid, entry.tx.clone(), entry.received_at))
             .collect();
-        for txid in invalid {
-            self.remove_entry(&txid);
+        retry.sort_unstable_by_key(|(id, _, _)| *id);
+        for (txid, _, _) in &retry {
+            self.remove_entry(txid);
         }
-        for tx in rolled_back_txs {
+        // At most one pending ancestor is allowed. Reconsider chain-funded
+        // payments first, including parents disconnected after their children.
+        let (roots, dependents): (Vec<_>, Vec<_>) = rolled_back_txs
+            .iter()
+            .filter(|tx| !tx.is_coinbase() && !tx.is_coinstake())
+            .partition(|tx| chain.compute_tx_fee(tx).is_some());
+        for tx in roots {
+            let _ = self.admit_with_chain_fee(chain, tx.clone());
+        }
+        for (id, tx, received_at) in retry {
+            if self.pending_output(&tx).is_some() && self.admit_with_chain_fee(chain, tx).is_ok() {
+                if let Some(entry) = self.entries.get_mut(&id) {
+                    entry.received_at = received_at;
+                }
+            }
+        }
+        for tx in dependents {
             let _ = self.admit_with_chain_fee(chain, tx.clone());
         }
     }
@@ -484,10 +501,9 @@ impl Mempool {
                 .inputs
                 .iter()
                 .any(|i| self.entries.contains_key(&i.prev_txid))
-            || self
-                .spent_inputs
-                .keys()
-                .any(|&(id, index)| id == input.prev_txid && index != input.prev_vout)
+            || (0..parent.tx.outputs.len() as u32).any(|index| {
+                index != input.prev_vout && self.is_outpoint_spent(&input.prev_txid, index)
+            })
         {
             return None;
         }
@@ -645,13 +661,15 @@ impl Mempool {
             Ok(d) => d,
             Err(_) => return Vec::new(),
         };
-        let parsed: Vec<(Transaction, u64)> = match serde_json::from_slice(&data) {
+        let mut parsed: Vec<(Transaction, u64)> = match serde_json::from_slice(&data) {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!("Mempool file unreadable, ignoring: {}", e);
                 return Vec::new();
             }
         };
+        let ids: HashSet<_> = parsed.iter().map(|(tx, _)| tx.txid()).collect();
+        parsed.sort_by_cached_key(|(tx, _)| tx.inputs.iter().any(|i| ids.contains(&i.prev_txid)));
         parsed
     }
 

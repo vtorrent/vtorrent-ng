@@ -70,6 +70,48 @@ fn ids(pool: &Mempool) -> Vec<[u8; 32]> {
         .collect()
 }
 
+#[test]
+fn cpfp_recovery() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mempool.json");
+    std::fs::write(&path, serde_json::to_vec(&[(&c, 1), (&p, 2)]).unwrap()).unwrap();
+    let mut pool = Mempool::new(10);
+    for (tx, _) in Mempool::load_saved(&path) {
+        pool.admit_with_chain_fee(&chain, tx).unwrap();
+    }
+    assert_eq!(ids(&pool), [p.txid(), c.txid()]);
+    assert_eq!(pool.total_fees(), 10_000);
+    pool.entries.get_mut(&c.txid()).unwrap().received_at = 123;
+    pool.handle_reorg(&chain, &[]);
+    assert_eq!(ids(&pool), [p.txid(), c.txid()]);
+    assert_eq!(pool.entries[&c.txid()].received_at, 123);
+    let empty = Chain::new_regtest_fast().unwrap();
+    pool.handle_reorg(&empty, &[c, p]);
+    assert_eq!(pool.size(), 0);
+}
+
+#[test]
+fn cpfp_parent_rollback() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let mut pool = Mempool::new(10);
+    pool.handle_reorg(&chain, &[c.clone(), p.clone()]);
+    assert_eq!(ids(&pool), [p.txid(), c.txid()]);
+    let funding = chain.get_block_at_height(1).unwrap().clone();
+    let mut before = Chain::new_regtest_fast().unwrap();
+    before.add_block(funding).unwrap();
+    let mut miner = Mempool::new(10);
+    admit(&mut miner, &chain, &[&p]);
+    crate::testnet::build_testnet_block(&mut chain, &mut miner, &[0x51], 1).unwrap();
+    pool.handle_reorg(&chain, &[]);
+    assert_eq!(ids(&pool), [c.txid()]);
+    pool.handle_reorg(&before, std::slice::from_ref(&p));
+    assert_eq!(ids(&pool), [p.txid(), c.txid()]);
+    assert_eq!(pool.total_fees(), 10_000);
+}
+
 fn admit(pool: &mut Mempool, chain: &Chain, txs: &[&Transaction]) {
     for tx in txs {
         pool.admit_with_chain_fee(chain, (*tx).clone()).unwrap();
