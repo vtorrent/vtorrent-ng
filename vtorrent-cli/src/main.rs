@@ -539,6 +539,16 @@ enum Commands {
     Metrics,
     /// List connected P2P peers.
     Peers,
+    /// Rescan wallet-relevant transactions over an optional height range
+    /// (wallet-scoped, read-only; requires an unlocked wallet).
+    Rescan {
+        /// Start height (default 0).
+        #[arg(long)]
+        from_height: Option<u32>,
+        /// Wallet passphrase to unlock first if locked.
+        #[arg(long)]
+        passphrase: Option<String>,
+    },
     /// Rebuild the store's derived state from its blocks (offline; stop the
     /// daemon first). Repairs a corrupt tx index / UTXO set / commitment.
     Reindex {
@@ -1353,6 +1363,39 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&data)?);
             } else {
                 format::print_peers(&data);
+            }
+        }
+        Commands::Rescan {
+            from_height,
+            passphrase,
+        } => {
+            if let Some(passphrase) = passphrase {
+                let unlock = client.post(
+                    "/api/v1/wallet/unlock",
+                    &serde_json::json!({ "passphrase": passphrase, "timeout_secs": 300 }),
+                );
+                let mut owned = passphrase.clone();
+                owned.zeroize();
+                let unlock = unlock?;
+                if !unlock["success"].as_bool().unwrap_or(false) {
+                    return Err(anyhow::anyhow!("Failed to unlock wallet"));
+                }
+            }
+            let data = client.post(
+                "/api/v1/admin/rescan",
+                &serde_json::json!({ "from_height": from_height, "confirm": true }),
+            )?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&data)?);
+            } else {
+                println!(
+                    "Rescan complete: {} tx(s), received {} sats, spent {} sats (heights {}-{})",
+                    data["matched_transactions"].as_u64().unwrap_or(0),
+                    data["received_sats"].as_u64().unwrap_or(0),
+                    data["spent_sats"].as_u64().unwrap_or(0),
+                    data["scanned_from"].as_u64().unwrap_or(0),
+                    data["tip_height"].as_u64().unwrap_or(0),
+                );
             }
         }
         Commands::Reindex {

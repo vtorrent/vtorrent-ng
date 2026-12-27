@@ -6,6 +6,7 @@ use crate::state::AppState;
 use std::sync::Arc;
 use vtorrent_core::time::now_secs;
 
+pub mod admin;
 pub mod blockchain;
 pub mod btc;
 pub mod chat;

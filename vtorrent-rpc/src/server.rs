@@ -174,6 +174,10 @@ pub fn build_router(state: AppState) -> Router {
             get(list_contacts).post(add_contact),
         )
         .route("/api/v1/wallet/contacts/delete", post(delete_contact))
+        .route(
+            "/api/v1/admin/rescan",
+            post(crate::handlers::admin::rescan_wallet),
+        )
         .route("/api/v1/names", get(crate::names::list_names))
         .route(
             "/api/v1/names/resolve/:name",
