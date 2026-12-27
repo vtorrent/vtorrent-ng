@@ -523,7 +523,9 @@ Contacts may store canonical `.vtr` names, and `POST /api/v1/wallet/send` plus
 send responses include optional `resolved_from`, `name_fresh`, `name_warning`
 fields (preview also `resolved_address`) so callers can show the resolved
 address and freshness warning; desktop `quote_vtr`/`send_vtr` also resolve
-`.vtr` names.
+`.vtr` names. The desktop Settings page exposes the same list, resolve,
+register/update controls through Tauri commands with an explicit public
+on-chain privacy warning.
 
 ---
 

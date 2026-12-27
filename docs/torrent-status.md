@@ -338,7 +338,8 @@ claim more than the shipped code.
   input-from-owner registration/update proof, fail-closed pruned-history
   handling, cached incremental scanning, `/api/v1/names` resolve/register/update
   endpoints, `.vtr` contact storage, and `.vtr` resolution in RPC preview/send
-  and desktop `quote_vtr`/`send_vtr`.
+  and desktop `quote_vtr`/`send_vtr`; desktop Settings name panel supports
+  list/resolve/register/update with an on-chain privacy warning.
 - RPC multi-address hardening: persisted staking-intent removal guard,
   public-only address listing metadata, multi-key preview with exact P2PQH input
   sizing/Q-recipient change/staking-reserve mirroring, default all-key UTXO and
@@ -407,7 +408,7 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **393 tests**, including the earnings summary/CSV helper, period
+- Frontend: **396 tests**, including the earnings summary/CSV helper, period
   statement panel, Activity full-history exports, browser/desktop private save
   flow, Discover local favorites/watchlist persistence and filters, watch-only
   balance separation/management and selector filtering, watch-only xpub
@@ -440,7 +441,7 @@ claim more than the shipped code.
   commands, startup reconciliation, the removal guard, the stop/app-exit
   flush, creator/tracker/adopt command validation, stale tracker cleanup, and
   persisted settlement limits.
-- UI: **393 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+- UI: **396 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
   chunk warnings only), including the period statement, Activity export,
   Discover favorites/watchlist, watch-only settings/balance/count separation
   and xpub management, HD wallet setup/restore/generate/scan and xpub export,

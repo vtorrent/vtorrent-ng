@@ -2,7 +2,7 @@
 
 Status: PARTIAL (v1 implemented in `24ea0a72`/`4a4ee1e2`: OP_RETURN registry,
 resolver, register/update RPC, `.vtr` contact storage and RPC/desktop send
-resolution; desktop registration UI, fee/auction pricing, punycode and
+resolution; desktop name management panel with privacy warning shipped; fee/auction pricing, punycode and
 consolidated name display remain deferred)
 Scope: `vtorrent-node`/`vtorrent-rpc` (registry + resolver), `vtorrent-wallet`,
 UI.

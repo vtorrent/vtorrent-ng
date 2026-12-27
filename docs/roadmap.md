@@ -64,7 +64,7 @@ capability gaps and their priorities.
 | `notifications-design.md` | — | **SHIPPED**: toasts + feed over the event WS + swap-deadline alerts (`/swap/deadlines`) |
 | `atomic-swap-ux-design.md` | — | guided wizard + deadline tracker |
 | `payment-requests-design.md` | — | **PARTIAL** (`7ed7560`, `51c78c7b`, `9ff9e2d0`, `68ca3fbb`, `ae98ff48`, `efeffeb9`, `5eab3b47`): VTR URI + receive QR + bounded request sidecar/matching + send-flow URI prefill; shared Rust URI validation shipped in UI with async race guard and invalid-URI errors; single-pass matching and quarantine-collision hardening shipped |
-| `wallet-organization-design.md` | — | **PARTIAL** (`5b86513`, `47755a89`, `056b8a96`, `eb6ccad3`, `c8098035`, `ca01b753`, `85120fb0`, `ea416f4f`, `b140e6db`, `24ea0a72`, `4a4ee1e2`): contacts + tx notes shipped; desktop V/Q + stored cold-stake history and RPC V/Q + persisted cold-stake history/export fixed; multi-address RPC hot wallet v5 (extra spendable keys, import/remove endpoints, all-key balance/send/consolidation/cold-stake/staking/history/preview/utxos, persisted staking-intent removal guard, compressed-WIF validation) shipped; identity-bound DEX/swap/governance/torrent/incentive/chat-proof/message flows resolve primary or additional keys and restore recovery records for every unlocked key; hot-wallet v6 adds per-extra-key chat secrets with selectable RPC chat identity/profiles; `.vtr` name registry/resolver, register/update RPC, contact name storage and RPC/desktop send resolution shipped; desktop name registration UI remains pending |
+| `wallet-organization-design.md` | — | **PARTIAL** (`5b86513`, `47755a89`, `056b8a96`, `eb6ccad3`, `c8098035`, `ca01b753`, `85120fb0`, `ea416f4f`, `b140e6db`, `24ea0a72`, `4a4ee1e2`, `287a1eec`): contacts + tx notes shipped; desktop V/Q + stored cold-stake history and RPC V/Q + persisted cold-stake history/export fixed; multi-address RPC hot wallet v5 (extra spendable keys, import/remove endpoints, all-key balance/send/consolidation/cold-stake/staking/history/preview/utxos, persisted staking-intent removal guard, compressed-WIF validation) shipped; identity-bound DEX/swap/governance/torrent/incentive/chat-proof/message flows resolve primary or additional keys and restore recovery records for every unlocked key; hot-wallet v6 adds per-extra-key chat secrets with selectable RPC chat identity/profiles; `.vtr` name registry/resolver, register/update RPC, contact name storage and RPC/desktop send resolution shipped; desktop `.vtr` list/resolve/register/update panel with privacy warning shipped |
 | `wallet-export-statements-design.md` | wallet-organization, earnings-view | **SHIPPED** (`314fb1a`, `585a9afa`, `f328658b`, `e986a959`): CSV/JSON export, period statements/range exports, Earnings and Activity export actions, backend-rendered saves, and private desktop `0600` export files |
 | `staking-efficiency-design.md` | — | **PARTIAL** (`a2244261`, `777540ab`, `c5ad1ada`, `57da3826`, `5e8190d2`, `9adbbf6e`, `c38c3ab4`, `6d72e73b`, `1a1a49d2`): read-only stake health/UTXO maturity, consolidation guidance, quote-bound confirmed dust-sweep broadcast shipped (governance-lock excluded, 300s single-use quotes, 256-input cap), fresh-address consolidation, and an opt-in local proposal policy shipped with failed-preview persistence hardening; automatic execution is intentionally not shipped/never silent (policy only proposes a preview and warns on fee cap); remaining staking-efficiency items pending |
 | `staking-pools-design.md` | cold-staking | trustless delegation first |
@@ -90,7 +90,7 @@ capability gaps and their priorities.
 |---|---|---|
 | `dex-orderbook-design.md` | — | price-time priority, partial fills |
 | `privacy-design.md` | — | Dandelion++, strict onion-only, PEX/torrent hardening |
-| `name-service-design.md` | op-return | **PARTIAL** (`24ea0a72`, `4a4ee1e2`): `.vtr` OP_RETURN registry, resolver, register/update RPC, contact names and send resolution shipped; desktop registration UI, pricing/auctions and punycode deferred |
+| `name-service-design.md` | op-return | **PARTIAL** (`24ea0a72`, `4a4ee1e2`, `287a1eec`): `.vtr` OP_RETURN registry, resolver, register/update RPC, contact names and send resolution shipped; desktop name panel shipped; pricing/auctions and punycode deferred |
 | `fee-market-design.md` | — | **PARTIAL** (`fee_estimates` shipped): target-based estimates; CPFP pending |
 
 ## 8. Dependency highlights
@@ -105,8 +105,8 @@ capability gaps and their priorities.
   all `V…` and `Q…` wallet keys plus stored P2CS/P2PQCS cold-stake scripts;
   RPC history and export cover all primary/additional hot-wallet `V…`/`Q…`
   addresses plus registry-persisted cold-stake scripts while unlocked.
-  Desktop `.vtr` name registration UI remains (RPC registry/resolver and send
-  resolution are shipped).
+  Desktop `.vtr` name management UI (list/resolve/register/update with privacy
+  warning) is shipped alongside the RPC registry and send resolution.
 - **Network-upgrade is the gate** for every consensus change.
 
 ## 9. Suggested first three (after sign-off)
