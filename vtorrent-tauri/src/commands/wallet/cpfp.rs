@@ -54,7 +54,7 @@ pub async fn quote_cpfp(state: State<'_, AppState>, selection: Selection) -> Res
         .into_iter()
         .find(|output| output.vout == selection.vout)
         .ok_or_else(stale)?;
-    if !(output.minimum_fee_sats..=output.maximum_fee_sats).contains(&selection.fee_sats) {
+    if !output.allows(&selection) {
         return Err(TauriError::InvalidInput(
             "Fee outside the current safe range. Check the output again.".into(),
         ));

@@ -23,6 +23,8 @@ pub(crate) type QuoteStore = Arc<Mutex<HashMap<String, Quote>>>;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Selection {
+    #[serde(default)]
+    pub allow_confirmed_input: bool,
     pub txid: String,
     pub vout: u32,
     pub fee_sats: u64,
@@ -40,11 +42,20 @@ pub struct Confirmation {
 }
 
 #[derive(Clone, Serialize, PartialEq, Eq)]
+struct ConfirmedInput {
+    txid: String,
+    vout: u32,
+    value_sats: u64,
+}
+
+#[derive(Clone, Serialize, PartialEq, Eq)]
 struct Terms {
     #[serde(flatten)]
     selection: Selection,
     address: String,
     input_sats: u64,
+    confirmed_input: Option<ConfirmedInput>,
+    total_input_sats: u64,
     return_sats: u64,
     parent_fee_sats: u64,
     parent_bytes: usize,
@@ -140,8 +151,58 @@ pub struct EligibleOutput {
     pub vout: u32,
     pub address: String,
     pub value_sats: u64,
+    #[serde(flatten)]
+    single: Option<FeeRange>,
+    mixed: Option<FeeRange>,
+}
+
+#[derive(Serialize)]
+struct FeeRange {
     pub minimum_fee_sats: u64,
     pub maximum_fee_sats: u64,
+}
+
+impl EligibleOutput {
+    pub fn allows(&self, selection: &Selection) -> bool {
+        self.single
+            .iter()
+            .chain(
+                self.mixed
+                    .iter()
+                    .filter(|_| selection.allow_confirmed_input),
+            )
+            .any(|range| {
+                (range.minimum_fee_sats..=range.maximum_fee_sats).contains(&selection.fee_sats)
+            })
+    }
+}
+
+fn available(chain: &Chain, pool: &Mempool, coin: &Utxo) -> bool {
+    !pool.is_outpoint_spent(&coin.txid, coin.vout)
+        && Mempool::supplemental_coin_eligible(chain, coin)
+}
+
+fn fee_range(
+    tx: &Transaction,
+    parent_bytes: u128,
+    fee: u64,
+    floor: u64,
+    total: u64,
+    start: u64,
+) -> Option<FeeRange> {
+    let unsigned = tx.serialized_size();
+    let count = tx.inputs.len();
+    let size = (unsigned + count * MAX_SCRIPT_SIG) as u128;
+    // Two pushes, shortest DER signature, sighash byte and compressed key per input.
+    let shortest = unsigned + count * (1 + 8 + 1 + 1 + 33);
+    let maximum = (MAX_RATE * shortest as u128).min(u128::from(total.checked_sub(546)?));
+    let minimum = u128::from(MIN_RELAY_FEE.max(start))
+        .max(u128::from(floor) * size)
+        .max(u128::from(fee) * size / parent_bytes + 1);
+    (minimum <= maximum).then_some(FeeRange {
+        minimum_fee_sats: minimum as u64,
+        maximum_fee_sats: maximum as u64,
+    })
 }
 
 pub fn eligible_outputs(
@@ -158,6 +219,13 @@ pub fn eligible_outputs(
         .filter_map(|a| output_script_for_address(a).ok().map(|s| (s, a)))
         .collect();
     let parent_bytes = parent.serialized_size() as u128;
+    let mut largest: HashMap<&[u8], u64> = HashMap::new();
+    for coin in chain.get_utxo_set().values() {
+        if scripts.contains_key(&coin.script_pubkey) && available(chain, pool, coin) {
+            let value = largest.entry(&coin.script_pubkey).or_default();
+            *value = (*value).max(coin.value);
+        }
+    }
     parent
         .outputs
         .iter()
@@ -165,26 +233,30 @@ pub fn eligible_outputs(
         .filter_map(|(index, output)| {
             let address = scripts.get(&output.script_pubkey)?;
             let vout = index as u32;
-            let unsigned =
-                unsigned_child(txid, vout, output.script_pubkey.clone(), 0).serialized_size();
-            let size = (unsigned + MAX_SCRIPT_SIG) as u128;
-            // A shorter signature raises the rate. Bound the ceiling with two
-            // pushes, the shortest DER signature, sighash byte and compressed key.
-            let shortest = unsigned + 1 + 8 + 1 + 1 + 33;
-            let maximum =
-                (MAX_RATE * shortest as u128).min(u128::from(output.value.saturating_sub(546)));
-            let minimum = u128::from(MIN_RELAY_FEE)
-                .max(u128::from(pool.min_fee_rate()) * size)
-                .max(u128::from(fee) * size / parent_bytes + 1);
-            if minimum > maximum {
+            let mut tx = unsigned_child(txid, vout, output.script_pubkey.clone(), 0);
+            let single = fee_range(&tx, parent_bytes, fee, pool.min_fee_rate(), output.value, 0);
+            let mixed = largest
+                .get(output.script_pubkey.as_slice())
+                .and_then(|extra| {
+                    tx.inputs.push(tx.inputs[0].clone());
+                    fee_range(
+                        &tx,
+                        parent_bytes,
+                        fee,
+                        pool.min_fee_rate(),
+                        output.value.checked_add(*extra)?,
+                        output.value.saturating_sub(545),
+                    )
+                });
+            if single.is_none() && mixed.is_none() {
                 return None;
             }
             Some(EligibleOutput {
                 vout,
                 address: address.to_string(),
                 value_sats: output.value,
-                minimum_fee_sats: minimum as u64,
-                maximum_fee_sats: maximum as u64,
+                single,
+                mixed,
             })
         })
         .collect()
@@ -195,7 +267,7 @@ fn prepare(
     pool: &Mempool,
     addresses: &[String],
     selection: &Selection,
-) -> RpcResult<(Terms, Transaction, Utxo)> {
+) -> RpcResult<(Terms, Transaction, Vec<Utxo>)> {
     let (txid, parent, parent_fee_sats) = pending_parent(chain, pool, &selection.txid)?;
     let output = parent
         .outputs
@@ -205,8 +277,29 @@ fn prepare(
         .iter()
         .find(|a| output_script_for_address(a).is_ok_and(|script| script == output.script_pubkey))
         .ok_or_else(|| bad("Expected a spendable wallet V output"))?;
-    let return_sats = output
+    let required = selection
+        .fee_sats
+        .checked_add(546)
+        .ok_or_else(|| bad("Fee overflow"))?;
+    let extra = if required > output.value && selection.allow_confirmed_input {
+        Some(
+            chain
+                .get_utxos_for_script(&output.script_pubkey)
+                .into_iter()
+                .filter(|coin| {
+                    coin.value >= required - output.value && available(chain, pool, coin)
+                })
+                .min_by_key(|coin| (coin.value, coin.txid, coin.vout))
+                .ok_or_else(|| bad("No sufficient confirmed input at this address"))?,
+        )
+    } else {
+        None
+    };
+    let total_input_sats = output
         .value
+        .checked_add(extra.map_or(0, |c| c.value))
+        .ok_or_else(|| bad("Input overflow"))?;
+    let return_sats = total_input_sats
         .checked_sub(selection.fee_sats)
         .filter(|value| *value >= 546)
         .ok_or_else(|| bad("Fee leaves less than 546 sats"))?;
@@ -214,12 +307,18 @@ fn prepare(
         selection: selection.clone(),
         address: address.clone(),
         input_sats: output.value,
+        total_input_sats,
+        confirmed_input: extra.map(|coin| ConfirmedInput {
+            txid: hex::encode(coin.txid),
+            vout: coin.vout,
+            value_sats: coin.value,
+        }),
         return_sats,
         parent_fee_sats,
         parent_bytes: parent.serialized_size(),
         parent_signals_rbf: parent.signals_rbf(),
     };
-    let tx = unsigned_child(
+    let mut tx = unsigned_child(
         txid,
         selection.vout,
         output.script_pubkey.clone(),
@@ -233,7 +332,29 @@ fn prepare(
         height: chain.best_height(),
         timestamp: 0,
     };
-    Ok((terms, tx, utxo))
+    let mut coins = vec![utxo];
+    if let Some(coin) = extra {
+        tx.inputs.push(TxInput {
+            prev_txid: coin.txid,
+            prev_vout: coin.vout,
+            script_sig: vec![],
+            sequence: u32::MAX,
+        });
+        coins.push(coin.clone());
+        if fee_range(
+            &tx,
+            terms.parent_bytes as u128,
+            parent_fee_sats,
+            pool.min_fee_rate(),
+            total_input_sats,
+            selection.fee_sats,
+        )
+        .is_none()
+        {
+            return Err(bad("Mixed fee outside safe range"));
+        }
+    }
+    Ok((terms, tx, coins))
 }
 
 fn unsigned_child(
@@ -304,15 +425,19 @@ pub fn preview(
     now: u64,
 ) -> RpcResult<Quote> {
     let (terms, tx, _) = prepare(chain, pool, addresses, selection)?;
-    let max_child_bytes = tx.serialized_size() + MAX_SCRIPT_SIG;
+    let max_child_bytes = tx.serialized_size() + MAX_SCRIPT_SIG * tx.inputs.len();
     let estimated_package_sat_per_byte = terms.rate(max_child_bytes, pool.min_fee_rate())?;
     Ok(Quote {
         quote_id: hex::encode(rand::random::<[u8; 16]>()),
         expires_at: now.saturating_add(TTL),
+        warning: if terms.confirmed_input.is_some() {
+            "Replacing the parent can invalidate this child. The extra coin remains reserved while the child is pending. Older peers may decline relay."
+        } else {
+            "A replacement can invalidate this child even if the parent does not signal RBF."
+        },
         terms,
         max_child_bytes,
         estimated_package_sat_per_byte,
-        warning: "A replacement can invalidate this child even if the parent does not signal RBF.",
     })
 }
 
@@ -385,12 +510,12 @@ pub fn admit(
     if now >= quote.expires_at {
         return Err(bad("Quote expired"));
     }
-    let (terms, unsigned, utxo) = prepare(chain, pool, addresses, &quote.terms.selection)?;
+    let (terms, unsigned, coins) = prepare(chain, pool, addresses, &quote.terms.selection)?;
     if terms != quote.terms {
         return Err(bad("Quote changed"));
     }
     let tx =
-        sign_custom_transaction(unsigned, &[utxo], wif).map_err(|_| bad("Could not sign child"))?;
+        sign_custom_transaction(unsigned, &coins, wif).map_err(|_| bad("Could not sign child"))?;
     let child_bytes = tx.serialized_size();
     let package_sat_per_byte = terms.rate(child_bytes, pool.min_fee_rate())?;
     let child_txid = hex::encode(tx.txid());

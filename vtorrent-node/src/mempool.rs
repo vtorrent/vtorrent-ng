@@ -579,6 +579,17 @@ impl Mempool {
         }
     }
 
+    pub fn supplemental_coin_eligible(
+        chain: &crate::chain::Chain,
+        coin: &crate::chain::Utxo,
+    ) -> bool {
+        let height = chain.best_height().saturating_add(1);
+        !chain.is_vote_locked(&coin.txid, coin.vout, height)
+            && chain
+                .utxo_expiry_height(coin)
+                .is_none_or(|expiry| height < expiry)
+    }
+
     fn verified_fee(&self, chain: &crate::chain::Chain, tx: &Transaction) -> Result<u64> {
         let mut pending = None;
         let fee = match chain.compute_tx_fee(tx) {
@@ -609,11 +620,7 @@ impl Mempool {
                         .ok_or_else(|| NodeError::Chain("Missing supplemental input".into()))?;
                     let spender = self.spender_of(&extra.prev_txid, extra.prev_vout);
                     if coin.script_pubkey != output.script_pubkey
-                        || chain.is_vote_locked(
-                            &extra.prev_txid,
-                            extra.prev_vout,
-                            chain.best_height().saturating_add(1),
-                        )
+                        || !Self::supplemental_coin_eligible(chain, coin)
                         || (spender.is_some()
                             && spender != self.spender_of(&input.prev_txid, input.prev_vout))
                         || parent.tx.inputs.iter().any(|i| {

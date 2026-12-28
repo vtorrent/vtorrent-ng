@@ -2766,3 +2766,9 @@ mod state_rent_tests {
         assert_eq!(chain.utxo_expiry_height(&utxo_at(0)), Some(1_000));
     }
 }
+impl Chain {
+    pub(crate) fn with_test_rent(mut self, lifetime: u32) -> Self {
+        self.params.state_rent_expiry_blocks = lifetime;
+        self
+    }
+}

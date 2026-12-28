@@ -566,7 +566,31 @@ async fn desktop_cpfp_session_and_exact_fee() {
     let outputs = cpfp_outputs(state.clone(), txid.clone()).await.unwrap();
     assert_eq!(outputs.len(), 2);
     assert_eq!(outputs[1].address, extra);
+    rpc.chain
+        .lock()
+        .await
+        .mint_to_address(&primary, 10000)
+        .unwrap();
+    let mixed: Selection = serde_json::from_value(
+        serde_json::json!({"txid":txid,"vout":2,"fee_sats":9000,"allow_confirmed_input":true}),
+    )
+    .unwrap();
+    let single = Selection {
+        vout: 0,
+        ..mixed.clone()
+    };
+    let single_quote = quote_cpfp(state.clone(), single).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(single_quote).unwrap()["total_input_sats"],
+        398000
+    );
+    let preview = quote_cpfp(state.clone(), mixed).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(preview).unwrap()["confirmed_input"]["value_sats"],
+        10000
+    );
     let selection = Selection {
+        allow_confirmed_input: false,
         txid: txid.clone(),
         vout: 1,
         fee_sats: 9000,

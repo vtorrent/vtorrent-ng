@@ -10,7 +10,7 @@ async fn parent(state: &AppState, address: &str) -> Transaction {
 }
 
 async fn payment(state: &AppState, address: &str, split: bool) -> Transaction {
-    payment_with_rate(state, address, split, false).await
+    payment_with_rate(state, address, split, false, 9_999_000).await
 }
 
 async fn payment_with_rate(
@@ -18,17 +18,18 @@ async fn payment_with_rate(
     address: &str,
     split: bool,
     high_rate: bool,
+    amount: u64,
 ) -> Transaction {
     let (wif, source, _) = multi_key_identity(37);
     let mut chain = state.chain.lock().await;
-    chain.mint_to_address(&source, 10_000_000).unwrap();
+    chain.mint_to_address(&source, amount + 1000).unwrap();
     let utxo = chain.get_utxos_for_address(&source).pop().unwrap();
     let mut tx = chain.get_block_at_height(utxo.height).unwrap().transactions[0].clone();
     tx.tx_type = vtorrent_node::block::TxType::Standard;
     tx.inputs[0].prev_txid = utxo.txid;
     tx.inputs[0].prev_vout = utxo.vout;
     tx.inputs[0].script_sig.clear();
-    tx.outputs[0].value = 9_999_000;
+    tx.outputs[0].value = amount;
     tx.outputs[0].script_pubkey =
         vtorrent_wallet::tx_builder::output_script_for_address(address).unwrap();
     if split {
@@ -52,7 +53,7 @@ async fn payment_with_rate(
 async fn cpfp_high_parent_rate_cannot_offer_impossible_compressed_child() {
     let state = testnet_state();
     let address = multi_key_identity(41).1;
-    let p = payment_with_rate(&state, &address, false, true).await;
+    let p = payment_with_rate(&state, &address, false, true, 9_999_000).await;
     let chain = state.chain.lock().await;
     let pool = state.mempool.lock().await;
     let rate = chain.compute_tx_fee(&p).unwrap() / p.serialized_size() as u64;
@@ -78,6 +79,72 @@ async fn preview(app: &axum::Router, tx: &Transaction) -> Value {
     confirm["confirm"] = json!(true);
     confirm["passphrase"] = json!(MULTI_KEY_PASS);
     confirm
+}
+
+#[tokio::test]
+async fn cpfp_mixed_consent_and_exact_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _, _, _, address, _) = multi_key_fixture(dir.path()).await;
+    let p = payment_with_rate(&state, &address, false, false, 1000).await;
+    let app = build_router(state.clone());
+    let mut data = request(&p);
+    let mut chain = state.chain.lock().await;
+    chain.mint_to_address(&address, 8545).unwrap();
+    drop(chain);
+    data["allow_confirmed_input"] = json!(true);
+    assert_eq!(
+        post_json(app.clone(), QUOTE, data.clone()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    state
+        .chain
+        .lock()
+        .await
+        .mint_to_address(&address, 10000)
+        .unwrap();
+    assert_eq!(
+        post_json(app.clone(), QUOTE, request(&p)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, old) = post_json(app.clone(), QUOTE, data.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    let mut chain = state.chain.lock().await;
+    let a = chain.mint_to_address(&address, 8546).unwrap();
+    let b = chain.mint_to_address(&address, 8546).unwrap();
+    drop(chain);
+    let mut confirm = data.clone();
+    confirm["confirm"] = json!(true);
+    confirm["passphrase"] = json!(MULTI_KEY_PASS);
+    confirm["quote_id"] = old["quote_id"].clone();
+    assert_eq!(
+        post_json(app.clone(), CONFIRM, confirm.clone()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    for consent in [false, true] {
+        let (_, quote) = post_json(app.clone(), QUOTE, data.clone()).await;
+        assert_eq!(quote["confirmed_input"]["txid"], hex::encode(a.min(b)));
+        confirm["quote_id"] = quote["quote_id"].clone();
+        confirm["allow_confirmed_input"] = json!(consent);
+        let (status, receipt) = post_json(app.clone(), CONFIRM, confirm.clone()).await;
+        if !consent {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            continue;
+        }
+        assert_eq!(status, StatusCode::OK, "{receipt}");
+        assert_eq!(receipt["return_sats"], 546);
+        assert_eq!(receipt["total_input_sats"], 9546);
+        assert_eq!(receipt["relay_queued"], false);
+        assert_eq!(receipt["confirmed_input"], quote["confirmed_input"]);
+        assert_eq!(
+            post_json(app.clone(), CONFIRM, confirm.clone()).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let pool = state.mempool.lock().await;
+    assert_eq!(pool.total_fees(), 10000);
+    let tx = pool.get_transactions().pop().unwrap();
+    assert_eq!(tx.inputs.len(), 2);
+    assert_eq!(tx.total_output(), 546);
 }
 
 #[tokio::test]

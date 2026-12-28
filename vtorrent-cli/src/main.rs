@@ -552,6 +552,9 @@ enum Commands {
         /// Authorize a previously reviewed quote. Prompts for wallet credentials.
         #[arg(long, value_name = "QUOTE_ID")]
         confirm: Option<String>,
+        /// Allow one confirmed coin at the same address if the pending output is insufficient.
+        #[arg(long)]
+        allow_confirmed_input: bool,
     },
     /// Rescan wallet-relevant transactions over an optional height range
     /// (wallet-scoped, read-only; requires an unlocked wallet).
@@ -856,6 +859,7 @@ fn cpfp_cli_requires_exact_fee_and_keeps_credentials_out_of_argv() {
     assert!(Cli::try_parse_from(base).is_err());
     let preview = [base.as_slice(), &["--fee-sats", "9000"]].concat();
     Cli::try_parse_from(&preview).unwrap();
+    Cli::try_parse_from(preview.iter().copied().chain(["--allow-confirmed-input"])).unwrap();
     Cli::try_parse_from(
         preview
             .iter()
@@ -1408,6 +1412,7 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
             }
         }
         Commands::Accelerate {
+            allow_confirmed_input,
             txid,
             vout,
             fee_sats,
@@ -1416,6 +1421,7 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
             hex::decode_to_slice(txid, &mut [0; 32])
                 .map_err(|_| anyhow::anyhow!("Invalid parent txid"))?;
             let mut body = serde_json::json!({"txid": txid, "vout": vout, "fee_sats":fee_sats});
+            body["allow_confirmed_input"] = Value::Bool(*allow_confirmed_input);
             let data = if let Some(id) = confirm {
                 hex::decode_to_slice(id, &mut [0; 16])
                     .map_err(|_| anyhow::anyhow!("Invalid quote ID"))?;

@@ -65,6 +65,18 @@ fn mixed_order_restart_reorg_and_inclusion() {
 }
 
 #[test]
+fn mixed_cpfp_expiring_coin() {
+    let mut chain = Chain::new_regtest_fast().unwrap().with_test_rent(2);
+    let extra = funded(&mut chain, 2000).inputs[0].prev_txid;
+    let p = funded(&mut chain, 1000);
+    let mut pool = Mempool::new(3);
+    admit(&mut pool, &chain, &[&p]);
+    assert!(pool
+        .admit_with_chain_fee(&chain, mixed(&p, extra, false, 180000))
+        .is_err());
+}
+
+#[test]
 fn mixed_conflicts_and_eviction() {
     let mut chain = Chain::new_regtest_fast().unwrap();
     let (p, c) = pair(&mut chain);
