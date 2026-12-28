@@ -321,14 +321,24 @@ async fn cpfp_signed_ceiling_and_admission_failure_do_not_relay() {
     let (sender, mut rx) = tokio::sync::mpsc::channel(1);
     state.tx_submit = Some(sender);
     let app = build_router(state.clone());
-    let p = parent(&state, &address).await;
-    let (_, quote) = post_json(app.clone(), QUOTE, request(&p)).await;
-    for (fee, reason) in [
-        (quote["max_child_bytes"].as_u64().unwrap() * 10_000, "10000"),
-        (9000, "Mempool rejected"),
-    ] {
+    let p = payment_with_rate(&state, &address, false, false, 2_000_000).await;
+    state
+        .chain
+        .lock()
+        .await
+        .mint_to_address(&address, 100_000)
+        .unwrap();
+    let mut data = request(&p);
+    data["fee_sats"] = json!(1_800_000);
+    for consent in [false, true] {
+        data["allow_confirmed_input"] = json!(consent);
+        assert_eq!(
+            post_json(app.clone(), QUOTE, data.clone()).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    {
         let mut data = request(&p);
-        data["fee_sats"] = json!(fee);
         let (status, quote) = post_json(app.clone(), QUOTE, data.clone()).await;
         assert_eq!(status, StatusCode::OK);
         data["quote_id"] = quote["quote_id"].clone();
@@ -336,7 +346,7 @@ async fn cpfp_signed_ceiling_and_admission_failure_do_not_relay() {
         data["confirm"] = json!(true);
         let (status, error) = post_json(app.clone(), CONFIRM, data).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(error.to_string().contains(reason), "{error}");
+        assert!(error.to_string().contains("Mempool rejected"), "{error}");
         assert!(rx.try_recv().is_err());
         assert_eq!(state.mempool.lock().await.total_fees(), 1000);
     }

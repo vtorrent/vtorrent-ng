@@ -87,6 +87,27 @@ it('confirms one exact broadcast payment and retains the local receipt after the
   expect(screen.getByText(/admitted locally/i)).toHaveTextContent(/relay unavailable/i)
 })
 
+it('requires acknowledgment when success arrives after switching payments', async () => {
+  let resolve!: (value: unknown) => void
+  ipc.mockResolvedValueOnce(quote()).mockReturnValueOnce(new Promise(r => { resolve = r })).mockResolvedValue([output])
+  const page = await begin()
+  await review()
+  click(/Confirm/)
+  click(/Close details/)
+  activity.txid = 'second'
+  try {
+    page.rerender(view())
+    fireEvent.click(screen.getByText('second'))
+    await act(async () => resolve({ ...quote(), child_txid: 'first-child', package_sat_per_byte: 21, relay_queued: false }))
+    expect(screen.getByText(/Relay unavailable/)).toBeInTheDocument()
+    expect(screen.queryByText('Accelerate')).toBeNull()
+    click(/Close details/)
+    click(/Dismiss receipt/)
+    fireEvent.click(screen.getByText('second'))
+    await screen.findByText('Accelerate')
+  } finally { activity.txid = 'parent' }
+})
+
 it('requires a pending output choice, rejects fractional fees and discards edits', async () => {
   activity.status = 'pending'
   ipc.mockReset().mockResolvedValueOnce([output,{ ...output, vout: 2 }]).mockResolvedValueOnce(quote())

@@ -50,15 +50,6 @@ pub async fn quote_cpfp(state: State<'_, AppState>, selection: Selection) -> Res
     let _selection = state.lock_wallet_selection()?;
     let now = now_secs();
     let owners = addresses(&state)?;
-    let output = cpfp::eligible_outputs(&chain, &pool, &owners, &selection.txid)
-        .into_iter()
-        .find(|output| output.vout == selection.vout)
-        .ok_or_else(stale)?;
-    if !output.allows(&selection) {
-        return Err(TauriError::InvalidInput(
-            "Fee outside the current safe range. Check the output again.".into(),
-        ));
-    }
     let quote = cpfp::preview(&chain, &pool, &owners, &selection, now)?;
     let mut store = state.cpfp.lock().map_err(|_| stale())?;
     if store.node != Some(handle.start_time) {

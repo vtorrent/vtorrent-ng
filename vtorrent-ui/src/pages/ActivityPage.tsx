@@ -75,7 +75,7 @@ export default function ActivityPage() {
   >(null)
   const receipt = submission?.kind === 'success' ? submission.receipt : null
   async function confirmPayment(request: Confirmation) {
-    if (submission?.kind === 'pending') return
+    if (submission?.kind === 'pending' || receipt) return
     const { txid } = request
     setSubmission({ kind: 'pending', txid })
     try {
@@ -368,6 +368,8 @@ export default function ActivityPage() {
             {submission?.kind === 'error' && submission.txid === selected.txid && <p role="alert" className="text-amber-300">{submission.message}</p>}
             {submission?.kind === 'pending' ? (
               <p role="status" className="text-gray-300">Submitting payment…</p>
+            ) : receipt ? (
+              <p className="text-gray-300">Close details and review the previous receipt before accelerating another payment.</p>
             ) : isTauri() && !error && (selected.status === 'pending' || selected.status === 'broadcast') && (
               <Acceleration key={selected.txid} txid={selected.txid} onConfirm={confirmPayment} />
             )}

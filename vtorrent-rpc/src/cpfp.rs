@@ -162,21 +162,6 @@ struct FeeRange {
     pub maximum_fee_sats: u64,
 }
 
-impl EligibleOutput {
-    pub fn allows(&self, selection: &Selection) -> bool {
-        self.single
-            .iter()
-            .chain(
-                self.mixed
-                    .iter()
-                    .filter(|_| selection.allow_confirmed_input),
-            )
-            .any(|range| {
-                (range.minimum_fee_sats..=range.maximum_fee_sats).contains(&selection.fee_sats)
-            })
-    }
-}
-
 fn available(chain: &Chain, pool: &Mempool, coin: &Utxo) -> bool {
     !pool.is_outpoint_spent(&coin.txid, coin.vout)
         && Mempool::supplemental_coin_eligible(chain, coin)
@@ -284,10 +269,12 @@ fn prepare(
     let extra = if required > output.value && selection.allow_confirmed_input {
         Some(
             chain
-                .get_utxos_for_script(&output.script_pubkey)
-                .into_iter()
+                .get_utxo_set()
+                .values()
                 .filter(|coin| {
-                    coin.value >= required - output.value && available(chain, pool, coin)
+                    coin.script_pubkey == output.script_pubkey
+                        && coin.value >= required - output.value
+                        && available(chain, pool, coin)
                 })
                 .min_by_key(|coin| (coin.value, coin.txid, coin.vout))
                 .ok_or_else(|| bad("No sufficient confirmed input at this address"))?,
@@ -341,18 +328,21 @@ fn prepare(
             sequence: u32::MAX,
         });
         coins.push(coin.clone());
-        if fee_range(
-            &tx,
-            terms.parent_bytes as u128,
-            parent_fee_sats,
-            pool.min_fee_rate(),
-            total_input_sats,
-            selection.fee_sats,
-        )
-        .is_none()
-        {
-            return Err(bad("Mixed fee outside safe range"));
-        }
+    }
+    if !fee_range(
+        &tx,
+        terms.parent_bytes as u128,
+        parent_fee_sats,
+        pool.min_fee_rate(),
+        total_input_sats,
+        0,
+    )
+    .is_some_and(|range| {
+        (range.minimum_fee_sats..=range.maximum_fee_sats).contains(&selection.fee_sats)
+    }) {
+        return Err(bad(
+            "Fee outside the current safe range. Check the output again.",
+        ));
     }
     Ok((terms, tx, coins))
 }
