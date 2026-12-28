@@ -139,8 +139,12 @@ output, the wallet hides the action.
 
 An unchanged result preserves your edits. If the eligible outputs or fee
 ranges change, Activity closes the preview and clears permission to add a
-confirmed coin. Review the new ranges before you preview again. Checking
-eligibility never reserves a coin or submits a payment.
+confirmed coin. Review the new ranges before you preview again.
+
+Neither a check nor a preview reserves a coin or submits a payment. Even
+when the fee range stays the same, the smallest sufficient coin can change.
+If confirmation would use a different coin, the wallet rejects the quote
+before signing. Preview the payment again and check the new input.
 
 Confirm the fee with your wallet passphrase and any enabled authenticator
 code. Editing the output, fee, or funding option requires a fresh preview.
