@@ -150,7 +150,13 @@ negotiate package relay. Older peers may decline mixed children while the
 parent is pending. Automatic wallet fees remain independent of history.
 
 See the [mixed-input policy](superpowers/specs/2026-12-28-mixed-input-cpfp-design.md)
-and the [RPC reference](rpc-api.md#mempool). Run the signed policy tests with
+and the [RPC reference](rpc-api.md#mempool).
+
+### Local CPFP tests
+
+In a fresh checkout, copy `release/Cargo.lock` to `Cargo.lock` at the workspace
+root. The offline commands require the locked dependencies in Cargo's cache.
+Run the signed policy tests with
 `cargo test --offline --locked -p vtorrent-node --lib cpfp`.
 Run `cargo test --offline --locked -p vtorrent-cli --test cpfp` for the
 portable preview test. On Linux this command also runs the confirmation
