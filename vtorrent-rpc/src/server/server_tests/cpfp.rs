@@ -49,6 +49,112 @@ async fn payment_with_rate(
     tx
 }
 
+fn poll(
+    chain: &vtorrent_node::chain::Chain,
+    pool: &vtorrent_node::mempool::Mempool,
+    address: &String,
+    parent: &Transaction,
+) -> (Value, usize) {
+    use crate::cpfp::{eligible_outputs, ELIGIBILITY_VISITS};
+    ELIGIBILITY_VISITS.set(0);
+    let rows = eligible_outputs(
+        chain,
+        pool,
+        std::slice::from_ref(address),
+        &hex::encode(parent.txid()),
+    );
+    (
+        serde_json::to_value(rows).unwrap(),
+        ELIGIBILITY_VISITS.take(),
+    )
+}
+
+#[tokio::test]
+async fn cpfp_poll_skips_unneeded_searches() {
+    let state = testnet_state();
+    let address = multi_key_identity(41).1;
+    let p = parent(&state, &address).await;
+    let chain = state.chain.lock().await;
+    let pool = state.mempool.lock().await;
+    let (foreign, foreign_visits) = poll(&chain, &pool, &multi_key_identity(42).1, &p);
+    let (owned, large_visits) = poll(&chain, &pool, &address, &p);
+    assert_eq!(foreign, json!([]));
+    assert_eq!(owned[0]["maximum_fee_sats"], 1_710_000);
+    assert_eq!(owned[0]["mixed"], Value::Null);
+    assert_eq!((foreign_visits, large_visits), (0, 0));
+}
+
+#[tokio::test]
+async fn cpfp_poll_fee_cap_boundary() {
+    let address = multi_key_identity(41).1;
+    for amount in [2_630_545, 2_630_546] {
+        let state = testnet_state();
+        let p = payment_with_rate(&state, &address, false, false, amount).await;
+        let mut chain = state.chain.lock().await;
+        chain.mint_to_address(&address, 20_000).unwrap();
+        let pool = state.mempool.lock().await;
+        let (rows, visits) = poll(&chain, &pool, &address, &p);
+        assert_eq!(rows[0]["maximum_fee_sats"], 1_710_000);
+        if amount == 2_630_545 {
+            assert_eq!(
+                rows[0]["mixed"],
+                json!({"minimum_fee_sats":2_630_000,"maximum_fee_sats":2_630_000})
+            );
+        } else {
+            assert_eq!(rows[0]["mixed"], Value::Null);
+            assert_eq!(visits, 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn cpfp_poll_tracks_reservations() {
+    let state = testnet_state();
+    let (wif, address, _) = multi_key_identity(41);
+    let p = payment_with_rate(&state, &address, true, false, 2_000).await;
+    let mut chain = state.chain.lock().await;
+    let smaller = chain.mint_to_address(&address, 8_546).unwrap();
+    chain.mint_to_address(&address, 7_000).unwrap();
+    chain.mint_to_address(&address, 6_000).unwrap();
+    let larger = chain.mint_to_address(&address, 20_000).unwrap();
+    let distribution = chain.genesis_block().transactions[1].txid();
+    assert!(smaller < distribution && distribution < larger);
+
+    let mut pool = state.mempool.lock().await;
+    let (before, visits) = poll(&chain, &pool, &address, &p);
+    let mut spend = p.clone();
+    spend.inputs[0].prev_txid = larger;
+    spend.outputs.truncate(1);
+    spend.outputs[0].value = 19_000;
+    let coin = chain.get_utxo(&larger, 0).unwrap();
+    let spend = vtorrent_wallet::tx_builder::sign_custom_transaction(
+        spend,
+        std::slice::from_ref(coin),
+        &wif,
+    )
+    .unwrap();
+    pool.admit_with_chain_fee(&chain, spend.clone()).unwrap();
+    let (reserved, reserved_visits) = poll(&chain, &pool, &address, &p);
+    pool.remove_transaction(&spend.txid());
+    let (after, after_visits) = poll(&chain, &pool, &address, &p);
+    assert_eq!(after, before);
+    for (rows, maximum) in [(&before, 20_454), (&reserved, 9_000)] {
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        for vout in 0..2 {
+            assert_eq!(rows[vout]["vout"], vout);
+            assert_eq!(rows[vout]["mixed"]["maximum_fee_sats"], maximum);
+            assert!(rows[vout].get("minimum_fee_sats").is_none());
+        }
+    }
+    let limit = chain.best_height() as usize + chain.genesis_block().transactions.len();
+    for count in [visits, reserved_visits, after_visits] {
+        assert!(
+            (1..=limit).contains(&count),
+            "visited {count} entries, limit {limit}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn cpfp_high_parent_rate_cannot_offer_impossible_compressed_child() {
     let state = testnet_state();

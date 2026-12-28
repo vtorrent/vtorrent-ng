@@ -190,6 +190,11 @@ fn fee_range(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ELIGIBILITY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn eligible_outputs(
     chain: &Chain,
     pool: &Mempool,
@@ -206,6 +211,8 @@ pub fn eligible_outputs(
     let parent_bytes = parent.serialized_size() as u128;
     let mut largest: HashMap<&[u8], u64> = HashMap::new();
     for coin in chain.get_utxo_set().values() {
+        #[cfg(test)]
+        ELIGIBILITY_VISITS.set(ELIGIBILITY_VISITS.get() + 1);
         if scripts.contains_key(&coin.script_pubkey) && available(chain, pool, coin) {
             let value = largest.entry(&coin.script_pubkey).or_default();
             *value = (*value).max(coin.value);
