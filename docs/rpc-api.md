@@ -352,7 +352,9 @@ signed child before offering an output.
 
 ### POST /api/v1/wallet/cpfp
 
-Send the same `txid`, `vout`, and `fee_sats` with `quote_id`, `confirm: true`,
+Repeat the preview's `txid`, `vout`, `fee_sats`, and `allow_confirmed_input`
+(default `false`). If you opted in, send `allow_confirmed_input: true` again
+even if the preview used only one input. Include `quote_id`, `confirm: true`,
 `passphrase`, and `otp_code` if 2FA is enabled. The server authenticates
 the key that owns the output, consumes the quote, and rechecks the pending
 parent and competing spends before signing. A failed signing or admission
