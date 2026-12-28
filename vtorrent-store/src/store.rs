@@ -1,5 +1,10 @@
 //! Core block and UTXO store backed by redb.
 
+pub mod checkpoint;
+#[cfg(test)]
+#[path = "store/checkpoint/tests.rs"]
+mod checkpoint_tests;
+
 use crate::error::{Result, StoreError};
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::path::Path;
