@@ -317,7 +317,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,712 passed, 0 failed, 15 ignored across 79 targets** at `145e7807`.
+  **2,718 passed, 0 failed, 15 ignored across 80 targets** at `2a252433`.
 - Ten [historical fee](fee-market-design.md#fee-estimates) tests cover deadlines,
   fallback, sync, expiry, CPFP, restart, and RPC reporting. The HTTP test uses
   21 signed payments across three heights and checks that the recommended
@@ -333,20 +333,23 @@ claim more than the shipped code.
   the seven run the compiled CLI against temporary databases, including
   missing and locked stores. The fixtures do not exercise a reward that
   depends on a changed rate or a legitimate nonempty legacy claim table.
-- Eight wallet CPFP RPC tests cover exact fees, additional keys, authentication,
+- Nine wallet CPFP RPC tests cover exact fees, additional keys, authentication,
   expiry, replay, competing spends, parent confirmation, the signed fee ceiling,
   high-rate parent eligibility, admission rejection and relay queue failure.
-  The CLI parser test requires an
-  exact fee and rejects credential flags.
-- The 12 node CPFP tests cover signed admission, package priority and block order,
+  They also check opt-in, selection changes, fee gaps and a 546-sat return.
+  The CLI parser requires an exact fee and rejects credential flags. A compiled
+  CLI test checks the preview's extra outpoint and total against a loopback fixture.
+- The 16 node CPFP policy tests cover signed admission, package priority and block order,
   atomic replacement, capacity limits, expiry, confirmation, restart, and
-  reorg recovery with competing payments and a raised fee floor. Activity
+  reorg recovery with competing payments and a raised fee floor. Mixed tests
+  exercise both input orders and in-memory revalidation. Persisted reload and
+  parent rollback tests use single-input children. Activity
   reports the child fee as a net debit before and after parent confirmation.
 - The desktop CPFP regtest covers non-default key selection, HTTP quote
   separation, wallet reopening, node identity changes, rejection of a stale
   parent, and revocation after TOTP verification while admission waits.
-  Six UI tests cover selection, edits, expiry, delayed responses, dismissal
-  during submission and fresh previews after errors. Chromium checks at
+  Nine UI tests cover selection, edits, expiry, delayed responses, mixed funding,
+  fee gaps, receipt acknowledgment and fresh previews after errors. Chromium checks at
   375, 768 and 1440 pixels used synthetic wallet and IPC responses.
 - Wallet rescan tests cover confirmation, unlock, sync and concurrency checks,
   range bounds, replacement of the pinned tip, and a spend of an earlier output.
@@ -441,7 +444,7 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **402 tests across 55 files**, including the earnings summary/CSV helper, period
+- Frontend: **405 tests across 55 files**, including the earnings summary/CSV helper, period
   statement panel, Activity full-history exports, browser/desktop private save
   flow, Discover local favorites/watchlist persistence and filters, watch-only
   balance separation/management and selector filtering, watch-only xpub
@@ -474,7 +477,7 @@ claim more than the shipped code.
   commands, startup reconciliation, the removal guard, the stop/app-exit
   flush, creator/tracker/adopt command validation, stale tracker cleanup, and
   persisted settlement limits.
-- UI: **402 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+- UI: **405 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
   chunk warnings only), including the period statement, Activity export,
   Discover favorites/watchlist, watch-only settings/balance/count separation
   and xpub management, HD wallet setup/restore/generate/scan and xpub export,

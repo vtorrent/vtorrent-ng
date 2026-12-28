@@ -91,7 +91,7 @@ capability gaps and their priorities.
 | `dex-orderbook-design.md` | — | price-time priority, partial fills |
 | `privacy-design.md` | — | Dandelion++, strict onion-only, PEX/torrent hardening |
 | `name-service-design.md` | op-return | **PARTIAL** (`24ea0a72`, `4a4ee1e2`, `287a1eec`): `.vtr` OP_RETURN registry, resolver, register/update RPC, contact names and send resolution shipped; desktop name panel shipped; pricing/auctions and punycode deferred |
-| `fee-market-design.md` | — | **PARTIAL** (`145e7807`): advisory estimates use local confirmation history with mempool fallback. Single-pair CPFP and exact-fee acceleration are available through RPC, CLI, and desktop Activity. Automatic wallet fees remain unchanged. Mixed-input acceleration is pending. |
+| `fee-market-design.md` | — | **PARTIAL** (`2a252433`): exact-fee CPFP through RPC, CLI, and desktop Activity can use one optional confirmed coin at the same address. Local confirmation history remains advisory with mempool fallback. Automatic wallet fees remain unchanged. |
 
 ## 8. Dependency highlights
 

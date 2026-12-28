@@ -320,11 +320,18 @@ parent must be pending locally, have confirmed inputs, and have no pending
 child on any output. The wallet accepts its primary and additional hot keys.
 Watch-only addresses and Q outputs are ineligible.
 
+`allow_confirmed_input` defaults to `false`. Set it to `true` on both requests
+to allow one confirmed coin at the same address if the pending amount alone
+would leave less than 546 sats. The wallet chooses the smallest sufficient
+eligible coin. The preview reserves neither input. A changed selection at
+confirmation requires a new quote.
+
 `fee_sats` is the exact child fee. It must cover the 1,000-sat minimum and
 the dynamic relay floor, raise the combined fee rate, and leave at least
 546 sats. The child rate cannot exceed 10,000 sats per serialized byte.
-The estimate uses an upper bound on signed size. Confirmation checks the
-actual size and rejects an excessive fee without changing it.
+Preview uses the longest supported signed size for the minimum fee and the
+shortest for the ceiling. This can reject a high fee that an older server
+would quote. Confirmation checks the actual size and never adjusts the fee.
 
 The response echoes the selection and includes `address`, `input_sats`,
 `return_sats`, `parent_fee_sats`, `parent_bytes`, `parent_signals_rbf`,
@@ -332,6 +339,10 @@ The response echoes the selection and includes `address`, `input_sats`,
 and `expires_at` (Unix seconds). A replacement can invalidate the child
 even if the parent does not signal RBF. Quotes expire after five minutes.
 The wallet holds up to 64 active quotes and clears them on lock.
+
+In both preview and receipt, `input_sats` is the pending amount.
+`confirmed_input` is `null` or an object with `txid`, `vout`, and `value_sats`.
+`total_input_sats` includes both amounts and equals `fee_sats` plus `return_sats`.
 
 The [desktop Activity panel](fee-market-design.md#desktop-activity) uses
 native wallet authentication and its own quote store. A desktop quote ID
@@ -360,7 +371,8 @@ vtorrent-cli accelerate "$TXID" 0 --fee-sats 9000
 vtorrent-cli accelerate "$TXID" 0 --fee-sats 9000 --confirm "$QUOTE_ID"
 ```
 
-Review the return address, amount, fee, and warning before confirmation.
+For supplemental funding, append `--allow-confirmed-input` to both commands.
+Review the extra outpoint, total, return address, amount, fee, and warning before confirmation.
 Use `--json` before `accelerate` for the full response.
 
 ### POST /api/v1/wallet/send

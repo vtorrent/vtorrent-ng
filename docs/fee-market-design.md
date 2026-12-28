@@ -56,9 +56,12 @@ can lose observations. Neither condition changes transaction admission.
 ## Child-pays-for-parent
 
 The parent must already be in the local mempool and spend confirmed outputs.
-Both transactions must be standard transfers. The child must have one input
-that spends a P2PKH output of the parent. The node verifies the signature and
-computes the fee from that output. It accepts at most one pending child per
+Both transactions must be standard transfers. The child spends one P2PKH
+output of the parent. It may also spend one confirmed coin with the same
+P2PKH script. The node accepts either input order, checks each signature,
+and subtracts the outputs from the sum of the inputs to calculate the fee.
+It rejects a supplemental coin locked by a vote or expired at the next block.
+It accepts at most one pending child per
 parent and rejects grandchildren. Each transaction must independently pay at
 least 1,000 sats and meet the dynamic fee floor at admission.
 
@@ -90,6 +93,11 @@ conflict's rate by at least one sat per byte, and its absolute fee must cover
 each direct conflict's fee. The node drops the replaced entry and its
 dependents only after the replacement passes admission.
 
+While the parent is pending, a mixed child cannot replace an unrelated
+payment spending its extra coin. It can replace a child spending the same
+pending outpoint under the rules above. If a block spends the extra coin
+elsewhere, the child leaves the pool and a valid parent stays.
+
 ## Wallet acceleration
 
 Use `vtorrent-cli accelerate <txid> <vout> --fee-sats N` to preview an
@@ -98,6 +106,14 @@ Review the fee and return amount, then repeat with `--confirm <quote_id>`
 within five minutes. The [RPC reference](rpc-api.md#post-apiv1walletcpfpquote)
 lists the fee limits, authentication requirements, and relay outcomes.
 
+If the pending output cannot cover the fee and leave 546 sats, add
+`--allow-confirmed-input` to both commands. The wallet chooses the smallest
+sufficient unspent confirmed coin at that address, breaking ties by transaction
+ID bytes and then output index. It still uses one input whenever possible.
+For example, a 1,000-sat pending output plus an 8,546-sat coin pays a 9,000-sat
+fee and returns 546 sats. Check the extra outpoint and the total before signing.
+The extra coin stays reserved while the child is pending.
+
 ### Desktop Activity
 
 Unlock the wallet, then open a **Pending** or **Broadcast** payment in
@@ -105,7 +121,10 @@ Activity. The wallet checks the local mempool for an eligible output.
 If **Accelerate** appears, choose
 the output when there is more than one. Both incoming payments and change
 can qualify. Enter the exact child fee in whole sats and choose **Preview payment**.
-Check the return address, amount, combined rate and expiry.
+The option **Allow one confirmed coin from this address if needed** starts
+unchecked. It shows a separate fee range. A small output may qualify only
+with this option. Fees between the ranges are unavailable. Check both input
+amounts when present, the return address, amount, combined rate and expiry.
 
 The desktop uses the longest supported signed size to calculate the minimum
 fee and the shortest to enforce the rate ceiling. This can exclude a fee
@@ -113,11 +132,12 @@ that would fit a particular signature. If the range is empty for every
 output, the wallet hides the action.
 
 Confirm the fee with your wallet passphrase and any enabled authenticator
-code. Editing the output or fee requires a fresh preview. Quotes expire
+code. Editing the output, fee or funding option requires a fresh preview. Quotes expire
 after five minutes. Locking or reopening the wallet, restoring a backup or
 restarting the node invalidates them. Desktop and HTTP quotes are separate.
 
-The receipt shows the child ID, combined rate and relay status. If relay
+The receipt shows the child ID, amounts, combined rate and relay status.
+Dismiss it before accelerating another payment. If relay
 was unavailable, the child is already in the local mempool. Do not submit
 again. If the result is unclear, check Activity before retrying. The wallet
 requires a fresh output lookup and preview. The pending self-payment shows
@@ -126,10 +146,10 @@ the fee as the net debit. Its returned funds are not additional income.
 ## Limits and follow-up work
 
 The node accepts individual transactions in dependency order. It does not
-negotiate package relay. Mixed-input acceleration and automatic wallet use
-of historical estimates remain separate work.
+negotiate package relay. Older peers may decline mixed children while the
+parent is pending. Automatic wallet fees remain independent of history.
 
-See the [approved policy](superpowers/specs/2026-12-27-cpfp-node-policy-design.md)
+See the [mixed-input policy](superpowers/specs/2026-12-28-mixed-input-cpfp-design.md)
 and the [RPC reference](rpc-api.md#mempool). Run the signed policy tests with
 `cargo test --offline --locked -p vtorrent-node --lib cpfp`.
 
