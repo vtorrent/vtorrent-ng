@@ -85,6 +85,7 @@ pub async fn faucet(
             .get_block_at_height(height)
             .cloned()
             .ok_or_else(|| RpcError::Internal(format!("Minted block at height {} not found immediately after mint — chain state inconsistent", height)))?;
+        state.mempool.lock().await.observe_block(&block, false, &[]);
         (txid, height, block)
     };
 

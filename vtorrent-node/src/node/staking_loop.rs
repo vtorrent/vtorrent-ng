@@ -183,6 +183,11 @@ impl Node {
                 }
                 let result = chain.add_block((*block_arc).clone())?;
                 if let BlockAcceptance::MainChain { utxos_removed, .. } = &result {
+                    mp.observe_block(
+                        &block_arc,
+                        chain.best_height() < self.peer_manager.network_best_height(),
+                        &confirmed,
+                    );
                     mp.handle_confirmed_block(&confirmed, utxos_removed);
                 }
                 tracing::info!(

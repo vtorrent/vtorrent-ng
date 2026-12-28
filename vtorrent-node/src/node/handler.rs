@@ -293,10 +293,10 @@ pub(crate) async fn handle_block(
                 Ok(BlockAcceptance::MainChain { utxos_removed, .. }) => {
                     let confirmed: Vec<_> =
                         block_arc.transactions.iter().map(|tx| tx.txid()).collect();
-                    node.mempool
-                        .lock()
-                        .await
-                        .handle_confirmed_block(&confirmed, utxos_removed);
+                    let syncing = chain.best_height() < node.peer_manager.network_best_height();
+                    let mut pool = node.mempool.lock().await;
+                    pool.observe_block(&block_arc, syncing, &confirmed);
+                    pool.handle_confirmed_block(&confirmed, utxos_removed);
                 }
                 Ok(BlockAcceptance::Reorg {
                     rolled_back_txs, ..

@@ -71,6 +71,24 @@ fn ids(pool: &Mempool) -> Vec<[u8; 32]> {
 }
 
 #[test]
+fn history_signed_payments() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let original = funded(&mut chain, 2000);
+    let replacement = spend(original.inputs[0].prev_txid, 90000);
+    let mut pool = Mempool::new(100);
+    for tx in [p.clone(), p, c, original, replacement] {
+        pool.admit_with_chain_fee(&chain, tx).unwrap();
+    }
+    for _ in 0..6 {
+        crate::testnet::build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+    }
+    assert_eq!(pool.history.outcomes(), (1, 1));
+    pool.handle_reorg(&chain, &[]);
+    assert_eq!(pool.history.outcomes(), (0, 0));
+}
+
+#[test]
 fn cpfp_activity() {
     let mut chain = Chain::new_regtest_fast().unwrap();
     let (p, c) = pair(&mut chain);

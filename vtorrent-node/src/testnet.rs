@@ -106,6 +106,7 @@ pub fn build_testnet_block(
         }
         Err(error) => return Err(TestnetBlockError::Chain(error.to_string())),
     }
+    mempool.observe_block(&block, false, &included);
     mempool.handle_confirmed_block(&included, &[]);
     Ok((block, height))
 }

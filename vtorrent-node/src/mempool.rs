@@ -23,7 +23,9 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
+mod history;
 mod packages;
+pub use history::{Confidence, FeeEstimate};
 use packages::Rate;
 
 #[cfg(test)]
@@ -65,6 +67,7 @@ impl MempoolEntry {
 /// The transaction mempool with fee market and RBF support.
 #[derive(Clone)]
 pub struct Mempool {
+    history: history::History,
     /// Transactions indexed by txid.
     entries: HashMap<[u8; 32], MempoolEntry>,
     /// Legacy-claim addresses currently in the mempool, mapped to the claim
@@ -100,6 +103,7 @@ impl Mempool {
     pub fn with_byte_limit(max_size: usize, max_bytes: u64) -> Self {
         Self {
             entries: HashMap::new(),
+            history: Default::default(),
             pending_claims: HashMap::new(),
             spent_inputs: HashMap::new(),
             max_size,
@@ -349,6 +353,7 @@ impl Mempool {
         chain: &crate::chain::Chain,
         rolled_back_txs: &[Transaction],
     ) {
+        self.history = Default::default();
         // Revalidate without applying today's admission floor to survivors.
         // A newly confirmed parent can disappear while its child stays valid.
         let invalid: HashSet<_> = self
@@ -380,17 +385,17 @@ impl Mempool {
             .filter(|tx| !tx.is_coinbase() && !tx.is_coinstake())
             .partition(|tx| chain.compute_tx_fee(tx).is_some());
         for tx in roots {
-            let _ = self.admit_with_chain_fee(chain, tx.clone());
+            let _ = self.readmit(chain, tx.clone());
         }
         for (id, tx, received_at) in retry {
-            if self.pending_output(&tx).is_some() && self.admit_with_chain_fee(chain, tx).is_ok() {
+            if self.pending_output(&tx).is_some() && self.readmit(chain, tx).is_ok() {
                 if let Some(entry) = self.entries.get_mut(&id) {
                     entry.received_at = received_at;
                 }
             }
         }
         for tx in dependents {
-            let _ = self.admit_with_chain_fee(chain, tx.clone());
+            let _ = self.readmit(chain, tx.clone());
         }
     }
 
@@ -528,10 +533,23 @@ impl Mempool {
         chain: &crate::chain::Chain,
         tx: Transaction,
     ) -> Result<u64> {
+        self.admit(chain, tx, true)
+    }
+
+    /// Revalidate a restored transaction without fabricating a new arrival.
+    pub fn readmit(&mut self, chain: &crate::chain::Chain, tx: Transaction) -> Result<u64> {
+        self.admit(chain, tx, false)
+    }
+
+    fn admit(&mut self, chain: &crate::chain::Chain, tx: Transaction, live: bool) -> Result<u64> {
         let txid = tx.txid();
         let fee = self.verified_fee(chain, &tx)?;
+        let fresh = live && !self.entries.contains_key(&txid);
         match self.add_transaction_with_fee(tx, fee) {
             Ok(()) => {
+                if fresh {
+                    self.track_admission(chain, txid);
+                }
                 tracing::info!(
                     txid = %hex::encode(txid),
                     fee_sats = %fee,
@@ -756,7 +774,7 @@ impl Mempool {
     /// returns the minimum for every target.
     ///
     /// Note: this is mempool-derived, not block-history-derived; a full
-    /// estimator over recent blocks is a documented follow-up.
+    /// estimator is available through `advisory_fees`.
     pub fn fee_estimates(&self) -> Vec<(u32, u64)> {
         let mut rates: Vec<u64> = self.entries.values().map(|e| e.fee_rate()).collect();
         rates.sort_unstable();
@@ -782,6 +800,7 @@ impl Mempool {
 
     /// Remove an entry from both the tx map and the spent-input index.
     fn remove_entry(&mut self, txid: &[u8; 32]) {
+        self.history.removed(txid);
         if let Some(entry) = self.entries.remove(txid) {
             for input in &entry.tx.inputs {
                 self.spent_inputs
