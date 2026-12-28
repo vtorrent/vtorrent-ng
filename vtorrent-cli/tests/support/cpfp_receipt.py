@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import termios
+import time
 
 
 def timeout(_signum, _frame):
@@ -22,6 +23,11 @@ def answer(terminal, prompt, value):
     while prompt not in text:
         text += terminal.read(1024)
         assert len(text) < 4096, "unexpected terminal output"
+    # rpassword writes the prompt before switching off echo.
+    deadline = time.monotonic() + 2
+    while termios.tcgetattr(terminal)[3] & termios.ECHO:
+        assert time.monotonic() < deadline, "CLI did not disable terminal echo"
+        time.sleep(0.002)
     terminal.write(value.encode() + b"\n")
     return text
 
@@ -56,10 +62,7 @@ def check_receipt(binary, queued):
     master, slave = os.openpty()
     with os.fdopen(master, "r+b", buffering=0) as terminal, os.fdopen(slave, "r+b", buffering=0) as tty, \
             socket.create_server(("127.0.0.1", 0)) as server:
-        # The prompt can arrive before rpassword switches off echo.
-        attrs = termios.tcgetattr(tty)
-        attrs[3] &= ~termios.ECHO
-        termios.tcsetattr(tty, termios.TCSANOW, attrs)
+        assert termios.tcgetattr(tty)[3] & termios.ECHO
         args = [binary, "--rpc-url", f"http://127.0.0.1:{server.getsockname()[1]}",
                 "accelerate", parent, "2", "--fee-sats", "9000",
                 "--allow-confirmed-input", "--confirm", quote]
@@ -72,6 +75,7 @@ def check_receipt(binary, queued):
             prompts += answer(terminal, b"TOTP code (blank if disabled): ", code)
             confirm(server, expected, receipt)
             assert proc.wait(timeout=5) == 0, "confirmation did not succeed"
+            assert termios.tcgetattr(tty)[3] & termios.ECHO, "CLI did not restore terminal echo"
             assert not select.select([server], [], [], 0)[0], "unexpected second RPC"
             output = b""
             while select.select([terminal], [], [], 0)[0]:
@@ -84,11 +88,15 @@ def check_receipt(binary, queued):
 
     assert all(value.encode() not in prompts + output for value in (password, code))
     lines = output.decode().splitlines()
-    assert f"Parent {parent}:2 (1000 sats fee, 200 bytes, signals RBF: false)" in lines
-    assert f"Inputs: pending output: 1000 sats, confirmed coin {extra}:3 (8546 sats)" in lines
-    assert "Spend 9546 sats, pay 9000 sats in fees, return 546 sats to Vfixture" in lines
-    assert f"Admitted child {child} (440 bytes), combined rate 15.625 sat/byte" in lines
-    assert f"Relay queued: {str(queued).lower()}" in lines, "incorrect relay result"
+    for label, value in [
+        ("Parent", f"{parent}:2 (1000 sats fee, 200 bytes, signals RBF: false)"),
+        ("Inputs:", f"pending output: 1000 sats, confirmed coin {extra}:3 (8546 sats)"),
+        ("Spend", "9546 sats, pay 9000 sats in fees, return 546 sats to Vfixture"),
+        ("Admitted child", f"{child} (440 bytes), combined rate 15.625 sat/byte"),
+        ("Relay queued:", str(queued).lower()),
+    ]:
+        matching = [line for line in lines if line.startswith(label + " ")]
+        assert matching == [f"{label} {value}"], f"missing, duplicate or incorrect {label} line"
     assert b"Preview only" not in output and b"Estimated combined rate" not in output
 
 
