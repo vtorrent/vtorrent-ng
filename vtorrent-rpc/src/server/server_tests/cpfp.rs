@@ -10,6 +10,15 @@ async fn parent(state: &AppState, address: &str) -> Transaction {
 }
 
 async fn payment(state: &AppState, address: &str, split: bool) -> Transaction {
+    payment_with_rate(state, address, split, false).await
+}
+
+async fn payment_with_rate(
+    state: &AppState,
+    address: &str,
+    split: bool,
+    high_rate: bool,
+) -> Transaction {
     let (wif, source, _) = multi_key_identity(37);
     let mut chain = state.chain.lock().await;
     chain.mint_to_address(&source, 10_000_000).unwrap();
@@ -26,6 +35,9 @@ async fn payment(state: &AppState, address: &str, split: bool) -> Transaction {
         tx.outputs[0].value /= 2;
         tx.outputs.push(tx.outputs[0].clone());
     }
+    if high_rate {
+        tx.outputs[0].value = utxo.value - (tx.serialized_size() as u64 + 105) * 9900;
+    }
     let tx = vtorrent_wallet::tx_builder::sign_custom_transaction(tx, &[utxo], &wif).unwrap();
     state
         .mempool
@@ -34,6 +46,21 @@ async fn payment(state: &AppState, address: &str, split: bool) -> Transaction {
         .admit_with_chain_fee(&chain, tx.clone())
         .unwrap();
     tx
+}
+
+#[tokio::test]
+async fn cpfp_high_parent_rate_cannot_offer_impossible_compressed_child() {
+    let state = testnet_state();
+    let address = multi_key_identity(41).1;
+    let p = payment_with_rate(&state, &address, false, true).await;
+    let chain = state.chain.lock().await;
+    let pool = state.mempool.lock().await;
+    let rate = chain.compute_tx_fee(&p).unwrap() / p.serialized_size() as u64;
+    assert!((9500..10000).contains(&rate));
+    assert!(p.outputs[0].value > 5_000_000);
+    assert!(
+        crate::cpfp::eligible_outputs(&chain, &pool, &[address], &hex::encode(p.txid())).is_empty()
+    );
 }
 
 fn request(tx: &Transaction) -> Value {

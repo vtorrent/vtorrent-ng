@@ -49,7 +49,17 @@ pub async fn quote_cpfp(state: State<'_, AppState>, selection: Selection) -> Res
     let pool = handle.rpc_state.mempool.lock().await;
     let _selection = state.lock_wallet_selection()?;
     let now = now_secs();
-    let quote = cpfp::preview(&chain, &pool, &addresses(&state)?, &selection, now)?;
+    let owners = addresses(&state)?;
+    let output = cpfp::eligible_outputs(&chain, &pool, &owners, &selection.txid)
+        .into_iter()
+        .find(|output| output.vout == selection.vout)
+        .ok_or_else(stale)?;
+    if !(output.minimum_fee_sats..=output.maximum_fee_sats).contains(&selection.fee_sats) {
+        return Err(TauriError::InvalidInput(
+            "Fee outside the current safe range. Check the output again.".into(),
+        ));
+    }
+    let quote = cpfp::preview(&chain, &pool, &owners, &selection, now)?;
     let mut store = state.cpfp.lock().map_err(|_| stale())?;
     if store.node != Some(handle.start_time) {
         store.quotes.clear();

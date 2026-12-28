@@ -141,6 +141,7 @@ pub struct EligibleOutput {
     pub address: String,
     pub value_sats: u64,
     pub minimum_fee_sats: u64,
+    pub maximum_fee_sats: u64,
 }
 
 pub fn eligible_outputs(
@@ -164,13 +165,18 @@ pub fn eligible_outputs(
         .filter_map(|(index, output)| {
             let address = scripts.get(&output.script_pubkey)?;
             let vout = index as u32;
-            let size = (unsigned_child(txid, vout, output.script_pubkey.clone(), 0)
-                .serialized_size()
-                + MAX_SCRIPT_SIG) as u128;
+            let unsigned =
+                unsigned_child(txid, vout, output.script_pubkey.clone(), 0).serialized_size();
+            let size = (unsigned + MAX_SCRIPT_SIG) as u128;
+            // A shorter signature raises the rate. Bound the ceiling with two
+            // pushes, the shortest DER signature, sighash byte and compressed key.
+            let shortest = unsigned + 1 + 8 + 1 + 1 + 33;
+            let maximum =
+                (MAX_RATE * shortest as u128).min(u128::from(output.value.saturating_sub(546)));
             let minimum = u128::from(MIN_RELAY_FEE)
                 .max(u128::from(pool.min_fee_rate()) * size)
                 .max(u128::from(fee) * size / parent_bytes + 1);
-            if minimum > MAX_RATE * size || minimum + 546 > u128::from(output.value) {
+            if minimum > maximum {
                 return None;
             }
             Some(EligibleOutput {
@@ -178,6 +184,7 @@ pub fn eligible_outputs(
                 address: address.to_string(),
                 value_sats: output.value,
                 minimum_fee_sats: minimum as u64,
+                maximum_fee_sats: maximum as u64,
             })
         })
         .collect()

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { describeError, tauriInvoke } from '../api'
 import { useWallet } from '../hooks/useWallet'
 
-type Output = { vout: number; address: string; value_sats: number; minimum_fee_sats: number }
+type Output = { vout: number; address: string; value_sats: number; minimum_fee_sats: number; maximum_fee_sats: number }
 type Quote = {
   quote_id: string
   txid: string
@@ -16,28 +16,30 @@ type Quote = {
   warning: string
 }
 export type Receipt = { child_txid: string; package_sat_per_byte: number; relay_queued: boolean }
-type Props = { txid: string; onReceipt: (result: Receipt) => void }
-type Step = { kind: 'idle' | 'editing' | 'previewing' | 'submitting' } | { kind: 'review'; quote: Quote }
+export type Confirmation = Pick<Quote, 'txid' | 'vout' | 'fee_sats' | 'quote_id'> & {
+  confirm: true; passphrase: FormDataEntryValue | null; otp_code: FormDataEntryValue | null
+}
+type Props = { txid: string; onConfirm: (request: Confirmation) => void }
+type Step = { kind: 'idle' | 'editing' | 'previewing' } | { kind: 'review'; quote: Quote }
 
 export function Acceleration(props: Props) {
   const { isUnlocked, has2FA, defaultAddress } = useWallet()
   return isUnlocked ? <Editor key={defaultAddress} {...props} has2FA={has2FA} /> : null
 }
 
-function Editor({ txid, onReceipt, has2FA }: Props & { has2FA: boolean }) {
+function Editor({ txid, onConfirm, has2FA }: Props & { has2FA: boolean }) {
   const [outputs, setOutputs] = useState<Output[]>([])
   const [index, setIndex] = useState('')
   const [fee, setFee] = useState('')
   const [step, setStep] = useState<Step>({ kind: 'idle' })
   const [message, setMessage] = useState('')
   const [lookupFailed, setLookupFailed] = useState(false)
-  const [revision, setRevision] = useState(0)
   const busy = useRef(false)
   const request = useRef(0)
   const selected = outputs.find(o => String(o.vout) === index)
   const sats = Number(fee)
   const valid = selected && /^\d+$/.test(fee) && Number.isSafeInteger(sats) &&
-    sats >= selected.minimum_fee_sats && sats <= selected.value_sats - 546
+    sats >= selected.minimum_fee_sats && sats <= selected.maximum_fee_sats
 
   useEffect(() => {
     let active = true
@@ -71,7 +73,7 @@ function Editor({ txid, onReceipt, has2FA }: Props & { has2FA: boolean }) {
     void lookup()
     const timer = setInterval(lookup, 15000)
     return () => { active = false; clearInterval(timer) }
-  }, [txid, revision])
+  }, [txid])
 
   useEffect(() => {
     if (step.kind !== 'review') return
@@ -109,26 +111,14 @@ function Editor({ txid, onReceipt, has2FA }: Props & { has2FA: boolean }) {
     }
   }
 
-  async function submit(form: HTMLFormElement) {
+  function submit(form: HTMLFormElement) {
     if (step.kind !== 'review' || busy.current || Date.now() >= step.quote.expires_at * 1000) return
     busy.current = true
     const { quote_id, vout, fee_sats } = step.quote
     const data = new FormData(form)
     form.reset()
-    setStep({ kind: 'submitting' })
-    try {
-      const receipt = await tauriInvoke<Receipt>('confirm_cpfp', { request: {
-        txid, vout, fee_sats, quote_id, confirm: true,
-        passphrase: data.get('passphrase'), otp_code: data.get('otp_code'),
-      } })
-      onReceipt(receipt)
-    } catch (error) {
-      busy.current = false
-      setOutputs([])
-      setStep({ kind: 'idle' })
-      setMessage(`${describeError(error, 'Could not confirm the result.')} Check Activity before retrying.`)
-      setRevision(value => value + 1)
-    }
+    onConfirm({ txid, vout, fee_sats, quote_id, confirm: true,
+      passphrase: data.get('passphrase'), otp_code: data.get('otp_code') })
   }
 
   if (!outputs.length && !message && !lookupFailed) return null
@@ -137,7 +127,7 @@ function Editor({ txid, onReceipt, has2FA }: Props & { has2FA: boolean }) {
     {message && <p role="alert" className="text-amber-300">{message}</p>}
     {outputs.length > 0 && (step.kind === 'idle' ? (
       <button className="btn-secondary w-full" onClick={edit}>Accelerate</button>
-    ) : step.kind === 'submitting' ? <p role="status">Submitting payment…</p> : (
+    ) : (
       <div className="rounded-lg bg-navy-800 p-4 space-y-3">
         <h3 className="font-semibold text-white">Accelerate payment</h3>
         <label className="block">Wallet output
@@ -150,7 +140,7 @@ function Editor({ txid, onReceipt, has2FA }: Props & { has2FA: boolean }) {
         <label className="block">Child fee (sats)
           <input className="input-field w-full mt-1" inputMode="numeric" value={fee} onChange={event => { edit(); setFee(event.target.value) }} />
         </label>
-        {selected && <p className="text-xs">Minimum {selected.minimum_fee_sats} sats. Leave at least 546 sats.</p>}
+        {selected && <p className="text-xs">Fee range: {selected.minimum_fee_sats} to {selected.maximum_fee_sats} sats. Leave at least 546 sats.</p>}
         {step.kind === 'review' ? (
           <form className="space-y-3" onSubmit={event => { event.preventDefault(); void submit(event.currentTarget) }}>
             <p>Parent fee: {step.quote.parent_fee_sats} sats. Child fee: {step.quote.fee_sats} sats.</p>

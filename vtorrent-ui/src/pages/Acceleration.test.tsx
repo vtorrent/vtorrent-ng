@@ -11,7 +11,7 @@ vi.mock('../api', async importOriginal => ({ ...await importOriginal<typeof impo
 vi.mock('../hooks/useNode', () => ({ useActivity: () => ({ data: [activity], refresh: vi.fn() }) }))
 vi.mock('../hooks/useWallet', () => ({ formatVTR: String, useWallet: () => ({ isUnlocked: true, has2FA: true }) }))
 
-const output = { address: 'Vreturn', vout: 1, value_sats: 500000, minimum_fee_sats: 1100 }
+const output = { address: 'Vreturn', vout: 1, value_sats: 500000, minimum_fee_sats: 1100, maximum_fee_sats: 499454 }
 const quote = () => ({ ...output, txid: 'parent', quote_id: 'review', expires_at: Math.floor(Date.now()/1000)+300, fee_sats: 9000, return_sats: 491000, parent_fee_sats: 1000, estimated_package_sat_per_byte: 20, warning: 'Replacement risk' })
 const view = () => <MemoryRouter initialEntries={['/?txid=parent']}><ActivityPage /></MemoryRouter>
 const change = (name: RegExp, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } })
@@ -89,6 +89,31 @@ it('ignores a late quote for a different fee and removes the editor on confirmat
   activity.status = 'confirmed'
   page.rerender(view())
   expect(screen.queryByLabelText(/Child fee/)).toBeNull()
+})
+
+it('keeps submission pending across dismissal and requires a new lookup and preview after rejection', async () => {
+  let reject!: (error: Error) => void
+  let lookup!: (value: unknown) => void
+  ipc.mockResolvedValueOnce(quote())
+    .mockReturnValueOnce(new Promise((_, r) => { reject = r }))
+    .mockReturnValueOnce(new Promise(r => { lookup = r }))
+    .mockResolvedValueOnce(quote())
+  await begin()
+  await review()
+  click(/Confirm/)
+  click(/Close details/)
+  fireEvent.click(screen.getByText('parent'))
+  expect(screen.getByText(/Submitting payment/)).toBeInTheDocument()
+  expect(ipc).toHaveBeenCalledTimes(3)
+  await act(async () => reject(new Error('Disconnected')))
+  expect(screen.getByText(/Check Activity before retrying/)).toBeInTheDocument()
+  expect(screen.queryByText('Accelerate')).toBeNull()
+  await act(async () => lookup([output]))
+  click(/^Accelerate$/)
+  expect(screen.queryByLabelText(/Passphrase/)).toBeNull()
+  change(/Child fee/, '9000')
+  await review()
+  expect(ipc.mock.calls.map(([name]) => name)).toEqual(['cpfp_outputs','quote_cpfp','confirm_cpfp','cpfp_outputs','quote_cpfp'])
 })
 
 it('expires the preview and clears credentials', async () => {

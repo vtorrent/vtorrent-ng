@@ -12,8 +12,8 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react'
-import { describeError, isTauri } from '../api'
-import { Acceleration, type Receipt } from './Acceleration'
+import { describeError, isTauri, tauriInvoke } from '../api'
+import { Acceleration, type Confirmation, type Receipt } from './Acceleration'
 import { formatVTR } from '../hooks/useWallet'
 import { exportWalletStatement, useActivity, type ActivityItem } from '../hooks/useNode'
 import {
@@ -67,7 +67,26 @@ export default function ActivityPage() {
     searchParams.get('txid')
   )
   const [copied, setCopied] = useState(false)
-  const [receipt, setReceipt] = useState<Receipt | null>(null)
+  const [submission, setSubmission] = useState<
+    | { kind: 'pending'; txid: string }
+    | { kind: 'error'; txid: string; message: string }
+    | { kind: 'success'; receipt: Receipt }
+    | null
+  >(null)
+  const receipt = submission?.kind === 'success' ? submission.receipt : null
+  async function confirmPayment(request: Confirmation) {
+    if (submission?.kind === 'pending') return
+    const { txid } = request
+    setSubmission({ kind: 'pending', txid })
+    try {
+      const result = await tauriInvoke<Receipt>('confirm_cpfp', { request })
+      setSubmission({ kind: 'success', receipt: result })
+      setSelectedTxid(current => current === txid ? null : current)
+    } catch (error) {
+      setSubmission({ kind: 'error', txid, message: `${describeError(error, 'Could not confirm the result.')} Check Activity before retrying.` })
+    }
+    refresh()
+  }
   const [exportBusy, setExportBusy] = useState<WalletStatementFormat | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
 
@@ -108,9 +127,10 @@ export default function ActivityPage() {
 
   return (
     <div className="p-6 max-w-4xl mx-auto space-y-5">
+      {submission?.kind === 'error' && !selected && <p role="alert" className="text-amber-300 break-all">{submission.txid}: {submission.message}</p>}
       {receipt && (
         <div role="status" className="rounded-lg border border-vtorrent-800 bg-navy-800 p-4 text-sm text-gray-200">
-          <button className="float-right p-1" aria-label="Dismiss receipt" onClick={() => setReceipt(null)}><X size={16} /></button>
+          <button className="float-right p-1" aria-label="Dismiss receipt" onClick={() => setSubmission(null)}><X size={16} /></button>
           <p>Child admitted locally. {receipt.relay_queued ? 'Relay queued.' : 'Relay unavailable. Do not resubmit.'}</p>
           <p className="font-mono break-all text-xs my-2">{receipt.child_txid}</p>
           <p>Combined rate: {receipt.package_sat_per_byte.toFixed(2)} sat/byte</p>
@@ -343,12 +363,11 @@ export default function ActivityPage() {
               </p>
             )}
 
-            {isTauri() && !error && (selected.status === 'pending' || selected.status === 'broadcast') && (
-              <Acceleration key={selected.txid} txid={selected.txid} onReceipt={result => {
-                setReceipt(result)
-                setSelectedTxid(current => current === selected.txid ? null : current)
-                refresh()
-              }} />
+            {submission?.kind === 'error' && submission.txid === selected.txid && <p role="alert" className="text-amber-300">{submission.message}</p>}
+            {submission?.kind === 'pending' ? (
+              <p role="status" className="text-gray-300">Submitting payment…</p>
+            ) : isTauri() && !error && (selected.status === 'pending' || selected.status === 'broadcast') && (
+              <Acceleration key={selected.txid} txid={selected.txid} onConfirm={confirmPayment} />
             )}
             {selected.status === 'pending' && (
               <p className="text-xs text-amber-300 bg-amber-900/15 border border-amber-800/30 rounded-lg px-3 py-2">

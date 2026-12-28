@@ -584,6 +584,32 @@ async fn desktop_cpfp_session_and_exact_fee() {
         )
     };
     let quote = || quote_cpfp(state.clone(), selection.clone());
+    {
+        use axum::{body::Body, extract::ConnectInfo, http::Request};
+        use tower::ServiceExt;
+        *rpc.wallet_unlock_expiry.write().await = Some(0);
+        *rpc.wallet_change_address.write().await = Some(extra.clone());
+        let request = Request::post("/api/v1/wallet/cpfp/quote")
+            .header("content-type", "application/json")
+            .extension(ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                12345,
+            ))))
+            .body(Body::from(serde_json::to_vec(&selection).unwrap()))
+            .unwrap();
+        let response = vtorrent_rpc::server::build_router(rpc.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let bytes = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(submit(body["quote_id"].as_str().unwrap().to_owned(), pass)
+            .await
+            .is_err());
+    }
     let old = quote().await.unwrap();
     open_wallet(
         state.clone(),
@@ -624,7 +650,7 @@ async fn desktop_cpfp_session_and_exact_fee() {
             .admit_with_chain_fee(&chain, p)
             .unwrap();
     }
-    {
+    let authenticator = {
         let mut guard = state.wallet.lock().unwrap();
         let wallet = guard.as_mut().unwrap();
         let config = wallet.enable_2fa().unwrap();
@@ -633,14 +659,48 @@ async fn desktop_cpfp_session_and_exact_fee() {
         assert!(wallet
             .confirm_pending_2fa(&secret.current_code().unwrap())
             .unwrap());
-    }
+        totp_rs::TOTP::new(
+            totp_rs::Algorithm::SHA1,
+            6,
+            1,
+            30,
+            secret.as_bytes().to_vec(),
+            Some("vTorrent".into()),
+            "test".into(),
+        )
+        .unwrap()
+    };
     let protected = quote().await.unwrap();
     assert!(matches!(
         submit(protected.quote_id, pass).await,
         Err(TauriError::TwoFAFailed)
     ));
     let locked = quote().await.unwrap();
+    let chain_guard = rpc.chain.lock().await;
+    let id = locked.quote_id.clone();
+    let pending = confirm_cpfp(
+        state.clone(),
+        Confirmation {
+            selection: selection.clone(),
+            quote_id: id.clone(),
+            confirm: true,
+            passphrase: zeroize::Zeroizing::new(pass.into()),
+            otp_code: Some(zeroize::Zeroizing::new(
+                authenticator.generate(vtorrent_core::time::now_secs() + 30),
+            )),
+        },
+    );
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("confirmation finished while chain was locked"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(!state.cpfp.lock().unwrap().quotes.contains_key(&id));
     state.revoke_wallet().unwrap();
+    drop(chain_guard);
+    assert!(matches!(pending.await, Err(TauriError::WalletLocked)));
+    assert_eq!(rpc.mempool.lock().await.size(), 1);
     assert!(submit(locked.quote_id, pass).await.is_err());
 }
 
