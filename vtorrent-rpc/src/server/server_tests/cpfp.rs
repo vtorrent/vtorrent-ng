@@ -156,6 +156,44 @@ async fn cpfp_poll_tracks_reservations() {
 }
 
 #[tokio::test]
+async fn cpfp_poll_respects_vote_unlock_height() {
+    let state = testnet_state();
+    let address = multi_key_identity(41).1;
+    let other = multi_key_identity(42).1;
+    let p = payment_with_rate(&state, &address, false, false, 1_000).await;
+    let mut chain = state.chain.lock().await;
+    chain.mint_to_address(&other, 20_000).unwrap();
+    let extra = chain.mint_to_address(&address, 8_546).unwrap();
+    let height = chain.best_height();
+    chain.set_governance_test_activation(0);
+    chain.governance.locked_utxos.insert(
+        (extra, 0),
+        vtorrent_node::governance::VoteLock {
+            txid: extra,
+            vout: 0,
+            unlock_height: height + 2,
+            voter: address.clone(),
+            proposal_id: [0; 8],
+            voting_origin: (extra, 0),
+            voting_value: 8_546,
+            voting_origin_height: height,
+        },
+    );
+    let pool = state.mempool.lock().await;
+    let owners = [address, other];
+    let id = hex::encode(p.txid());
+    assert!(crate::cpfp::eligible_outputs(&chain, &pool, &owners, &id).is_empty());
+    chain.mint_to_address(&owners[1], 10_000).unwrap();
+    let rows = crate::cpfp::eligible_outputs(&chain, &pool, &owners, &id);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].address, owners[0]);
+    assert_eq!(
+        serde_json::to_value(rows).unwrap()[0]["mixed"]["maximum_fee_sats"],
+        9_000
+    );
+}
+
+#[tokio::test]
 async fn cpfp_high_parent_rate_cannot_offer_impossible_compressed_child() {
     let state = testnet_state();
     let address = multi_key_identity(41).1;

@@ -5,6 +5,7 @@ use crate::handlers::{
 use crate::state::AppState;
 use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex;
 use vtorrent_node::{
@@ -195,6 +196,28 @@ thread_local! {
     pub(crate) static ELIGIBILITY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+fn largest_confirmed_inputs<'a>(
+    chain: &'a Chain,
+    pool: &Mempool,
+    scripts: &HashMap<Vec<u8>, &String>,
+) -> HashMap<&'a [u8], u64> {
+    let mut largest: HashMap<&[u8], u64> = HashMap::new();
+    let utxos = chain.get_utxo_set();
+    let mut entries = utxos.range(..);
+    while let Some(((txid, _), coin)) = entries.next() {
+        #[cfg(test)]
+        ELIGIBILITY_VISITS.set(ELIGIBILITY_VISITS.get() + 1);
+        if coin.height == 0 {
+            // Genesis contains only a message and claim markers. Skip all vouts of this txid.
+            entries = utxos.range((Excluded((*txid, u32::MAX)), Unbounded));
+        } else if scripts.contains_key(&coin.script_pubkey) && available(chain, pool, coin) {
+            let value = largest.entry(&coin.script_pubkey).or_default();
+            *value = (*value).max(coin.value);
+        }
+    }
+    largest
+}
+
 pub fn eligible_outputs(
     chain: &Chain,
     pool: &Mempool,
@@ -209,15 +232,7 @@ pub fn eligible_outputs(
         .filter_map(|a| output_script_for_address(a).ok().map(|s| (s, a)))
         .collect();
     let parent_bytes = parent.serialized_size() as u128;
-    let mut largest: HashMap<&[u8], u64> = HashMap::new();
-    for coin in chain.get_utxo_set().values() {
-        #[cfg(test)]
-        ELIGIBILITY_VISITS.set(ELIGIBILITY_VISITS.get() + 1);
-        if scripts.contains_key(&coin.script_pubkey) && available(chain, pool, coin) {
-            let value = largest.entry(&coin.script_pubkey).or_default();
-            *value = (*value).max(coin.value);
-        }
-    }
+    let mut largest = None;
     parent
         .outputs
         .iter()
@@ -227,19 +242,24 @@ pub fn eligible_outputs(
             let vout = index as u32;
             let mut tx = unsigned_child(txid, vout, output.script_pubkey.clone(), 0);
             let single = fee_range(&tx, parent_bytes, fee, pool.min_fee_rate(), output.value, 0);
-            let mixed = largest
-                .get(output.script_pubkey.as_slice())
-                .and_then(|extra| {
-                    tx.inputs.push(tx.inputs[0].clone());
-                    fee_range(
-                        &tx,
-                        parent_bytes,
-                        fee,
-                        pool.min_fee_rate(),
-                        output.value.checked_add(*extra)?,
-                        output.value.saturating_sub(545),
-                    )
-                });
+            tx.inputs.push(tx.inputs[0].clone());
+            let mixed_range = |total| {
+                fee_range(
+                    &tx,
+                    parent_bytes,
+                    fee,
+                    pool.min_fee_rate(),
+                    total,
+                    output.value.saturating_sub(545),
+                )
+            };
+            // Check the signed-size limits before looking for funding.
+            let mixed = mixed_range(u64::MAX).and_then(|_| {
+                let coins =
+                    largest.get_or_insert_with(|| largest_confirmed_inputs(chain, pool, &scripts));
+                let extra = coins.get(output.script_pubkey.as_slice())?;
+                mixed_range(output.value.checked_add(*extra)?)
+            });
             if single.is_none() && mixed.is_none() {
                 return None;
             }
