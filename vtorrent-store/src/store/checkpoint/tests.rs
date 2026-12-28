@@ -13,7 +13,8 @@ fn edit(path: &Path, change: impl FnOnce(&redb::WriteTransaction)) {
     tx.commit().unwrap();
 }
 
-fn tables(path: &Path, include_checkpoint: bool) -> Vec<Vec<(Vec<u8>, Vec<u8>)>> {
+type TableRows = Vec<(Vec<u8>, Vec<u8>)>;
+fn tables(path: &Path, include_checkpoint: bool) -> Vec<TableRows> {
     let db = Database::open(path).unwrap();
     let tx = db.begin_read().unwrap();
     macro_rules! rows {
@@ -68,6 +69,9 @@ fn checkpoint_create_and_replace() {
     let report = run(&path, ReplayMode::Normal, Action::Create, |_, _| {}).unwrap();
     assert_eq!(report.height, 0);
     assert_eq!(tables(&path, false), before);
+    let genesis = run(&path, ReplayMode::Normal, Action::Recover(0), |_, _| {}).unwrap();
+    assert_eq!(genesis.replayed, 0);
+    assert!(tables(&path, false)[3..].iter().all(Vec::is_empty));
     let mut c = Chain::new_regtest().unwrap();
     c.mint_to_address(ADDRESS, 1_000_000).unwrap();
     BlockStore::open(&path)
@@ -81,6 +85,161 @@ fn checkpoint_create_and_replace() {
     assert_eq!(report.replayed, 1);
     assert_eq!(tables(&path, false), before);
     assert!(tables(&path, true).last().unwrap().len() > 1);
+}
+
+#[test]
+fn checkpoint_matches_full_rebuild() {
+    use vtorrent_node::chain::replay::Replay;
+    use vtorrent_wallet::{tx_builder::sign_custom_transaction, wallet::Wallet};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("chain.db");
+    let reference = dir.path().join("full.db");
+    let wallet = Wallet::create("fixture").unwrap();
+    let addr = wallet.default_address().unwrap();
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    chain.mint_to_address(addr, 1_000_000).unwrap();
+    let u = chain.get_utxos_for_address(addr).pop().unwrap();
+    let first = chain.get_block_at_height(1).unwrap().clone();
+    BlockStore::open(&path)
+        .unwrap()
+        .append_block(&first, 1, &[], &[], &[])
+        .unwrap();
+    let mode = ReplayMode::FastRegtest;
+    run(&path, mode, Action::Create, |_, _| {}).unwrap();
+    chain.mint_to_address(ADDRESS, 2_000_000).unwrap();
+    let mut second = chain.get_block_at_height(2).unwrap().clone();
+    let mut spend = first.transactions[0].clone();
+    spend.tx_type = vtorrent_node::block::TxType::Standard;
+    spend.inputs[0].prev_txid = u.txid;
+    spend.inputs[0].prev_vout = u.vout;
+    spend.inputs[0].script_sig.clear();
+    spend.outputs[0].value -= 1000;
+    let signed = sign_custom_transaction(spend, &[u], wallet.get_default_wif().unwrap()).unwrap();
+    second.transactions.push(signed);
+    second.header.merkle_root = second.compute_merkle_root();
+    let blocks = [chain.genesis_block().clone(), first, second.clone()];
+    BlockStore::open(&reference)
+        .unwrap()
+        .rebuild_from_fast_regtest_blocks(&blocks)
+        .unwrap();
+    let mut full = Replay::new(mode).unwrap();
+    for b in &blocks[1..] {
+        full.extend(b.clone()).unwrap();
+    }
+    let expected = full.snapshot().unwrap();
+    BlockStore::open(&path)
+        .unwrap()
+        .append_block(&second, 2, &[], &[], &[])
+        .unwrap();
+    poison(&path);
+    let mut heights = vec![];
+    let report = checkpoint::run_checked(
+        &path,
+        mode,
+        Action::Recover(1),
+        |phase, h| {
+            if phase == "replay" {
+                heights.push(h)
+            }
+        },
+        |state| {
+            assert!(state == &expected);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(heights, [2]);
+    assert_eq!(report.replayed, 1);
+    assert_eq!(report.hash, second.hash());
+    assert!(tables(&path, false) == tables(&reference, false));
+    let store = BlockStore::open(&path).unwrap();
+    store.truncate_above(1).unwrap();
+    second.transactions.pop();
+    second.header.merkle_root = second.compute_merkle_root();
+    store.append_block(&second, 2, &[], &[], &[]).unwrap();
+    drop(store);
+    assert_eq!(
+        run(&path, mode, Action::Recover(1), |_, _| {})
+            .unwrap()
+            .hash,
+        second.hash()
+    );
+    assert_eq!(
+        BlockStore::open(&path).unwrap().all_utxos().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn checkpoint_recovery_failure_is_atomic() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("base.db");
+    let path = dir.path().join("chain.db");
+    let mode = ReplayMode::Regtest;
+    let mut c = Chain::new_regtest().unwrap();
+    c.mint_to_address(ADDRESS, 1_000_000).unwrap();
+    let mut first = c.get_block_at_height(1).unwrap().clone();
+    BlockStore::open(&base)
+        .unwrap()
+        .append_block(&first, 1, &[], &[], &[])
+        .unwrap();
+    poison(&base);
+    let missing = tables(&base, false);
+    assert!(run(&base, mode, Action::Recover(1), |_, _| {}).is_err());
+    assert!(missing == tables(&base, false));
+    run(&base, mode, Action::Create, |_, _| {}).unwrap();
+    let before = tables(&base, true);
+    for (m, h) in [(mode, 0), (mode, 2), (ReplayMode::FastRegtest, 1)] {
+        assert!(run(&base, m, Action::Recover(h), |_, _| {}).is_err());
+        assert!(before == tables(&base, true));
+    }
+    for action in [Action::Create, Action::Recover(1)] {
+        let error = checkpoint::run_checked(
+            &base,
+            mode,
+            action,
+            |_, _| {},
+            |_| Err(StoreError::Corrupted("abort staged write".into())),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("abort staged write"));
+        assert!(before == tables(&base, true));
+    }
+    for chunk in [0, 1, 2] {
+        std::fs::copy(&base, &path).unwrap();
+        edit(&path, |tx| {
+            let mut t = tx.open_table(SAVED).unwrap();
+            if chunk == 2 {
+                assert!(t.remove(chunk).unwrap().is_some());
+            } else {
+                t.insert(chunk, &[0u8][..]).unwrap();
+            }
+        });
+        let damaged = tables(&path, true);
+        assert!(run(&path, mode, Action::Recover(1), |_, _| {}).is_err());
+        assert!(damaged == tables(&path, true));
+    }
+    std::fs::copy(&base, &path).unwrap();
+    first.transactions[0].outputs[0].value += 1;
+    first.header.merkle_root = first.compute_merkle_root();
+    let store = BlockStore::open(&path).unwrap();
+    store.truncate_above(0).unwrap();
+    store.append_block(&first, 1, &[], &[], &[]).unwrap();
+    drop(store);
+    let changed = tables(&path, true);
+    assert!(run(&path, mode, Action::Recover(1), |_, _| {}).is_err());
+    assert!(changed == tables(&path, true));
+    c.mint_to_address(ADDRESS, 2_000_000).unwrap();
+    let mut invalid = c.get_block_at_height(2).unwrap().clone();
+    invalid.header.timestamp = 0;
+    BlockStore::open(&base)
+        .unwrap()
+        .append_block(&invalid, 2, &[], &[], &[])
+        .unwrap();
+    let changed = tables(&base, true);
+    assert!(run(&base, mode, Action::Recover(1), |_, _| {}).is_err());
+    assert!(changed == tables(&base, true));
 }
 
 #[test]

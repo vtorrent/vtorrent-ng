@@ -7454,6 +7454,7 @@ dependencies = [
  "tokio",
  "tracing",
  "vtorrent-node",
+ "vtorrent-wallet",
 ]
 
 [[package]]

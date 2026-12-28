@@ -17,6 +17,7 @@ const FORMAT: &[u8] = b"vtorrent/offline-checkpoint/v1/replay-rules/1";
 #[derive(Clone, Copy)]
 pub enum Action {
     Create,
+    Recover(u32),
 }
 
 pub struct Report {
@@ -32,6 +33,36 @@ struct Rows {
 }
 
 impl Rows {
+    fn replace(&self, tx: &redb::WriteTransaction) -> Result<()> {
+        tx.delete_table(UTXOS)?;
+        tx.delete_table(CLAIMED_ADDRS)?;
+        let mut outputs = tx.open_table(UTXOS)?;
+        let mut claims = tx.open_table(CLAIMED_ADDRS)?;
+        for (key, u) in &self.utxos {
+            outputs.insert(key.as_str(), serde_json::to_vec(u)?.as_slice())?;
+        }
+        for addr in &self.claims {
+            claims.insert(addr.as_str(), 1)?;
+        }
+        if outputs.len()? != self.utxos.len() as u64 || claims.len()? != self.claims.len() as u64 {
+            return Err(invalid("derived table length mismatch"));
+        }
+        for row in outputs.iter()? {
+            let (key, val) = row?;
+            let u: Utxo = serde_json::from_slice(val.value())?;
+            if self.utxos.get(key.value()) != Some(&u) {
+                return Err(invalid("UTXO readback mismatch"));
+            }
+        }
+        for row in claims.iter()? {
+            let (addr, val) = row?;
+            if val.value() != 1 || !self.claims.contains(addr.value()) {
+                return Err(invalid("claim readback mismatch"));
+            }
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, acceptance: BlockAcceptance) -> Result<()> {
         let BlockAcceptance::MainChain {
             utxos_added,
@@ -140,7 +171,17 @@ pub fn run(
     path: &Path,
     mode: ReplayMode,
     action: Action,
+    progress: impl FnMut(&str, u32),
+) -> Result<Report> {
+    run_checked(path, mode, action, progress, |_| Ok(()))
+}
+
+pub(super) fn run_checked(
+    path: &Path,
+    mode: ReplayMode,
+    action: Action,
     mut progress: impl FnMut(&str, u32),
+    before_commit: impl FnOnce(&ReplayState) -> Result<()>,
 ) -> Result<Report> {
     let db = redb::Builder::new()
         .set_cache_size(DEFAULT_CACHE_SIZE_BYTES)
@@ -161,6 +202,14 @@ pub fn run(
             "height index length disagrees with tip {tip}"
         )));
     }
+    let checkpoint = match action {
+        Action::Create => None,
+        Action::Recover(h) if h <= tip => Some(h),
+        Action::Recover(h) => {
+            return Err(invalid(format!("checkpoint height {h} exceeds tip {tip}")))
+        }
+    };
+    let write = db.begin_write()?;
     let mut replay = Replay::new(mode).map_err(invalid)?;
     let mut rows = Rows::default();
     let mut prefix = Sha256::new();
@@ -189,14 +238,20 @@ pub fn run(
             )));
         }
         previous = hash;
-        feed(&mut prefix, &h.to_le_bytes());
-        feed(&mut prefix, raw.value());
+        if checkpoint.is_none_or(|height| h <= height) {
+            feed(&mut prefix, &h.to_le_bytes());
+            feed(&mut prefix, raw.value());
+        }
         if h == 0 {
             if serde_json::to_vec(&b)?
                 != serde_json::to_vec(&vtorrent_node::genesis::create_genesis_block())?
             {
                 return Err(invalid("wrong genesis at height 0"));
             }
+        } else if checkpoint.is_some_and(|height| h <= height) {
+            replay
+                .index_prefix(b)
+                .map_err(|e| invalid(format!("prefix at height {h}: {e}")))?;
         } else {
             progress("replay", h);
             rows.apply(
@@ -204,6 +259,15 @@ pub fn run(
                     .extend(b)
                     .map_err(|e| invalid(format!("replay at height {h}: {e}")))?,
             )?;
+        }
+        if checkpoint == Some(h) {
+            progress("restore", h);
+            let image = load(&write.open_table(SAVED)?, &prefix)
+                .map_err(|e| invalid(format!("checkpoint at height {h}: {e}")))?;
+            replay
+                .restore(image.state)
+                .map_err(|e| invalid(format!("restore at height {h}: {e}")))?;
+            rows = image.rows;
         }
     }
     let state = replay.snapshot().map_err(invalid)?;
@@ -215,14 +279,22 @@ pub fn run(
     {
         return Err(invalid(format!("tip mismatch at height {tip}")));
     }
-    let write = db.begin_write()?;
+    progress("stage", tip);
     match action {
-        Action::Create => save(&write, &prefix, &Image { state, rows })?,
+        Action::Create => {
+            let image = Image { state, rows };
+            save(&write, &prefix, &image)?;
+            before_commit(&image.state)?;
+        }
+        Action::Recover(_) => {
+            rows.replace(&write)?;
+            before_commit(&state)?;
+        }
     }
     write.commit()?;
     Ok(Report {
         height: tip,
         hash: previous,
-        replayed: tip,
+        replayed: tip - checkpoint.unwrap_or(0),
     })
 }

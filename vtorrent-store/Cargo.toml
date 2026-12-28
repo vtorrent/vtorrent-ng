@@ -16,6 +16,7 @@ tracing = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
+vtorrent-wallet = { path = "../vtorrent-wallet" }
 tempfile = "3"
 tokio = { workspace = true, features = ["rt", "macros"] }
 
