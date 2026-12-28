@@ -60,6 +60,67 @@ fn poison(path: &Path) {
 }
 
 #[test]
+fn maintenance_store_replays_both_modes() {
+    use checkpoint::MaintenanceStore;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("chain.db");
+    let mode = ReplayMode::Regtest;
+    let open = || MaintenanceStore::open(&path, mode);
+    assert!(open().is_err());
+    assert!(!path.exists());
+    let mut chain = Chain::new_regtest().unwrap();
+    for h in 1..=2 {
+        chain.mint_to_address(ADDRESS, 1_000_000).unwrap();
+        BlockStore::open(&path)
+            .unwrap()
+            .append_block(chain.get_block_at_height(h).unwrap(), h, &[], &[], &[])
+            .unwrap();
+        if h == 1 {
+            run(&path, mode, Action::Create, |_, _| {}).unwrap();
+        }
+    }
+    poison(&path);
+    let before = tables(&path, true);
+    let session = open().unwrap();
+    assert!(Database::open(&path).is_err());
+    assert_eq!(session.tip(), (2, chain.best_hash().unwrap()));
+    assert!(session.reindex(Some(2), |_, _| {}).is_err());
+    let mut staged = false;
+    assert!(session
+        .execute(
+            None,
+            |_, _| {},
+            |_| {
+                staged = true;
+                Err(StoreError::Corrupted("abort".into()))
+            }
+        )
+        .is_err());
+    assert!(staged);
+    drop(session);
+    assert!(before == tables(&path, true));
+    let full = open().unwrap().reindex(None, |_, _| {}).unwrap();
+    assert_eq!(full.replayed, 2);
+    let after = tables(&path, true);
+    assert!(before.last() == after.last());
+    assert_eq!(after[3].len(), 2);
+    assert!(after[4].is_empty());
+    poison(&path);
+    let partial = open().unwrap().reindex(Some(1), |_, _| {}).unwrap();
+    assert_eq!(partial.replayed, 1);
+    assert!(after == tables(&path, true));
+    edit(&path, |tx| {
+        tx.open_table(BLOCKS)
+            .unwrap()
+            .insert(hex::encode(full.hash).as_str(), &b"bad"[..])
+            .unwrap();
+    });
+    let damaged = tables(&path, true);
+    assert!(open().unwrap().reindex(None, |_, _| {}).is_err());
+    assert!(damaged == tables(&path, true));
+}
+
+#[test]
 fn checkpoint_create_and_replace() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("chain.db");
