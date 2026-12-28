@@ -498,6 +498,153 @@ async fn stake_health_command_reports_immature_wallet_utxo() {
 }
 
 #[tokio::test]
+async fn desktop_cpfp_session_and_exact_fee() {
+    use crate::commands::wallet::{confirm_cpfp, cpfp_outputs, open_wallet, quote_cpfp};
+    use crate::state::{NodeHandle, NodeTasks};
+    use tauri::Manager;
+    use vtorrent_rpc::cpfp::{Confirmation, Selection};
+    use vtorrent_wallet::tx_builder::{output_script_for_address, sign_custom_transaction};
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.manage(AppState::new());
+    let state = app.state::<AppState>();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wallet.vtr");
+    let pass = "test-pass";
+    let mut wallet = vtorrent_wallet::wallet::Wallet::create(pass).unwrap();
+    let primary = wallet.default_address().unwrap().to_string();
+    let extra = wallet.generate_key(None).unwrap();
+    wallet.save(&path).unwrap();
+    *state.app_data_dir.lock().unwrap() = Some(dir.path().to_owned());
+    *state.wallet_path.lock().unwrap() = Some(path.clone());
+    let mut chain = vtorrent_node::chain::Chain::new_regtest_fast().unwrap();
+    chain.mint_to_address(&primary, 1_000_000).unwrap();
+    let utxo = chain.get_utxos_for_address(&primary).pop().unwrap();
+    let mut tx = chain.get_block_at_height(utxo.height).unwrap().transactions[0].clone();
+    tx.tx_type = vtorrent_node::block::TxType::Standard;
+    tx.inputs[0].prev_txid = utxo.txid;
+    tx.inputs[0].prev_vout = utxo.vout;
+    tx.inputs[0].script_sig.clear();
+    let foreign = vtorrent_wallet::wallet::Wallet::create(pass)
+        .unwrap()
+        .default_address()
+        .unwrap()
+        .to_owned();
+    tx.outputs = [
+        (&primary, 398_000),
+        (&extra, 500_000),
+        (&primary, 1000),
+        (&foreign, 100_000),
+    ]
+    .into_iter()
+    .map(|(addr, value)| vtorrent_node::block::TxOutput {
+        value,
+        script_pubkey: output_script_for_address(addr).unwrap(),
+    })
+    .collect();
+    let p =
+        sign_custom_transaction(tx, &[utxo], wallet.wif_for_address(&primary).unwrap()).unwrap();
+    *state.wallet.lock().unwrap() = Some(wallet);
+    let rpc = vtorrent_rpc::state::AppState::new();
+    rpc.mempool
+        .lock()
+        .await
+        .admit_with_chain_fee(&chain, p.clone())
+        .unwrap();
+    *rpc.chain.lock().await = chain;
+    let (stop, _rx) = tokio::sync::watch::channel(false);
+    *state.node.lock().await = Some(NodeHandle {
+        rpc_state: rpc.clone(),
+        network: "vtorrent-regtest".into(),
+        start_time: std::time::Instant::now(),
+        mempool_path: None,
+        stop,
+        tasks: NodeTasks::default(),
+    });
+    let txid = hex::encode(p.txid());
+    let outputs = cpfp_outputs(state.clone(), txid.clone()).await.unwrap();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[1].address, extra);
+    let selection = Selection {
+        txid: txid.clone(),
+        vout: 1,
+        fee_sats: 9000,
+    };
+    let submit = |id: String, password: &str| {
+        confirm_cpfp(
+            state.clone(),
+            Confirmation {
+                selection: selection.clone(),
+                quote_id: id,
+                confirm: true,
+                passphrase: zeroize::Zeroizing::new(password.to_owned()),
+                otp_code: None,
+            },
+        )
+    };
+    let quote = || quote_cpfp(state.clone(), selection.clone());
+    let old = quote().await.unwrap();
+    open_wallet(
+        state.clone(),
+        path.to_string_lossy().into_owned(),
+        pass.into(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(submit(old.quote_id, pass).await.is_err());
+    let previous = quote().await.unwrap();
+    state.node.lock().await.as_mut().unwrap().start_time = std::time::Instant::now();
+    assert!(submit(previous.quote_id, pass).await.is_err());
+    let first = quote().await.unwrap();
+    let second = quote().await.unwrap();
+    assert!(submit(first.quote_id.clone(), "wrong").await.is_err());
+    assert_eq!(rpc.mempool.lock().await.size(), 1);
+    let receipt = submit(first.quote_id.clone(), pass).await.unwrap();
+    assert!(!receipt.relay_queued);
+    assert!(cpfp_outputs(state.clone(), txid).await.unwrap().is_empty());
+    assert!(submit(second.quote_id, pass).await.is_err());
+    let mut pool = rpc.mempool.lock().await;
+    let id = pool.spender_of(&p.txid(), 1).unwrap();
+    let child = pool.get_transaction(&id).unwrap();
+    assert_eq!(child.outputs[0].value, 491_000);
+    assert_eq!(child.outputs[0].script_pubkey, p.outputs[1].script_pubkey);
+    pool.remove_transaction(&id);
+    drop(pool);
+    assert!(submit(first.quote_id, pass).await.is_err());
+    let stale = quote().await.unwrap();
+    rpc.mempool.lock().await.remove_transaction(&p.txid());
+    assert!(submit(stale.quote_id, pass).await.is_err());
+    {
+        let chain = rpc.chain.lock().await;
+        rpc.mempool
+            .lock()
+            .await
+            .admit_with_chain_fee(&chain, p)
+            .unwrap();
+    }
+    {
+        let mut guard = state.wallet.lock().unwrap();
+        let wallet = guard.as_mut().unwrap();
+        let config = wallet.enable_2fa().unwrap();
+        let secret =
+            vtorrent_wallet::otp::TotpSecret::from_base32(&config.secret_base32()).unwrap();
+        assert!(wallet
+            .confirm_pending_2fa(&secret.current_code().unwrap())
+            .unwrap());
+    }
+    let protected = quote().await.unwrap();
+    assert!(matches!(
+        submit(protected.quote_id, pass).await,
+        Err(TauriError::TwoFAFailed)
+    ));
+    let locked = quote().await.unwrap();
+    state.revoke_wallet().unwrap();
+    assert!(submit(locked.quote_id, pass).await.is_err());
+}
+
+#[tokio::test]
 async fn consolidation_command_sweeps_dust_utxos() {
     use crate::state::{NodeHandle, NodeTasks};
     use tauri::Manager;

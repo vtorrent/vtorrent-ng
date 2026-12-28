@@ -15,6 +15,13 @@ use vtorrent_wallet::wallet::{Wallet, WalletFile};
 
 const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
 
+#[derive(Default)]
+pub(crate) struct DesktopQuotes {
+    pub generation: Arc<()>,
+    pub node: Option<std::time::Instant>,
+    pub quotes: HashMap<String, vtorrent_rpc::cpfp::Quote>,
+}
+
 /// A signed transaction prepared for a reviewed send quote.
 pub struct PreparedSend {
     pub tx: vtorrent_node::block::Transaction,
@@ -165,6 +172,7 @@ pub struct AppState {
     pub cold_stake_scripts: Mutex<HashSet<Vec<u8>>>,
     /// Signed transactions awaiting a reviewed send confirmation.
     pub prepared_sends: Mutex<HashMap<String, PreparedSend>>,
+    pub(crate) cpfp: Mutex<DesktopQuotes>,
     /// P2PQCS withdrawal quotes awaiting the cold-key signing step.
     pub prepared_pq_spends: Mutex<HashMap<String, PreparedPqSpend>>,
     /// The listener and mapper must both finish before a seeder restart.
@@ -204,6 +212,17 @@ impl AppState {
         Ok(access.clone())
     }
 
+    pub(crate) fn active_wallet_guard(
+        &self,
+    ) -> crate::error::Result<std::sync::MutexGuard<'_, CancellationToken>> {
+        use crate::error::TauriError::WalletLocked;
+        let guard = self.wallet_access.lock().map_err(|_| WalletLocked)?;
+        if guard.is_cancelled() {
+            return Err(WalletLocked);
+        }
+        Ok(guard)
+    }
+
     pub(crate) fn revoke_wallet(&self) -> crate::error::Result<()> {
         use crate::error::TauriError::WalletLocked;
         self.wallet_access
@@ -211,6 +230,7 @@ impl AppState {
             .map_err(|_| WalletLocked)?
             .cancel();
         let _selection = self.wallet_selection.lock().map_err(|_| WalletLocked)?;
+        *self.cpfp.lock().map_err(|_| WalletLocked)? = Default::default();
         *self.wallet.lock().map_err(|_| WalletLocked)? = None;
         self.cold_stake_scripts
             .lock()
@@ -369,6 +389,7 @@ impl AppState {
             node: TokioMutex::new(None),
             cold_stake_scripts: Mutex::new(HashSet::new()),
             prepared_sends: Mutex::new(HashMap::new()),
+            cpfp: Default::default(),
             prepared_pq_spends: Mutex::new(HashMap::new()),
             desktop_seeder: TokioMutex::new(None),
             tracker: TokioMutex::new(None),

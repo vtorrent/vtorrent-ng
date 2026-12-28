@@ -33,7 +33,7 @@ pub mod chat_wallet;
 pub mod cold_stake_attestation;
 pub mod cold_stake_attestor;
 pub mod consolidation;
-mod cpfp;
+pub mod cpfp;
 pub mod error;
 pub mod handlers;
 pub mod incentive;

@@ -323,6 +323,7 @@ pub fn create_wallet(
     let has_2fa = wallet.has_2fa();
     let wallet_version = wallet.format_version();
 
+    *state.cpfp.lock().unwrap() = Default::default();
     *state.wallet.lock().unwrap() = Some(wallet);
     *state.wallet_path.lock().unwrap() = Some(path);
 
@@ -379,6 +380,7 @@ pub async fn open_wallet(
     let has_2fa = wallet.has_2fa();
     let wallet_version = wallet.format_version();
 
+    *state.cpfp.lock().unwrap() = Default::default();
     *state.wallet.lock().unwrap() = Some(wallet);
     *state.wallet_path.lock().unwrap() = Some(path);
     drop(selection);
@@ -533,6 +535,7 @@ pub fn import_legacy_wallet(
 
     let default_pq_address = new_wallet.default_pq_address().map(|a| a.to_string());
 
+    *state.cpfp.lock().unwrap() = Default::default();
     *state.wallet.lock().unwrap() = Some(new_wallet);
     *state.wallet_path.lock().unwrap() = Some(path);
 
@@ -3198,6 +3201,9 @@ pub async fn submit_legacy_claim(
         recipient_address,
     })
 }
+
+mod cpfp;
+pub use cpfp::*;
 
 #[cfg(test)]
 mod tests;
