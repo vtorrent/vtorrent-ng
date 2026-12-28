@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod config;
+mod maintenance;
 use vtorrent_rpc::sync_status;
 mod testnet;
 
@@ -167,10 +168,13 @@ async fn stop_daemon_chat_runtime(rpc_state: &AppState) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let mut cli = Cli::parse();
+    if cli.maintenance {
+        return maintenance::serve(&cli).await;
+    }
     #[cfg(feature = "heap-profile")]
     init_heap_profiler();
 
-    let mut cli = Cli::parse();
     config::load_secret_files(&mut cli)?;
 
     // Initialise structured logging

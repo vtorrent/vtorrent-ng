@@ -14,6 +14,14 @@ use clap::Parser;
     long_about = None
 )]
 pub struct Cli {
+    /// Serve only the local administrative reindex endpoint. Back up chain.db first.
+    #[arg(long, requires_all=["data_dir","admin_key_file"])]
+    pub maintenance: bool,
+
+    /// Dedicated private file containing 64 hexadecimal digits (maintenance only).
+    #[arg(long, requires = "maintenance")]
+    pub admin_key_file: Option<PathBuf>,
+
     /// P2P listen address.
     #[arg(long, default_value = "0.0.0.0:22526")]
     pub listen: String,
