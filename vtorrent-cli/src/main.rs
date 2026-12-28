@@ -560,9 +560,15 @@ enum Commands {
         #[arg(long)]
         from_height: Option<u32>,
     },
-    /// Rebuild the store's derived state from its blocks (offline; stop the
-    /// daemon first). Repairs a corrupt tx index / UTXO set / commitment.
+    /// Stop the daemon and back up chain.db first. Rebuild offline from
+    /// genesis by default, or create or restore a local checkpoint.
     Reindex {
+        /// Verify history and replace the single checkpoint at the current tip.
+        #[arg(long, conflicts_with = "from_height")]
+        create_checkpoint: bool,
+        /// Restore the exact checkpoint at H and replay subsequent blocks.
+        #[arg(long, value_name = "H")]
+        from_height: Option<u32>,
         /// Data directory containing `chain.db` [default: ~/.vtorrent].
         #[arg(long)]
         data_dir: Option<String>,
@@ -1488,11 +1494,19 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
             }
         }
         Commands::Reindex {
+            create_checkpoint,
+            from_height,
             data_dir,
             regtest,
             regtest_fast_stake,
         } => {
-            run_reindex(data_dir.as_deref(), *regtest, *regtest_fast_stake)?;
+            use vtorrent_store::store::checkpoint::Action;
+            let action = if *create_checkpoint {
+                Some(Action::Create)
+            } else {
+                from_height.map(Action::Recover)
+            };
+            run_reindex(data_dir.as_deref(), *regtest, *regtest_fast_stake, action)?;
         }
         Commands::CheckConsensus {
             data_dir,
@@ -1572,12 +1586,13 @@ fn run_check_consensus(
 
 /// Rebuild the store's derived state from its own blocks. Offline: the daemon
 /// must be stopped so the store lock is free.
-///
-/// The store's `rebuild_from_blocks` replays a **contiguous genesis→tip** list
-/// (height = index), so this is a full reindex — the correct, self-consistent
-/// operation. A checkpoint-based partial reindex would need a store API that
-/// rebuilds from a non-zero height; that is a documented follow-up.
-fn run_reindex(data_dir: Option<&str>, regtest: bool, regtest_fast_stake: bool) -> Result<()> {
+fn run_reindex(
+    data_dir: Option<&str>,
+    regtest: bool,
+    regtest_fast_stake: bool,
+    action: Option<vtorrent_store::store::checkpoint::Action>,
+) -> Result<()> {
+    use vtorrent_store::store::checkpoint::{self, Action, ReplayMode};
     use vtorrent_store::store::BlockStore;
 
     let dir = match data_dir {
@@ -1591,6 +1606,38 @@ fn run_reindex(data_dir: Option<&str>, regtest: bool, regtest_fast_stake: bool) 
             db_path.display()
         );
     }
+    if let Some(action) = action {
+        let mode = if regtest_fast_stake {
+            ReplayMode::FastRegtest
+        } else if regtest {
+            ReplayMode::Regtest
+        } else {
+            ReplayMode::Normal
+        };
+        let label = match action {
+            Action::Create => "Checkpoint saved",
+            Action::Recover(_) => "Derived state restored",
+        };
+        let report = checkpoint::run(&db_path, mode, action, |phase, h| {
+            if h <= 1 || h % 1000 == 0 || matches!(phase, "restore" | "stage") {
+                eprintln!("{phase}: height {h}");
+            }
+        })
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "offline checkpoint operation failed at {}: {e}",
+                db_path.display()
+            )
+        })?;
+        println!(
+            "{label}: height {}, hash {}, {} block(s) replayed.",
+            report.height,
+            hex::encode(report.hash),
+            report.replayed
+        );
+        return Ok(());
+    }
+    eprintln!("Warning: full reindex can truncate damaged history. Stop the daemon and back up chain.db first.");
     println!("Reindexing {} (full, from genesis)…", db_path.display());
 
     let store =
