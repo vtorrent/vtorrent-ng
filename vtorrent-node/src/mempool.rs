@@ -496,9 +496,18 @@ impl Mempool {
         entries
     }
 
-    fn pending_output(&self, tx: &Transaction) -> Option<&crate::block::TxOutput> {
+    fn pending_output(&self, tx: &Transaction) -> Option<(usize, &crate::block::TxOutput)> {
         use crate::block::TxType;
-        let [input] = tx.inputs.as_slice() else {
+        if tx.inputs.len() > 2 {
+            return None;
+        }
+        let mut pending = tx
+            .inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| self.entries.contains_key(&i.prev_txid));
+        let (position, input) = pending.next()?;
+        if pending.next().is_some() {
             return None;
         };
         let parent = self.entries.get(&input.prev_txid)?;
@@ -519,7 +528,7 @@ impl Mempool {
         let output = parent.tx.outputs.get(input.prev_vout as usize)?;
         let script = vtorrent_script::Script::from_bytes(output.script_pubkey.clone()).ok()?;
         (vtorrent_script::classify_script(&script) == vtorrent_script::ScriptType::P2PKH)
-            .then_some(output)
+            .then_some((position, output))
     }
 
     /// Verify a transaction against the chain UTXO set and admit it with the
@@ -575,10 +584,10 @@ impl Mempool {
         let fee = match chain.compute_tx_fee(tx) {
             Some(f) => f,
             None => {
-                let output = self.pending_output(tx).ok_or_else(|| {
+                let (position, output) = self.pending_output(tx).ok_or_else(|| {
                     NodeError::Chain("Transaction inputs not found in UTXO set".into())
                 })?;
-                let input = &tx.inputs[0];
+                let input = &tx.inputs[position];
                 let parent = &self.entries[&input.prev_txid];
                 if chain.compute_tx_fee(&parent.tx) != Some(parent.fee_sats) {
                     return Err(NodeError::PolicyRejected("Parent no longer funded".into()));
@@ -593,9 +602,38 @@ impl Mempool {
                         .get_header_at_height(chain.best_height())
                         .map_or(0, |h| h.timestamp),
                 });
-                output.value.checked_sub(tx.total_output()).ok_or_else(|| {
-                    NodeError::InvalidTransaction("Child spends more than parent output".into())
-                })?
+                let mut total = output.value;
+                if let Some(extra) = tx.inputs.get(1 - position) {
+                    let coin = chain
+                        .get_utxo(&extra.prev_txid, extra.prev_vout)
+                        .ok_or_else(|| NodeError::Chain("Missing supplemental input".into()))?;
+                    let spender = self.spender_of(&extra.prev_txid, extra.prev_vout);
+                    if coin.script_pubkey != output.script_pubkey
+                        || chain.is_vote_locked(
+                            &extra.prev_txid,
+                            extra.prev_vout,
+                            chain.best_height().saturating_add(1),
+                        )
+                        || (spender.is_some()
+                            && spender != self.spender_of(&input.prev_txid, input.prev_vout))
+                        || parent.tx.inputs.iter().any(|i| {
+                            i.prev_txid == extra.prev_txid && i.prev_vout == extra.prev_vout
+                        })
+                    {
+                        return Err(NodeError::PolicyRejected(
+                            "Ineligible supplemental input".into(),
+                        ));
+                    }
+                    total = total.checked_add(coin.value).ok_or_else(|| {
+                        NodeError::InvalidTransaction("Child input overflow".into())
+                    })?;
+                }
+                tx.outputs
+                    .iter()
+                    .try_fold(total, |left, out| left.checked_sub(out.value))
+                    .ok_or_else(|| {
+                        NodeError::InvalidTransaction("Child spends more than its inputs".into())
+                    })?
             }
         };
         // A transaction that alone exceeds the block sigop limit can never be

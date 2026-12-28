@@ -14,9 +14,14 @@ fn address() -> Address {
 }
 
 fn sign(tx: &mut Transaction) {
+    sign_at(tx, 0, 7);
+}
+
+fn sign_at(tx: &mut Transaction, index: usize, byte: u8) {
     let secp = Secp256k1::new();
-    let key = SecretKey::from_slice(&[7; 32]).unwrap();
-    let msg = Message::from_digest(tx.sighash(0, &address().p2pkh_script_pubkey()));
+    let key = SecretKey::from_slice(&[byte; 32]).unwrap();
+    let owner = Address::from_pubkey(&PublicKey::from_secret_key(&secp, &key), true, 70);
+    let msg = Message::from_digest(tx.sighash(index, &owner.p2pkh_script_pubkey()));
     let mut sig = secp.sign_ecdsa(&msg, &key).serialize_der().to_vec();
     sig.push(1);
     let mut script = vtorrent_script::Script::new();
@@ -24,7 +29,129 @@ fn sign(tx: &mut Transaction) {
     script
         .push_data(&PublicKey::from_secret_key(&secp, &key).serialize())
         .unwrap();
-    tx.inputs[0].script_sig = script.as_bytes().to_vec();
+    tx.inputs[index].script_sig = script.as_bytes().to_vec();
+}
+
+fn mixed(parent: &Transaction, extra: [u8; 32], reverse: bool, value: u64) -> Transaction {
+    let mut tx = spend(parent.txid(), value);
+    tx.inputs.push(spend(extra, 1000).inputs.remove(0));
+    if reverse {
+        tx.inputs.reverse();
+    }
+    sign(&mut tx);
+    sign_at(&mut tx, 1, 7);
+    tx
+}
+
+#[test]
+fn mixed_order_restart_reorg_and_inclusion() {
+    for reverse in [true, false] {
+        let mut chain = Chain::new_regtest_fast().unwrap();
+        let parent = funded(&mut chain, 1000);
+        let extra = funded(&mut chain, 2000).inputs[0].prev_txid;
+        let child = mixed(&parent, extra, reverse, 180_000);
+        let mut pool = Mempool::new(2);
+        pool.readmit(&chain, parent.clone()).unwrap();
+        assert_eq!(pool.readmit(&chain, child.clone()).unwrap(), 19000);
+        pool.handle_reorg(&chain, &[]);
+        assert_eq!(ids(&pool), [parent.txid(), child.txid()]);
+        assert_eq!(pool.total_fees(), 20000);
+        let (block, _) =
+            crate::testnet::build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+        assert_eq!(block.transactions[2].txid(), child.txid());
+        assert_eq!(chain.get_utxo(&child.txid(), 0).unwrap().value, 180000);
+        assert!(chain.get_utxo(&extra, 0).is_none());
+    }
+}
+
+#[test]
+fn mixed_conflicts_and_eviction() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let unrelated = funded(&mut chain, 2000);
+    let extra = unrelated.inputs[0].prev_txid;
+    let bump = mixed(&p, extra, true, 50000);
+    let mut pool = Mempool::new(4);
+    admit(&mut pool, &chain, &[&p, &unrelated]);
+    for sibling in [false, true] {
+        if sibling {
+            admit(&mut pool, &chain, &[&c]);
+        }
+        let before = ids(&pool);
+        assert!(pool.admit_with_chain_fee(&chain, bump.clone()).is_err());
+        assert_eq!(ids(&pool), before);
+    }
+    let mut pool = Mempool::new(2);
+    admit(
+        &mut pool,
+        &chain,
+        &[&p, &mixed(&p, extra, false, 180000), &bump],
+    );
+    assert_eq!(pool.spender_of(&extra, 0), Some(bump.txid()));
+    pool.handle_confirmed_block(&[], &[(extra, 0)]);
+    assert_eq!(ids(&pool), [p.txid()]);
+    admit(&mut pool, &chain, &[&bump]);
+    pool.remove_transaction(&p.txid());
+    assert!(!pool.is_outpoint_spent(&extra, 0));
+}
+
+#[test]
+fn mixed_verify_both_and_reject_invalid_funding() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let p = funded(&mut chain, 1000);
+    let other = funded(&mut chain, 2000);
+    let extra = funded(&mut chain, 2000).inputs[0].prev_txid;
+    let foreign = Address::from_pubkey(
+        &PublicKey::from_secret_key(&Secp256k1::new(), &SecretKey::from_slice(&[8; 32]).unwrap()),
+        true,
+        70,
+    );
+    let mut wrong = mixed(
+        &p,
+        chain.mint_to_address(&foreign.to_string(), 100000).unwrap(),
+        false,
+        180000,
+    );
+    sign_at(&mut wrong, 1, 8);
+    let mut pool = Mempool::new(10);
+    admit(&mut pool, &chain, &[&p, &other]);
+    let valid = mixed(&p, extra, false, 180000);
+    for index in 0..2 {
+        let mut bad = valid.clone();
+        bad.inputs[index].script_sig.clear();
+        assert!(pool.admit_with_chain_fee(&chain, bad).is_err());
+    }
+    let mut overflow = valid.clone();
+    overflow.outputs.push(overflow.outputs[0].clone());
+    overflow.outputs[1].value = u64::MAX;
+    sign(&mut overflow);
+    sign_at(&mut overflow, 1, 7);
+    for tx in [
+        wrong,
+        overflow,
+        mixed(&p, p.txid(), false, 90000),
+        mixed(&p, other.txid(), false, 90000),
+        mixed(&p, p.inputs[0].prev_txid, false, 90000),
+    ] {
+        assert!(pool.admit_with_chain_fee(&chain, tx).is_err());
+    }
+    chain.set_governance_test_activation(1);
+    chain.governance.locked_utxos.insert(
+        (extra, 0),
+        crate::governance::VoteLock {
+            txid: extra,
+            vout: 0,
+            unlock_height: 100,
+            voter: address().to_string(),
+            proposal_id: [0; 8],
+            voting_origin: (extra, 0),
+            voting_value: 100000,
+            voting_origin_height: 1,
+        },
+    );
+    assert!(pool.admit_with_chain_fee(&chain, valid.clone()).is_err());
+    chain.governance.locked_utxos.clear();
+    admit(&mut pool, &chain, &[&valid]);
 }
 
 fn spend(prev_txid: [u8; 32], value: u64) -> Transaction {
