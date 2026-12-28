@@ -11,17 +11,10 @@ use clap::Parser;
     name = "vtorrent-daemon",
     version = "2.0.0",
     about = "vTorrent Daemon — Decentralized • Incentivized • Exchange-Free",
-    long_about = None
+    long_about = None,
+    after_help = "For offline administrative recovery, see vtorrent-daemon --maintenance --help."
 )]
 pub struct Cli {
-    /// Serve only the local administrative reindex endpoint. Back up chain.db first.
-    #[arg(long, requires_all=["data_dir","admin_key_file"])]
-    pub maintenance: bool,
-
-    /// Dedicated private file containing 64 hexadecimal digits (maintenance only).
-    #[arg(long, requires = "maintenance")]
-    pub admin_key_file: Option<PathBuf>,
-
     /// P2P listen address.
     #[arg(long, default_value = "0.0.0.0:22526")]
     pub listen: String,
@@ -51,7 +44,7 @@ pub struct Cli {
     /// Required for staking; without it the node can find stake kernels but
     /// the resulting blocks would be rejected by the chain's script
     /// verification.
-    #[arg(long, env = "VTORRENT_STAKING_WIF")]
+    #[arg(long, env = "VTORRENT_STAKING_WIF", hide_env_values = true)]
     pub staking_wif: Option<String>,
 
     /// File containing the wallet encryption passphrase, used to auto-unlock

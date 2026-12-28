@@ -1,5 +1,4 @@
 //! Dedicated loopback service. The normal daemon and its event bridge never start.
-use crate::config::{network_profile, Cli};
 use anyhow::{ensure, Context};
 use axum::{
     body::Bytes,
@@ -10,12 +9,13 @@ use axum::{
     routing::get,
     Json, Router,
 };
+use clap::Parser;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::OpenOptions,
     io::Read,
     net::SocketAddr,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -77,8 +77,36 @@ fn install_panic_hook() {
     }));
 }
 
-pub async fn serve(cli: &Cli) -> anyhow::Result<()> {
+#[derive(Parser)]
+#[command(
+    name = "vtorrent-daemon",
+    version,
+    about = "Serve only local reindex requests. Back up chain.db first."
+)]
+struct MaintenanceCli {
+    #[arg(long, required = true)]
+    maintenance: bool,
+    /// Dedicated private file containing 64 hexadecimal digits.
+    #[arg(long)]
+    admin_key_file: PathBuf,
+    /// Directory containing the existing chain.db.
+    #[arg(long)]
+    data_dir: PathBuf,
+    #[arg(long, default_value = "127.0.0.1:22525")]
+    rpc_addr: String,
+    #[arg(long, conflicts_with = "public_testnet")]
+    testnet: bool,
+    #[arg(long)]
+    public_testnet: bool,
+    #[arg(long)]
+    regtest: bool,
+    #[arg(long)]
+    regtest_fast_stake: bool,
+}
+
+pub async fn serve() -> anyhow::Result<()> {
     install_panic_hook();
+    let cli = MaintenanceCli::parse();
     let addr: SocketAddr = cli
         .rpc_addr
         .parse()
@@ -93,34 +121,25 @@ pub async fn serve(cli: &Cli) -> anyhow::Result<()> {
         std::env::var_os("VTR_GOVERNANCE_TEST_ACTIVATION").is_none(),
         "maintenance does not support governance overrides"
     );
-    let profile = network_profile(cli);
-    let name = if profile.public_testnet {
+    let name = if cli.public_testnet {
         "public_testnet"
-    } else if profile.regtest {
+    } else if cli.regtest {
         "regtest"
-    } else if profile.testnet {
+    } else if cli.testnet {
         "testnet"
     } else {
         "mainnet"
     };
-    let (mode, rules) = if profile.regtest_fast_stake {
+    let (mode, rules) = if cli.regtest_fast_stake || cli.public_testnet {
         (ReplayMode::FastRegtest, "fast_regtest")
-    } else if profile.regtest {
+    } else if cli.regtest {
         (ReplayMode::Regtest, "regtest")
     } else {
         (ReplayMode::Normal, "normal")
     };
-    let key = read_key(
-        cli.admin_key_file
-            .as_deref()
-            .context("missing admin key file")?,
-    )
-    .map_err(|_| anyhow::anyhow!("invalid or inaccessible private admin key file"))?;
-    let path = cli
-        .data_dir
-        .as_ref()
-        .context("missing data directory")?
-        .join("chain.db");
+    let key = read_key(&cli.admin_key_file)
+        .map_err(|_| anyhow::anyhow!("invalid or inaccessible private admin key file"))?;
+    let path = cli.data_dir.join("chain.db");
     let store = MaintenanceStore::open(&path, mode).map_err(|_| {
         anyhow::anyhow!("cannot open existing chain database exclusively or validate tip metadata")
     })?;

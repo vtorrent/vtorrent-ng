@@ -46,6 +46,23 @@ async fn refused(mut cmd: Command) {
 }
 
 #[tokio::test]
+async fn maintenance_help_excludes_normal_secrets() {
+    let result = Command::new(env!("CARGO_BIN_EXE_vtorrent-daemon"))
+        .args(["--help", "--maintenance"])
+        .env("VTORRENT_STAKING_WIF", "dummy-staking-sentinel")
+        .env_remove("VTORRENT_RPC_API_KEY")
+        .env_remove("VTORRENT_BTC_SEED")
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success());
+    let help = String::from_utf8(result.stdout).unwrap();
+    assert!(!help.contains("dummy-staking-sentinel"));
+    assert!(!help.contains("VTORRENT_"));
+    assert!(help.contains("--admin-key-file"));
+}
+
+#[tokio::test]
 async fn maintenance_refuses_unsafe_startup() {
     let (dir, _) = setup();
     let path = dir.path().join("chain.db");
@@ -64,7 +81,14 @@ async fn maintenance_refuses_unsafe_startup() {
     let mut normal = Command::new(env!("CARGO_BIN_EXE_vtorrent-daemon"));
     normal
         .current_dir(dir.path())
-        .args(["--admin-key-file", "admin"])
+        .args([
+            "--admin-key-file",
+            "admin",
+            "--data-dir",
+            ".",
+            "--rpc-addr",
+            "127.0.0.1:0",
+        ])
         .kill_on_drop(true);
     refused(normal).await;
     #[cfg(unix)]
@@ -99,8 +123,20 @@ async fn maintenance_round_trip() {
             checkpoint::run(&path, ReplayMode::Regtest, Action::Create, |_, _| {}).unwrap();
         }
     }
-    let mut child = command(dir.path())
-        .args(["--rpc-addr", "127.0.0.1:0", "--btc-seed-file", "absent"])
+    let mut cmd = command(dir.path());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        for name in [
+            "VTORRENT_BTC_SEED",
+            "VTORRENT_RPC_API_KEY",
+            "VTORRENT_STAKING_WIF",
+        ] {
+            cmd.env(name, std::ffi::OsStr::from_bytes(&[0xff]));
+        }
+    }
+    let mut child = cmd
+        .args(["--rpc-addr", "127.0.0.1:0"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();

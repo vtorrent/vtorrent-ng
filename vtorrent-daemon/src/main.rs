@@ -168,10 +168,14 @@ async fn stop_daemon_chat_runtime(rpc_state: &AppState) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let mut cli = Cli::parse();
-    if cli.maintenance {
-        return maintenance::serve(&cli).await;
+    if std::env::args_os().skip(1).any(|arg| {
+        arg == "--maintenance"
+            || arg == "--admin-key-file"
+            || arg.as_encoded_bytes().starts_with(b"--admin-key-file=")
+    }) {
+        return maintenance::serve().await;
     }
+    let mut cli = Cli::parse();
     #[cfg(feature = "heap-profile")]
     init_heap_profiler();
 
