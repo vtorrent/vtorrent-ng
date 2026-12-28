@@ -70,7 +70,15 @@ fn read_key(path: &Path) -> anyhow::Result<Key> {
     Ok(key)
 }
 
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|_| {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "maintenance panic");
+    }));
+}
+
 pub async fn serve(cli: &Cli) -> anyhow::Result<()> {
+    install_panic_hook();
     let addr: SocketAddr = cli
         .rpc_addr
         .parse()
@@ -123,12 +131,41 @@ pub async fn serve(cli: &Cli) -> anyhow::Result<()> {
         store.tip(),
         Arc::new(move |h, progress| store.reindex(h, progress)),
     );
+    listen(svc, addr, |addr| {
+        println!("Maintenance listening on {addr}")
+    })
+    .await
+}
+
+async fn listen(
+    svc: Arc<Service>,
+    addr: SocketAddr,
+    ready: impl FnOnce(SocketAddr),
+) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    let signal = {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        async move {
+            tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
+        }
+    };
+    #[cfg(windows)]
+    let signal = {
+        let mut interrupt = tokio::signal::windows::ctrl_c()?;
+        async move {
+            interrupt.recv().await;
+        }
+    };
+    #[cfg(not(any(unix, windows)))]
+    let signal = crate::shutdown_signal();
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("Maintenance listening on {}", listener.local_addr()?);
+    ready(listener.local_addr()?);
     let shutdown = svc.clone();
     let result = axum::serve(listener, router(svc.clone()))
         .with_graceful_shutdown(async move {
-            crate::shutdown_signal().await;
+            signal.await;
             shutdown.stop();
         })
         .await;

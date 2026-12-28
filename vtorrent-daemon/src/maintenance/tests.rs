@@ -163,6 +163,23 @@ async fn maintenance_disconnect_busy_and_drain() {
 
 #[tokio::test]
 async fn maintenance_worker_failure_is_terminal() {
+    if std::env::var_os("VTR_TEST_PANIC_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "maintenance::tests::maintenance_worker_failure_is_terminal",
+                "--nocapture",
+            ])
+            .env("VTR_TEST_PANIC_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("private failure"));
+        assert!(stderr.contains("maintenance panic"));
+        return;
+    }
+    super::install_panic_hook();
     let secret = rand::random::<[u8; 32]>();
     let key = hex::encode(secret);
     let svc = Service::new(
@@ -199,4 +216,108 @@ async fn maintenance_worker_failure_is_terminal() {
         assert_eq!(status["job_id"], i);
         assert!(!status.to_string().contains("private"));
     }
+}
+
+#[cfg(unix)]
+fn terminate_self() {
+    assert!(std::process::Command::new("kill")
+        .args(["-TERM", &std::process::id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn maintenance_ready_and_disconnect_shutdown() {
+    use std::time::Duration;
+    use vtorrent_store::store::{
+        checkpoint::{MaintenanceStore, ReplayMode},
+        BlockStore,
+    };
+    let Ok(case) = std::env::var("VTR_TEST_SHUTDOWN_CHILD") else {
+        for case in ["ready", "active"] {
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "maintenance::tests::maintenance_ready_and_disconnect_shutdown",
+                    "--nocapture",
+                ])
+                .env("VTR_TEST_SHUTDOWN_CHILD", case)
+                .kill_on_drop(true);
+            let result = tokio::time::timeout(Duration::from_secs(90), child.output())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(result.status.success(), "{case}: {}", result.status);
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        }
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chain.db");
+    drop(BlockStore::open(&path).unwrap());
+    let store = MaintenanceStore::open(&path, ReplayMode::Normal).unwrap();
+    let hash = hex::encode(store.tip().1);
+    let secret = rand::random::<[u8; 32]>();
+    let key = hex::encode(secret);
+    let (staged, mut reached) = tokio::sync::mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = std::sync::Mutex::new(gate);
+    let svc = Service::new(
+        Zeroizing::new(secret),
+        "mainnet",
+        "normal",
+        store.tip(),
+        Arc::new(move |h, progress| {
+            store.reindex(h, |phase, height| {
+                progress(phase, height);
+                if phase == "stage" {
+                    staged.send(()).unwrap();
+                    gate.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(30))
+                        .unwrap();
+                }
+            })
+        }),
+    );
+    let addr = "127.0.0.1:0".parse().unwrap();
+    if case == "ready" {
+        super::listen(svc, addr, |_| terminate_self())
+            .await
+            .unwrap();
+        return;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(super::listen(svc.clone(), addr, move |bound| {
+        tx.send(bound).unwrap()
+    }));
+    let url = format!("http://{}{URL}", rx.await.unwrap());
+    let submit = || {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(&url)
+            .header("connection", "close")
+            .header("x-admin-key", &key)
+            .json(&json!({"mode":"full","confirm":true,"expected_tip_hash":hash}))
+            .send()
+    };
+    assert_eq!(submit().await.unwrap().status(), 202);
+    reached.recv().await.unwrap();
+    assert_eq!(submit().await.unwrap().status(), 409);
+    terminate_self();
+    while !svc.jobs.lock().unwrap().stopping {
+        tokio::task::yield_now().await;
+    }
+    assert!(!server.is_finished());
+    assert!(MaintenanceStore::open(&path, ReplayMode::Normal).is_err());
+    release.send(()).unwrap();
+    server.await.unwrap().unwrap();
+    assert_eq!(svc.status().state, "succeeded");
+    drop(svc);
+    assert!(MaintenanceStore::open(&path, ReplayMode::Normal).is_ok());
 }
