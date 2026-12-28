@@ -308,6 +308,12 @@ and `expires_at` (Unix seconds). A replacement can invalidate the child
 even if the parent does not signal RBF. Quotes expire after five minutes.
 The wallet holds up to 64 active quotes and clears them on lock.
 
+The [desktop Activity panel](fee-market-design.md#desktop-activity) uses
+native wallet authentication and its own quote store. A desktop quote ID
+cannot confirm an HTTP request, and an HTTP quote cannot authorize a
+desktop payment. The desktop also bounds the fee for the shortest possible
+signed child before offering an output.
+
 ### POST /api/v1/wallet/cpfp
 
 Send the same `txid`, `vout`, and `fee_sats` with `quote_id`, `confirm: true`,

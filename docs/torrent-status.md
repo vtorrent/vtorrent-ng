@@ -317,14 +317,22 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,682 passed, 0 failed, 15 ignored across 76 targets** at `1f288902`.
-- Seven wallet CPFP RPC tests cover exact fees, additional keys, authentication,
+  **2,685 passed, 0 failed, 15 ignored across 76 targets** at `a87f439e`.
+- Eight wallet CPFP RPC tests cover exact fees, additional keys, authentication,
   expiry, replay, competing spends, parent confirmation, the signed fee ceiling,
-  admission rejection and relay queue failure. The CLI parser test requires an
+  high-rate parent eligibility, admission rejection and relay queue failure.
+  The CLI parser test requires an
   exact fee and rejects credential flags.
-- The 11 node CPFP tests cover signed admission, package priority and block order,
+- The 12 node CPFP tests cover signed admission, package priority and block order,
   atomic replacement, capacity limits, expiry, confirmation, restart, and
-  reorg recovery with competing payments and a raised fee floor.
+  reorg recovery with competing payments and a raised fee floor. Activity
+  reports the child fee as a net debit before and after parent confirmation.
+- The desktop CPFP regtest covers non-default key selection, HTTP quote
+  separation, wallet reopening, node identity changes, rejection of a stale
+  parent, and revocation after TOTP verification while admission waits.
+  Six UI tests cover selection, edits, expiry, delayed responses, dismissal
+  during submission and fresh previews after errors. Chromium checks at
+  375, 768 and 1440 pixels used synthetic wallet and IPC responses.
 - Wallet rescan tests cover confirmation, unlock, sync and concurrency checks,
   range bounds, replacement of the pinned tip, and a spend of an earlier output.
   The CLI test checks height parsing and rejects a passphrase argument.
@@ -418,7 +426,7 @@ claim more than the shipped code.
   the access gate, recheck, file-priority, queue, limit, catalog, and encryption
   settings paths.
 - `cargo test -p vtorrent-tauri --lib commands::torrent` — **36 tests**.
-- Frontend: **396 tests**, including the earnings summary/CSV helper, period
+- Frontend: **402 tests across 55 files**, including the earnings summary/CSV helper, period
   statement panel, Activity full-history exports, browser/desktop private save
   flow, Discover local favorites/watchlist persistence and filters, watch-only
   balance separation/management and selector filtering, watch-only xpub
@@ -441,7 +449,7 @@ claim more than the shipped code.
   and reorg rollback. A live debug daemon announced a 4 MiB torrent
   (`b69545d2…`), mined the transaction, returned the catalog entry at block 3,
   and restored the index after a restart.
-- Desktop settlement and tools: **225 Tauri tests**, including the
+- Desktop settlement and tools: **226 Tauri tests**, including the
   journal/ledger/intents/worker, period statement/export and private export
   file commands, stake-health, quote-bound dust-consolidation (including 2FA,
   minimum-output rejection, fresh-address persistence, and proposal policy
@@ -451,7 +459,7 @@ claim more than the shipped code.
   commands, startup reconciliation, the removal guard, the stop/app-exit
   flush, creator/tracker/adopt command validation, stale tracker cleanup, and
   persisted settlement limits.
-- UI: **396 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
+- UI: **402 Vitest tests**, lint, TypeScript, and build clean (pre-existing Vite
   chunk warnings only), including the period statement, Activity export,
   Discover favorites/watchlist, watch-only settings/balance/count separation
   and xpub management, HD wallet setup/restore/generate/scan and xpub export,

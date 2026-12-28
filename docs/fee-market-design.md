@@ -58,11 +58,36 @@ Review the fee and return amount, then repeat with `--confirm <quote_id>`
 within five minutes. The [RPC reference](rpc-api.md#post-apiv1walletcpfpquote)
 lists the fee limits, authentication requirements, and relay outcomes.
 
+### Desktop Activity
+
+Unlock the wallet, then open a **Pending** or **Broadcast** payment in
+Activity. The wallet checks the local mempool for an eligible output.
+If **Accelerate** appears, choose
+the output when there is more than one. Both incoming payments and change
+can qualify. Enter the exact child fee in whole sats and choose **Preview payment**.
+Check the return address, amount, combined rate and expiry.
+
+The desktop uses the longest supported signed size to calculate the minimum
+fee and the shortest to enforce the rate ceiling. This can exclude a fee
+that would fit a particular signature. If the range is empty for every
+output, the wallet hides the action.
+
+Confirm the fee with your wallet passphrase and any enabled authenticator
+code. Editing the output or fee requires a fresh preview. Quotes expire
+after five minutes. Locking or reopening the wallet, restoring a backup or
+restarting the node invalidates them. Desktop and HTTP quotes are separate.
+
+The receipt shows the child ID, combined rate and relay status. If relay
+was unavailable, the child is already in the local mempool. Do not submit
+again. If the result is unclear, check Activity before retrying. The wallet
+requires a fresh output lookup and preview. The pending self-payment shows
+the fee as the net debit. Its returned funds are not additional income.
+
 ## Limits and follow-up work
 
 The node accepts individual transactions in dependency order. It does not
-negotiate package relay. Desktop acceleration controls, support for mixed
-inputs, and fee estimates based on historical blocks remain separate work.
+negotiate package relay. Mixed-input acceleration and fee estimates based
+on historical blocks remain separate work.
 
 See the [approved policy](superpowers/specs/2026-12-27-cpfp-node-policy-design.md)
 and the [RPC reference](rpc-api.md#mempool). Run the signed policy tests with
