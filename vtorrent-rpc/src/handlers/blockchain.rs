@@ -250,17 +250,19 @@ pub async fn get_mempool(State(state): State<Arc<AppState>>) -> RpcResult<Json<M
     }))
 }
 
-/// Return the current fee recommendations derived from the local mempool.
+/// Report advisory targets separately from automatic payment fees.
 pub async fn get_fee_estimate(
     State(state): State<Arc<AppState>>,
 ) -> RpcResult<Json<FeeEstimateResponse>> {
     let mempool = state.mempool.lock().await;
     let targets = mempool
-        .fee_estimates()
+        .advisory_fees()
         .into_iter()
-        .map(|(target_blocks, sat_per_byte)| FeeTarget {
-            target_blocks,
-            sat_per_byte,
+        .map(|estimate| FeeTarget {
+            target_blocks: estimate.target_blocks,
+            sat_per_byte: estimate.sat_per_byte,
+            source: Some(estimate.source.to_owned()),
+            confidence: estimate.confidence,
         })
         .collect();
     Ok(Json(FeeEstimateResponse {

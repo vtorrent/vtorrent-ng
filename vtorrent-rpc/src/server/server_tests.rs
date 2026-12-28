@@ -288,6 +288,75 @@ async fn broadcast_rejects_an_oversized_raw_tx_before_hex_decode() {
 }
 
 #[tokio::test]
+async fn history_fee_rpc() {
+    use vtorrent_node::{block::TxType, testnet::build_testnet_block};
+    use vtorrent_wallet::tx_builder::sign_custom_transaction;
+    let state = testnet_state();
+    let chain = state.chain.clone();
+    let pool = state.mempool.clone();
+    let app = build_router(state);
+    let url = "/api/v1/fee/estimate";
+    let (_, cold) = get(app.clone(), url).await;
+    let target = &cold["targets"][0];
+    assert_eq!(target["source"], "mempool");
+    assert!(target["confidence"].is_null());
+    let legacy = serde_json::json!({"target_blocks":1,"sat_per_byte":1});
+    serde_json::from_value::<crate::models::FeeTarget>(legacy).unwrap();
+    let (wif, source, _) = multi_key_identity(38);
+    let mut chain = chain.lock().await;
+    let mut pool = pool.lock().await;
+    chain.mint_to_address(&source, 22_000_000).unwrap();
+    let coin = chain.get_utxos_for_address(&source).pop().unwrap();
+    let mut template = chain.get_block_at_height(coin.height).unwrap().transactions[0].clone();
+    template.tx_type = TxType::Standard;
+    template.inputs[0].script_sig.clear();
+    template.inputs[0].prev_txid = coin.txid;
+    template.inputs[0].prev_vout = coin.vout;
+    template.outputs[0].value = 1_000_000;
+    let mut split = template.clone();
+    split.outputs = vec![template.outputs[0].clone(); 21];
+    let split = sign_custom_transaction(split, &[coin], &wif).unwrap();
+    let split_id = hex::encode(split.txid());
+    pool.admit_with_chain_fee(&chain, split).unwrap();
+    build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+    let coins = chain.get_utxos_for_address(&source);
+    assert_eq!(coins.len(), 21);
+    for group in coins.chunks(7) {
+        for coin in group {
+            let mut tx = template.clone();
+            tx.inputs[0].prev_txid = coin.txid;
+            tx.inputs[0].prev_vout = coin.vout;
+            tx.outputs[0].value = coin.value - (tx.serialized_size() as u64 + 110) * 5;
+            let tx = sign_custom_transaction(tx, std::slice::from_ref(coin), &wif).unwrap();
+            pool.admit_with_chain_fee(&chain, tx).unwrap();
+        }
+        build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+    }
+    for _ in 0..5 {
+        build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+    }
+    drop(pool);
+    drop(chain);
+    let (status, body) = get(app, url).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["recommended_sat_per_byte"],
+        cold["recommended_sat_per_byte"]
+    );
+    assert!(!body.to_string().contains(&split_id));
+    let targets = body["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 4);
+    for target in targets {
+        assert_eq!(target["source"], "history");
+        assert_eq!(target["sat_per_byte"], 5);
+        assert_eq!(
+            target["confidence"],
+            serde_json::json!({"samples":21,"met_target":21,"distinct_heights":3})
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_fee_estimate_and_wallet_utxos() {
     let app = build_router(AppState::new());
     let (status, fee_body) = get(app.clone(), "/api/v1/fee/estimate").await;

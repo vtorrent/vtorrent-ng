@@ -137,6 +137,8 @@ pub struct FeeEstimateResponse {
 pub struct FeeTarget {
     pub target_blocks: u32,
     pub sat_per_byte: u64,
+    pub source: Option<String>,
+    pub confidence: Option<vtorrent_node::mempool::Confidence>,
 }
 
 // ─── Wallet ───────────────────────────────────────────────────────────────────
