@@ -132,8 +132,9 @@ in block candidate order. A child can raise its parent's priority under the
 
 Returns `recommended_sat_per_byte`, `minimum_sat_per_byte`, `median_sat_per_byte`,
 `mempool_transactions`, and `targets`. Each target has `target_blocks` (1, 2, 3,
-or 6) and `sat_per_byte`. Estimates use individual mempool fees per serialized
-transaction byte. They do not quote the combined rate of a parent and child.
+or 6) and `sat_per_byte`. Estimates use individual mempool fees per byte of
+`bincode` transaction data. The mempool endpoint measures JSON bytes instead.
+Use the CPFP quote endpoint for an estimated combined rate.
 
 ---
 
@@ -180,7 +181,7 @@ a deterministic `Q…` address for each imported WIF.
 - `POST /api/v1/wallet/address/remove` — body `{address, passphrase, otp_code?}`; removes an additional spendable key (matched by its `V…` or `Q…` address) and returns `{ "removed": true }`. Refuses the primary key, the active or persisted staking-intent address, confirmed UTXOs, or pending mempool outputs for the key's addresses.
 
 Additional keys are included in `/wallet/balance`, `/wallet/addresses`,
-`/wallet/send`, `/wallet/fund-cold-stake`, `/wallet/consolidation`,
+`/wallet/send`, both CPFP routes, `/wallet/fund-cold-stake`, `/wallet/consolidation`,
 `/wallet/preview`, `/wallet/utxos`, wallet history/activity/statements/earnings,
 holding-qualification checks, and staking ownership/start/auto-resume. Sends,
 cold-stake funding, consolidation, and preview collect UTXOs across all
@@ -278,6 +279,58 @@ Import a wallet from WIF or wallet.dat.
 The `Q…` key authorises VTR swap claims/refunds and also controls the hot
 wallet's P2PQH outputs. `POST /api/v1/wallet/send` can spend both the `V…` and
 `Q…` UTXO sets; a `Q…` recipient receives `Q…` change.
+
+### POST /api/v1/wallet/cpfp/quote
+
+Preview an unsigned payment back to the same V address. Both CPFP routes
+require an unlocked wallet and the configured RPC key. A preview creates
+an in-memory quote without reserving the output or submitting a transaction.
+
+```json
+{"txid":"<64 hex digits>","vout":0,"fee_sats":9000}
+```
+
+`vout` is the zero-based index of a spendable P2PKH output. The standard
+parent must be pending locally, have confirmed inputs, and have no pending
+child on any output. The wallet accepts its primary and additional hot keys.
+Watch-only addresses and Q outputs are ineligible.
+
+`fee_sats` is the exact child fee. It must cover the 1,000-sat minimum and
+the dynamic relay floor, raise the combined fee rate, and leave at least
+546 sats. The child rate cannot exceed 10,000 sats per serialized byte.
+The estimate uses an upper bound on signed size. Confirmation checks the
+actual size and rejects an excessive fee without changing it.
+
+The response echoes the selection and includes `address`, `input_sats`,
+`return_sats`, `parent_fee_sats`, `parent_bytes`, `parent_signals_rbf`,
+`max_child_bytes`, `estimated_package_sat_per_byte`, `warning`, `quote_id`,
+and `expires_at` (Unix seconds). A replacement can invalidate the child
+even if the parent does not signal RBF. Quotes expire after five minutes.
+The wallet holds up to 64 active quotes and clears them on lock.
+
+### POST /api/v1/wallet/cpfp
+
+Send the same `txid`, `vout`, and `fee_sats` with `quote_id`, `confirm: true`,
+`passphrase`, and `otp_code` if 2FA is enabled. The server authenticates
+the key that owns the output, consumes the quote, and rechecks the pending
+parent and competing spends before signing. A failed signing or admission
+requires a new preview. A pending sibling on another output also prevents
+confirmation. The server never increases the approved fee.
+
+Success returns the payment and parent details with `child_txid`, `child_bytes`,
+`package_sat_per_byte`, and `relay_queued`. A false relay flag means the
+node admitted the child locally but could not queue network relay. A true
+flag does not guarantee propagation or confirmation.
+
+The CLI prompts privately for credentials only on the second command:
+
+```sh
+vtorrent-cli accelerate "$TXID" 0 --fee-sats 9000
+vtorrent-cli accelerate "$TXID" 0 --fee-sats 9000 --confirm "$QUOTE_ID"
+```
+
+Review the return address, amount, fee, and warning before confirmation.
+Use `--json` before `accelerate` for the full response.
 
 ### POST /api/v1/wallet/send
 

@@ -317,8 +317,12 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,674 passed, 0 failed, 15 ignored across 76 targets** at `2103f809`.
-- The 11 CPFP tests cover signed admission, package priority and block order,
+  **2,682 passed, 0 failed, 15 ignored across 76 targets** at `1f288902`.
+- Seven wallet CPFP RPC tests cover exact fees, additional keys, authentication,
+  expiry, replay, competing spends, parent confirmation, the signed fee ceiling,
+  admission rejection and relay queue failure. The CLI parser test requires an
+  exact fee and rejects credential flags.
+- The 11 node CPFP tests cover signed admission, package priority and block order,
   atomic replacement, capacity limits, expiry, confirmation, restart, and
   reorg recovery with competing payments and a raised fee floor.
 - Wallet rescan tests cover confirmation, unlock, sync and concurrency checks,

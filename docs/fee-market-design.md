@@ -10,7 +10,8 @@ change block validity or guarantee confirmation.
 1, 2, 3, and 6 blocks, the node uses the 90th, 75th, 50th, and 25th percentiles
 of individual entry rates. It clamps each estimate to the current relay floor.
 An empty pool returns that floor for all four targets. The separate recommended
-rate uses the floor below half capacity and the 75th percentile otherwise.
+rate uses the floor below half the transaction count limit and the 75th
+percentile otherwise. Byte usage does not determine that threshold.
 
 ## Child-pays-for-parent
 
@@ -49,10 +50,18 @@ conflict's rate by at least one sat per byte, and its absolute fee must cover
 each direct conflict's fee. The node drops the replaced entry and its
 dependents only after the replacement passes admission.
 
+## Wallet acceleration
+
+Use `vtorrent-cli accelerate <txid> <vout> --fee-sats N` to preview an
+exact-fee child spending a pending wallet output back to the same V address.
+Review the fee and return amount, then repeat with `--confirm <quote_id>`
+within five minutes. The [RPC reference](rpc-api.md#post-apiv1walletcpfpquote)
+lists the fee limits, authentication requirements, and relay outcomes.
+
 ## Limits and follow-up work
 
 The node accepts individual transactions in dependency order. It does not
-negotiate package relay. Wallet acceleration controls, support for mixed
+negotiate package relay. Desktop acceleration controls, support for mixed
 inputs, and fee estimates based on historical blocks remain separate work.
 
 See the [approved policy](superpowers/specs/2026-12-27-cpfp-node-policy-design.md)
