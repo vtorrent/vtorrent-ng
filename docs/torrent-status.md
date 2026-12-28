@@ -317,7 +317,13 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,685 passed, 0 failed, 15 ignored across 76 targets** at `a87f439e`.
+  **2,692 passed, 0 failed, 15 ignored across 77 targets** at `981c4df7`.
+- Seven [offline checkpoint](reindex-rescan-design.md) tests cover governance
+  continuation, history and snapshot corruption, full rebuild parity with a
+  signed spend, and recovery after an aborted checkpoint replacement. Two of
+  the seven run the compiled CLI against temporary databases, including
+  missing and locked stores. The fixtures do not exercise a reward that
+  depends on a changed rate or a legitimate nonempty legacy claim table.
 - Eight wallet CPFP RPC tests cover exact fees, additional keys, authentication,
   expiry, replay, competing spends, parent confirmation, the signed fee ceiling,
   high-rate parent eligibility, admission rejection and relay queue failure.
