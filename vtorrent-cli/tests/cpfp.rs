@@ -2,6 +2,25 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn cpfp_cli_confirmation_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = Command::new("python3")
+        .args(["-I", "-S", "-B"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/cpfp_receipt.py"
+        ))
+        .arg(env!("CARGO_BIN_EXE_vtorrent-cli"))
+        .current_dir(dir.path())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .status()
+        .expect("Python 3 is required for the Linux CLI terminal test");
+    assert!(status.success(), "CPFP terminal fixture failed: {status}");
+}
+
 #[test]
 fn cpfp_cli_discloses_confirmed_coin_and_total() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
