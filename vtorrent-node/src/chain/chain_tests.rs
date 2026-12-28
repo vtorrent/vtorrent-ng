@@ -4,6 +4,13 @@ use crate::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
 use crate::consensus::{check_stake_kernel, compute_pos_reward, compute_stake_modifier};
 use vtorrent_script::standard::{build_p2pkh, build_p2sh};
 
+impl Chain {
+    pub(crate) fn with_test_rent(mut self, lifetime: u32) -> Self {
+        self.params.state_rent_expiry_blocks = lifetime;
+        self
+    }
+}
+
 fn make_block(prev_hash: [u8; 32], prev_stake_modifier: u64, height: u32) -> Block {
     make_block_paying(
         prev_hash,
@@ -2764,11 +2771,5 @@ mod state_rent_tests {
         let chain = rent_chain(1_000);
         assert_eq!(chain.utxo_expiry_height(&utxo_at(10)), Some(1_010));
         assert_eq!(chain.utxo_expiry_height(&utxo_at(0)), Some(1_000));
-    }
-}
-impl Chain {
-    pub(crate) fn with_test_rent(mut self, lifetime: u32) -> Self {
-        self.params.state_rent_expiry_blocks = lifetime;
-        self
     }
 }
