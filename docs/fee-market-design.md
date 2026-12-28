@@ -152,6 +152,9 @@ parent is pending. Automatic wallet fees remain independent of history.
 See the [mixed-input policy](superpowers/specs/2026-12-28-mixed-input-cpfp-design.md)
 and the [RPC reference](rpc-api.md#mempool). Run the signed policy tests with
 `cargo test --offline --locked -p vtorrent-node --lib cpfp`.
+Run `cargo test --offline --locked -p vtorrent-cli --test cpfp` for the
+portable preview test. On Linux this command also runs the confirmation
+test, which requires Python 3.8 or later and a working pseudo-terminal.
 
 ### Proposed wallet fee selection
 

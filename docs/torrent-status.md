@@ -317,7 +317,7 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,718 passed, 0 failed, 15 ignored across 80 targets** at `2a252433`.
+  **2,720 passed, 0 failed, 15 ignored across 80 targets** at `6e725d45`.
 - Ten [historical fee](fee-market-design.md#fee-estimates) tests cover deadlines,
   fallback, sync, expiry, CPFP, restart, and RPC reporting. The HTTP test uses
   21 signed payments across three heights and checks that the recommended
@@ -337,14 +337,20 @@ claim more than the shipped code.
   expiry, replay, competing spends, parent confirmation, the signed fee ceiling,
   high-rate parent eligibility, admission rejection and relay queue failure.
   They also check opt-in, selection changes, fee gaps and a 546-sat return.
-  The CLI parser requires an exact fee and rejects credential flags. A compiled
-  CLI test checks the preview's extra outpoint and total against a loopback fixture.
-- The 16 node CPFP policy tests cover signed admission, package priority and block order,
+- The CLI parser requires an exact fee and rejects credential flags. The compiled
+  CLI tests use a loopback server. The portable preview test checks the extra
+  outpoint and total. On Linux, a private terminal test checks that the CLI
+  hides credential input and sends one confirmation request per invocation.
+  For both relay outcomes, it verifies the receipt's inputs, fee, return address
+  and amount, child ID, signed size, combined rate, and relay status.
+- The 17 node CPFP policy tests cover signed admission, package priority and block order,
   atomic replacement, capacity limits, expiry, confirmation, restart, and
-  reorg recovery with competing payments and a raised fee floor. Mixed tests
-  exercise both input orders and in-memory revalidation. Persisted reload and
-  parent rollback tests use single-input children. Activity
-  reports the child fee as a net debit before and after parent confirmation.
+  reorg recovery with competing payments and a raised fee floor. With either
+  input order, mixed children reload from `mempool.json` even when the file
+  lists the child first with incorrect fees. Tests check recomputed fees and
+  both input reservations. They also confirm the parent alone, roll back its
+  block, then mine the pair together and check that the reservations clear.
+  Activity reports the child fee as a net debit before and after parent confirmation.
 - The desktop CPFP regtest covers non-default key selection, HTTP quote
   separation, wallet reopening, node identity changes, rejection of a stale
   parent, and revocation after TOTP verification while admission waits.
