@@ -2,8 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { describeError, tauriInvoke } from '../api'
 import { useWallet } from '../hooks/useWallet'
 
-type Output = { vout: number; address: string; value_sats: number; minimum_fee_sats: number; maximum_fee_sats: number }
-type Quote = {
+type Range = { minimum_fee_sats: number; maximum_fee_sats: number }
+type Output = { vout: number; address: string; value_sats: number; mixed: Range | null } & (Range | { minimum_fee_sats?: never; maximum_fee_sats?: never })
+type Funding = {
+  confirmed_input: { txid: string; vout: number; value_sats: number } | null
+  input_sats: number
+  total_input_sats: number
+  allow_confirmed_input: boolean
+}
+type Quote = Funding & {
   quote_id: string
   txid: string
   vout: number
@@ -15,11 +22,21 @@ type Quote = {
   estimated_package_sat_per_byte: number
   warning: string
 }
-export type Receipt = { child_txid: string; package_sat_per_byte: number; relay_queued: boolean }
-export type Confirmation = Pick<Quote, 'txid' | 'vout' | 'fee_sats' | 'quote_id'> & {
+export type Receipt = Funding & { child_txid: string; package_sat_per_byte: number; relay_queued: boolean; fee_sats: number; return_sats: number }
+export type Confirmation = Pick<Quote, 'txid' | 'vout' | 'fee_sats' | 'quote_id' | 'allow_confirmed_input'> & {
   confirm: true; passphrase: FormDataEntryValue | null; otp_code: FormDataEntryValue | null
 }
 type Props = { txid: string; onConfirm: (request: Confirmation) => void }
+
+export function FundingDetails({ funding }: { funding: Funding }) {
+  const coin = funding.confirmed_input
+  if (!coin) return null
+  return <div className="space-y-1 text-sm">
+    <p>Pending output: {funding.input_sats} sats</p>
+    <p className="break-all">Confirmed input: {coin.value_sats} sats · <span className="font-mono text-xs">{coin.txid}:{coin.vout}</span></p>
+    <p>Total inputs: {funding.total_input_sats} sats</p>
+  </div>
+}
 type Step = { kind: 'idle' | 'editing' | 'previewing' } | { kind: 'review'; quote: Quote }
 
 export function Acceleration(props: Props) {
@@ -31,6 +48,7 @@ function Editor({ txid, onConfirm, has2FA }: Props & { has2FA: boolean }) {
   const [outputs, setOutputs] = useState<Output[]>([])
   const [index, setIndex] = useState('')
   const [fee, setFee] = useState('')
+  const [allow, setAllow] = useState(false)
   const [step, setStep] = useState<Step>({ kind: 'idle' })
   const [message, setMessage] = useState('')
   const [lookupFailed, setLookupFailed] = useState(false)
@@ -38,8 +56,10 @@ function Editor({ txid, onConfirm, has2FA }: Props & { has2FA: boolean }) {
   const request = useRef(0)
   const selected = outputs.find(o => String(o.vout) === index)
   const sats = Number(fee)
-  const valid = selected && /^\d+$/.test(fee) && Number.isSafeInteger(sats) &&
-    sats >= selected.minimum_fee_sats && sats <= selected.maximum_fee_sats
+  const mixed = selected && sats > selected.value_sats - 546
+  const range = mixed ? allow && selected.mixed : selected
+  const valid = range && range.minimum_fee_sats !== undefined && /^\d+$/.test(fee) && Number.isSafeInteger(sats) &&
+    sats >= range.minimum_fee_sats && sats <= range.maximum_fee_sats
 
   useEffect(() => {
     let active = true
@@ -57,6 +77,7 @@ function Editor({ txid, onConfirm, has2FA }: Props & { has2FA: boolean }) {
         previous = signature
         request.current++
         setOutputs(result)
+        setAllow(false)
         setIndex(result.length === 1 ? String(result[0].vout) : '')
         setStep({ kind: 'idle' })
       } catch {
@@ -95,12 +116,17 @@ function Editor({ txid, onConfirm, has2FA }: Props & { has2FA: boolean }) {
     const id = ++request.current
     setStep({ kind: 'previewing' })
     setMessage('')
-    const selection = { txid, vout: selected.vout, fee_sats: sats }
+    const selection = { txid, vout: selected.vout, fee_sats: sats, allow_confirmed_input: allow }
     try {
       const quote = await tauriInvoke<Quote>('quote_cpfp', { selection })
       if (id !== request.current) return
+      const coin = quote.confirmed_input
+      const total = selected.value_sats + (coin?.value_sats ?? 0)
       if (quote.txid !== txid || quote.vout !== selected.vout || quote.address !== selected.address ||
-          quote.fee_sats !== sats || quote.return_sats !== selected.value_sats - sats) {
+          quote.allow_confirmed_input !== allow || Boolean(coin) !== mixed ||
+          (coin && (!/^[a-f0-9]{64}$/.test(coin.txid) || !Number.isSafeInteger(coin.vout) || coin.vout < 0 || coin.vout > 0xffffffff || !Number.isSafeInteger(coin.value_sats) || coin.value_sats <= 0)) ||
+          quote.input_sats !== selected.value_sats || !Number.isSafeInteger(total) || quote.total_input_sats !== total ||
+          quote.fee_sats !== sats || quote.return_sats !== total - sats || quote.return_sats < 546) {
         throw new Error('Payment changed. Check the output again.')
       }
       setStep({ kind: 'review', quote })
@@ -117,7 +143,7 @@ function Editor({ txid, onConfirm, has2FA }: Props & { has2FA: boolean }) {
     const { quote_id, vout, fee_sats } = step.quote
     const data = new FormData(form)
     form.reset()
-    onConfirm({ txid, vout, fee_sats, quote_id, confirm: true,
+    onConfirm({ txid, vout, fee_sats, quote_id, confirm: true, allow_confirmed_input: step.quote.allow_confirmed_input,
       passphrase: data.get('passphrase'), otp_code: data.get('otp_code') })
   }
 
@@ -131,7 +157,7 @@ function Editor({ txid, onConfirm, has2FA }: Props & { has2FA: boolean }) {
       <div className="rounded-lg bg-navy-800 p-4 space-y-3">
         <h3 className="font-semibold text-white">Accelerate payment</h3>
         <label className="block">Wallet output
-          <select className="input-field w-full mt-1" value={index} onChange={event => { edit(); setIndex(event.target.value) }}>
+          <select className="input-field w-full mt-1" value={index} onChange={event => { edit(); setAllow(false); setIndex(event.target.value) }}>
             <option value="" disabled>Choose an output</option>
             {outputs.map(o => <option key={o.vout} value={o.vout}>#{o.vout} · {o.value_sats} sats · {o.address}</option>)}
           </select>
@@ -140,9 +166,14 @@ function Editor({ txid, onConfirm, has2FA }: Props & { has2FA: boolean }) {
         <label className="block">Child fee (sats)
           <input className="input-field w-full mt-1" inputMode="numeric" value={fee} onChange={event => { edit(); setFee(event.target.value) }} />
         </label>
-        {selected && <p className="text-xs">Fee range: {selected.minimum_fee_sats} to {selected.maximum_fee_sats} sats. Leave at least 546 sats.</p>}
+        {selected?.minimum_fee_sats !== undefined && <p className="text-xs">Fee range: {selected.minimum_fee_sats} to {selected.maximum_fee_sats} sats. Leave at least 546 sats.</p>}
+        {selected?.mixed && <label className="block">
+          <input type="checkbox" checked={allow} onChange={event => { edit(); setAllow(event.target.checked) }} /> Allow one confirmed coin from this address if needed
+          <span className="block text-xs mt-1">Fee with extra coin: {selected.mixed.minimum_fee_sats} to {selected.mixed.maximum_fee_sats} sats.</span>
+        </label>}
         {step.kind === 'review' ? (
           <form className="space-y-3" onSubmit={event => { event.preventDefault(); void submit(event.currentTarget) }}>
+            <FundingDetails funding={step.quote} />
             <p>Parent fee: {step.quote.parent_fee_sats} sats. Child fee: {step.quote.fee_sats} sats.</p>
             <p className="break-all">Return {step.quote.return_sats} sats to {step.quote.address}</p>
             <p>Estimated combined rate: {step.quote.estimated_package_sat_per_byte.toFixed(2)} sat/byte</p>

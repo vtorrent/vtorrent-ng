@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react'
 import { describeError, isTauri, tauriInvoke } from '../api'
-import { Acceleration, type Confirmation, type Receipt } from './Acceleration'
+import { Acceleration, FundingDetails, type Confirmation, type Receipt } from './Acceleration'
 import { formatVTR } from '../hooks/useWallet'
 import { exportWalletStatement, useActivity, type ActivityItem } from '../hooks/useNode'
 import {
@@ -133,6 +133,8 @@ export default function ActivityPage() {
           <button className="float-right p-1" aria-label="Dismiss receipt" onClick={() => setSubmission(null)}><X size={16} /></button>
           <p>Child admitted locally. {receipt.relay_queued ? 'Relay queued.' : 'Relay unavailable. Do not resubmit.'}</p>
           <p className="font-mono break-all text-xs my-2">{receipt.child_txid}</p>
+          <FundingDetails funding={receipt} />
+          <p>Child fee: {receipt.fee_sats} sats. Return: {receipt.return_sats} sats.</p>
           <p>Combined rate: {receipt.package_sat_per_byte.toFixed(2)} sat/byte</p>
         </div>
       )}

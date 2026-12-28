@@ -12,7 +12,7 @@ vi.mock('../hooks/useNode', () => ({ useActivity: () => ({ data: [activity], ref
 vi.mock('../hooks/useWallet', () => ({ formatVTR: String, useWallet: () => ({ isUnlocked: true, has2FA: true }) }))
 
 const output = { address: 'Vreturn', vout: 1, value_sats: 500000, minimum_fee_sats: 1100, maximum_fee_sats: 499454 }
-const quote = () => ({ ...output, txid: 'parent', quote_id: 'review', expires_at: Math.floor(Date.now()/1000)+300, fee_sats: 9000, return_sats: 491000, parent_fee_sats: 1000, estimated_package_sat_per_byte: 20, warning: 'Replacement risk' })
+const quote = () => ({ ...output, allow_confirmed_input: false, confirmed_input: null, input_sats: 500000, total_input_sats: 500000, txid: 'parent', quote_id: 'review', expires_at: Math.floor(Date.now()/1000)+300, fee_sats: 9000, return_sats: 491000, parent_fee_sats: 1000, estimated_package_sat_per_byte: 20, warning: 'Replacement risk' })
 const view = () => <MemoryRouter initialEntries={['/?txid=parent']}><ActivityPage /></MemoryRouter>
 const change = (name: RegExp, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } })
 const click = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }))
@@ -35,6 +35,43 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
+it('requires consent for mixed-only funding and retains the extra coin in the receipt', async () => {
+  const mixed = { minimum_fee_sats: 3500, maximum_fee_sats: 9000 }
+  const confirmed_input = { txid: 'ac'.repeat(32), vout: 3, value_sats: 8546 }
+  const details = { ...quote(), confirmed_input, allow_confirmed_input: true, input_sats: 1000, total_input_sats: 9546, return_sats: 546 }
+  ipc.mockReset().mockResolvedValueOnce([{ address: output.address, vout: 1, value_sats: 1000, mixed }])
+    .mockResolvedValueOnce(details).mockResolvedValueOnce(details)
+    .mockResolvedValueOnce({ ...details, child_txid: 'child', package_sat_per_byte: 21, relay_queued: false })
+  await begin()
+  const box = screen.getByRole('checkbox')
+  expect(box).not.toBeChecked()
+  expect(screen.getByText('Preview payment')).toBeDisabled()
+  fireEvent.click(box)
+  await review()
+  expect(screen.getByText(/8546 sats/)).toHaveTextContent(confirmed_input.txid)
+  fireEvent.click(box)
+  expect(screen.queryByLabelText(/Passphrase/)).toBeNull()
+  fireEvent.click(box)
+  await review()
+  click(/Confirm/)
+  await screen.findByText(/admitted locally/i)
+  expect(screen.getByRole('status')).toHaveTextContent(confirmed_input.txid)
+  expect(ipc).toHaveBeenLastCalledWith('confirm_cpfp', { request: expect.objectContaining({ allow_confirmed_input: true }) })
+})
+
+it('rejects the gap between fee ranges and inconsistent mixed totals', async () => {
+  ipc.mockReset().mockResolvedValueOnce([{ ...output, value_sats: 3000, maximum_fee_sats: 2454, mixed: { minimum_fee_sats: 3500, maximum_fee_sats: 9000 } }])
+    .mockResolvedValueOnce({ ...quote(), allow_confirmed_input: true, total_input_sats: 9999, confirmed_input: { txid: 'ab'.repeat(32), vout: 1, value_sats: 7000 } })
+  await begin()
+  fireEvent.click(screen.getByRole('checkbox'))
+  change(/Child fee/, '3000')
+  expect(screen.getByText('Preview payment')).toBeDisabled()
+  change(/Child fee/, '9000')
+  click(/Preview/)
+  await screen.findByRole('alert')
+  expect(screen.queryByLabelText(/Passphrase/)).toBeNull()
+})
+
 it('confirms one exact broadcast payment and retains the local receipt after the row changes', async () => {
   ipc.mockResolvedValueOnce(quote()).mockResolvedValueOnce({ child_txid: 'child', package_sat_per_byte: 21, relay_queued: false })
   const page = await begin()
@@ -44,7 +81,7 @@ it('confirms one exact broadcast payment and retains the local receipt after the
   fireEvent.click(confirm)
   await screen.findByText(/admitted locally/i)
   expect(ipc).toHaveBeenCalledTimes(3)
-  expect(ipc).toHaveBeenLastCalledWith('confirm_cpfp', { request: { txid:'parent', vout:1, fee_sats:9000, quote_id:'review', confirm:true, passphrase:'fixture', otp_code:'123456' } })
+  expect(ipc).toHaveBeenLastCalledWith('confirm_cpfp', { request: { txid:'parent', vout:1, fee_sats:9000, quote_id:'review', allow_confirmed_input:false, confirm:true, passphrase:'fixture', otp_code:'123456' } })
   activity.status = 'confirmed'
   page.rerender(view())
   expect(screen.getByText(/admitted locally/i)).toHaveTextContent(/relay unavailable/i)
