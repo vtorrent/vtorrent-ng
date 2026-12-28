@@ -6,6 +6,10 @@ const QUOTE: &str = "/api/v1/wallet/cpfp/quote";
 const CONFIRM: &str = "/api/v1/wallet/cpfp";
 
 async fn parent(state: &AppState, address: &str) -> Transaction {
+    payment(state, address, false).await
+}
+
+async fn payment(state: &AppState, address: &str, split: bool) -> Transaction {
     let (wif, source, _) = multi_key_identity(37);
     let mut chain = state.chain.lock().await;
     chain.mint_to_address(&source, 10_000_000).unwrap();
@@ -18,6 +22,10 @@ async fn parent(state: &AppState, address: &str) -> Transaction {
     tx.outputs[0].value = 9_999_000;
     tx.outputs[0].script_pubkey =
         vtorrent_wallet::tx_builder::output_script_for_address(address).unwrap();
+    if split {
+        tx.outputs[0].value /= 2;
+        tx.outputs.push(tx.outputs[0].clone());
+    }
     let tx = vtorrent_wallet::tx_builder::sign_custom_transaction(tx, &[utxo], &wif).unwrap();
     state
         .mempool
@@ -172,7 +180,89 @@ async fn cpfp_rechecks_spends_and_reports_unavailable_relay() {
 }
 
 #[tokio::test]
+async fn cpfp_sibling_and_full_relay_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, _, address, _, _, _) = multi_key_fixture(dir.path()).await;
+    let p = payment(&state, &address, true).await;
+    let (sender, mut rx) = tokio::sync::mpsc::channel(1);
+    sender.try_send(p.clone()).unwrap();
+    state.tx_submit = Some(sender);
+    let app = build_router(state.clone());
+    let mut confirmations = Vec::new();
+    for index in [0, 1] {
+        let mut data = request(&p);
+        data["vout"] = json!(index);
+        let (status, quote) = post_json(app.clone(), QUOTE, data.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        data["quote_id"] = quote["quote_id"].clone();
+        data["passphrase"] = json!(MULTI_KEY_PASS);
+        data["confirm"] = json!(true);
+        confirmations.push(data);
+    }
+    let (status, receipt) = post_json(app.clone(), CONFIRM, confirmations.pop().unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(receipt["relay_queued"], false);
+    assert_eq!(rx.try_recv().unwrap().txid(), p.txid());
+    assert_eq!(
+        post_json(app.clone(), QUOTE, request(&p)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post_json(app, CONFIRM, confirmations.pop().unwrap())
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let pool = state.mempool.lock().await;
+    assert!(pool.is_outpoint_spent(&p.txid(), 1));
+    assert!(!pool.is_outpoint_spent(&p.txid(), 0));
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn cpfp_signed_ceiling_and_admission_failure_do_not_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, _, address, _, _, _) = multi_key_fixture(dir.path()).await;
+    *state.mempool.lock().await = vtorrent_node::mempool::Mempool::new(1);
+    let (sender, mut rx) = tokio::sync::mpsc::channel(1);
+    state.tx_submit = Some(sender);
+    let app = build_router(state.clone());
+    let p = parent(&state, &address).await;
+    let (_, quote) = post_json(app.clone(), QUOTE, request(&p)).await;
+    for (fee, reason) in [
+        (quote["max_child_bytes"].as_u64().unwrap() * 10_000, "10000"),
+        (9000, "Mempool rejected"),
+    ] {
+        let mut data = request(&p);
+        data["fee_sats"] = json!(fee);
+        let (status, quote) = post_json(app.clone(), QUOTE, data.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        data["quote_id"] = quote["quote_id"].clone();
+        data["passphrase"] = json!(MULTI_KEY_PASS);
+        data["confirm"] = json!(true);
+        let (status, error) = post_json(app.clone(), CONFIRM, data).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(state.mempool.lock().await.total_fees(), 1000);
+    }
+}
+
+#[tokio::test]
 async fn cpfp_requires_enabled_totp_and_lock_invalidates_quotes() {
+    if std::env::var_os("VTR_CPFP_TEST_CHILD").is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let replay = dir.path().canonicalize().unwrap().join("replay");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("cpfp_requires_enabled_totp_and_lock_invalidates_quotes")
+            .env("VTR_CPFP_TEST_CHILD", "1")
+            .env("VTORRENT_TOTP_STATE_DIR", &replay)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(replay.read_dir().unwrap().next().is_some());
+        return;
+    }
     let state = testnet_state();
     let (wif, address, _) = multi_key_identity(39);
     let secret = vtorrent_wallet::otp::TotpSecret::generate();
