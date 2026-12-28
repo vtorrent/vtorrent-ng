@@ -1453,9 +1453,19 @@ fn run_command(cli: &Cli, client: &RpcClient) -> Result<()> {
                     "Parent {txid}:{vout} ({} sats fee, {} bytes, signals RBF: {})",
                     data["parent_fee_sats"], data["parent_bytes"], data["parent_signals_rbf"]
                 );
+                let coin = &data["confirmed_input"];
+                if coin.is_object() {
+                    println!(
+                        "Inputs: pending output: {} sats, confirmed coin {}:{} ({} sats)",
+                        data["input_sats"],
+                        coin["txid"].as_str().unwrap_or_default(),
+                        coin["vout"],
+                        coin["value_sats"]
+                    );
+                }
                 println!(
                     "Spend {} sats, pay {} sats in fees, return {} sats to {}",
-                    data["input_sats"],
+                    data.get("total_input_sats").unwrap_or(&data["input_sats"]),
                     data["fee_sats"],
                     data["return_sats"],
                     data["address"].as_str().unwrap_or_default()
