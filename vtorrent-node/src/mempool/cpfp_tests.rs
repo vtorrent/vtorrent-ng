@@ -71,6 +71,42 @@ fn ids(pool: &Mempool) -> Vec<[u8; 32]> {
 }
 
 #[test]
+fn history_cpfp_unseen_child_excludes_parent() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let mut observer = Mempool::new(10);
+    let mut miner = Mempool::new(10);
+    observer.admit_with_chain_fee(&chain, p.clone()).unwrap();
+    miner.admit_with_chain_fee(&chain, p.clone()).unwrap();
+    miner.admit_with_chain_fee(&chain, c.clone()).unwrap();
+    let (block, _) =
+        crate::testnet::build_testnet_block(&mut chain, &mut miner, &[0x51], 1).unwrap();
+    let confirmed: Vec<_> = block.transactions.iter().map(Transaction::txid).collect();
+    assert!(confirmed.contains(&p.txid()) && confirmed.contains(&c.txid()));
+    observer.observe_block(&block, false, &confirmed);
+    observer.handle_confirmed_block(&confirmed, &[]);
+    for _ in 0..5 {
+        crate::testnet::build_testnet_block(&mut chain, &mut observer, &[0x51], 1).unwrap();
+    }
+    assert_eq!(observer.history.outcomes(), (0, 0));
+}
+
+#[test]
+fn history_cpfp_preserves_eviction_miss() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let mut pool = Mempool::new(10);
+    pool.admit_with_chain_fee(&chain, p.clone()).unwrap();
+    pool.remove_transaction(&p.txid());
+    pool.admit_with_chain_fee(&chain, p).unwrap();
+    pool.admit_with_chain_fee(&chain, c).unwrap();
+    for _ in 0..6 {
+        crate::testnet::build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+    }
+    assert_eq!(pool.history.outcomes(), (0, 1));
+}
+
+#[test]
 fn history_restart_pending() {
     let mut chain = Chain::new_regtest_fast().unwrap();
     let tx = funded(&mut chain, 2000);

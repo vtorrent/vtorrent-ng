@@ -3,7 +3,7 @@ mod snapshot;
 use crate::block::{Block, TxType};
 use serde::{Deserialize, Serialize};
 pub use snapshot::HistorySnapshot;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const WINDOW: u32 = 144;
 const LIMIT: usize = 256;
@@ -72,9 +72,13 @@ impl History {
     }
 
     pub(super) fn removed(&mut self, id: &Id) {
+        self.finish_waiting(id, Outcome::Miss);
+    }
+
+    fn finish_waiting(&mut self, id: &Id, outcome: Outcome) {
         if let Some(o) = self.pending.get_mut(id) {
             if matches!(o.outcome, Outcome::Waiting) {
-                o.outcome = Outcome::Miss;
+                o.outcome = outcome;
             }
         }
     }
@@ -180,9 +184,8 @@ impl Mempool {
             .iter()
             .find(|i| self.entries.contains_key(&i.prev_txid))
         {
-            if let Some(o) = self.history.pending.get_mut(&parent.prev_txid) {
-                o.outcome = Outcome::Excluded;
-            }
+            self.history
+                .finish_waiting(&parent.prev_txid, Outcome::Excluded);
             return;
         }
         self.history.record(id, entry.fee_rate());
@@ -196,6 +199,20 @@ impl Mempool {
         }
         if syncing {
             self.history.pending.clear();
+        } else if !self.history.pending.is_empty() {
+            let tracked: HashSet<_> = confirmed
+                .iter()
+                .filter(|id| self.history.pending.contains_key(*id))
+                .copied()
+                .collect();
+            if !tracked.is_empty() {
+                for input in block.transactions.iter().flat_map(|tx| &tx.inputs) {
+                    if tracked.contains(&input.prev_txid) {
+                        self.history
+                            .finish_waiting(&input.prev_txid, Outcome::Excluded);
+                    }
+                }
+            }
         }
         self.history.advance(
             block.height(),
