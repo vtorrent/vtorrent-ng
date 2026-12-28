@@ -2,7 +2,8 @@
 
 Base URL: `http://127.0.0.1:22525`
 
-All request/response bodies are JSON. Authentication via `X-Api-Key` header.
+Normal RPC uses JSON and the `X-Api-Key` header. The separate
+[maintenance service](#get-and-post-apiv1adminreindex) requires `X-Admin-Key`.
 
 **Auth scope.** When `--rpc-api-key-file` or `VTORRENT_RPC_API_KEY` is set, every wallet, staking, DEX,
 torrent, swap, claim, broadcast, SPV, `/api/v1/admin/rescan`, and `/api/v1/chat` endpoint requires the
@@ -537,6 +538,50 @@ Return the compressed hex public key to pin on the offline machine.
 ```
 
 ---
+
+### GET and POST /api/v1/admin/reindex
+
+Only [maintenance mode](reindex-rescan-design.md#run-a-maintenance-session)
+serves this path. Both methods require exactly one `X-Admin-Key` header
+containing the 64 hex digits from the private key file. Query parameters
+are invalid. The normal RPC key alone grants no access.
+
+`GET` returns `profile`, `replay_mode`, `tip_hash`, `target_height`, and
+`state`. The initial state is `idle`. Only the latest job is available.
+Its fields include `job_id` (local to this process), `mode`, `from_height`,
+`phase`, and `current_height`. A `running` job can report `starting`,
+`verify`, `restore`, `replay`, or `stage`. After commit, `state` becomes
+`succeeded`, `phase` becomes `committed`, and `replayed` gives the block count.
+On failure, `state` becomes `failed`. The last phase and height remain visible.
+`error` reports `worker_failed` or `reindex_failed`.
+
+`POST` accepts one `application/json` object up to 4 KiB. The examples use
+`<tip_hash>` for the 64 hexadecimal digits returned by GET. Full replay:
+
+```json
+{"mode":"full","confirm":true,"expected_tip_hash":"<tip_hash>"}
+```
+
+Checkpoint recovery with a checkpoint saved at height 100:
+
+```json
+{"mode":"checkpoint","from_height":100,"confirm":true,"expected_tip_hash":"<tip_hash>"}
+```
+
+`202` returns the accepted job status. Checkpoint verification happens
+after acceptance. A missing or mismatched checkpoint fails the job without
+switching to full replay. There is no cancellation endpoint.
+
+| HTTP status | Meaning |
+|---|---|
+| 400 | Invalid input, extra fields, missing confirmation, or height above the tip |
+| 401 | Missing, duplicate, or invalid admin key |
+| 405 | Unsupported method |
+| 408 | The request handler exceeded 10 seconds. The job has no such time limit. |
+| 409 | Stale tip hash or another job running |
+| 413 | Body exceeds 4 KiB |
+| 429 | Eight requests already in progress |
+| 503 | Shutdown has closed job admission |
 
 ### POST /api/v1/admin/rescan
 

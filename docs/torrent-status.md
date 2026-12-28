@@ -317,7 +317,11 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,692 passed, 0 failed, 15 ignored across 77 targets** at `981c4df7`.
+  **2,702 passed, 0 failed, 15 ignored across 78 targets** at `99ba4e79`.
+- Ten [maintenance reindex](reindex-rescan-design.md#run-a-maintenance-session)
+  tests cover store ownership, atomic replay, authentication, isolated startup,
+  progress, concurrent submissions, panic handling, and shutdown. The loopback
+  test disconnects after acceptance. The wallet check verifies unchanged bytes.
 - Seven [offline checkpoint](reindex-rescan-design.md) tests cover governance
   continuation, history and snapshot corruption, full rebuild parity with a
   signed spend, and recovery after an aborted checkpoint replacement. Two of

@@ -1,7 +1,40 @@
 # Offline reindex and wallet rescan
 
-At `981c4df7`, the CLI can rebuild derived chain state offline or request a
-read-only wallet report from a running daemon. Consensus rules are unchanged.
+At `99ba4e79`, you can rebuild derived chain state with the offline CLI or
+the maintenance RPC. For a read-only wallet report, use the normal daemon.
+
+## Run a maintenance session
+
+1. Stop the daemon and desktop node. Back up `chain.db` separately. Keep the
+   maintenance port local. Never forward it or expose it through a proxy.
+2. Create a private regular file with 32 random bytes encoded as 64 hexadecimal
+   digits. One final newline is optional. Use mode 0600 on Unix. Elsewhere,
+   restrict access to the maintenance account. The daemon rejects symlinks.
+   Use a fresh key distinct from the normal RPC key. Keep it out of URLs,
+   command arguments, logs, and shell history.
+3. Start `vtorrent-daemon --maintenance --data-dir DIR --admin-key-file FILE`.
+   Use the original network flags: no flags for mainnet, `--testnet`,
+   `--public-testnet`, `--regtest`, or `--regtest --regtest-fast-stake`.
+   The default listener is `127.0.0.1:22525`. `--rpc-addr` accepts only numeric
+   loopback addresses. The daemon locks the existing database even while idle.
+   Networking with peers, staking, wallet services, and normal RPC stay off.
+4. Read the [maintenance status](rpc-api.md#get-and-post-apiv1adminreindex).
+   Check `profile`, `replay_mode`, and `tip_hash` before confirming. Existing
+   databases lack a network identifier. Full replay cannot identify the original
+   network. Mainnet and testnet use `normal`. Public testnet and fast regtest
+   use `fast_regtest`. Ordinary regtest uses `regtest`.
+5. Submit one job and poll its status. If the response gets lost, check status
+   before retrying. A disconnect leaves accepted work running. On failure,
+   check the last phase and height, the selected rules, and the backup.
+6. Press Ctrl+C and wait for exit before restarting normal service. Graceful
+   shutdown waits for accepted work. After a crash, inspect the store before
+   retrying. Job status exists only in memory.
+
+Full maintenance replay validates history from genesis without startup repair.
+Checkpoint recovery requires the exact saved height and matching replay mode.
+Both operations atomically replace only `utxos` and `claimed_addrs`. They
+preserve the saved checkpoint and never truncate history. Use the CLI to
+create a checkpoint.
 
 ## Recover from a local checkpoint
 
@@ -59,9 +92,5 @@ lock for each block. New blocks can extend the chain during a scan. If a reorg
 replaces the starting tip, the worker rejects the report. It logs progress
 and holds the admin lock until it finishes, even if the client disconnects.
 
-## Pending administrative controls
-
-Rescan uses the shared RPC key when configured. Separate admin credentials
-and `POST /api/v1/admin/reindex` remain pending. The proposed policy requires
-admin authorization, explicit confirmation, progress reporting and refusal
-during sync or concurrent recovery. Offline reindex does not need wallet keys.
+Rescan uses the shared RPC key when configured. The maintenance key grants
+no access to the normal daemon. Reindex requires no wallet keys.

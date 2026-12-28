@@ -36,7 +36,7 @@ capability gaps and their priorities.
 |---|---|---|
 | `network-upgrade-design.md` | — | **CORE IMPLEMENTED**: BIP-9 versionbits state machine + `/deployments`; min-version/fork policy pending |
 | `node-diagnostics-design.md` | — | **SHIPPED** (`85af58e`): `GET /api/v1/diagnostics` |
-| `reindex-rescan-design.md` | diagnostics | **PARTIAL** (`981c4df7`): offline full and checkpoint reindex via CLI, plus read-only wallet rescan via CLI and RPC. Admin reindex RPC and separate admin credentials remain pending. |
+| `reindex-rescan-design.md` | diagnostics | **IMPLEMENTED** (`99ba4e79`): offline CLI and authenticated maintenance RPC for full and checkpoint reindex. Maintenance uses a separate key and reports progress. Read-only wallet rescan stays on normal RPC and CLI. |
 | `fast-sync-design.md` | — | snapshot verified against `utxo_root` |
 | `light-client-design.md` | — | checkpointed SPV; post-state proofs later |
 | `block-explorer-design.md` | — | read-only over the store; no second index |
