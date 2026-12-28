@@ -71,6 +71,30 @@ fn ids(pool: &Mempool) -> Vec<[u8; 32]> {
 }
 
 #[test]
+fn cpfp_activity() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let (p, c) = pair(&mut chain);
+    let mut pool = Mempool::new(10);
+    pool.admit_with_chain_fee(&chain, p.clone()).unwrap();
+    pool.admit_with_chain_fee(&chain, c.clone()).unwrap();
+    let check = |chain: &Chain, pool: &Mempool| {
+        let rows = crate::activity::wallet_activity(chain, pool, &[address().to_string()], 10, 1);
+        let row = rows
+            .iter()
+            .find(|row| row.txid == hex::encode(c.txid()))
+            .unwrap();
+        assert_eq!((row.amount_satoshis, row.fee_satoshis), (9000, 9000));
+        assert_eq!(row.tx_type, "send");
+    };
+    check(&chain, &pool);
+    let mut miner = Mempool::new(10);
+    miner.admit_with_chain_fee(&chain, p.clone()).unwrap();
+    crate::testnet::build_testnet_block(&mut chain, &mut miner, &[0x51], 1).unwrap();
+    pool.handle_confirmed_block(&[p.txid()], &[(p.inputs[0].prev_txid, 0)]);
+    check(&chain, &pool);
+}
+
+#[test]
 fn cpfp_recovery() {
     let mut chain = Chain::new_regtest_fast().unwrap();
     let (p, c) = pair(&mut chain);

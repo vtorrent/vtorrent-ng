@@ -93,9 +93,9 @@ pub fn wallet_activity_with_scripts(
         let sent: u64 = tx
             .inputs
             .iter()
-            .filter_map(|input| chain.get_utxo(&input.prev_txid, input.prev_vout))
-            .filter(|utxo| scripts.contains(&utxo.script_pubkey))
-            .map(|utxo| utxo.value)
+            .filter_map(|input| previous_output(chain, mempool, input))
+            .filter(|(_, script)| scripts.contains(*script))
+            .map(|(value, _)| value)
             .sum();
         if received == 0 && sent == 0 {
             continue;
@@ -113,7 +113,7 @@ pub fn wallet_activity_with_scripts(
             timestamp: now,
             block_height: 0,
             confirmations: 0,
-            fee_satoshis: pending_fee(chain, &tx),
+            fee_satoshis: pending_fee(chain, mempool, &tx),
             error: None,
         });
     }
@@ -127,13 +127,28 @@ pub fn wallet_activity_with_scripts(
     entries
 }
 
-fn pending_fee(chain: &Chain, tx: &crate::block::Transaction) -> u64 {
+fn previous_output<'a>(
+    chain: &'a Chain,
+    pool: &'a Mempool,
+    input: &crate::block::TxInput,
+) -> Option<(u64, &'a Vec<u8>)> {
+    if let Some(utxo) = chain.get_utxo(&input.prev_txid, input.prev_vout) {
+        return Some((utxo.value, &utxo.script_pubkey));
+    }
+    let output = pool
+        .get_transaction(&input.prev_txid)?
+        .outputs
+        .get(input.prev_vout as usize)?;
+    Some((output.value, &output.script_pubkey))
+}
+
+fn pending_fee(chain: &Chain, pool: &Mempool, tx: &crate::block::Transaction) -> u64 {
     let mut input_total = 0u64;
     for input in &tx.inputs {
-        let Some(utxo) = chain.get_utxo(&input.prev_txid, input.prev_vout) else {
+        let Some((value, _)) = previous_output(chain, pool, input) else {
             return 0;
         };
-        input_total = input_total.saturating_add(utxo.value);
+        input_total = input_total.saturating_add(value);
     }
     let output_total: u64 = tx.outputs.iter().map(|output| output.value).sum();
     input_total.saturating_sub(output_total)
@@ -173,7 +188,7 @@ mod tests {
             claim_signature: None,
             auth: Vec::new(),
         };
-        assert_eq!(pending_fee(&chain, &tx), COIN);
+        assert_eq!(pending_fee(&chain, &Mempool::new(10), &tx), COIN);
     }
 
     #[test]
