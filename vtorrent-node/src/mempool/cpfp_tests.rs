@@ -43,24 +43,104 @@ fn mixed(parent: &Transaction, extra: [u8; 32], reverse: bool, value: u64) -> Tr
     tx
 }
 
+fn mixed_pair(chain: &mut Chain, reverse: bool) -> (Transaction, Transaction, [u8; 32]) {
+    let parent = funded(chain, 1_000);
+    let extra = chain
+        .mint_to_address(&address().to_string(), 100_000)
+        .unwrap();
+    let child = mixed(&parent, extra, reverse, 180_000);
+    (parent, child, extra)
+}
+
+fn assert_mixed_pool(pool: &Mempool, parent: &Transaction, child: &Transaction) {
+    assert_eq!(ids(pool), [parent.txid(), child.txid()]);
+    assert_eq!(pool.total_fees(), 20_000);
+    for tx in [parent, child] {
+        for input in &tx.inputs {
+            assert_eq!(
+                pool.spender_of(&input.prev_txid, input.prev_vout),
+                Some(tx.txid())
+            );
+        }
+    }
+}
+
 #[test]
-fn mixed_order_restart_reorg_and_inclusion() {
+fn mixed_persisted_reload() {
     for reverse in [true, false] {
         let mut chain = Chain::new_regtest_fast().unwrap();
-        let parent = funded(&mut chain, 1000);
-        let extra = funded(&mut chain, 2000).inputs[0].prev_txid;
-        let child = mixed(&parent, extra, reverse, 180_000);
+        let (parent, child, _) = mixed_pair(&mut chain, reverse);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mempool.json");
+        let mut original = Mempool::new(2);
+        admit(&mut original, &chain, &[&parent, &child]);
+        original.save_to(&path).unwrap();
+        drop(original);
+
+        for child_first in [false, true] {
+            if child_first {
+                let entries = [(&child, 1), (&parent, 2)];
+                std::fs::write(&path, serde_json::to_vec(&entries).unwrap()).unwrap();
+            }
+            let saved = Mempool::load_saved(&path);
+            assert_eq!(saved.len(), 2);
+            let mut pool = Mempool::new(2);
+            for ((tx, _), (expected, fee)) in
+                saved.into_iter().zip([(&parent, 1_000), (&child, 19_000)])
+            {
+                assert_eq!(tx.txid(), expected.txid());
+                assert_eq!(pool.readmit(&chain, tx).unwrap(), fee);
+            }
+            assert_mixed_pool(&pool, &parent, &child);
+            pool.handle_reorg(&chain, &[]);
+            assert_mixed_pool(&pool, &parent, &child);
+        }
+    }
+}
+
+#[test]
+fn mixed_parent_rollback() {
+    for reverse in [true, false] {
+        let mut chain = Chain::new_regtest_fast().unwrap();
+        let (parent, child, extra) = mixed_pair(&mut chain, reverse);
+        let funding = parent.inputs[0].prev_txid;
+        let tip = chain.best_hash().unwrap();
         let mut pool = Mempool::new(2);
-        pool.readmit(&chain, parent.clone()).unwrap();
-        assert_eq!(pool.readmit(&chain, child.clone()).unwrap(), 19000);
-        pool.handle_reorg(&chain, &[]);
-        assert_eq!(ids(&pool), [parent.txid(), child.txid()]);
-        assert_eq!(pool.total_fees(), 20000);
+        admit(&mut pool, &chain, &[&parent, &child]);
+        let mut miner = Mempool::new(1);
+        admit(&mut miner, &chain, &[&parent]);
+        let (block, _) =
+            crate::testnet::build_testnet_block(&mut chain, &mut miner, &[0x51], 1).unwrap();
+        assert_eq!(block.transactions.len(), 2);
+        assert_eq!(block.transactions[1].txid(), parent.txid());
+        pool.observe_block(&block, false, &[parent.txid()]);
+        pool.handle_confirmed_block(&[parent.txid()], &[(funding, 0)]);
+        assert_eq!(ids(&pool), [child.txid()]);
+        assert_eq!(pool.total_fees(), 19_000);
+        assert_eq!(chain.compute_tx_fee(&child), Some(19_000));
+        assert_eq!(pool.spender_of(&extra, 0), Some(child.txid()));
+        assert_eq!(pool.spender_of(&parent.txid(), 0), Some(child.txid()));
+        assert!(!pool.is_outpoint_spent(&funding, 0));
+
+        let (disconnected, _) = crate::chain::chain_reorg::rollback_one_block(&mut chain).unwrap();
+        assert_eq!(chain.best_hash(), Some(tip));
+        assert!(chain.get_utxo(&parent.txid(), 0).is_none());
+        assert_eq!(chain.compute_tx_fee(&parent), Some(1_000));
+        pool.handle_reorg(&chain, &disconnected);
+        assert_mixed_pool(&pool, &parent, &child);
+
         let (block, _) =
             crate::testnet::build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+        assert_eq!(block.transactions.len(), 3);
+        assert_eq!(block.transactions[1].txid(), parent.txid());
         assert_eq!(block.transactions[2].txid(), child.txid());
-        assert_eq!(chain.get_utxo(&child.txid(), 0).unwrap().value, 180000);
-        assert!(chain.get_utxo(&extra, 0).is_none());
+        assert_eq!(chain.get_utxo(&child.txid(), 0).unwrap().value, 180_000);
+        assert_eq!(pool.size(), 0);
+        assert_eq!(pool.total_fees(), 0);
+        for id in [funding, parent.txid(), extra] {
+            assert!(chain.get_utxo(&id, 0).is_none());
+            assert!(!pool.is_outpoint_spent(&id, 0));
+        }
     }
 }
 
