@@ -193,19 +193,35 @@ fn checkpoint_recovery_failure_is_atomic() {
         assert!(run(&base, m, Action::Recover(h), |_, _| {}).is_err());
         assert!(before == tables(&base, true));
     }
+    std::fs::copy(&base, &path).unwrap();
+    c.mint_to_address(ADDRESS, 2_000_000).unwrap();
+    BlockStore::open(&path)
+        .unwrap()
+        .append_block(c.get_block_at_height(2).unwrap(), 2, &[], &[], &[])
+        .unwrap();
+    let advanced = tables(&path, true);
     for action in [Action::Create, Action::Recover(1)] {
         let error = checkpoint::run_checked(
-            &base,
+            &path,
             mode,
             action,
             |_, _| {},
-            |_| Err(StoreError::Corrupted("abort staged write".into())),
+            |state| {
+                assert_eq!(
+                    state.height, 2,
+                    "replacement must differ from checkpoint at 1"
+                );
+                Err(StoreError::Corrupted("abort staged write".into()))
+            },
         )
         .err()
         .unwrap();
         assert!(error.to_string().contains("abort staged write"));
-        assert!(before == tables(&base, true));
+        assert!(advanced == tables(&path, true));
     }
+    let recovered = run(&path, mode, Action::Recover(1), |_, _| {}).unwrap();
+    assert_eq!((recovered.height, recovered.replayed), (2, 1));
+    assert_eq!(Some(recovered.hash), c.best_hash());
     for chunk in [0, 1, 2] {
         std::fs::copy(&base, &path).unwrap();
         edit(&path, |tx| {
@@ -230,7 +246,6 @@ fn checkpoint_recovery_failure_is_atomic() {
     let changed = tables(&path, true);
     assert!(run(&path, mode, Action::Recover(1), |_, _| {}).is_err());
     assert!(changed == tables(&path, true));
-    c.mint_to_address(ADDRESS, 2_000_000).unwrap();
     let mut invalid = c.get_block_at_height(2).unwrap().clone();
     invalid.header.timestamp = 0;
     BlockStore::open(&base)
