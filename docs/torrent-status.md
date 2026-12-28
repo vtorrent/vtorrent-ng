@@ -317,7 +317,12 @@ claim more than the shipped code.
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
 - `cargo test --workspace --all-features` on the combined local stack:
-  **2,702 passed, 0 failed, 15 ignored across 78 targets** at `99ba4e79`.
+  **2,712 passed, 0 failed, 15 ignored across 79 targets** at `145e7807`.
+- Ten [historical fee](fee-market-design.md#fee-estimates) tests cover deadlines,
+  fallback, sync, expiry, CPFP, restart, and RPC reporting. The HTTP test uses
+  21 signed payments across three heights and checks that the recommended
+  rate stays unchanged. The compiled daemon restarts with empty history.
+  Node tests restore completed and pending samples.
 - Ten [maintenance reindex](reindex-rescan-design.md#run-a-maintenance-session)
   tests cover store ownership, atomic replay, authentication, isolated startup,
   progress, concurrent submissions, panic handling, and shutdown. The loopback

@@ -1,17 +1,57 @@
 # Fee market and mempool policy
 
-The node estimates fees from the local mempool and supports child-pays-for-parent
+The node estimates fees from the local mempool and observed confirmation delays.
+It supports child-pays-for-parent
 for a single pair of standard payments. These are local policies. They do not
 change block validity or guarantee confirmation.
 
 ## Fee estimates
 
-`GET /api/v1/fee/estimate` reports satoshis per serialized byte. For targets of
-1, 2, 3, and 6 blocks, the node uses the 90th, 75th, 50th, and 25th percentiles
-of individual entry rates. It clamps each estimate to the current relay floor.
-An empty pool returns that floor for all four targets. The separate recommended
-rate uses the floor below half the transaction count limit and the 75th
-percentile otherwise. Byte usage does not determine that threshold.
+[`GET /api/v1/fee/estimate`](rpc-api.md#get-apiv1feeestimate) reports satoshis
+per serialized byte. The targets are advisory. Automatic wallet fees still use
+the separate recommended rate. It uses the relay floor below half the mempool
+transaction count limit and the 75th percentile otherwise.
+
+For targets of 1, 2, 3, and 6 blocks, the baseline rates are the 90th, 75th,
+50th, and 25th percentiles of individual mempool entry rates. Each baseline
+is at least the relay floor. An empty pool starts at that floor. Recent
+history can raise a target even when the mempool is empty.
+
+### How the node measures confirmation delays
+
+The node tracks up to 256 distinct standard payments per admission height.
+It starts with verified live admissions. A transaction first seen in a block
+has no measured wait. Confirmation in the next block takes one block.
+After six blocks, the node scores each observation against all four deadlines.
+For example, confirmation in block three meets the three- and six-block targets.
+An unconfirmed payment, eviction, conflict, or replacement counts as a miss.
+The replacement can earn its own sample. The node excludes pending CPFP pairs,
+including parents whose child first appears in the same block as the parent.
+A later CPFP pair cannot erase a prior eviction miss.
+
+For each target, the node chooses the lowest exact rate where at least 90% of
+payments met the deadline. A rate needs at least 20 completed observations
+across at least three completion heights in the latest 144 blocks. Empty
+blocks age the window too. The node takes the higher of this rate and the
+baseline. It then raises faster targets as needed so they never cost less
+than slower ones. With sparse traffic, all four targets may use the baseline.
+These frequencies reflect local traffic and can be biased by bursts or
+deliberate activity. They do not predict an individual payment's outcome.
+
+### Restart and reorganization behavior
+
+The daemon saves `fee-history.json` beside `mempool.json` every 60 seconds
+and on graceful shutdown. Keep the file private. It contains transaction IDs
+for incomplete observations and aggregate counts for completed ones. The
+daemon checks the version, checksum, network profile, and exact chain tip.
+It rechecks waiting observations against the restored mempool. Missing,
+corrupt, oversized (over 4 MiB), or mismatched history causes a cold start.
+The checksum detects accidental corruption. The data directory must be trusted.
+
+A reorganization or a gap in the observed chain clears history. While the node
+processes blocks below the advertised network height, it discards incomplete
+observations. An overstated peer height can delay new estimates. A failed save
+can lose observations. Neither condition changes transaction admission.
 
 ## Child-pays-for-parent
 
@@ -86,8 +126,8 @@ the fee as the net debit. Its returned funds are not additional income.
 ## Limits and follow-up work
 
 The node accepts individual transactions in dependency order. It does not
-negotiate package relay. Mixed-input acceleration and fee estimates based
-on historical blocks remain separate work.
+negotiate package relay. Mixed-input acceleration and automatic wallet use
+of historical estimates remain separate work.
 
 See the [approved policy](superpowers/specs/2026-12-27-cpfp-node-policy-design.md)
 and the [RPC reference](rpc-api.md#mempool). Run the signed policy tests with

@@ -133,9 +133,33 @@ in block candidate order. A child can raise its parent's priority under the
 
 Returns `recommended_sat_per_byte`, `minimum_sat_per_byte`, `median_sat_per_byte`,
 `mempool_transactions`, and `targets`. Each target has `target_blocks` (1, 2, 3,
-or 6) and `sat_per_byte`. Estimates use individual mempool fees per byte of
-`bincode` transaction data. The mempool endpoint measures JSON bytes instead.
-Use the CPFP quote endpoint for an estimated combined rate.
+or 6) and `sat_per_byte`. Rates use bytes of `bincode` transaction data.
+The mempool endpoint measures JSON bytes instead. The advisory targets can
+use [local confirmation history](fee-market-design.md#fee-estimates).
+`recommended_sat_per_byte` remains independent of history. The CPFP quote
+endpoint reports an estimated combined rate.
+
+Example target:
+
+```json
+{
+  "target_blocks": 2,
+  "sat_per_byte": 5,
+  "source": "history",
+  "confidence": {"samples": 20, "met_target": 18, "distinct_heights": 3}
+}
+```
+
+Older servers omit `source` and `confidence`. Current responses use:
+
+| `source` | Meaning | `confidence` |
+|---|---|---|
+| `mempool` | The mempool baseline applies, including ties and relay-floor fallback. | `null` |
+| `history` | The observed rate exceeded the baseline for this deadline. | Counts at this exact rate: completed observations, timely confirmations, and distinct completion heights. |
+| `monotonic` | A slower target raised this rate. | `null` |
+
+In the example, 18 of 20 observed payments at 5 satoshis per byte confirmed
+within two blocks. The counts describe past observations on this node.
 
 ---
 
