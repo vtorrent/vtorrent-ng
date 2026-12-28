@@ -71,6 +71,24 @@ fn ids(pool: &Mempool) -> Vec<[u8; 32]> {
 }
 
 #[test]
+fn history_restart_pending() {
+    let mut chain = Chain::new_regtest_fast().unwrap();
+    let tx = funded(&mut chain, 2000);
+    let mut original = Mempool::new(10);
+    original.admit_with_chain_fee(&chain, tx.clone()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history");
+    original.history_snapshot().save(&path, "local").unwrap();
+    let mut pool = Mempool::new(10);
+    pool.readmit(&chain, tx).unwrap();
+    pool.restore_history(&path, "local", &chain);
+    for _ in 0..6 {
+        crate::testnet::build_testnet_block(&mut chain, &mut pool, &[0x51], 1).unwrap();
+    }
+    assert_eq!(pool.history.outcomes(), (1, 0));
+}
+
+#[test]
 fn history_signed_payments() {
     let mut chain = Chain::new_regtest_fast().unwrap();
     let (p, c) = pair(&mut chain);

@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 
 mod history;
 mod packages;
-pub use history::{Confidence, FeeEstimate};
+pub use history::{Confidence, FeeEstimate, HistorySnapshot};
 use packages::Rate;
 
 #[cfg(test)]

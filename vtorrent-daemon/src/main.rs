@@ -447,6 +447,11 @@ async fn main() -> anyhow::Result<()> {
 
     // ── Mempool durability: reload persisted entries, then save periodically ──
     let mempool_path = data_dir.join("mempool.json");
+    let history_path = data_dir.join("fee-history.json");
+    let history_profile = format!(
+        "testnet={};public={};regtest={};fast={}",
+        profile.testnet, profile.public_testnet, profile.regtest, profile.regtest_fast_stake
+    );
     {
         let saved = vtorrent_node::mempool::Mempool::load_saved(&mempool_path);
         if !saved.is_empty() {
@@ -459,7 +464,7 @@ async fn main() -> anyhow::Result<()> {
             for (tx, _old_fee) in saved {
                 // Re-verify against the loaded UTXO set: entries may reference
                 // inputs that were confirmed while we were down.
-                if mp.admit_with_chain_fee(&chain, tx).is_ok() {
+                if mp.readmit(&chain, tx).is_ok() {
                     admitted += 1;
                 }
             }
@@ -469,6 +474,13 @@ async fn main() -> anyhow::Result<()> {
                 tracing::info!("Restored {} mempool transactions from disk", admitted);
             }
         }
+    }
+    {
+        let chain = chain_arc_clone.lock().await;
+        mempool_arc
+            .lock()
+            .await
+            .restore_history(&history_path, &history_profile, &chain);
     }
     let tx_submit_sender = node.tx_submit_sender();
     let block_submit_sender = node.block_submit_sender();
@@ -1372,6 +1384,8 @@ async fn main() -> anyhow::Result<()> {
     services.push({
         let mp = std::sync::Arc::clone(&mempool_arc_for_saver);
         let path = mempool_path.clone();
+        let history_path = history_path.clone();
+        let history_profile = history_profile.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(tokio::time::Duration::from_secs(60)).await;
@@ -1383,6 +1397,11 @@ async fn main() -> anyhow::Result<()> {
                 mempool.evict_stale(now);
                 if let Err(e) = mempool.save_to(&path) {
                     tracing::warn!("Mempool save failed: {}", e);
+                }
+                let snapshot = mempool.history_snapshot();
+                drop(mempool);
+                if snapshot.save(&history_path, &history_profile).is_err() {
+                    tracing::warn!("Fee history save failed");
                 }
             }
         })
@@ -1434,6 +1453,10 @@ async fn main() -> anyhow::Result<()> {
     let bridge_result = bridge.await;
     if let Err(e) = mempool_arc_for_saver.lock().await.save_to(&mempool_path) {
         tracing::warn!("Final mempool save failed: {}", e);
+    }
+    let snapshot = mempool_arc_for_saver.lock().await.history_snapshot();
+    if snapshot.save(&history_path, &history_profile).is_err() {
+        tracing::warn!("Final fee history save failed");
     }
     rpc_result??;
     node_result??;

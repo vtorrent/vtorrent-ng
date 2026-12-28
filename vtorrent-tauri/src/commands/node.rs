@@ -563,7 +563,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
             let mut mempool = mempool.lock().await;
             let mut admitted = 0usize;
             for (tx, _old_fee) in saved {
-                if mempool.admit_with_chain_fee(&chain, tx).is_ok() {
+                if mempool.readmit(&chain, tx).is_ok() {
                     admitted += 1;
                 }
             }

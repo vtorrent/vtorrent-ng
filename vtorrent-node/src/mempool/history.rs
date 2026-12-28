@@ -1,6 +1,8 @@
 use super::Mempool;
+mod snapshot;
 use crate::block::{Block, TxType};
 use serde::{Deserialize, Serialize};
+pub use snapshot::HistorySnapshot;
 use std::collections::{BTreeMap, HashMap};
 
 const WINDOW: u32 = 144;

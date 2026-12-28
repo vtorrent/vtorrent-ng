@@ -1,5 +1,61 @@
 use super::*;
 
+#[test]
+fn history_restart() {
+    let mut chain = crate::chain::Chain::new_regtest_fast().unwrap();
+    for _ in 0..9 {
+        chain
+            .mint_to_address("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k", 100_000)
+            .unwrap();
+    }
+    let mut original = sample(18, 3);
+    original.history.tip = Some((9, chain.best_hash().unwrap()));
+    original.history.record([31; 32], 7);
+    original.history.record([32; 32], 7);
+    original.history.removed(&[32; 32]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history");
+    assert!(original
+        .history_snapshot()
+        .save(dir.path(), "local")
+        .is_err());
+    original.history_snapshot().save(&path, "local").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(path.metadata().unwrap().mode() & 0o077, 0);
+    }
+    let mut restored = Mempool::new(100);
+    restored.restore_history(&path, "local", &chain);
+    assert_eq!(restored.advisory_fees(), original.advisory_fees());
+    assert_eq!(restored.history.pending.len(), 1);
+    assert!(restored.history.pending.contains_key(&[32; 32]));
+    restored.restore_history(&path, "other", &chain);
+    assert_eq!(restored.history.outcomes(), (0, 0));
+    let good = std::fs::read(&path).unwrap();
+    for bad in [b"{".to_vec(), vec![0; 4 * 1024 * 1024 + 1]] {
+        std::fs::write(&path, bad).unwrap();
+        restored.restore_history(&path, "local", &chain);
+        assert_eq!(restored.history.outcomes(), (0, 0));
+    }
+    let mut corrupt = original.clone();
+    corrupt
+        .history
+        .completed
+        .get_mut(&6)
+        .unwrap()
+        .insert(8, [257; 7]);
+    corrupt.history_snapshot().save(&path, "local").unwrap();
+    restored.restore_history(&path, "local", &chain);
+    assert_eq!(restored.history.outcomes(), (0, 0));
+    std::fs::write(&path, good).unwrap();
+    chain
+        .mint_to_address("VDR9EJdwPbfqER4L8rSQ85bpyYAtn7Q41k", 1)
+        .unwrap();
+    restored.restore_history(&path, "local", &chain);
+    assert_eq!(restored.history.outcomes(), (0, 0));
+}
+
 fn sample(fast: u8, heights: u8) -> Mempool {
     let mut pool = Mempool::new(100);
     let history = &mut pool.history;
