@@ -697,6 +697,63 @@ fn template_selection_accounts_for_the_selected_coinstake() {
 }
 
 #[test]
+fn checkpoint_governance_continuation() {
+    use super::replay::{Replay, ReplayMode};
+    let (mut chain, owner, _, blocks) = voted_fixture();
+    chain.params.pos_annual_rate_bps = 301;
+    chain.claimed_addresses.insert("claimed".into());
+    let mut original = Replay::from_chain(chain);
+    let state = original.snapshot().unwrap();
+    let indexed = || {
+        let mut c = Chain::new_regtest().unwrap();
+        c.governance_test_activation = Some(2);
+        let mut r = Replay::from_chain(c);
+        for b in &blocks {
+            r.index_prefix(b.clone()).unwrap();
+        }
+        r
+    };
+    let mut restored = indexed();
+    assert!(Replay::new(ReplayMode::Regtest)
+        .unwrap()
+        .index_prefix(blocks[1].clone())
+        .is_err());
+    let make = |txs| {
+        block(
+            &original.chain,
+            state.hash,
+            4,
+            FUNDING_TIME + MIN_STAKE_AGE as u32 + 2,
+            4,
+            txs,
+        )
+    };
+    let good = make(vec![]);
+    let bad = make(vec![spend(&owner, 1, vec![output(1, owner.value - COIN)])]);
+    assert!(restored.extend(good.clone()).is_err());
+    let mut corrupt = state.clone();
+    corrupt.root[0] ^= 1;
+    assert!(indexed().restore(corrupt).is_err());
+    let mut duplicate = state.clone();
+    duplicate.utxos.push(state.utxos[0].clone());
+    assert!(indexed().restore(duplicate).is_err());
+    restored
+        .restore(serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(restored.chain.governance, original.chain.governance);
+    assert_eq!(restored.chain.tx_index, original.chain.tx_index);
+    for r in [&mut original, &mut restored] {
+        assert!(r
+            .extend(bad.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("locked"));
+        r.extend(good.clone()).unwrap();
+    }
+    assert_eq!(restored.snapshot().unwrap(), original.snapshot().unwrap());
+}
+
+#[test]
 fn locked_spend_rejection_is_atomic_and_replay_restores_state() {
     let (mut chain, owner, id, blocks) = voted_fixture();
     let before = chain.governance.clone();

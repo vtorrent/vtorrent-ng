@@ -196,7 +196,7 @@ pub fn compute_pos_reward(stake_amount: u64, coin_age_seconds: u64) -> u64 {
 /// compiled constants, so using the default is a **no-op**.
 ///
 /// `MAX_SUPPLY` is deliberately **not** here — it is immutable by design.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConsensusParams {
     /// Annual reward rate in basis points (500 = 5%).
     pub pos_annual_rate_bps: u32,

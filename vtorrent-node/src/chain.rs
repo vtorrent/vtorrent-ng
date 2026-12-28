@@ -1,4 +1,5 @@
 pub(crate) mod chain_reorg;
+pub mod replay;
 mod stake_proof;
 
 use crate::{
