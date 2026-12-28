@@ -316,8 +316,9 @@ claim more than the shipped code.
   assembly-budget conservation and saturation recovery, rejected-block credit
   exclusion, concurrent marker waiting, out-of-order verification, and
   multi-file block writes.
-- `cargo test --workspace --all-features` on the combined local stack:
-  **2,720 passed, 0 failed, 15 ignored across 80 targets** at `6e725d45`.
+- `cargo test --offline --locked --workspace --all-features --no-fail-fast`
+  on the combined local stack:
+  **2,724 passed, 0 failed, 15 ignored across 80 targets** at `59af680e`.
 - Ten [historical fee](fee-market-design.md#fee-estimates) tests cover deadlines,
   fallback, sync, expiry, CPFP, restart, and RPC reporting. The HTTP test uses
   21 signed payments across three heights and checks that the recommended
@@ -333,10 +334,15 @@ claim more than the shipped code.
   the seven run the compiled CLI against temporary databases, including
   missing and locked stores. The fixtures do not exercise a reward that
   depends on a changed rate or a legitimate nonempty legacy claim table.
-- Nine wallet CPFP RPC tests cover exact fees, additional keys, authentication,
+- Thirteen wallet CPFP RPC tests cover exact fees, additional keys, authentication,
   expiry, replay, competing spends, parent confirmation, the signed fee ceiling,
   high-rate parent eligibility, admission rejection and relay queue failure.
   They also check opt-in, selection changes, fee gaps and a 546-sat return.
+  Four of the 13 cover eligibility polling. They limit how many entries the
+  search visits, check the two-input fee ceiling, and verify that the next
+  lookup reflects competing spends and vote locks. The
+  [desktop benchmark](cpfp-eligibility-benchmark.md) measures the Rust helper
+  alone and the Tauri command including JSON serialization.
 - The CLI parser requires an exact fee and rejects credential flags. The compiled
   CLI tests use a loopback server. The portable preview test checks the extra
   outpoint and total. On Linux, a private terminal test checks that the CLI
@@ -355,8 +361,10 @@ claim more than the shipped code.
   separation, wallet reopening, node identity changes, rejection of a stale
   parent, and revocation after TOTP verification while admission waits.
   Nine UI tests cover selection, edits, expiry, delayed responses, mixed funding,
-  fee gaps, receipt acknowledgment and fresh previews after errors. Chromium checks at
-  375, 768 and 1440 pixels used synthetic wallet and IPC responses.
+  fee gaps, receipt acknowledgment and fresh previews after errors. Chromium
+  checks at 375, 768, and 1440 pixels used synthetic wallet and IPC responses.
+  They verified the immediate lookup, the 15-second refresh, suppression of
+  overlapping checks, recovery after a failed check, and keyboard confirmation.
 - Wallet rescan tests cover confirmation, unlock, sync and concurrency checks,
   range bounds, replacement of the pinned tip, and a spend of an earlier output.
   The CLI test checks height parsing and rejects a passphrase argument.

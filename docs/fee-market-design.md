@@ -117,24 +117,36 @@ The extra coin stays reserved while the child is pending.
 ### Desktop Activity
 
 Unlock the wallet, then open a **Pending** or **Broadcast** payment in
-Activity. The wallet checks the local mempool for an eligible output.
-If **Accelerate** appears, choose
-the output when there is more than one. Both incoming payments and change
-can qualify. Enter the exact child fee in whole sats and choose **Preview payment**.
+Activity. The wallet checks the local mempool as soon as you open the
+payment, then every 15 seconds while the details stay open. It skips a
+refresh if a previous check or a submission is still in progress. If the
+check fails, Activity hides the form and retries on the next interval.
+
+If **Accelerate** appears, select it. Choose the output if more than one
+qualifies. Both incoming payments and change can qualify. Enter the exact
+child fee in whole sats.
+
 The option **Allow one confirmed coin from this address if needed** starts
 unchecked. It shows a separate fee range. A small output may qualify only
-with this option. Fees between the ranges are unavailable. Check both input
-amounts when present, the return address, amount, combined rate and expiry.
+with this option. Fees between the ranges are unavailable. Choose
+**Preview payment**. Check both input amounts when present, the return
+address and amount, the combined rate, and the expiry.
 
 The desktop uses the longest supported signed size to calculate the minimum
 fee and the shortest to enforce the rate ceiling. This can exclude a fee
 that would fit a particular signature. If the range is empty for every
 output, the wallet hides the action.
 
+An unchanged result preserves your edits. If the eligible outputs or fee
+ranges change, Activity closes the preview and clears permission to add a
+confirmed coin. Review the new ranges before you preview again. Checking
+eligibility never reserves a coin or submits a payment.
+
 Confirm the fee with your wallet passphrase and any enabled authenticator
-code. Editing the output, fee or funding option requires a fresh preview. Quotes expire
-after five minutes. Locking or reopening the wallet, restoring a backup or
-restarting the node invalidates them. Desktop and HTTP quotes are separate.
+code. Editing the output, fee, or funding option requires a fresh preview.
+Quotes expire after five minutes. Locking or reopening the wallet, restoring
+a backup, or restarting the node invalidates them. Desktop and HTTP quotes
+are separate.
 
 The receipt shows the child ID, amounts, combined rate and relay status.
 Dismiss it before accelerating another payment. If relay
@@ -158,6 +170,11 @@ In a fresh checkout, copy `release/Cargo.lock` to `Cargo.lock` at the workspace
 root. The offline commands require the locked dependencies in Cargo's cache.
 Run the signed policy tests with
 `cargo test --offline --locked -p vtorrent-node --lib cpfp`.
+Run `cargo test --offline --locked -p vtorrent-rpc --lib cpfp_poll` to check
+the search limits, fee boundary, competing spends, and vote locks. The
+[desktop eligibility benchmark](cpfp-eligibility-benchmark.md) gives the
+benchmark commands, timings, and reference responses for both chain sizes.
+
 Run `cargo test --offline --locked -p vtorrent-cli --test cpfp` for the
 portable preview test. On Linux this command also runs the confirmation
 test, which requires Python 3.8 or later and a working pseudo-terminal.
