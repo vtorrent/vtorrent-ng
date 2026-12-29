@@ -3352,6 +3352,21 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn receiver_restart_waits_for_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = UdpSocket::bind(EPHEMERAL_LOOPBACK).await.unwrap();
+        let addr = held.local_addr().unwrap();
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            drop(held);
+        };
+        let ((overlay, _events), ()) =
+            tokio::join!(start_chat_overlay(dir.path(), "receiver", addr), release);
+        assert_eq!(overlay.local_addr, addr);
+        overlay.shutdown();
+    }
+
     #[tokio::test]
     async fn receiver_overlay_restart_recovers_the_original_message_without_sender_restart() {
         let ConnectedPair {
