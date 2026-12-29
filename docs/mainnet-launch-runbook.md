@@ -1,200 +1,210 @@
-# Mainnet Launch Runbook
+# Mainnet launch runbook
 
-Status: RUNBOOK. The step-by-step procedure to launch mainnet, including the
-consensus-batch decision, the coordinated upgrade, verification, and rollback.
-Companion to `docs/mainnet-readiness.md` (checklist) and
-`docs/oncall-runbook.md` (ongoing ops).
+Status: procedure for a separately approved mainnet launch. Mainnet is on
+hold; the [release decision](mainnet-readiness.md#release-decision) records
+the current blockers and the required fresh soak. This file does not approve a
+release, a launch, or real-value swaps.
 
-> **Release candidate:** `4372f46ef6f81390370e4008d4245ea6649b0bcd` (`v2.0.0-rc18`). Use `docs/release-candidate-rc18.md` for image identity, window and outstanding gates. The deferred repair on `main` is excluded.
+## 1. Launch parameters
 
-## 1. Launch parameters (verify before launch)
+Verify these values against the selected source before launch.
 
 | Parameter | Value | Source |
 |---|---|---|
-| Network magic | `56 54 52 58` (`VTRX`) | `network.rs:43` |
-| P2P port | 22526 | `network.rs:46` |
-| RPC port | 22527 (daemon default 22525) | `network.rs:49`, `config.rs:22` |
-| Address prefix | 70 (`V…`) | `network.rs:37` |
-| WIF prefix | 198 (`W…`) | `network.rs:40` |
-| Genesis message | `"vTorrent 2.0 - Revived 2025 - Old holders made whole - No exchange needed"` | `genesis.rs:20` |
-| Genesis timestamp | `1_700_000_000` — **frozen; do not change** | `genesis.rs:24` |
-| Target block time | 60 s | `consensus.rs:53` |
-| Annual rate | 5% | `consensus.rs:28` |
-| Min/max stake age | 6 h / 6 d | `consensus.rs:31,34` |
-| Min stake | 1 VTR | `consensus.rs:43` |
-| Max supply | 20,000,000 VTR | `consensus.rs:46` |
-| DNS seeds | seed1/2/3.vtorrent.org + `bootstrap/peers.txt` | `docs/dns-seeds.md` |
-| Review candidate source | RC18 (`4372f46`) | `docs/release-candidate-rc18.md` |
-| Post-review mainnet fixes | `1901bb9`, `513efde`, `c465d1b` (BTC SPV peer agreement and failover; five-peer headroom and in-cycle retry); `7ec3b2f` (BTC SPV health metrics and stale-scan alert); `2c381fa` (persistent compact-filter peer cache); `aeb103a` (four fresh-review BTC findings); `8639a7f` (restart lineage); `c3b3847` (hide restored outputs); `287a505` (stuck-scan alert); `c3a79fa` (partial-scan/restart lock); `5f4c788` (canonical txid); `8ba6331` (whole-project remediation); `9a22bcd` (release lockfile); `c292fc4` (taker-side external VTR claim RPC); `dd98176` (four-peer target and 256 MiB steady RSS policy) | `docs/btc-spv-soak-plan.md` |
+| Network magic | `56 54 52 58` (`VTRX`) | `vtorrent-core/src/network.rs:43` |
+| P2P port | `22526` | `vtorrent-core/src/network.rs:46` |
+| RPC port | `22527` (daemon default `22525`) | `vtorrent-core/src/network.rs:49`, `vtorrent-daemon/src/config.rs:23` |
+| Address prefix | `70` (`V…`) | `vtorrent-core/src/network.rs:37` |
+| WIF version byte | `198` (uncompressed keys start `7…`; compressed keys start `W…`) | `vtorrent-core/src/network.rs:40`, `vtorrent-core/src/keys.rs:82` |
+| Genesis message | `vTorrent 2.0 - Revived 2025 - Old holders made whole - No exchange needed` | `vtorrent-node/src/genesis.rs:20` |
+| Genesis timestamp | `1_700_000_000` (frozen) | `vtorrent-node/src/genesis.rs:24` |
+| Genesis bits | `0x1e0fffff` | `vtorrent-node/src/genesis.rs:27` |
+| Target block time | 60 s | `vtorrent-node/src/consensus.rs:173` |
+| Annual reward rate | 5% | `vtorrent-node/src/consensus.rs:148` |
+| Min/max stake age | 6 h / 6 d | `vtorrent-node/src/consensus.rs:151`, `vtorrent-node/src/consensus.rs:154` |
+| Min stake | 1 VTR | `vtorrent-node/src/consensus.rs:163` |
+| Max supply | 20,000,000 VTR | `vtorrent-node/src/consensus.rs:166` |
+| Max block size | 2,000,000 bytes post-genesis | `vtorrent-node/src/consensus.rs:19` |
+| Max block sigops | 40,000 | `vtorrent-node/src/consensus.rs:22` |
+| Protocol version | 5 | `vtorrent-p2p/src/message.rs:107` |
+| Governance activation | height 120, without version signalling | `vtorrent-node/src/deployments.rs:47` |
+| State rent | disabled by default (`state_rent_expiry_blocks = 0`) | `vtorrent-node/src/consensus.rs:229` |
+| Launch-time floor | `LAUNCH_TIME = 1_796_515_200`; height 1 uses that floor, later blocks allow `7_200` seconds | `vtorrent-node/src/consensus.rs:64`, `vtorrent-node/src/consensus.rs:69`, `vtorrent-node/src/consensus.rs:73` |
+| DNS seeds | seed1, seed2, seed3 under `vtorrent.org` plus `bootstrap/peers.txt` | `docs/dns-seeds.md` |
+| Production timestamp floor | consensus rule, not a launch date | [consensus parameters](consensus-parameters.md#launch-time-floor) |
 
-**Genesis is deterministic** and embeds the legacy snapshot (59,375 addresses,
-11,589,746.63 VTR). `GENESIS_TIMESTAMP` and the genesis message are frozen.
-Changing either value changes the genesis hash and invalidates the independent
-verifier and the snapshot commitment. Verify both values; do not redefine them
-at launch.
+Genesis is deterministic. It embeds the legacy snapshot with 59,375 addresses
+and 11,589,746.63 VTR. Changing `GENESIS_TIMESTAMP`, the genesis message, or
+the snapshot invalidates the hash, UTXO root, independent verifier, and
+snapshot commitment. Do not redefine these values at launch. The production
+timestamp floor is a consensus check; it does not authorize a launch.
 
-## 2. Pre-launch gate (all must be green)
+## 2. Pre-launch gate
 
-1. **Frontier AI review** complete for the exact shipping SHA. Record the scope, evidence, verdict, and disposition of findings. Any unresolved Critical or High finding keeps the release in draft. The security review returned a hold on RC4; the fixes through RC10 addressed it. See `docs/2026-11-26_ai-security-review-4ce7d31.md`. Independent human review was waived, not passed.
-2. **Review candidate selected** (§3): the current build includes the
-   consensus batch; launch only the reviewed RC14 commit and exact image.
-3. **Fresh 7-day soak green** on `review-rc15`; see `docs/release-candidate-rc18.md`.
-4. **`mainnet-readiness.md`** §1–§4 all `[x]` (except items explicitly deferred).
+Do not start the launch procedure until all of these items have written
+evidence and the maintainer has approved the launch:
 
-## 3. Consensus-batch decision
+- [ ] The [release decision](mainnet-readiness.md#release-decision) is
+      approved for a specific source, image, reviewed lockfile, and release
+      artifacts. The hold is lifted only by a new recorded decision.
+- [ ] Complete the fresh 168-hour soak on the feature-complete image after
+      platform validation. An early `DRY RUN PASS` is not sign-off. Use the
+      [release runbook](release-runbook.md#3-confirm-the-window) and retain the
+      observations and final `signoff.md`.
+- [ ] Review the exact shipping SHA under the
+      [2.0.0 review policy](release-candidate-rc4.md#review-policy-for-200).
+      Record the model, scope, tests, findings, disposition, and verdict.
+      Unresolved Critical, High, or release-blocking findings keep the release
+      in draft. The limited independent-human-review waiver is recorded, not a
+      passed human review.
+- [ ] Validate the installed client journeys on Linux, macOS, and Windows
+      for the selected build. Keep build results separate from tests performed
+      on each host.
+- [ ] Verify the selected release checksums and both binary digests with
+      `scripts/verify-release.sh` and `scripts/verify-release-image.sh`.
+- [ ] Record every operator decision that cannot be derived from the
+      repository: signing and key custody, platform signing certificates, and
+      the approval for mainnet.
+- [ ] If any funded legacy BTC wallet will be migrated, complete and record
+      the independent review in `docs/btc-legacy-migration.md` before using
+      `--confirm-mainnet-review`. Do not migrate an active wallet or claim
+      that the review flag proves ownership.
+- [ ] Confirm the [on-call runbook](oncall-runbook.md), pager ownership,
+      escalation, monitoring, alert delivery, incident channels, and backups.
+      The [backup policy](backup-policy.md) includes seed archives and two
+      independent copies of the genesis snapshot and extraction tooling.
+- [ ] Verify network configuration on the intended hosts: DNS records,
+      bootstrap peers, RPC authentication, rate limits, and monitoring
+      targets. Historical deployments are not a current health check.
 
-The current build includes the consensus batch's **OP_RETURN UTXO exclusion**
-and **cold staking (P2CS)**, plus the governance and proof-service repairs.
-Governance and state rent are **later deployments** and are not active in this
-launch (`docs/consensus-batch-activation-plan.md` §7). The core soak fleet runs
-`vtorrent/node:batch-e7691fb` with BTC SPV disabled. The launch candidate is the RC18 build `4372f46` (see the current-candidate note),
-which includes the consensus batch and the pass-12 through pass-15 remediation: structural
-stake reserve, live-journal removal guard, canonical torrent block geometry,
-payout binding, legacy-import BTC state/default-key binding, seeder/watchdog
-hardening, the deterministic two-peer regression, attested BTC-state repair,
-and the force-remove recovery surface. It supersedes
-`70ea7b9` and `e091936`; rebuild the release image from `b4c5c60` and compare
-the daemon digest with `docs/release-candidate-rc18.md`. The
-independent review must verify the pass-12 through pass-15 deltas, not only the
-historical baseline. Do not launch on beta.3; it predates the governance and
-proof-service repairs.
+## 3. Consensus activation and release scope
 
-Swaps are enabled at mainnet launch. The repaired BTC SPV probe has completed
-mainnet-scale header sync and a 100,001-block scan, and
-`taker_claims_vtr_on_a_separate_node` validates the taker claim on a second
-VTR node. The `9a22bcd` 24 h probe completed with zero scan errors; the final source
-`dd98176` uses four peers and a 256 MiB steady-state alert. The **60-cycle
-fleet-level active swap soak passed 60/60** against real Bitcoin Core regtest
-on 2026-11-24; the component-level soak also passed. The header retention
-bound is covered by an 870,000-header test.
+Governance activates at height 120 without version signalling. The
+[governance and state rent record](consensus-parameters.md#governance-and-state-rent)
+describes the parameter bounds and the fact that state rent starts disabled.
+State rent requires a separate approved governance proposal and never becomes
+active merely because the chain starts.
+
+Real-value swaps are **not** approved by mainnet launch alone. The
+[atomic-swap timing policy](atomic-swap-protocol.md#timing-policy) gives the
+maker the first BTC claim, reserves a six-hour window for the taker's VTR
+claim, and caps the BTC window at 48 hours. The
+[verification limits](atomic-swap-protocol.md#btc-verification-limits) and
+the open adversarial validation gate still apply. A launch decision must
+record separate swap approval if any.
+
+The existing BTC-SPV evidence is historical: the
+[60/60 fleet-level exercise](soak-log.md#2026-11-24--pass-13-candidate-80f9eef)
+used test funds and a particular build. It does not approve the selected
+release or real-value activity.
 
 ## 4. Launch procedure
 
-1. **Verify the frozen genesis**: confirm `GENESIS_TIMESTAMP` and the genesis
-   message match the signed parameters, rebuild, and record the genesis hash +
-   the daemon binary sha256. Do not change either value; the independent
-   verifier and the snapshot commitment depend on them.
-2. **Build & sign the release**: tag `v2.0.0` from a commit on `main`, run the
-   desktop matrix, publish with checksums (`docs/release-notes-*.md`). Before
-   the final tag, create a temporary candidate tag (for example
-   `v2.0.0-rc1`) on the candidate and push it; the tag workflow builds the
-   desktop matrix. Do **not** dispatch the workflow from `main`: `tauri-action`
-   uses `github.ref_name` and would create a draft release named `main`.
-   Confirm all four desktop jobs, the frontend jobs, the audit, the image
-   build, and the Rust suites are green. Attach only the desktop assets
-   produced by that tag run for the same commit. **Verify the draft before
-   publishing.** A checksum manifest only proves that the files it lists are
-   intact; it does not prove that any installer is present. Compare the draft
-   asset names with all of: the Apple Silicon dmg, the Intel dmg, the Windows
-   NSIS exe, the Linux deb, the Linux AppImage, and `Cargo.lock`. Use
-   `gh release view <tag> --json isDraft,assets --jq '.assets[].name'` and
-   stop if any expected asset is missing. Publishing first and checking
-   afterwards leaves the gap that pass 16 found.
+1. **Verify the release decision and artifacts.** Record the approved source
+   SHA, tree, reviewed `release/Cargo.lock`, toolchain, both binary hashes,
+   platform, entrypoint, and release checksums. Run
+   `python3 scripts/verify-genesis.py` and retain its output. Confirm that the
+   selected commit is the one covered by the review and fresh soak. If only
+   documentation or operations records changed, review the exact tag commit
+   and verify artifact identity as described in the
+   [release decision](mainnet-readiness.md#release-decision).
+2. **Cut and publish the release only after approval.** Follow
+   [the release runbook](release-runbook.md). Build the draft release from the
+   approved tag; confirm the desktop matrix, frontend checks, audits, Rust
+   suites, daemon image, and all expected assets before publishing.
+   `Cargo.lock`, the two macOS DMG files, the Windows NSIS installer, the Linux
+   `.deb`, and the Linux `AppImage` must be present. The checksum job runs in
+   the protected `release` environment and requires the tag to be an ancestor
+   of `origin/main`. Attach only assets produced by the same tagged workflow
+   run. The daemon and `btc-state-stage` hashes verify image content; Docker
+   image IDs are informational across stores.
+3. **Verify signing status.** A checksum manifest gives integrity, not
+   provenance. If `release/minisign.pub` is present, require a valid
+   `SHA256SUMS.minisig`. A missing secret is a failure once the public key is
+   tracked or `VTR_REQUIRE_SIGNING=1` is set. Apple notarization and Windows
+   Authenticode are separate decisions. State any unsigned result in the
+   release notes.
+4. **Bring up the seeds first.** Deploy the approved binary to the three seed
+   hosts, verify the genesis hash and binary identity, and confirm the nodes
+   connect to the intended mainnet network. Do not point an isolated regtest
+   node at the public seeds.
+5. **Publish bootstrap.** Update `bootstrap/peers.txt` and DNS records only
+   after the seed configuration is verified. Confirm the published records
+   match the intended hosts.
+6. **Open the network.** Announce the launch only after the maintainer's
+   approval and the pre-launch gate. Monitor peers, block height, alert
+   delivery, and disk/RSS budgets.
+7. **Verify the first blocks and claims.** Confirm that all seeds agree on the
+   genesis hash and height, that height 1 is produced through the bootstrap
+   claim path (`POST /api/v1/blockchain/bootstrap`), that ordinary staking
+   follows from height 2, and that legacy claims behave as rehearsed. Stop
+   and abort if seeds disagree or validation fails.
+8. **Publish the launch checkpoint after height 10,000.** After about seven
+   days, read the block hash at height 10,000 from at least two independent
+   seeds and confirm that they agree. Follow
+   [the checkpoint procedure](checkpoints.md#mainnet), including
+   `scripts/checkpoint-hash.sh`, then start seeds and new nodes with the
+   published `--checkpoint HEIGHT:HASH`. A checkpoint protects against a
+   conflicting history through that height; block spacing alone cannot prevent
+   long-range forgery.
 
-   ```bash
-   tag=v2.0.0
-   version=${tag#v}
-   have=$(gh release view "$tag" --json assets --jq '.assets[].name')
-   for want in "vTorrent_${version}_aarch64.dmg" \
-     "vTorrent_${version}_x64.dmg" "vTorrent_${version}_x64-setup.exe" \
-     "vTorrent_${version}_amd64.deb" "vTorrent_${version}_amd64.AppImage" \
-     Cargo.lock; do
-     grep -qxF "$want" <<<"$have" || { echo "missing release asset: $want" >&2; exit 1; }
-   done
-   ```
+## 5. Post-launch verification
 
-   The checksum job
-   runs in the protected `release` environment and rejects a tag whose commit
-   is not on `main`. Run `python3 scripts/verify-genesis.py` and record the
-   output with the release checksums. Do not generate a production signing key
-   or certificate without explicit authorization; if signing is enabled,
-   `release/minisign.pub` must be committed and the secret configured first.
+- All seeds report the same genesis hash and advance together.
+- `python3 scripts/verify-genesis.py` passes against the tracked snapshot.
+- The deployed source, both binary digests, platform, and entrypoint match the
+  recorded release evidence.
+- Block cadence is near 60 seconds without sustained divergence.
+- A legacy claim succeeds end to end, and the bootstrap claim is visible at
+  height 1.
+- RPC authentication, rate limits, and monitoring are active.
+- The launch checkpoint is published and enforced with `--checkpoint`.
+- Monitor the [BTC SPV alerts](../deploy/seeds-monitoring/vtorrent-alerts.yml):
+  on a synced node with a scan in progress, `BtcSpvScanStuck` requires a
+  nonzero last-scan timestamp older than 10 minutes and holds for 30 minutes,
+  while `BtcSpvInitialScanSlow` requires a zero timestamp and holds for 60
+  minutes. Verify live behavior on the approved build.
 
-   **Unsigned installers are the default.** State this in the release body and link
-   the install note: macOS users must clear the quarantine attribute
-   (`xattr -dr com.apple.quarantine /Applications/vTorrent.app`), Windows shows
-   a SmartScreen unknown-publisher warning, and Linux skips the check entirely.
-   Signing and notarization are separate, later decisions that need an Apple
-   Developer ID and a Windows certificate.
-3. **Bring up the seeds first**: deploy the launch binary to seed1/2/3; verify
-   they agree on the genesis hash and connect.
-4. **Publish bootstrap**: update `bootstrap/peers.txt` and the DNS seeds
-   (`docs/dns-seeds.md`).
-5. **Open the network**: announce; monitor peer count and height.
-6. **Verify**: genesis hash identical across seeds; block production begins;
-   first legacy claims succeed; no forks.
+## 6. Rollback and abort
 
-7. **Publish the launch checkpoint**: after 10,000 blocks (about seven days),
-   read the block hash at that height from at least two seeds and confirm they
-   agree:
-   `scripts/checkpoint-hash.sh 10000 http://seed1:22525 http://seed2:22525`.
-   Publish `HEIGHT:HASH` in the release notes and
-   `docs/checkpoints.md`, then restart each seed with
-   `--checkpoint HEIGHT:HASH`. Every new node must use it. The daemon rejects a
-   main-chain block at that height with a different hash and refuses any reorg
-   whose fork point is below it. Without this, a new node can be fed a
-   long-range forged chain from genesis; minimum block spacing only limits how
-   fast such a chain can be produced.
+- Before height 1, stop the seeds and fix the issue; there is no chain to
+  unwind.
+- After blocks exist, a bad launch generally needs a new genesis and
+  coordinated restart with a corrected binary. Record the decision in
+  `docs/soak-log.md`; do not perform an unreviewed fleet downgrade.
+- The historical rollback drill showed that a mixed-version fleet can fail to
+  converge after an incompatible output or equal-work fork. Rollback after
+  such a fork requires a coordinated re-upgrade or a separately approved new
+  genesis. The current PQ block rules and fixed-height governance are not a
+  reason to assume an older binary remains compatible.
+- Reverting a binary is safe only while no incompatible output exists and the
+  reverted binary accepts every block produced since the upgrade. Verify both
+  conditions before reverting.
 
-## 5. Verification checklist (post-launch)
+## 7. Post-launch obligations
 
-- All seeds report the **same genesis hash** and advance together.
-- The independent genesis verifier passes
-  (`python3 scripts/verify-genesis.py`).
-- The deployed commit, image ID and binary digest match `docs/release-candidate-rc18.md`.
-- Block cadence ~60 s; no sustained divergence.
-- A legacy claim succeeds end-to-end (rehearsed on regtest).
-- RPC reachable, auth enforced, rate limiting active.
-- Prometheus scrapes all seeds; alerts wired (`docs/oncall-runbook.md`).
-
-## 6. Rollback / abort
-
-- **Before the first block after genesis**: abort is trivial — stop the seeds,
-  fix, restart (no chain to unwind).
-- **After blocks exist**: a bad launch is a **new genesis** (the chain is
-  young); coordinate a restart with a corrected binary. Record the decision in
-  `docs/soak-log.md`.
-- **Drill status (2026-11-24): COMPLETE — rollback is unsafe after an
-  incompatible output or equal-work fork.** The drill exercised:
-  - beta.3 accepted a pass-13 chain with a P2CS output and a P2CS coinstake at
-    height 10;
-  - a fresh candidate data dir produced genesis `36ca792a…` and height 1;
-  - after the candidate mined a **data-carrier OP_RETURN** at height 11, beta.3
-    rejected the block with a UTXO-root mismatch
-    (`e1c58635…` vs `f6326f37…`) and truncated to height 10;
-  - a candidate-only three-node fleet isolated one node, produced equal-height
-    branches, and reorged depth 4 on reconnect to the lower-hash tip;
-  - a **mixed-version fleet** did not converge: candidates chose
-    `4ad7c207…` at height 21, beta.3 stayed on `93e60b55…` because it lacks the
-    equal-work lower-hash tie-break.
-
-  Governance and state rent are **not in the launch batch**
-  (`docs/consensus-batch-activation-plan.md` §7). A rollback after an
-  incompatible output or equal-work fork requires a coordinated re-upgrade or a
-  new genesis, not a rolling downgrade. See
-  `/mnt/temp/vtorrent-ng-evidence/soak-80f9eef/rollback-drill/DRILL.md` and
-  `rollback-reorg/MIXED-FLEET.md`.
-- **Batch**: the batch replayed offline to an identical tip hash on the
-  pre-batch chain (`docs/soak-log.md`, 2026-10-08/09). Reverting the binary is
-  safe only while no OP_RETURN/P2CS output exists and the reverted binary
-  accepts every block produced since the upgrade. Verify both conditions before
-  reverting. After such an output exists, rollback requires a reorg or
-  coordinated re-upgrade.
-
-## 7. Post-launch
-
-- Move to the ongoing ops runbook (`docs/oncall-runbook.md`).
-- Schedule the **BTC-SPV soak** and the remaining post-soak items
-  (`docs/roadmap.md`).
-- The batch is included in the launch build; no BIP-9 batch upgrade is
-  scheduled.
+- Use the [on-call runbook](oncall-runbook.md) for restarts, reorgs, bans,
+  and recovery.
+- Preserve seed backups, off-site copies, monitoring, and the incident
+  channels; assign the pager before launch.
+- Complete the remaining security, wallet-differential, swap, and platform
+  obligations recorded in the [mainnet readiness checklist](mainnet-readiness.md).
+- Never treat a planned soak end, a dry run, a historical exercise, or a
+  successful automated check as release approval.
 
 ## 8. References
 
-- `docs/mainnet-readiness.md`, `docs/soak-log.md`,
-  `docs/consensus-batch-activation-plan.md`, `docs/security-review-brief.md`,
-  `docs/network-upgrade-design.md`, `docs/dns-seeds.md`,
-  `docs/oncall-runbook.md`, `docs/incident-comms.md`,
-  `docs/backup-policy.md`.
+- [Mainnet readiness checklist](mainnet-readiness.md)
+- [Soak log](soak-log.md)
+- [Consensus parameters](consensus-parameters.md)
+- [Release signing](release-signing.md)
+- [Release runbook](release-runbook.md)
+- [Atomic swap protocol](atomic-swap-protocol.md)
+- [BTC SPV soak plan](btc-spv-soak-plan.md)
+- [DNS seeds](dns-seeds.md)
+- [Checkpoints](checkpoints.md)
+- [On-call runbook](oncall-runbook.md)
+- [Incident communications](incident-comms.md)
+- [Backup policy](backup-policy.md)
 - `vtorrent-node/src/genesis.rs`, `vtorrent-core/src/network.rs`,
   `vtorrent-node/src/consensus.rs`.

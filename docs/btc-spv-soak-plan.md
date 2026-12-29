@@ -1,9 +1,11 @@
 # Bitcoin SPV Soak Plan
 
-Status: LAUNCH GATE (swaps enabled at mainnet launch)
+Status: historical BTC SPV evidence and release considerations. Mainnet is on
+hold; see the [release decision](mainnet-readiness.md#release-decision).
+Real-value swaps are not approved.
 Scope: `vtorrent-btc` SPV path as enabled by `--btc-regtest/--btc-peer/--btc-seed-file` or `VTORRENT_BTC_SEED`.
 
-## Current repaired-build windows
+## Historical repaired-build windows
 
 The `9a22bcd` probe completed its 24 h window and was stopped at
 2026-10-29T14:22:59Z after 26h10m. It recorded 1,500 RSS samples: min 28,012 kB,
@@ -11,10 +13,10 @@ max 245,492 kB, average 208,274 kB, last 208,364 kB, and zero scan-error
 markers. It had synced 973,549 headers and scanned 100,001 blocks with five
 peer groups.
 
-The final source `dd98176` reduces the mainnet peer target to four. A
+The `dd98176` build reduced the mainnet peer target to four. A
 three-node release fleet with BTC SPV on every node settled at 237/233 MB on
-the nodes that had completed scanning, below the revised 256 MiB steady-state
-alert. A single four-peer release-image node measured 182 MB during and 190 MB
+the two nodes that had completed scanning, below the revised 256 MiB
+steady-state alert. A single four-peer release-image node measured 182 MB during and 190 MB
 after its scan. The `ProcessRssHigh` rule ignores the expected scan window;
 `BtcSpvScanStuck` covers a scan that does not finish. The 24 h probe ran the
 five-peer predecessor, while the four-peer steady state was measured
@@ -37,17 +39,20 @@ symlink handling, and streamed tracker limits; `9a22bcd` tracks the release
 lockfile. The full workspace suite passed 1,121 tests, zero failures, and eight
 ignored tests.
 
-A separate local Prometheus at `127.0.0.1:9095` scrapes the exact
+A separate local Prometheus at `127.0.0.1:9095` scraped the exact
 remediated-source probe. Production notification delivery and a fleet-level
-active soak remain open. The component-level 60-cycle active soak passed.
+active soak were open at that stage. The component-level 60-cycle active soak
+passed, and the later fleet-level exercise passed **60/60** cycles on
+2026-11-24 (see the [soak log](soak-log.md#2026-11-24--pass-13-candidate-80f9eef)).
+That exercise was test-fund evidence, not approval for real-value swaps.
 
 ## 1. Why this is separate
 
 BTC SPV is a **separable ~40 MiB component** that confounded the core-node RSS
-measurements and was disabled on node1 for the current window
-(`docs/soak-log.md` 2026-09-25). It is required for atomic swaps, so it must be
-soaked and given its own memory budget before mainnet — independently of the
-core chain, which is now clean (no live leak).
+measurements and was disabled on node1 for the September window
+(`docs/soak-log.md` 2026-09-25). It is required for atomic swaps, so it needs
+its own memory budget and evidence for any future launch; the core chain
+measurements are separate.
 
 Measured (node1, same data): **~145 MiB with `--btc-*` → ~105 MiB without** ⇒
 ~40–47 MiB resident, released by an allocator trim.
@@ -63,8 +68,8 @@ Measured (node1, same data): **~145 MiB with `--btc-*` → ~105 MiB without** �
   (`BtcWallet::with_persistence`, `main.rs:345`).
 - **HTLC / swap monitoring** — `htlc.rs`, exercised only when a swap runs.
 
-The header map was the memory risk: it grows with BTC height. It is now bounded
-by `--btc-header-retention` (default 100,000 headers, about 11 MiB) with
+The header map grows with BTC height. It is bounded by
+`--btc-header-retention` (default 100,000 headers, about 11 MiB) with
 amortized pruning. The mainnet-scale test inserts 870,000 headers and keeps the
 retained store within 100,000 plus the 1,024-header slack.
 
@@ -87,7 +92,7 @@ retained store within 100,000 plus the 1,024-header slack.
 
 **Probe started 2026-10-22T04:54Z:** a separate probe daemon (data dir
 `/tmp/vtr-btc-probe`, RPC `127.0.0.1:22535`, P2P `127.0.0.1:22536`,
-`--btc-regtest --btc-peer 127.0.0.1:18448`, retention 100,000) is running
+`--btc-regtest --btc-peer 127.0.0.1:18448`, retention 100,000) ran
 without touching the core soak fleet. Initial sync: 471 headers / 472 blocks,
 RSS 105,488 kB. After generating 100 regtest BTC blocks, the next 300 s sync
 added 100 headers / 100 blocks; RSS was 106,276 kB (+788 kB). A second
@@ -104,8 +109,8 @@ empty RSS samples from 23:24–23:27 are the sampler bug, not the probe.
 RSS ranged from 105,836 to 106,348 kB with a mean of 106,241 kB. BTC height
 moved from 571 to 684 and stayed there after the active swap probe. No ERROR or
 panic appeared in the probe log. The probe and sampler were stopped after the
-window. This is a probe result; the fleet BTC SPV soak remains part of the final
-release validation.
+window. This is a historical probe result; a future release still needs its own
+soak and platform evidence.
 
 **Active swap probe (2026-10-22T08:57Z):** the real BTC SPV multi-node HTLC swap
 test passed again at `6402d87` in 23.50 s (VTR funding
@@ -127,10 +132,11 @@ peers (configured peer plus DNS seeds, 5 s connect timeout) and by splitting
 authentication from the filter download so the multi-peer scan does not
 re-authenticate with one peer. After the fix, the probe synced 972,892 headers
 (retained floor 872,892) and scanned 100,001 BIP-158 blocks in 14m52s with RSS
-181,952–182,452 kB and no ERROR/panic. Two peers were connected. The probe
-remains running for a 24 h window; this is a probe, not the fleet soak.
-Because the scan starts at the retained floor, funds older than 872,892 need
-`--btc-birthday`.
+181,952–182,452 kB and no ERROR/panic. Two peers were connected. The probe ran
+for a 24 h window; this is a probe, not a fleet soak. Because the scan starts
+at the retained floor, funds older than the retained history require enough
+header retention or a complete rescan; `--btc-birthday` alone cannot restore
+pruned headers.
 
 **Fresh probe on `513efde` (2026-10-24):** the `1901bb9` probe was stopped
 and restarted on `513efde` (binary SHA-256
@@ -184,8 +190,8 @@ endpoint no longer waits for the wallet lock. It synced 973,089 headers by
 compact-filter peers in `btc_peers-<network>.json`, keeps up to 50, and tries
 them before DNS seeds. In an isolated two-restart test, the first run wrote
 five peers; the restart logged `Loaded 5 cached BTC peer(s)` and reconnected
-all five in under four seconds. The main 24 h soak remains on `7ec3b2f`; the
-cache build is committed at `2c381fa` and is part of the launch build.
+all five in under four seconds. The 24 h probe used `7ec3b2f`; the cache build
+is committed at `2c381fa` and was later included in candidate images.
 
 **Final-source probe on `2c381fa` (2026-10-26):** started at 00:54:40Z on RPC
 22555 and P2P 22556, while the `7ec3b2f` probe continued on 22545/22546. The
@@ -217,7 +223,9 @@ synced 973,154 headers by 01:01:01Z, and scanned 100,001 BIP-158 blocks by
   funding output disappears after restart. `taker_claims_vtr_on_a_separate_node`
   now broadcasts and confirms the taker claim on a second VTR daemon, and the
   maker recognizes the external claim. A 60-cycle one-hour active soak passed
-  with no failures; a fleet-level soak after rebuild remains open.
+  with no failures, and the later fleet-level exercise passed 60/60 cycles on
+  2026-11-24; see the [soak log](soak-log.md#2026-11-24--pass-13-candidate-80f9eef).
+  These were test-fund exercises, not real-value approval.
 - **Header store bounded (2026-10-08):** `HeaderChain` now has an opt-in
   retention window (`--btc-header-retention`, default 100_000 ≈ 11 MiB vs
   ~100 MiB unbounded on mainnet), pruning strictly below `best_height -
@@ -233,9 +241,17 @@ synced 973,154 headers by 01:01:01Z, and scanned 100,001 BIP-158 blocks by
 ## 4.1 Wallet birthday
 
 A fresh BTC wallet starts scanning at the retained header floor. Set
-`--btc-birthday <height>` to the wallet's creation height to scan older funds.
-The scan clamps to the retained floor and warns when the birthday is below it.
-Without a birthday, funds older than retained history are not discovered.
+`--btc-birthday <height>` to the wallet's creation height when that height is
+within the retained history. The scan clamps to the retained floor and warns
+when the birthday is below it. Without a birthday, funds older than retained
+history are not discovered. `--btc-birthday` cannot restore pruned headers.
+For older funds, raise `--btc-header-retention` to cover the required history
+and complete a rescan, or use `--btc-header-retention 0` (unbounded retention)
+with a complete rescan. Unbounded retention raises memory and scan cost. A
+synced wallet with complete history remains usable as the floor rises; a
+funded wallet that needs a full rescan below the floor is blocked and hides
+its balance until retention or recovery allows the scan. See the
+[recovery and scan health gate](mainnet-readiness.md#2-testnet-soak).
 
 ## 5. Acceptance criteria
 
@@ -250,7 +266,8 @@ Without a birthday, funds older than retained history are not discovered.
 ## 6. Risks / open questions
 
 - **Header retention** — bounded and amortized; the mainnet-scale test covers
-  the count. The remaining risk is the active swap soak and separate VTR nodes.
+  the count. Adversarial multi-node validation and real-value swap approval
+  remain open despite the historical 60/60 and testnet exercises.
 - **Regtest block generation** must be controlled (don't spam); use
   `generatetoaddress` with a fixed count and pace.
 - **Swap driving** needs the BTC-funding wallet and VTR liquidity; reuse the
@@ -281,7 +298,8 @@ scanned through 973,633 with lag 0. Each held about 237 MB RSS, above the
 220 MiB `ProcessRssHigh` threshold. A four-peer fleet (`dd98176`) reached 267/246/241 MB during concurrent
 initial scans; the fleet was stopped before post-scan steady state. A controlled
 single four-peer node settled at 182 MB during and 190 MB after the scan, so the
-fleet peak was scan-related. `ProcessRssHigh` now suppresses during an active
-scan, while `BtcSpvScanStuck` covers a stuck scan. A three-node post-scan
-measurement remains. Evidence: `/tmp/opencode/release-fleet-20261029T041537Z/`
-and `/tmp/opencode/profile-btc-peer4-*`.
+fleet peak was scan-related. `ProcessRssHigh` suppresses during an active
+scan, while `BtcSpvScanStuck` covers a stuck scan. The separate three-node
+readings were 237/233 MB on the two nodes that had finished scanning. Evidence:
+`/tmp/opencode/release-fleet-20261029T041537Z/` and
+`/tmp/opencode/profile-btc-peer4-*`.

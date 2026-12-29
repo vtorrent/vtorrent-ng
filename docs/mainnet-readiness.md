@@ -1,8 +1,31 @@
 # vTorrent 2.0 — Mainnet Readiness Checklist
 
-> **Status:** Pre-launch. This document tracks everything required before
-> announcing mainnet. Items are grouped by owner (code vs. infrastructure vs.
-> operations). Check items off as they complete.
+## Release decision
+
+**Hold mainnet.** As of 2026-12-29, the repository records no replacement
+candidate, counted window or sign-off. Do not finalize a retired window,
+tag `v2.0.0`, publish a release or change the seeds on this evidence.
+
+The maintainer [retired `release-bf0c6800`](soak-log.md#2026-12-14-retirement-of-release-bf0c6800)
+on December 14. **Zero hours carry forward.** The [handover](../HANDOVER.md)
+directs work to the [testnet roadmap](testnet-vision.md#7-roadmap-and-acceptance-criteria).
+`vTorrent 2.1.0 Testnet` is a proposed name. The existing [public testnet](public-testnet.md)
+provides a place to test the clients. Its deployment does not complete the roadmap.
+
+| When | What remains open | Owner |
+|---|---|---|
+| Before a new window | Complete the testnet features and demonstrate the client journeys. Record the candidate source, reviewed lockfiles, toolchain and image. | Product and release |
+| Before a new window | Review security and validate installed clients on Linux, macOS and Windows. Keep build results separate from tests on each host. | Security and release |
+| Before release | Complete a fresh 168-hour soak on the feature-complete image. Retain the observations and final `PASS` for that window. | Operations |
+| Before a mainnet tag | Close the [security and recovery gates](#known-blockers), verify the exact shipping SHA, repeat CI and the full release checks, and record signing decisions. Obtain the maintainer's approval. | Maintainer and release |
+| Before opening mainnet | Verify the seed configuration, monitoring and backups. Assign the pager and confirm incident channels. Obtain a separate launch decision. | Operations and maintainer |
+| After launch | Publish the height-10,000 [checkpoint](checkpoints.md#mainnet) after two independent seeds agree. | Operations |
+
+The roadmap ends with a public testnet release. Passing it does not authorize
+mainnet. The [release runbook](release-runbook.md) covers artifacts, and the
+[launch runbook](mainnet-launch-runbook.md) covers the network. A checked item
+below applies to the named build or exercise only. Record new evidence with
+its SHA, date and scope before changing a gate.
 
 ## 1. Code & Consensus Verification
 
@@ -14,8 +37,13 @@ recovery uses `btc-state-stage stage` → `archive` → `promote`, where `promot
 requires the archive to match the staged copy byte-for-byte, the operator to
 confirm isolation, ownership, that no sends or swaps are outstanding, and that
 the archived copy is complete, and the SHA-256 of the exact archive reviewed.
-Neither command can verify those assertions. Mainnet promotion is hard-disabled
-pending independent review; regtest promotion remains for testing. The desktop
+For mainnet, first record the independent review of the
+[migration procedure](btc-legacy-migration.md) and its tests. Only then may
+the operator supply `--confirm-mainnet-review`. The tool checks the flag and
+archive, but cannot verify the review, ownership or recovery assumptions
+(`vtorrent-daemon/src/bin/btc-state-stage.rs:453-457`; positive and negative
+cases in `vtorrent-daemon/tests/btc_state_stage.rs`). The 2.0.0 security review
+waiver does not cover this procedure. The desktop
 creates both network state files when it generates a wallet, before publishing
 the wallet file, so no separate authorization or consumption step exists.
 Wallet state is protected by an OS-level single-writer lock; a second writer is
@@ -100,21 +128,27 @@ snapshot, two-person review, and an explicit decision for each record.
       `GET /api/v1/blockchain/block/height/0` exposes `hash` and `merkle_root`.
       The response omits `utxo_root`. Verify that root with the
       [local Linux comparison](consensus-parameters.md#verify-the-genesis-block),
-      which requires Python 3. An independent human review remains desirable.
-- [x] **Consensus parameter sign-off**: all values frozen and documented in
-      `docs/consensus-parameters.md` (network magic, ports, address/WIF prefixes,
-      PoS rules, genesis hash, snapshot totals).
+      which requires Python 3. The technical result does not replace the
+      [exact-SHA security review](#1-code--consensus-verification) or the
+      recorded limited human-review waiver.
+- [x] **Consensus parameters**: the [frozen parameters](consensus-parameters.md)
+      include network identity, PoS defaults and genesis commitments. The
+      [production timestamp floor](consensus-parameters.md#launch-time-floor)
+      does not set a launch date. Governance activates at height 120 without
+      version signalling. [State rent](consensus-parameters.md#governance-and-state-rent)
+      starts disabled and requires a separate approved proposal.
 - [ ] **Post-launch checkpoint published and required for new nodes**: after
       height 10,000, publish `HEIGHT:HASH` from two agreeing seeds in
-      `docs/checkpoints.md` and start seeds/new nodes with
-      `--checkpoint HEIGHT:HASH`. This closes long-range from-genesis forgery;
-      block spacing alone does not. See `docs/mainnet-launch-runbook.md` §4.7.
+      [the checkpoint record](checkpoints.md#mainnet) and the release notes.
+      Start seeds and new nodes with `--checkpoint HEIGHT:HASH`. The pin
+      protects against a conflicting history through that height. Block spacing
+      alone cannot provide that protection. This step follows launch.
 - [x] **Network magic + port freeze**: magic `0x56 0x54 0x52 0x58` ("VTRX"),
       P2P 22526, RPC 22527 (daemon defaults to 22525). See
       `docs/consensus-parameters.md`.
-- [x] **Address/WIF prefix audit**: prefix 70 (`V...`) + WIF 198 (`7...`)
-      verified end-to-end via wallet import + send + claim on soak. See
-      `docs/consensus-parameters.md`.
+- [x] **Address/WIF prefix audit**: the import, send and claim rehearsal used
+      address prefix 70 (`V…`) and WIF version 198. That version encodes as
+      `7…` for uncompressed keys and `W…` for compressed keys.
 - [x] **Script engine differential testing**: 65 script-engine tests covering
       all implemented opcodes (P2PKH, OP_IF/NOTIF/ELSE/ENDIF, VERIFY, arithmetic,
       stack ops, CLTV/CSV, OP_SIZE, OP_NEGATE/ABS/NOT, OP_ADD/SUB, alt-stack,
@@ -123,9 +157,9 @@ snapshot, two-person review, and an explicit decision for each record.
       (`fuzz_script_engine`, `fuzz_p2p_codec`, `fuzz_tx_deser`,
       `fuzz_btc_psbt`), 2026-08-24→25 — 11.4B / 41.7B / 4.7B / 3.1B
       executions respectively. Zero crashes, zero artifacts.
-- [x] **Benchmark regression gate**: `scripts/bench-gate.sh` + 23 committed
-      baselines in `vtorrent-node/benches/baselines/`; CI measures the previous
-      and current revisions on the same runner to avoid cross-host timing noise,
+- [x] **Benchmark regression gate**: `scripts/bench-gate.sh` uses a 25% default
+      threshold and 23 committed baselines in `vtorrent-node/benches/baselines/`.
+      CI measures the previous and current revisions on the same runner,
       then remeasures once before confirming a threshold breach.
 - [x] **Genesis bootstrap path**: height-1 bootstrap claim block defined and
       tested; `POST /api/v1/blockchain/bootstrap` mines it. Genesis has no
@@ -135,79 +169,72 @@ snapshot, two-person review, and an explicit decision for each record.
   `docker/Dockerfile`. Note that 1.92 produces different daemon bytes than 1.90 for identical
   source, so a 1.90 soak image does not cover a 1.92 build. See
   `docs/toolchain-192-binary-identity.md`.
-- [x] **1.92 image coverage: fresh window running.** The maintainer chose to keep the 1.92 image
-  rather than record an equivalence waiver. `review-rc21` (daemon `26a0bcd7…`) ran for three hours
-  and was superseded by `review-rc22` (adding `/health`), which was in turn superseded by
-  `review-rc23` (`2026-12-01T23:22:58Z` → `2026-12-08T23:22:58Z`) for an isolation fix in the P2P
-  dial loop. Current window: `vtorrent/node:rc23`, daemon `888ea142…`, SHA `52d1c9d`.
-  `review-rc15` remains source-level evidence for the 1.90 build only.
-  See `docs/release-candidate-rc23.md`.
-- [ ] **RC18 frontier AI review**: record the exact-SHA security review and findings disposition under the [RC18 review policy](release-candidate-rc4.md#review-policy-for-200). The maintainer waived independent human review for this release only. The release-evidence review alone does not close this item.
+- [ ] **Security review of the exact shipping SHA**. Under the
+      [2.0.0 policy](release-candidate-rc4.md#review-policy-for-200), record
+      the frontier AI model, SHA, [scope](security-review-request-2026-10-27.md),
+      tests, findings, disposition and verdict before tagging. Use that request
+      for scope only. Its target has been superseded. Separate inherited results
+      from checks on this SHA. Unresolved Critical, High or other release-blocking
+      findings keep the release in draft. Focused reviews and evidence checks
+      cannot close this item. The maintainer waived independent human security
+      review for 2.0.0 only. Disclose the waiver and AI review scope in the notes.
+      The waiver gives no approval for a later release or protocol activation.
 
 ## 2. Testnet Soak
 
-**BTC retained-history blocker:** A wallet refuses to scan when its recorded
-birthday is older than the retained header floor, because history below that
-floor cannot be reconstructed. The balance stays hidden rather than showing an
-incomplete result, and `BtcWalletHistoryUnavailable` raises a critical alert.
+### Required evidence
 
-Most reorgs no longer reach that guard. The wallet keeps a sparse undo journal —
-the outputs each scanned block added and removed, with each removed output's
-prior reservation state — persisted inside the UTXO file so one save commits the
-set, the cursor, and the journal together. A reorg the journal covers is rewound
-to the fork in seconds instead of rescanned from the floor; the balance stays
-hidden only until the short post-fork scan finishes, no alert fires, and the
-wallet is never spendable mid-rollback. An uncovered reorg with
-`birthday >= floor` still takes the full rescan, which is lossless because
-nothing the wallet can hold predates the floor. Only `birthday < floor` — a reorg
-the journal cannot rewind *and* a wallet that may have used history below the
-retained floor — raises the critical alert.
+- [ ] **Fresh 168-hour window**. After the checks in the [release decision](#release-decision),
+      record the approved source, the new chain and fleet, start time, reviewed
+      lock, daemon and `btc-state-stage` SHA-256 values, platform and entrypoint.
+      Run with BTC SPV on all three nodes. Retain per-node start times, local
+      image IDs, raw scrapes, observations and the final report. Follow the
+      [release runbook](release-runbook.md#3-confirm-the-window). A scheduled
+      end, an early `DRY RUN PASS` or elapsed time alone cannot close the gate.
+      Fast regtest staking does not establish mainnet cadence or peer churn.
+- [ ] **BTC recovery and scan health**. A synced wallet can keep complete
+      history as the retained floor rises. A funded wallet that needs a full
+      rescan below that floor cannot reconstruct its history. The wallet
+      hides the balance during recovery. `BtcWalletHistoryUnavailable` is
+      critical after five minutes blocked. A covered live reorg can resume
+      from the undo journal while its cursor remains in range. An unused
+      wallet can adopt the floor. A restart can require a full rescan.
+      Increase retention to cover the required history and complete the rescan.
+      `--btc-birthday` alone cannot restore missing headers. See
+      [wallet birthday](btc-spv-soak-plan.md#41-wallet-birthday).
 
-Scope is live-process only. A restart clears the chain cache and with it the
-journal, so startup recovery is unchanged and a first scan still starts from the
-retained floor.
+The November 7 [soak policy](soak-log.md#2026-11-07--soak-provenance-decision-for-the-launch-cut)
+ties sign-off to the shipping commit. The [November 30 clarification](2026-11-30-test-loop-analysis.md#policy-note)
+allows development to continue. A change to the shipping daemon requires a
+new window even if only the compiler changed. Earlier runs can support
+byte-identical components if the differences have their own tests.
 
-A wallet that has never scanned has no earlier history to lose: it adopts the
-retained floor as its birthday and scans from there, so a fresh installation is
-not blocked. The remaining exposure is a wallet that genuinely holds funds below
-the floor, which needs `--btc-header-retention 0` (unbounded) or a birthday
-below the funding height, plus a complete rescan. Unbounded retention raises
-memory and scan cost, so this stays a launch concern rather than a resolved gate.
+Record the actual soaked SHA. If only documentation or operations records
+changed before tagging, show the diff, prove [artifact identity](release-candidate-final.md#artifact-identity)
+and review the exact tag commit. Resolve any difference with the maintainer
+before claiming coverage. Never relabel an observation or revive a retired window.
+
+### Historical windows and exercises
+
+These entries retain the results for each build. None supplies hours to a
+future candidate. Dates on retired windows include planned end times.
 
 > **Run 2 started 2026-09-03 UTC** — fresh consensus-v3 volumes on the dev
 > workstation using `docker/testnet/docker-compose.yml` (3 isolated regtest
 > nodes, node1 staking 500 VTR with 60s fast-regtest maturity). The previous
-> run used pre-v3 persisted blocks and does not count toward this window; its
-> volumes are retained with the `pre-v3-58b256c` suffix. Check daily with
-> `scripts/soak-status.sh`; Grafana at http://localhost:3300 with the
-> `GRAFANA_ADMIN_PASSWORD` from `docker/testnet/.env`.
+> run used pre-v3 persisted blocks and did not count toward this window. Its
+> volumes were retained with the `pre-v3-58b256c` suffix.
 
 The 2026-09-08 node3-only canary restart and its availability interruption are
 recorded in [the soak operations log](soak-log.md). The three-node continuous
 window is not signed off by those drills. Node2 and then node1 subsequently joined
 node3 on the versioned release image. Node1's staking-aware upgrade and wallet
-recovery are recorded separately in the operations log; the seven-day soak remains
-pending. Node3 subsequently received the sync-status fix as a separately recorded
+recovery are recorded separately in the operations log. Node3 subsequently
+received the sync-status fix as a separately recorded
 canary, followed by node2 after green CI and an hour of recorded canary health.
 Node1 subsequently joined the same release after another green CI gate and
 recorded follower observation. All maintenance interruptions remain excluded
 from uninterrupted soak measurements.
-
-**Soak provenance policy (2026-11-07).** The 168-hour clock belongs to the
-commit that actually ships, not to whatever is HEAD while work continues. A code
-change restarts it; a fleet run on a superseded commit is evidence, not a gate.
-Where a delta is narrow and covered by deterministic tests, the longer run on the
-predecessor still counts for the byte-identical components it exercised, and the
-delta gets its own targeted evidence. The sign-off therefore names the commit the
-window ran on, and that commit must equal the release commit.
-
-**Scope of the gate (2026-11-30).** The window gates the release *tag*, not
-development. Merging test, documentation, or CI changes does not wait for a soak
-to finish; only a change to the shipping daemon binary puts the release image
-back under a fresh window. Development uses `scripts/test-fast.sh` (about four
-minutes) for the inner loop and the full suite before a push — see
-`docs/testing/README.md`. When a shipping delta lands, start its window and keep
-developing; the release waits for the window, nobody else does.
 
 - [x] **3+ node Docker testnet** (`docker/testnet/docker-compose.yml`) ran
       **≥7 days and PASSED** — window `2026-09-29T13:36:22Z` →
@@ -221,7 +248,7 @@ developing; the release waits for the window, nobody else does.
       node2's persistent store after restart; all three tips converged. The
       7-day window restarted 2026-09-03. A staking allocation fix deployed
       2026-09-04 reduced node1 from 207.7 MiB to 61.6 MiB after six kernel
-      hits; the continuous-window check remains pending.)*
+      hits.)*
 - [x] **Post-upgrade 7-day soak (run 7)** — fleet rebuilt to
       `vtorrent/node:batch-e7691fb` (code commit `e7691fb`) on 2026-10-21.
       Window started `2026-10-21T02:47:54Z` and ended
@@ -232,8 +259,7 @@ developing; the release waits for the window, nobody else does.
       Signed off 2026-10-28T03:44Z: 168 h, height 64,086, 3/3 same tip, 9,968
       blocks, max cadence 62 s, zero slow blocks, 10,135/10,135 Prometheus
       samples per node, zero errors or restarts, 9,971 blocks staked. BTC SPV
-      was disabled on this fleet; the release fleet still needs rebuilding from
-      the final reviewed source with BTC SPV enabled. The fleet runs `e7691fb`,
+      was disabled on this fleet. The fleet ran `e7691fb`,
       which includes the reorg-safe
       BTC wallet state, durable cold-stake script registry, zeroized WIF
       responses, and the WebSocket token cap; the review candidate `70ea7b9`
@@ -243,7 +269,7 @@ developing; the release waits for the window, nobody else does.
       wallet-path confinement, import overwrite guard, version bump, IPC error
       surfacing, and staking ownership warnings, and the live desktop journey,
       restart, and BTC discovery evidence. The frontier-model review's ten findings and three follow-up concerns are addressed across `61f4be4`, `cb765ce`, `f272e64`, `3975693`, `6f82b63`, `07a6881`, `326ce27`, `39da204`, `afe5974`, and `2287026`; verified 2FA enrollment, the torrent control availability, the reviewed send quote, verified encrypted backup and restore, the guided swap workspace, the staking readiness assistant, the activity and recovery center, the cold-stake delegation wizard, node settings and diagnostics, torrent controls and reward accounting, and navigation grouping and accessibility improvements, the external review remediation, the activity journal, and the icon-label audit are in `70ea7b9`. The external review should verify them.
-- [~] **Release-candidate 168 h soak with BTC SPV enabled** — final candidate
+- **Retired 168 h soak with BTC SPV enabled** — candidate
       `6a49727`, image `vtorrent/node:release-candidate-6a49727`, window
       `2026-11-13T19:20:15Z` → `2026-11-20T19:20:15Z`. Three nodes, allocator
       variables pinned, two nodes staking, BTC mainnet SPV, Prometheus on
@@ -252,22 +278,22 @@ developing; the release waits for the window, nobody else does.
       errors and no alerts; its evidence remains at `/tmp/opencode/release-b729e36/`
       but does not cover this candidate. Later commits are not covered by this
       window; the shipping image needs its own full window.
-- [~] **Pass-9 candidate window (`22056d4`)** — image
+- **Pass-9 candidate window (`22056d4`)** — image
       `vtorrent/node:22056d4` (ID
       `sha256:390da969fab0e254f38cbc6bbb4bd85d76a5c5d4e376d6e174f994d66e147b9b`),
       window `2026-11-23T06:26:05Z` → `2026-11-30T06:26:05Z`, three nodes,
-      restarts 0, heights agree, Prometheus 3/3. In progress. The first live
+      restarts 0, heights agreed, Prometheus 3/3. The first live
       torrent paid 585,937 sats (height 4) and node3 staked 10 blocks with the
       200 VTR principal preserved. A second torrent's manual DELETE reproduced
       the unsettled-account removal residual; the live multi-peer split was
       not repeated (single-peer race), so the pass-8 split remains the
       multi-peer proof. The `review-ef1d1a1` window is retired and does not
       count. The manual-removal residual is fixed in pass 10; this pass-9
-      window is retired and does not count. Sign-off requires manual evidence
-- [~] **Pass-10 candidate window (`d376506`)** — retired by pass 11; its
+      window is retired and does not count.
+- **Pass-10 candidate window (`d376506`)** — retired by pass 11; its
       168-hour window does not count. The live evidence remains in
       `docs/soak-log.md` and `docs/2026-11-23_ai-supplementary-review-pass10.md`.
-- [~] **Pass-11 candidate window (`e091936`)** — **retired by pass 13; does
+- **Pass-11 candidate window (`e091936`)** — **retired by pass 13; does
       not count.** Image `vtorrent/node:e091936` (ID
       `sha256:7449a432d9cc4760fdcc4ac4e4f8bea249c13376035fed24452d2174ad82a589`),
       window `2026-11-23T14:30:53Z` → `2026-11-30T14:30:53Z`. The live DELETE
@@ -279,7 +305,7 @@ developing; the release waits for the window, nobody else does.
       spent the 200 VTR stake output `85a4…:1`, resetting its age. The
       `review-d376506` window is retired. See `docs/soak-log.md` 2026-11-23 and
       `docs/2026-11-23_ai-supplementary-review-pass11.md`.
-- [~] **Pass-13 candidate window** — **retired by pass 14; does not count.**
+- **Pass-13 candidate window** — **retired by pass 14; does not count.**
       Image `vtorrent/node:80f9eef` (ID
       `sha256:637002a7da23217d7cd276b2b5dfaf74b9e16280abb122a5707297f7ff56dd84`),
       extracted binary
@@ -287,36 +313,47 @@ developing; the release waits for the window, nobody else does.
       window `2026-11-24T13:33:00Z` → `2026-12-01T13:33:00Z`. It was interrupted
       by a host Docker snap auto-refresh and then invalidated by the pass-14
       code changes.
-      The observation helper checks 5-minute `up` samples, down samples, and
-      coverage gaps, and an hourly watchdog alerts if the observation is stale.
+      The observation helper then checked 5-minute `up` samples, down samples,
+      and coverage gaps. An hourly watchdog flagged stale observations.
       See `docs/2026-11-24_ai-supplementary-review-pass13.md` and
       `/mnt/temp/vtorrent-ng-evidence/soak-80f9eef/WINDOW-RESTART.md`.
-- [~] **Pass-14 candidate window** — **retired by pass 15; does not count.**
+- **Pass-14 candidate window** — **retired by pass 15; does not count.**
       Image `vtorrent/node:a0724dd` (ID
       `sha256:569c59327deb126387ebde1decd96bce2689418283862c2162c6eca26803e658`),
       binary `d89ba0886eeab563b253c6a66d7512ca1e2d94688736a61816e95f2c08c26e3c`,
-      window `2026-11-24T17:14:00Z` → `2026-12-01T17:14:00Z`. In progress; the
-      observation helper checks 5-minute `up` samples, down samples, and
-      coverage gaps, and an hourly watchdog alerts if the observation is stale.
+      window `2026-11-24T17:14:00Z` → `2026-12-01T17:14:00Z`. The
+      observation helper checked 5-minute `up` samples, down samples, and
+      coverage gaps. An hourly watchdog flagged stale observations.
       See `docs/2026-11-24_ai-supplementary-review-pass14.md`.
-- [~] **Pass-15 predecessor (supporting evidence only)** — image `vtorrent/node:be78829` (ID
+- **Pass-15 predecessor (supporting evidence only)** — image `vtorrent/node:be78829` (ID
       `sha256:fa0856a025bba41c5a9d54140c3471fb67d732a9259e603d2fb069a853815f99`),
       binary `58462cc05ab1877264736734699d974d1c9e7396ea5ae988a626e3b504fede5f`,
-      window `2026-11-25T01:19:30Z` → `2026-12-02T01:19:30Z`. In progress; the
-      observation helper checks 5-minute `up` samples, down samples, and
-      coverage gaps, and an hourly watchdog alerts if the observation is stale.
+      window `2026-11-25T01:19:30Z` → `2026-12-02T01:19:30Z`. The
+      observation helper checked 5-minute `up` samples, down samples, and
+      coverage gaps. An hourly watchdog flagged stale observations.
       See `docs/2026-11-25_ai-supplementary-review-pass15.md`. This window
-      replaces `review-a0724dd`; do not count any earlier window.
-- [ ] **RC23 exact-image soak**: `docs/release-candidate-rc23.md` (window `2026-12-01T23:22:58Z` to `2026-12-08T23:22:58Z`).
+      replaced `review-a0724dd`.
+- **RC18 through RC23.** The Rust 1.90 `review-rc15` run could not cover
+  the 1.92 build. [RC21](release-candidate-rc21.md) replaced RC18 without
+  an equivalence waiver. `review-rc21` (daemon `26a0bcd7…`) ran for three
+  hours before [RC22](release-candidate-rc22.md) added `/health`.
+  [RC23](release-candidate-rc23.md) fixed isolation (`52d1c9d`, daemon
+  `888ea142…`). The `review-rc23` window scheduled for `2026-12-01T23:22:58Z`
+  to `2026-12-08T23:22:58Z` is ECDSA-baseline evidence only.
+- **PQ stage 5.** `pq-stage5-ba16f3e` retired at `2026-12-08T02:43:45Z`
+  without sign-off. See the [soak log](soak-log.md) and
+  [post-quantum migration](post-quantum-migration.md).
 - [x] **Public testnet launch kit**: VTRP profile, seed-hosted faucet (V… and
       Q… drips), 5-second producer, desktop join/faucet, chain-epoch reset,
       proxy allowlist, runbook, and two-node smoke. See
       `docs/public-testnet.md` and `scripts/smoke/public-testnet.sh`. The
-      public testnet is live at `seed3.vtorrent.org:23526-23528` with the
+      public testnet was deployed at `seed3.vtorrent.org:23526-23528` with the
       faucet at `https://seed3.vtorrent.org/api/v1/testnet/faucet` (deployed
       2026-12-09); `testnet.json` carries the seeds and URL.
-- [~] **Final daemon 168 h soak** — **running on `bf0c6800`**.
-      Window `2026-12-13T02:19:42Z` → `2026-12-20T02:19:42Z`; fleet
+- **Retired December candidate `bf0c6800`.** The window started at
+      `2026-12-13T02:19:42Z` and ended early at `2026-12-14T00:41:45Z`
+      after 22 h 22 min 3 s. `2026-12-20T02:19:42Z` was the planned end.
+      The [candidate record](release-candidate-final.md) identifies fleet
       `release-bf0c6800` (torrent listener enabled), evidence
       `target/release-bf0c6800` (persistent). The first evidence block agreed
       at height 31 with all three nodes BTC-synced at 979,912, every raw
@@ -328,8 +365,8 @@ developing; the release waits for the window, nobody else does.
       batch; the `release-6db444ae` window for the single-file layout bug.
       Candidate image `vtorrent/node:release-bf0c6800`
       (`sha256:c72f658659e38939e03a396850a0a79533527a6ea6a07acf811a32f264e89210`),
-      daemon `b608aef5…`, code `bf0c6800`. No shipping-daemon change may land
-      during the window. See `docs/soak-log.md` 2026-12-13.
+      daemon `b608aef5…`, code `bf0c6800`. The first observation and dry run
+      remain historical evidence only.
 - [x] **Staking soak**: at least one node staked continuously and produced
       blocks at the expected ~60s average over the full 7-day window
       (`2026-09-29T13:36:22Z` → `2026-10-06T13:36:22Z`): node1 staked 1441
@@ -371,13 +408,19 @@ developing; the release waits for the window, nobody else does.
       through `fund_pq_cold_stake`, confirms it, spends it with the cold key,
       and verifies `Chain::add_block` accepts the spend and consumes the UTXO.
       See the 2026-12-08 cold-stake review and withdrawal design.
-- [x] **Atomic swap E2E on testnet**: 2026-08-24 via compose stack — full
+- [x] **Historical swap sequence, 2026-08-24.** The original compose stack ran a full
       VTR↔BTC cycle against BTC regtest: VTR HTLC funded (match), BTC HTLC
       funded and confirmed (P2WSH, block 127), taker claimed VTR revealing
       preimage, maker claimed BTC with preimage witness (block 130), refund
       rejected pre-expiry / accepted post-expiry on both chains. Found+fixed:
-      BTC txids reported in internal byte order (`915af74`). Follow-ups filed
-      in Known Issues below.
+      BTC txids reported in internal byte order (`915af74`). The claim order
+      in this rehearsal has changed. See the [current sequence](atomic-swap-protocol.md#funding-and-claim-sequence).
+- [x] **Separate clients.** The [December testnet record](public-testnet.md#live-deployment-2026-12-09)
+      covers daemon settlement, both refunds after a forced restart, and both
+      claims after restarting two Linux desktop profiles. A separate Linux
+      field record on December 19 also verified both desktop refunds after
+      expiry and restart. It required a local recovery build to see earlier
+      BTC funding. These exercises used test funds and different builds.
 - [x] **Legacy claim rehearsal**: 2026-08-30 on soak — legacy `wallet.dat`
       (700MB, 1.2M records, OTP-2FA build) fully decrypted via the recovered
       OTP chain (`keyOTP` otaCrypt → mixedHash passphrase → master key);
@@ -390,27 +433,31 @@ developing; the release waits for the window, nobody else does.
       (`2f8602d`) — staking had been wedged permanently; also fixed the
       migrate tool's bogus-key extraction (compact-size prefix + pubkey
       validation, `436eb09`).
-- [ ] **Legacy wallet differential check**: run
-      `VTORRENT_WALLET_PASSPHRASE='...' scripts/wallet-import-check.sh <wallet.dat>`
-      against representative owner-supplied wallets with `db5.3_dump` on
-      `PATH`. The committed parser fixtures are synthetic; the 2026-08-30
-      rehearsal is separate evidence. Record the tool version, record counts,
-      and `PASS` output without the wallet or WIFs.
+- [ ] **Legacy wallet differential check**. Before advertising recovery,
+      obtain representative owner-supplied wallets and follow the
+      [private comparison procedure](wallet-import-verification.md) with
+      `db5.3_dump` and `scripts/wallet-import-check.sh`. The parser fixtures
+      are synthetic. The August rehearsal did not establish equivalence.
+      Retain only the required evidence privately, including tool versions,
+      counts and the `PASS` result. Keep wallet files, keys, passphrases and
+      raw dumps out of logs and reports.
 - [x] **Upgrade/downgrade drill**: 2026-08-24 on soak `vtr-node3` — binary
       swapped under the running container, restarted: chain state loaded from
       disk ("Resuming from persisted chain"), peers re-established, fleet tip
       hash matched; downgrade to prior binary also resumed cleanly; post-drill
-      block propagated to all nodes. Note: `docker restart` is broken on the
-      soak host for root-owned containers (use `sudo kill <pid>` +
-      `docker start`) — investigate separately.
+      block propagated to all nodes. The host's Docker signal issue was
+      resolved separately in `30ac2e1`.
 
 ## 3. Network Infrastructure
 
-- [x] **Seed nodes deployed** (3 geographically distributed VPS: DE, FI, US)
-      per `docs/dns-seeds.md`; static A records live
-      (`seed1/seed2/seed3.vtorrent.org`).
-- [x] **Bootstrap peers published**: real IPs appended to
-      `bootstrap/peers.txt` (replacing examples); CDN mirrors confirmed fresh.
+- [ ] **Launch configuration**. Recheck DNS, bootstrap addresses, network
+      magic, binary identity, authenticated RPC and seed agreement for the
+      approved build. Previous deployments establish no current health result.
+- [x] **Seed nodes deployed**. The [seed record](dns-seeds.md) covers three
+      hosts in Germany, Finland and the US, with A records for seed1 through
+      seed3 under `vtorrent.org`.
+- [x] **Bootstrap peers published**. The deployment replaced the examples in
+      [peers.txt](../bootstrap/peers.txt) and confirmed the CDN mirrors then.
 - [x] **`BOOTSTRAP_PEERS` constant updated** in
       `vtorrent-p2p/src/peer_manager.rs` to match deployed seeds.
 - [x] **Block explorer API** — explicitly deferred with an announcement:
@@ -420,10 +467,35 @@ developing; the release waits for the window, nobody else does.
       supply); regtest faucet remains for development. See
       `docs/explorer-faucet-policy.md`.
 
-> **Launch procedure:** see `docs/mainnet-launch-runbook.md` (params,
-> pre-launch gate, consensus-batch decision, launch steps, rollback).
+See the [launch runbook](mainnet-launch-runbook.md) for the preflight,
+bootstrap claim and rollback limits.
 
 ## 4. Release Engineering
+
+- [ ] **Build and review the selected source.** Check the full workspace,
+      frontend, standalone tools, CI, advisories and independently rebuilt
+      image on the proposed release commit. Use the tracked `release/Cargo.lock`
+      as the workspace lock and preserve the lock actually used. Verify both
+      binaries, platform and entrypoint. Check the packaged tools and the
+      draft asset inventory in the [release runbook](release-runbook.md).
+- [ ] **Installed applications.** Record the package digest, host and result
+      for Linux, macOS and Windows. Cover the [acceptance journeys](testnet-vision.md#7-roadmap-and-acceptance-criteria),
+      including access boundaries, independent discovery, transfer recovery,
+      rewards, settlement, interrupted swaps, messaging and blocking. The
+      [Linux checks](torrent-testnet-audit-2026-12-14.md#linux-desktop-checks-2026-12-19),
+      earlier Intel macOS tests, macOS Docker nodes and CI installer builds
+      cover different environments. No current Windows installed-app result
+      is recorded here.
+- [ ] **Signing decisions.** Confirm the [checksum signing policy](release-signing.md)
+      and key custody with the operator. Check Apple Developer ID and
+      notarization and Windows Authenticode separately. Record any unsigned
+      decision and disclose its consequences. Repository contents cannot
+      establish whether the release environment has a secret.
+- [ ] **Release notes and approval.** Replace the [draft](release-notes-v2.0.0.md)
+      with the selected source, verified assets, review record, known limits
+      and completed window. Confirm the maintainer's decision before tagging.
+
+### Earlier release evidence
 
 - [x] **CI green**: [Actions run 33954016532](https://github.com/vtorrent/vtorrent-ng/actions/runs/33954016532)
       passed on `d128ed7` (2026-09-05): workspace tests, audit, formatting,
@@ -435,10 +507,10 @@ developing; the release waits for the window, nobody else does.
       GitHub Release. (Fixed en route: CWD-dependent `beforeBuildCommand`,
       missing `contents: write`, MSI rejecting a non-numeric pre-release.)
 - [x] **Reproducible build check**: two independent clean (`--no-cache`) builds
-      of the same source produce the **identical daemon binary**
-      (`sha256 8c9993fd…`, 2026-10-08). **Pinned**: `rust-toolchain.toml`
-      (1.92.0, guarded by `scripts/check-toolchain-consistency.sh`) + Docker base images by digest. `Cargo.lock` is gitignored
-      (workspace-library pattern); release builds should archive the lock used.
+      of the same source produced the **identical daemon binary**
+      (`sha256 8c9993fd…`, 2026-10-08). The current tree pins Rust 1.92.0
+      in `rust-toolchain.toml` and Docker base images by digest. The root
+      `Cargo.lock` is ignored. Release builds use the [reviewed lock](../release/README.md).
       The standalone `tools/torrent-tools` workspace pins its reviewed
       `tools/torrent-tools/Cargo.lock` in Git, and its CI, release, and
       packaging builds pass `--locked`.
@@ -465,32 +537,47 @@ developing; the release waits for the window, nobody else does.
       did not converge at height 21 (candidate `4ad7c207…` vs beta.3
       `93e60b55…`) because beta.3 lacks the equal-work lower-hash tie-break.
       Result: rollback after an incompatible output or equal-work fork requires
-      a coordinated re-upgrade or new genesis. Governance/state rent are not in
-      the launch batch. See `docs/mainnet-launch-runbook.md` §6,
+      a coordinated re-upgrade or a separately approved new genesis. The drill
+      predates the current governance and PQ rules. See the [rollback limits](mainnet-launch-runbook.md#6-rollback-and-abort),
       `/mnt/temp/vtorrent-ng-evidence/soak-80f9eef/rollback-drill/DRILL.md`, and
       `rollback-reorg/MIXED-FLEET.md`.
 - [x] **Release notes drafted** — `docs/release-notes-beta.3.md` (finalized,
       Addendum 4 covers the soak + memory work + P0 fixes).
-- [ ] **Release signing** — minisign over `SHA256SUMS` plus Apple/Windows
-      code-signing certificates. The workflow supports an optional
-      `MINISIGN_SECRET_KEY`; key custody and certificates are operator tasks.
-      See `docs/release-signing.md`.
 - [x] **Tag created**: `v2.0.0-beta.3` (2026-10-06), pushed, GitHub Release
-      published. (Final `v2.0.0` only after §1–§3 complete.)
+      published. This is the beta release only.
 
 ## 5. Operations
 
-- [x] **Monitoring live**: Prometheus scrapes seed nodes (vtr-seed1 central;
-      see `deploy/seeds-monitoring/`); Grafana dashboard shows height/peers/
-      staking across the fleet; alerts on stalled height + peer-count drop
-      (+ daemon down, disk, RAM) pushed via ntfy. Production delivery was
-      verified on 2026-10-29 with a controlled `DeliveryTest` alert. On-call
-      rotation/runbook still open below.
-- [x] **On-call rotation + runbook**: `docs/oncall-runbook.md` covers node
-      restart, ban-list inspection, chain-state recovery, RPC key rotation,
-      seed failover/DNS changes, reorg response, and alert triage. Formal
-      on-call rotation (who carries the pager) is a launch-week decision.
-- [x] **Seed1 dead-man heartbeat** — live since 2026-11-13. Prometheus and
+- [ ] **Launch-week pager.** Assign primary and backup contacts, escalation
+      times and handoffs. The [on-call runbook](oncall-runbook.md) covers
+      incidents and recovery. It does not assign the rotation.
+- [ ] **Monitoring.** Verify the deployed rules, scrape coverage, dashboards,
+      notification delivery and external heartbeat. Record a live initial
+      scan on the approved build. The [alert rules](../deploy/seeds-monitoring/vtorrent-alerts.yml)
+      distinguish two cases on a synced node with a scan in progress:
+      `BtcSpvScanStuck` requires a nonzero last scan timestamp over 10 minutes
+      old, then holds for 30 minutes. `BtcSpvInitialScanSlow` requires a zero
+      timestamp for 60 minutes. Rule tests do not establish live behavior.
+- [ ] **Incident communications.** Confirm the status page, Telegram channel
+      and X account, and announce how to reach them. Templates and severity
+      policy are in [incident communications](incident-comms.md).
+- [ ] **Backups.** Verify daily seed archives, 14-day retention and a restore
+      drill. Choose the off-site target. The [backup policy](backup-policy.md)
+      also calls for two independent copies of the genesis snapshot and the
+      extraction tooling. Check the release asset and publish the checksum.
+- **Conditional BTC migration.** Before migrating a legacy mainnet wallet,
+      record the [independent review](btc-legacy-migration.md) described in
+      §1. If no migration is planned, leave `--confirm-mainnet-review` unused.
+      Interruption tests in `vtorrent-daemon/tests/btc_state_stage.rs` cover
+      publication steps. The [retired image](release-candidate-final.md#artifact)
+      contained daemon `b608aef5…` and `btc-state-stage` `1b881212…`.
+
+### Earlier operations evidence
+
+- [x] **Monitoring delivery.** Prometheus on seed1 scraped the fleet.
+      Grafana showed height, peers and staking. A controlled `DeliveryTest`
+      reached ntfy on 2026-10-29. See the [delivery record](soak-log.md#2026-10-29--production-alert-delivery).
+- [x] **Seed1 dead-man heartbeat** tested on 2026-11-13. Prometheus and
       Alertmanager both run on seed1, so nothing on that host can report that
       seed1 itself is gone; `heartbeat.sh` on seed1 pings an external dead-man
       check (5-minute period, 5-minute grace) every five minutes, but only while
@@ -502,35 +589,11 @@ developing; the release waits for the window, nobody else does.
       exposure because the URL only permits pinging this check. No rotation is
       required. The host-to-host SSH alternative (`deadman.sh`) remains documented
       but unused.
-- [~] **BTC daemon wallet migration** — the seed-scoped wallet path does not
-      load the former `btc_utxos-<network>.json` file. `btc-state-stage` now
-      locks the legacy source and destination, ships in the release image, and
-      has real SIGKILL interruption tests at each stage/archive/promote
-      publication step (`vtorrent-daemon/tests/btc_state_stage.rs`). Procedure:
-      `docs/btc-legacy-migration.md`. Mainnet promotion requires the explicit
-      `--confirm-mainnet-review` assertion after the review record exists.
-      Candidate image `vtorrent/node:release-bf0c6800`
-      (`sha256:c72f658659e38939e03a396850a0a79533527a6ea6a07acf811a32f264e89210`),
-      daemon `b608aef5…`, `btc-state-stage` `1b881212…`.
-- [~] **BTC scan alert bootstrap behavior** — the unshipped rule now reports a
-      scan with no successful batch for 30 minutes instead of elapsed time, so a
-      long initial scan that keeps progressing stays quiet. `promtool` covers
-      progress, no-progress, and unsynced cases. Still needs a live initial-scan
-      observation on a candidate carrying the rule.
-- [~] **Incident comms channel** — templates, severity policy, and launch-day
-      sequence drafted in `docs/incident-comms.md`. The status page, Telegram
-      channel, and X account still need to be created or confirmed and
-      announced.
-- [x] **Backup policy**: `docs/backup-policy.md` — daily cron snapshot of seed
-      data dirs (14-day retention); genesis/snapshot binaries in repo + release
-      assets, checksums appended at tag time.
 
-## Post-Soak Batch (frozen until 2026-09-20 sign-off)
+## Historical follow-ups after the September window
 
-Items deliberately deferred so the soak window stays uninterrupted. Do **not**
-apply any of these before the seven-day sign-off (earliest
-`2026-09-20T10:12Z`); each needs its own green CI run and, for the seed
-actions, operator approval.
+The September 20 freeze has ended. These observations include the memory
+thresholds in force at the time. Seed changes still require operator approval.
 
 - [x] **`DNS_SEEDS` missing seed3** — fixed in `bdc6868`; `seed3.vtorrent.org`
       is now in `DNS_SEEDS` alongside seed1/seed2. The A record was already
@@ -543,7 +606,7 @@ actions, operator approval.
       running a stale 2026-08-29 binary (217 commits behind, missing the
       protocol-v3 change and every review fix), which caused a false-positive
       `PeerCountZero` alert. Upgraded all three together; see
-      `docs/soak-log.md`. Seeds now report `connections=4`, `syncing=false`.
+      `docs/soak-log.md`. Seeds then reported `connections=4`, `syncing=false`.
 - [x] **`MALLOC_ARENA_MAX` review** — resolved 2026-09-22. `MALLOC_ARENA_MAX=2`
       is pinned in compose and verified live: each node now holds **1** malloc
       arena (was 5/3/3). The arena cap fixed the arena-driven high-water mark,
@@ -552,12 +615,12 @@ actions, operator approval.
       `redb::Database::create`, whose default cache is **1 GiB** (921 MiB read +
       102 MiB write) — far above the node's <150 MiB RSS budget, so it was
       bounded to 64 MiB via `redb::Builder::set_cache_size` (`open_with_cache`
-      allows an explicit value). **This did not fix the growth** — see the open
+      allows an explicit value). **This did not fix the growth** — see the RSS
       finding below. The bound is still correct on its own merits (a 1 GiB cache
       on a 150 MiB-budget node is a misconfiguration), but it is not the cause.
-- [~] **BTC SPV header chain bounded, active swap soak pending** — the
+- [x] **BTC SPV retention and swap exercises.** The
       in-memory header map grew with BTC height (~870k headers ≈ ≥100 MiB on
-      mainnet). `HeaderChain` now has an opt-in retention window
+      mainnet). `HeaderChain` has a configurable retention window
       (`--btc-header-retention`, default 100,000 headers ≈ 11 MiB) that prunes
       strictly below `best_height - retention` while keeping the retained set
       contiguous. Genesis is always kept. Pruning is amortized with a
@@ -582,27 +645,20 @@ actions, operator approval.
       seeds. A fresh security review then validated two high and two medium
       findings; `aeb103a` repairs them, and real Bitcoin Core testing exposed a
       restart-lineage gap repaired in `8639a7f`. The `9a22bcd` probe completed
-      its 24 h window with zero scan errors. The final source `dd98176` uses a
-      four-peer target; a three-node release fleet settled at 237/233 MB after
-      scan, below the revised 256 MiB steady-state alert. A separate taker VTR node now broadcasts and
+      its 24 h window with zero scan errors. The later `dd98176` used a
+      four-peer target. The two fleet nodes that had finished scanning used
+      237/233 MB, below the revised 256 MiB steady-state alert. A separate taker VTR node broadcasts and
       confirms the claim in `taker_claims_vtr_on_a_separate_node`; the maker
       recognizes the external claim. A 60-cycle one-hour component-level soak
       passed with no failures; the pass-13 **fleet-level 60-cycle soak passed
       60/60** against real Bitcoin Core regtest on 2026-11-24.
-      Focused release-mode refund tests pass; production-image refund timing is
-      an accepted deferred check. Set
-      `--btc-birthday` to the wallet creation height to scan funds older than
-      the retained window. See `docs/btc-spv-soak-plan.md`.
-- [~] **BTC SPV holds ~40 MiB and is not independently soaked** — a three-node release fleet with BTC SPV on every node settled at 237/233 MB after scan (one node still scanning), below the revised 256 MiB steady-state threshold. `ProcessRssHigh` ignores the expected scan window; `BtcSpvScanStuck` covers a stuck scan. See `docs/soak-log.md` 2026-10-29.
-- [~] **BTC SPV holds ~40 MiB and is not independently soaked** — regtest
-      isolated soak is flat (~160 MiB, 140 headers); the 2026-10-24 mainnet
-      probe synced 972,892 headers and scanned 100,001 BIP-158 blocks at
-      181,952–182,452 kB RSS, so the mainnet-scale header/scan path is
-      validated. Active swap soak and fleet BTC SPV remain. BTC SPV (only
-      enabled when `--btc-*` is passed, for atomic swaps) held **~40–47 MiB** on
-      node1 and confounded the RSS measurements. It was disabled for the current
-      window to isolate core-node memory. Restore before swap testing and soak
-      the BTC-SPV path against its own budget. See `docs/soak-log.md` 2026-09-25.
+      The release-mode refund tests passed. Production-image refund timing
+      was explicitly deferred. See the [BTC evidence and limits](btc-spv-soak-plan.md).
+- [x] **BTC memory attribution.** The September 25 exercise disabled BTC SPV
+      on node1 to isolate core memory. BTC accounted for about 40–47 MiB there.
+      The separate regtest probe held about 160 MiB with 140 headers. The
+      current `ProcessRssHigh` threshold is 256 MiB for 10 minutes, suppressed
+      during active BTC scans. See §5 for the separate scan alerts.
 - [x] **Per-block UTXO-commitment churn — fixed** — the chain and staking rebuilt
       the whole UTXO Merkle tree into fresh buffers every block. Now they reuse
       persistent buffers (`MerkleScratch` + a chain/staking scratch); the root is
@@ -619,7 +675,7 @@ actions, operator approval.
       behaviour is **allocator high-water + redb page cache** (bounded, seesaws
       with trims), not unbounded growth. Rate figures must be computed over whole
       trim cycles. Remaining minor optimisations (not leaks):
-      `get_utxos_for_address` allocates per 1 s stake tick (cache per tip);
+      `get_utxos_for_address` allocated per 1 s stake tick (cache per tip);
       redb per-block write checksum churn. `docs/soak-log.md` 2026-09-26.
 - [x] **RSS growth — startup transient fixed (env only), deployed** — node1 grew
       to 160.4 MiB at ~450 kB/h. **A `dhat` heap profile showed no live-heap
@@ -638,9 +694,9 @@ actions, operator approval.
       tunables do not bound the chain-proportional growth. RSS budget raised
       180 → 220 MiB on 2026-09-24 as a stopgap (7-day projection ~211 MiB);
       this does not make the growth acceptable for mainnet — see the pruning
-      item above. Also still worth doing pre-mainnet: exclude unspendable OP_RETURN
-      outputs from the UTXO set (consensus change — moves `utxo_root`; needs a
-      fresh genesis, post-soak consensus batch). Disproven along the way: the
+      item above. The [current UTXO rule](../vtorrent-node/src/block.rs)
+      excludes data-carrier OP_RETURN outputs and retains the genesis legacy
+      claim markers. Disproven along the way: the
       redb-cache hypothesis; retracted: the BTC-SPV and "plateau" claims. See
       `docs/memory-observability-design.md` §7.2–7.7.
 - [x] **Release fleet must set the allocator variables** — 2026-11-01. The
@@ -657,9 +713,9 @@ actions, operator approval.
 - [x] **`v2.0.0-beta.3` tag** — released 2026-10-06 after the 7-day soak
       sign-off; desktop build matrix green; GitHub Release published with 8
       assets. See `docs/release-notes-beta.3.md`.
-- [ ] **Memory observability + parallel-fetch designs** — both are flag-gated
-      drafts (`docs/memory-observability-design.md`,
-      `docs/parallel-fetch-design.md`); deploy only after sign-off.
+- **Deferred designs.** The [memory observability](memory-observability-design.md)
+      and [parallel fetch](parallel-fetch-design.md) drafts require separate
+      review and sign-off before deployment.
 
 ### Post-quantum exposure (recorded 2026-12-04)
 
@@ -667,8 +723,8 @@ All value-bearing authorisation was secp256k1 ECDSA, which Shor's algorithm
 breaks; the overlay session exchange was X25519. That is the same posture
 Bitcoin and Ethereum ship with, and nothing in the release claimed otherwise.
 
-**Decided 2026-12-04: launch delayed.** v2.0.0 ships with native post-quantum
-authorisation instead. ML-DSA-65 primitives and a `Q…` address format are in
+**Decided 2026-12-04: launch delayed.** The code now supports native post-quantum
+authorisation. ML-DSA-65 primitives and a `Q…` address format are in
 `vtorrent-pq`; `Transaction` now carries an `auth` witness list that is always
 encoded (the empty list still costs its length prefix), so every txid and the
 genesis hash were regenerated before launch, and `OP_CHECKSIG_PQ` verifies
@@ -684,14 +740,14 @@ authorisation key for those swaps and spends both its `V…` and `Q…` UTXOs.
 Stage 4 sets a 2 MB post-genesis block, 40,000 sigops, `OP_CHECKSIG_PQ` at 2
 sigops, and protocol version 5; it also adds real decode bounds, a
 per-connection egress budget, full-block fallback for compact-block receipt,
-pinned ML-DSA/PQ vectors, and the adversarial review. There is no activation
-height: v2.0.0 starts on these rules, and the stage-5 soak requires a fresh
-image and chain. Legacy P2PKH/P2CS spending, the BTC swap leg,
+pinned ML-DSA/PQ vectors, and the adversarial review. The PQ block rules
+apply from the first post-genesis block. Governance has its own activation
+height. The next soak requires a fresh image and chain. Legacy P2PKH/P2CS spending, the BTC swap leg,
 order-announcement signatures, and the overlay's X25519 authentication remain
 Shor-broken. Overlay payload sessions use hybrid X25519 + ephemeral ML-KEM-768;
 `overlay.key` is unchanged and the handshake is a hard cut. Overlay discovery
 uses UDP 22526, PEX `overlayaddr`, an overlay DHT info-hash, and GitHub seed
-lines; the 168-hour soak stays isolated, with discovery verified separately by
+lines. Keep the counted VTR fleet isolated. Discovery was tested separately by
 `scripts/smoke/overlay-discovery.sh` (two containers, PEX-only, no STUN).
 The stage-2
 wallet, key-storage, signing, and desktop send/receive slice is complete; plan and measured costs are in
@@ -702,14 +758,43 @@ wallet, key-storage, signing, and desktop send/receive slice is complete; plan a
 `review-rc23` window remains ECDSA-baseline evidence and no longer covers the
 release image.
 
-## Known Blockers
+## Known blockers
 
-| Blocker | Owner | Notes |
-|---|---|---|
-| RC18 frontier AI review disposition | Maintainer | Required before final v2.0.0; see RC18 review policy |
-| `bincode` 1.x unmaintained in the daemon graph | Code | `RUSTSEC-2025-0141`, warning only, no known exploit. **Accepted and frozen for the launch cut (2026-11-07; re-confirmed 2026-11-09). There is no 2.x migration to make.** bincode 2.0.1 was the last real release and bincode 3.0.0 is a tombstone that publishes only a README and a compile error, so upgrading gains no maintenance. The crate is also not just a wire format here: `txid`, block `hash`, `sighash`, and the stored chain bytes are SHA256 over bincode 1.x output, and `scripts/verify-genesis.py` re-implements that encoding independently to check genesis. Any change of serializer or configuration changes those hashes and therefore needs a new genesis and a coordinated fork, not a dependency bump. Compensating controls: pinned `=1.3.3`, every remote decode goes through the capped `decode_v2` helper, the frame codec rejects payloads above `MAX_PAYLOAD_SIZE`, and the amplification case is covered by `test_decode_v2_rejects_oversized_declared_length`. Retained as a documented residual risk; if an exploitable advisory appears, the response is a consensus change with a fresh genesis. See `docs/soak-log.md` 2026-11-02. Current `cargo audit --file release/Cargo.lock` result after the `serde_json` 1.0.157 bump (`aa52b27`, carried into `f47a068`): **no unignored vulnerabilities, 1 ignored (RUSTSEC-2026-0620, see the row below), 9 allowed warnings**; the warnings are unmaintained `bincode`/`chrono`/`proc-macro-error`, unsound-but-unreachable `glib`/`rand` 0.7.3, and yanked `serde`/`pin-project-lite` lock metadata, none in the daemon's vulnerable path. See `docs/security-review-request-2026-10-27.md` §Dependency audit warnings. |
-| `curve25519-dalek` 4.1.3 AVX-512 advisory | Code | `RUSTSEC-2026-0620` (issued 2026-11-29). **Not reachable in our configuration:** for 4.x the affected backend requires a *nightly* compiler, and the release image and CI build on stable; our only consumer is `x25519-dalek`, whose x-only scalar multiplication the advisory explicitly lists as unaffected. `cargo audit` flags it by version, so CI ignores this single ID with the rationale in `.github/workflows/build.yml`. The fix is `x25519-dalek` 3.0.0 + `curve25519-dalek` 5.1.0, which changes the daemon bytes and therefore needs its own soak window: deferred, not dismissed. |
-| Atomic-swap confirmation and full recovery | Code | Timing, reservations, encrypted recovery, per-chain observations, automatic BTC monitoring, and fee-approved VTR refund replacement have local fixes. BTC refund fee replacement is intentionally unsupported (a safety interlock, not a gap). Adversarial multi-node validation remains open in `docs/security-review-2026-09-05.md` |
+The [release decision](#release-decision) lists the gates in order. The
+following security and recovery evidence is still missing:
+
+- [ ] **Maintainer:** record the exact-SHA security review and resolve all
+      release-blocking findings under the [2.0.0 policy](release-candidate-rc4.md#review-policy-for-200).
+- [ ] **Wallet maintainers:** complete the owner-supplied legacy wallet
+      comparison and demonstrate recovery with sufficient BTC history.
+- [ ] **Swap maintainers:** validate monitoring, confirmation and durable
+      recovery under adversarial conditions on independent nodes. Local
+      tests cover reservations, encrypted recovery, per-chain observations,
+      automatic BTC monitoring and fee-approved VTR refund replacement.
+      [BTC refunds deliberately do not support fee replacement](atomic-swap-protocol.md#btc-refunds-are-not-fee-replaceable).
+      The [60/60 fleet exercise](soak-log.md#2026-11-24--pass-13-candidate-80f9eef)
+      and the December exercises used test funds. **No real-value swaps are
+      approved.** See the [verification limits](atomic-swap-protocol.md#btc-verification-limits).
+
+### Accepted risks and scoped exceptions
+
+- `RUSTSEC-2025-0141`: the maintainer accepted the unmaintained `bincode`
+  1.x dependency on November 7 and reconfirmed on November 9. The launch
+  cut pins `=1.3.3`. Transaction IDs, block hashes, signing hashes and stored
+  blocks depend on that encoding. An incompatible change would require a
+  coordinated consensus decision. Controls include the capped `decode_v2`
+  path, `MAX_PAYLOAD_SIZE` and `test_decode_v2_rejects_oversized_declared_length`.
+- `RUSTSEC-2026-0620`: the [audit exception](../.cargo/audit.toml) covers
+  `curve25519-dalek` 4.1.3 on stable Rust. The affected AVX-512 backend in
+  4.x needs nightly, and the sole direct consumer uses the unaffected
+  `x25519-dalek` path. [The audit script](../scripts/audit-deps.sh) checks
+  direct normal dependencies. Reassess if the compiler or consumers change.
+  The proposed `x25519-dalek` 3.0.0 and `curve25519-dalek` 5.1.0 upgrade
+  was deferred because it changes the daemon bytes.
+- The audit after the `serde_json` 1.0.157 update at `aa52b27`, carried into
+  `f47a068`, recorded zero unignored vulnerabilities, one ignored advisory
+  and nine allowed warnings. Repeat the audits against the selected release
+  and torrent-tools locks. The historical result cannot clear a later build.
 
 ## Known Issues (found during soak/E2E, 2026-08-24)
 
@@ -749,10 +834,12 @@ release image.
       (0600, atomic rename) and is restored locked on startup.
 - [x] ~~**SPV wallet UTXO staleness**~~ — FIXED `8a78acd`: BIP-158 scan
       checkpoints only the covered range and loops to tip within one cycle.
-- [x] ~~**BTC HTLC locktime mismatch**~~ — RESOLVED: code and docs now agree
-      on 48-hour time-based CLTV (matches original design intent; stays longer
-      than the ~2.4h VTR window). Block-height CLTV can be revisited at launch
-      review if desired.
+- [x] **BTC HTLC timing corrected.** The maker claims BTC first. The taker
+      then uses the revealed secret to claim VTR. At funding,
+      `BTC expiry = min(now + 48h, VTR expiry - 6h)`. The wallet requires
+      more than one hour for the BTC leg and reserves at least six hours
+      before the VTR refund. A refund deadline does not close the claim
+      branch. See the [timing policy](atomic-swap-protocol.md#timing-policy).
 - [x] ~~**Docker cannot stop root-owned containers**~~ — RESOLVED `30ac2e1`:
       root cause is the **snap-packaged Docker** (AppArmor signal mediation
       denies `snap.docker.dockerd` → `docker-default`, kernel audit log
@@ -805,10 +892,10 @@ release image.
 > Resolved 2026-08-24: seed nodes deployed (vtr-seed1 DE, vtr-seed2 FI),
 > peers.txt published with real IPs, DNS seeds live on `vtorrent.org`.
 
-### Soak status 2026-12-01
+### RC15 observation on 2026-12-01
 
 Window `review-rc15`, `2026-11-29T13:38:13Z` to `2026-12-06T13:38:13Z`, **36 h elapsed of 168 h**.
-The fleet is `vtorrent/node:rc15`, daemon `39900f5e…`, three containers, zero restarts.
+The fleet ran `vtorrent/node:rc15`, daemon `39900f5e…`, three containers, zero restarts.
 
 | Check | Result |
 |---|---|
@@ -819,5 +906,6 @@ The fleet is `vtorrent/node:rc15`, daemon `39900f5e…`, three containers, zero 
 | Staking | active on two nodes: 1482 and 713 blocks staked |
 | BTC SPV | synced, height 978,267 |
 
-Sign-off is due after `2026-12-06T13:38:13Z`. Before it counts, the 1.92 image question above must
-be settled, because this window is running the 1.90 daemon.
+This observation covers the 1.90 daemon. The scheduled end on December 6
+did not establish coverage for the [1.92 build](toolchain-192-binary-identity.md).
+See the [release decision](#release-decision) for the current requirements.

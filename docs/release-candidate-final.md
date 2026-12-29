@@ -1,7 +1,13 @@
-# Final release candidate — v2.0.0
+# Retired v2.0.0 candidate `bf0c6800`
 
-Status: **Candidate `bf0c6800` is built, gated, and running a fresh
-168-hour soak.** It carries the catalog reorg-recovery fix, the torrent retry
+**Retired on 2026-12-14 without sign-off.** Do not finalize this fleet,
+tag this source or publish these artifacts. The [release decision](mainnet-readiness.md#release-decision)
+supersedes this record. All results, paths, schedules and follow-ups below
+refer to the December 13 build or its predecessors. The shipping daemon source,
+`release/Cargo.lock`, and `docker/Dockerfile` have changed since this build, so
+none of its evidence covers the current tree.
+
+`bf0c6800` passed the local release checks. It included the catalog reorg-recovery fix, the torrent retry
 and pausing fixes, `--no-dht`/`--isolated` enforcement, a bounded completion
 tail, the real announce port, and tracker self-exclusion.
 
@@ -9,7 +15,7 @@ tail, the real announce port, and tracker self-exclusion.
 
 | Item | Value |
 |---|---|
-| Shipping daemon and desktop source | `bf0c6800` |
+| Candidate daemon and desktop source | `bf0c6800` |
 | Monitoring | `e092d594` … `13edb4c2` (raw scrapes, BTC health, per-node identity checks) |
 | Toolchain | Rust 1.92.0 (`rust-toolchain.toml`) |
 | Workspace lock | tracked at `release/Cargo.lock` |
@@ -44,13 +50,13 @@ trusted fast restart replay with final UTXO-commitment verification), and
 reorg recovery, stale-cursor rejection, duplicate seed dial suppression), and
 `bf0c6800` (partial-session retry with jitter and pausing, DHT profile
 enforcement, bounded completion tail, real announce port, tracker
-self-exclusion). The shipping source carries `6d1c68b`, which writes the
+self-exclusion). The candidate included `6d1c68b`, which writes the
 engine resume bitfield when existing data is adopted.
 
 ## Artifact
 
 - Image: `vtorrent/node:release-bf0c6800`
-- Image digest:
+- Docker image ID at build time:
   `sha256:c72f658659e38939e03a396850a0a79533527a6ea6a07acf811a32f264e89210`
 - Daemon:
   `b608aef536addf700fda2460c9412da2b1d751e4647f08c3291c3b41c9a5601d`
@@ -59,7 +65,7 @@ engine resume bitfield when existing data is adopted.
 - Linux package: `target/release/bundle/deb/vTorrent_2.0.0_amd64.deb`
   (19.94 MiB, SHA-256
   `cbe67630a629c515b413efc71fe20bd8f43c7b90054ff7858ab53a8be11e6c68`),
-  built from the final tree with the live `testnet.json`, tracker hardening,
+  built from the candidate tree with the live `testnet.json`, tracker hardening,
   and the configurable catalog archive. All three tools are executable.
   Prior packages, including `5966e6a7…`, `6fe5f7da…`, and `26377c4f…`, are
   retired.
@@ -68,8 +74,13 @@ engine resume bitfield when existing data is adopted.
 
 ## 168-hour soak
 
-**Running on `release-bf0c6800`.** Window start `2026-12-13T02:19:42Z`,
-window end `2026-12-20T02:19:42Z` (epoch `1797128382`). Fleet
+`release-bf0c6800` started at `2026-12-13T02:19:42Z` (epoch `1797128382`).
+The [retirement record](soak-log.md#2026-12-14-retirement-of-release-bf0c6800)
+closes the window at `2026-12-14T00:41:45Z`, after 22 h 22 min 3 s.
+The scheduled end was `2026-12-20T02:19:42Z`. None of the elapsed time
+counts toward the next 168-hour window.
+
+Fleet
 `release-bf0c6800` (RPC base `26180`, torrent listener enabled, seed torrent
 enabled), evidence at `target/release-bf0c6800` (persistent), Prometheus at
 `http://127.0.0.1:23977`. The first evidence block at `02:49:17Z` showed tip
@@ -77,6 +88,7 @@ agreement at height 31, Prometheus targets `3/3`, every raw 30-second scrape
 present for all three instances, BTC 979,912 with `synced=true`, zero
 restarts, and RSS 125–137 MiB. The early finalizer dry run passed against the
 fleet Prometheus at `23977` (with `SOAK_ALLOW_EARLY=1 SOAK_MIN_OBSERVATIONS=0`).
+`DRY RUN PASS` belongs to `signoff-dry-run.md`. There was no release sign-off.
 
 The `release-c9e62745` and `release-f516e240` windows were retired when the
 shipping daemon changed; both keep `RETIRED.md`. `release-fb6eef58` and
@@ -91,30 +103,7 @@ added single-file adoption/headless-adopt/trusted replay; the
 the daemon. The older `ce0b4f3`, `edca530`, `bf197c6`, `aa97dec`, `aa52b27`,
 and `ccb0104` windows were retired for their own source changes.
 
-No shipping-daemon change may land after this start.
-
-Sign off at or after `2026-12-20T02:19:42Z` with the exact environment:
-
-```bash
-SOAK_NAME=release-bf0c6800 \
-SOAK_RPC_BASE=26180 \
-SOAK_API_KEY_FILE=$PWD/target/release-bf0c6800-secrets/api-key \
-SOAK_EVIDENCE=$PWD/target/release-bf0c6800 \
-SOAK_WINDOW_START=1797128382 \
-SOAK_IMAGE=vtorrent/node:release-bf0c6800 \
-EXPECTED_DAEMON_SHA256=b608aef536addf700fda2460c9412da2b1d751e4647f08c3291c3b41c9a5601d \
-EXPECTED_BTC_STAGE_SHA256=1b881212433a99c32666fa521434fc4b98308d81e26944445ba6991c6e8d1478 \
-PROM_URL=http://127.0.0.1:23977 \
-SOAK_NTFY_URL=https://ntfy.sh/VTRSoakStatus \
-scripts/soak-finalize.sh
-```
-
-The finalizer writes `target/release-bf0c6800/signoff.md`. Only after it
-passes should the fleet be torn down with
-`docker rm -f release-bf0c6800-1 release-bf0c6800-2 release-bf0c6800-3 release-bf0c6800-prom &&
-docker network rm release-bf0c6800`.
-
-Cron now points at this window: `:17` observer, `:47` watchdog
+The schedule for this window was `:17` observer, `:47` watchdog
 (`SOAK_MAX_AGE_HOURS=3`), `09:07` local digest. The observer checks raw
 30-second Prometheus scrapes after a 300-second grace, BTC scan lag and
 history status, per-node image identity and start time, and a chain tip that
@@ -141,11 +130,12 @@ The observer reads actual 30-second scrapes after a 300-second grace period.
 Allow at least one full scrape period after grace before observing. It records
 BTC scan and authentication counters, checks for sustained scan lag and a
 blocked wallet history, and allows a fresh wallet 30 minutes to establish its
-scan cursor. The finalizer checks all three image IDs and start times.
+scan cursor. The finalizer compares each container's local image ID with the
+local image and checks its start time against the window start.
 
 ## Previous candidate's multi-peer torrent workload
 
-The `release-c9e62745` fleet runs the real engine with the configurable
+The `release-c9e62745` fleet ran the real engine with the configurable
 catalog archive:
 
 - Node3 holds a complete 4 MiB, 16-piece single-file torrent
@@ -196,7 +186,7 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 ## Cross-host verification
 
 - **Bitcoin SPV:** four compact-filter peers found in seconds; the probe
-  synced 979,522 headers in ~7 minutes, and the final fleet synced to
+  synced 979,522 headers in ~7 minutes, and the last candidate fleet synced to
   979,623 with `synced=true` on all three nodes.
 - **Dynamic peer heights:** a fresh Linux `5219dea` client synced to 16,520
   with three peers, zero bans/exceeded/orphans; peer heights ratcheted
@@ -315,7 +305,10 @@ The app writes a daily rotated `<app-data>/vtorrent.log.YYYY-MM-DD`. See
 
 **Decision: the release identity is the daemon and `btc-state-stage` SHA-256
 plus platform and entrypoint; Docker image IDs are informational.**
-`scripts/verify-release-image.sh` enforces the content contract.
+`scripts/verify-release-image.sh` checks the image fields and enforces each
+expected binary digest when it is supplied. The [release runbook](release-runbook.md)
+requires both expected digests; the finalizer separately compares the fleet's
+local image IDs and start times with the local image and window.
 
 ## Verification evidence for `bf0c6800`
 
@@ -325,7 +318,7 @@ plus platform and entrypoint; Docker image IDs are informational.**
 - Desktop WebDriver E2E **2/2** with a paid claim
   `8f63ff38…` at block `59358`.
 - Image content `result=ok` with daemon `b608aef5…` and stage `1b881212…`;
-  all three fleet nodes run that image ID and started before the window.
+  all three fleet nodes ran that image ID and started before the window.
 - Package `cbe67630…` (19.94 MiB) verified; all four packaged executables pass
   the shared-library check.
 - Focused regressions: catalog reorg restore and undo across a disk round-trip,
@@ -336,43 +329,16 @@ plus platform and entrypoint; Docker image IDs are informational.**
   a 4 MiB transfer matching `9826c029…`; completion to `Seeding` took 35.2 s;
   the session listed 1 peer, not itself.
 
-## Remaining gates
+## Status at retirement
 
-- Complete the 168-hour soak; sign off with `scripts/soak-finalize.sh`.
-- Run the installed-app journeys on Intel macOS and Windows if hosts are
-  available.
-- Record the mainnet BTC-migration review if a funded legacy wallet will be
-  migrated; otherwise keep the review flag unused for v2.0.0.
-- Minisign `SHA256SUMS` with the release key; Apple Developer ID/notarization
-  and Windows Authenticode certificates.
-- Freeze the tree, re-run the full workspace gate, tag, and publish.
+The unsigned manifest and Linux assets were staged at
+`target/release-bf0c6800-assets/`. Staging did not resolve signing, the
+installed-app checks on Intel macOS and Windows, or independent review
+before any mainnet BTC migration. The old release-day procedure expired
+with the fleet. A future candidate needs its own record and the checks in
+the [release runbook](release-runbook.md).
 
-## Release-day order
-
-1. After the window, run the finalizer command above and require `PASS`.
-2. Build the Linux package with `scripts/package-desktop.sh`. It rebuilds the
-   frontend, re-runs the dist preflight, restages the torrent tools, builds the
-   `.deb`, verifies `vtorrent-create-torrent` and `vtorrent-tracker` are
-   executable inside it, and prints the SHA-256 and size. `SKIP_FRONTEND=1`
-   and `SKIP_TOOLS=1` reuse already-checked inputs.
-3. Re-run the local gate with `RUN_DESKTOP_E2E=1
-   IMAGE=vtorrent/node:release-bf0c6800 scripts/release-check.sh`. It refuses a
-   dirty tree (modified or untracked) unless `ALLOW_DIRTY=1`, checks
-   `vtorrent-ui/dist` when it exists, runs `scripts/audit-deps.sh` by default
-   (`RUN_AUDIT=0` only when the advisory database is unreachable), verifies the
-   `.deb` tools when a package is present, and includes the torrent tools
-   tests.
-4. Tag the release commit (the shipping daemon source is `bf0c6800`; the tag
-   may be a later docs/ops commit that does not change the daemon), attach the
-   `.deb` and any macOS/Windows assets produced for that tag, and publish
-   `SHA256SUMS` plus its minisign signature. The unsigned manifest and both
-   Linux assets are staged at `target/release-bf0c6800-assets/`; sign
-   `SHA256SUMS` with the release key and verify it with
-   `scripts/verify-release.sh` before publishing.
-5. Verify the published assets with `scripts/verify-release.sh`, and record
-   the workflow run ID and the daemon/`btc-state-stage` content hashes.
-
-## Release-scope decision
+## Historical release-scope decision
 
 Torrent pause/resume, DHT announce, the desktop seeder, force-remove, the
 desktop incentive settlement, the creator/adopt/tracker tools, the settlement

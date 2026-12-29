@@ -40,4 +40,7 @@ shared logs; report only the record counts and the failing addresses.
   what supports advertising legacy recovery.
 - `db5.3_dump` is the reference only if it reads the same BerkeleyDB version.
   Record the `db5.3_dump` version with the result.
-- Mainnet legacy BTC promotion remains disabled pending independent review.
+- Mainnet legacy BTC promotion requires a recorded independent review of the
+  procedure and its tests before an operator supplies `--confirm-mainnet-review`.
+  The flag is an operator assertion, not proof of the review. See
+  [legacy BTC wallet migration](btc-legacy-migration.md).

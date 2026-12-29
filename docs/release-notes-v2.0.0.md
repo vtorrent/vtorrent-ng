@@ -1,11 +1,16 @@
 # vTorrent 2.0.0 Release Notes
 
-**Status: final release candidate; the 168-hour soak is running on
-`bf0c6800`. Not yet published.** These notes describe the daemon image
+**Status: retired draft; not published.** The maintainer retired
+`bf0c6800` at `2026-12-14T00:41:45Z`, after 22 h 22 min 3 s of the window
+that started `2026-12-13T02:19:42Z`; `2026-12-20T02:19:42Z` was its scheduled
+end. There was no sign-off, and its time does not count toward a fresh
+168-hour window. See the [release decision](mainnet-readiness.md#release-decision)
+and [retirement record](soak-log.md#2026-12-14-retirement-of-release-bf0c6800).
+These notes are a historical draft for the daemon image
 `vtorrent/node:release-bf0c6800` (`sha256:c72f6586…`), daemon `b608aef5…`,
 `btc-state-stage` `1b881212…`, and desktop/tooling commit `bf0c6800`
-(`vTorrent_2.0.0_amd64.deb` `cbe67630…`), rust 1.92.0. Update the SHA, image
-digest, and checksums at tag time.
+(`vTorrent_2.0.0_amd64.deb` `cbe67630…`), rust 1.92.0. Replace the SHA, image
+digest, and checksums before any future publication.
 
 ## What vTorrent 2.0.0 is
 
@@ -22,8 +27,8 @@ against Bitcoin, and recovery of legacy vTorrent balances.
 
 ### Native post-quantum authorisation
 
-All new value-bearing authorisation is ML-DSA-65. The chain has no activation height: v2.0.0
-starts on these rules, so there is no migration window for existing holders.
+All new value-bearing authorisation is ML-DSA-65. The PQ block rules have no activation
+height: v2.0.0 starts on these rules, so there is no migration window for existing holders.
 
 - New `Q…` addresses use an ML-DSA-65 key and a P2PQH output script. Staking, governance, the VTR
   swap leg, and the RPC hot wallet sign with the corresponding ML-DSA key.
@@ -36,27 +41,29 @@ starts on these rules, so there is no migration window for existing holders.
 - Legacy P2PKH/P2CS spending, the BTC swap leg, order-announcement signatures, and ECDSA claims
   remain secp256k1. ECDSA is retained permanently for legacy claims because old keys cannot change.
 
-### Governance is active
+### Governance activates at height 120
 
-Governance turns on at the fixed height **120**, so it cannot be delayed by withholding
-version bits. Holders can create proposals, vote yes/no/abstain, and see the authoritative tally in
+For this candidate, governance turns on at the fixed height **120**, so it cannot be delayed by
+withholding version bits. Holders can create proposals, vote yes/no/abstain, and see the authoritative tally in
 the desktop app and over RPC. Proposals burn a 100 VTR deposit and are capped to the parameter set
 the chain exposes: annual reward rate, reward age cap, minimum and maximum stake age, minimum
 stake amount, target block time, and state-rent lifetime.
 
 ### State rent ships disabled, behind a vote
 
-UTXO expiry is implemented and **off by default**. A governance proposal must set the lifetime,
-bounded from one to forty years, before any output can expire. When enabled:
+UTXO expiry is implemented and **off by default** (`state_rent_expiry_blocks = 0`). A governance
+proposal must set the lifetime to a value in the range **525,600** to **21,024,000** blocks (one to
+forty years at the 60-second target), before any output can expire. When enabled:
 
 - Expiry is computed as creation height plus the lifetime. No output field changes, so the UTXO
   commitment and existing balances are untouched.
-- Expired outputs become unspendable and are burned from supply at block application, with journal
-  rollback on reorg.
-- The lifetime can be raised or disabled by a later vote, never lowered, so a deadline can never
-  move earlier.
-- The wallet warns 30 days, 7 days, and 1 day before an output expires, and the dashboard lists
-  outputs at risk with a direct path to spend them.
+- An expired output cannot be spent. Spending an expired output is rejected and the UTXO is left
+  untouched rather than silently reassigned. A future design for supply accounting would require a
+  separate consensus decision.
+- The lifetime is raise-only: a later proposal may set an equal or higher value, never a lower one,
+  and a proposal cannot set zero to disable an active lifetime. A deadline can never move earlier.
+- The dashboard lists outputs within a 30-day expiry warning threshold and provides a direct path
+  to send them. This has never been active on a public chain.
 
 ### Cold staking you can recover
 
@@ -81,8 +88,8 @@ peers.
 
 ### Public testnet
 
-A self-service VTRP public testnet ships alongside mainnet: regtest fast-stake
-consensus, a seed-hosted 100 VTR faucet that pays `V…` or `Q…` addresses, a
+A self-service VTRP public testnet is included as a separate test network:
+regtest fast-stake consensus, a seed-hosted 100 VTR faucet that pays `V…` or `Q…` addresses, a
 5-second block producer, and a desktop card with **Get test VTR** and
 **Get test PQ VTR**. The RPC hot wallet spends both its `V…` and `Q…` outputs.
 It is live at `seed3.vtorrent.org:23526-23528` with the faucet at
@@ -146,9 +153,10 @@ code, so an older backup cannot silently remove the second factor.
 | Linux (Debian/Ubuntu) | `vTorrent_2.0.0_amd64.deb` |
 | Linux (AppImage) | `vTorrent_2.0.0_amd64.AppImage` |
 
-### Installers are unsigned
+### Retired candidate installers were unsigned
 
-The bundles carry no code signature and no notarization. Consequences:
+The retired candidate produced no signed bundle and no notarization. Future
+release artifacts need their own recorded signing decision.
 
 - **macOS:** Gatekeeper refuses the app until the quarantine attribute is removed. Either run
   `xattr -dr com.apple.quarantine /Applications/vTorrent.app` after copying it, or build from
@@ -165,7 +173,7 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 - Rust workspace: the full suite passed; formatting and Clippy are clean with warnings denied.
   This includes the cold-stake attestation E2E in debug and release mode, the offline P2CS and
   P2PQCS spend tests, and the P2PQCS funding-to-spend chain test.
-- Desktop UI: **112 tests**, lint and TypeScript clean.
+- Desktop UI: **115 tests**, lint and TypeScript clean.
 - Desktop WebDriver E2E: creates a testnet wallet, proves the embedded node
   advances past height 100, claims 100 VTR through the real faucet button
   (txid `788babd9…`, block 39,417), then unlocks the persisted wallet in a
@@ -179,11 +187,11 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   including the DHT announce path (`cargo test -p vtorrent-torrent --test
   live_swarm`). Pause/resume has a daemon state/token test and desktop UI
   coverage.
-- Desktop settlement and tools: **141 Tauri tests**, including the
+- Desktop settlement and tools: **145 Tauri tests**, including the
   journal/ledger/intents/worker, startup recovery, removal guard,
   stop/app-exit flush, persisted settlement limits, creator/tracker/adopt
   command validation, and stale tracker cleanup.
-- Torrent tools: **28 tests** in `tools/torrent-tools`, including tracker
+- Torrent tools: **36 tests** in `tools/torrent-tools`, including tracker
   token/rate-limit security tests and a real 2-seeder/1-leecher swarm through
   the HTTP tracker.
 - Real Bitcoin Core: **7 of 7** integration tests, including a two-node HTLC swap settling on
@@ -192,18 +200,20 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
   bounded decoder, the script engine, and PSBT handling, with no crash.
 - Fault injection on a throwaway three-node fleet: restart, network partition, and `SIGKILL` all
   recovered and converged on the same tip.
-- Soak: **168-hour window running on `release-bf0c6800`**, started
-  `2026-12-13T02:19:42Z` and ending `2026-12-20T02:19:42Z`. The first
-  evidence block at `02:49:17Z` showed tip agreement at height 31, every raw
-  30-second scrape present for all three nodes, BTC 979,912 with
-  `synced=true`, zero restarts, and zero failure findings. The fleet ran a
-  16-piece adoption, a complete 4 MiB single-file download that matched
-  SHA-256 `9826c029…`, a catalog announcement (`36d3cc27…`) indexed at height
-  106 by all three nodes, a paused retry, and a 35.2 s completion-to-`Seeding`
-  transition with no self-peer. The desktop E2E claimed `8f63ff38…` at block
-  `59358`. `release-c9e62745` and `release-f516e240` were retired when the
+- Retired soak: the `release-bf0c6800` window started `2026-12-13T02:19:42Z`,
+  was retired `2026-12-14T00:41:45Z`, and had a scheduled end
+  `2026-12-20T02:19:42Z`. The first evidence block at `02:49:17Z` showed tip
+  agreement at height 31, every raw 30-second scrape present for all three
+  nodes, BTC 979,912 with `synced=true`, zero restarts, and zero failure
+  findings. The fleet ran a 16-piece adoption, a complete 4 MiB single-file
+  download that matched SHA-256 `9826c029…`, a catalog announcement
+  (`36d3cc27…`) indexed at height 106 by all three nodes, a paused retry, and
+  a 35.2 s completion-to-`Seeding` transition with no self-peer. The desktop
+  E2E claimed `8f63ff38…` at block `59358`. This early evidence was not a
+  sign-off. `release-c9e62745` and `release-f516e240` were retired when the
   daemon changed; `49ffbc7b`, `9a1a24ba`, `f4780b5b`, and `6db444ae` were
-  retired for their own source changes. See `docs/soak-log.md` 2026-12-13.
+  retired for their own source changes. See `docs/soak-log.md` 2026-12-13 and
+  the [2026-12-14 retirement record](soak-log.md#2026-12-14-retirement-of-release-bf0c6800).
 
 ### Final candidate changes
 
@@ -314,18 +324,24 @@ against `release/minisign.pub` with `scripts/verify-release.sh`.
 
 Read these before trusting the release with meaningful value.
 
-- **BTC filter-header trust has no independent anchor.** BIP157 filters are not committed in block
-  headers, so two colluding peers could hide a maker's claim and a taker could lose the funded BTC.
-  Treat swaps as requiring honest peer connectivity until a separate observation source exists.
+- **Real-value swaps are not approved.** BTC filter-header trust has no independent anchor.
+  BIP157 filters are not committed in block headers, so two colluding peers could hide a maker's
+  claim and a taker could lose the funded BTC. Treat swaps as requiring honest peer connectivity
+  until a separate observation source exists. The 60/60 test-fund fleet exercise and the public
+  testnet swaps do not approve real-value activity on this candidate.
 - **A very long BTC filter scan can lose partial progress** and restart from the same cursor if one
   pass exceeds its time budget.
 - **A fresh node can be eclipsed** by attacker peers. It cannot be made to accept a wrong consensus
   chain, but it can be stalled.
-- **The soak window runs regtest-fast staking.** It proves availability, restart resilience, and
-  scrape coverage, not mainnet 60-second cadence or real peer churn.
+- **The retired soak used regtest-fast staking.** It proved availability, restart resilience, and
+  scrape coverage for that build, not mainnet 60-second cadence or real peer churn. A future
+  counted window must repeat the full observation on the feature-complete image.
 - **The proof service can briefly delay the node event loop** while it reconstructs a proof.
-- **No independent human security review was commissioned.** The review behind the fixes above was
-  AI-authored and is disclosed as such; the maintainer accepted the residual risk for this release.
+- **No independent human security review was commissioned.** The reviews behind the fixes above
+  were AI-authored and are disclosed as such; the maintainer waived independent human review for
+  the 2.0.0 release only. An exact-SHA frontier AI review and disposition of findings are still
+  required under the [2.0.0 policy](release-candidate-rc4.md#review-policy-for-200); earlier
+  focused reviews do not establish that verdict.
 - **PQ cold-stake withdrawal has two paths.** The desktop withdraws from a raw P2PQCS contract with
   the running local node, a reviewed quote, and the encrypted spending-key file. P2SH-wrapped
   contracts and fully offline signing use `vtorrent-cli cold-stake spend-pq`.
@@ -338,12 +354,17 @@ Read these before trusting the release with meaningful value.
   torrents, adopt verified existing data, run the bundled local tracker, and
   browse/announce the on-chain catalog. Catalog metadata still comes from DHT
   or the torrent's own trackers; a fresh data directory does not scan
-  historical announcements. Tracker TLS is terminated at a reverse proxy, and
-  stale tracker cleanup after `SIGKILL` is Linux-only. See
+  historical announcements. Tracker TLS can be built in with
+  `--tls-cert`/`--tls-key` or terminated at a reverse proxy. Certificate
+  issuance and renewal are operator tasks, and query-string tokens can leak
+  into access logs, so prefer the header. Stale tracker cleanup after
+  `SIGKILL` is Linux-only. See
   `docs/torrent-status.md`.
-- **Windows desktop is not exercised.** The Linux `.deb` journey verifies the
-  embedded node advances past height 100 and claims the live faucet; earlier
-  candidates exercised Intel macOS click-through.
+- **Windows desktop has no current installed-app journey recorded.** The Linux
+  `.deb` journey verified the embedded node advancing past height 100 and
+  claiming the live faucet in the historical candidate. Earlier builds
+  exercised Intel macOS click-through. Current platform evidence must be
+  recorded separately before release.
 - **State rent has never been active on a public chain.** It is implemented and tested on regtest
   only.
 - **`bincode` 1.x** is pinned and unmaintained. It is part of the consensus byte format, so changing
@@ -351,13 +372,12 @@ Read these before trusting the release with meaningful value.
 
 ## First launch and the checkpoint
 
-The network starts at a deterministic genesis that embeds the legacy distribution. Expect the
-first blocks shortly after the seeds agree on the genesis hash.
-
-After 10,000 blocks (about seven days), a checkpoint is published as `HEIGHT:HASH` in these notes
-and in `docs/checkpoints.md`, then passed to every seed with `--checkpoint`. Do not run a public
-seed without one afterwards: without it, a new node can be fed a long-range forged chain from
-genesis, and minimum block spacing only slows that down.
+Mainnet is on hold. If the maintainer approves a launch, verify the deterministic genesis and
+frozen snapshot, then bring up the seeds and obtain a separate launch decision. After 10,000
+blocks (about seven days), publish a checkpoint as `HEIGHT:HASH` in
+[docs/checkpoints.md](checkpoints.md) and the release notes, then pass it to every seed with
+`--checkpoint`. Do not run a public seed without one afterwards: without it, a new node can be
+fed a long-range forged chain from genesis, and minimum block spacing only slows that down.
 
 ## Upgrading
 

@@ -1,7 +1,9 @@
 # Consensus Parameter Sign-Off
 
 **Date:** 2026-12-07
-**Status:** Frozen for mainnet. These values are consensus-critical after launch.
+**Status:** Frozen values for the mainnet rules. Mainnet is on hold; see the
+[release decision](mainnet-readiness.md#release-decision). These values are
+consensus-critical after launch.
 
 ## Network Identity
 
@@ -9,32 +11,32 @@
 |---|---|---|
 | Network magic | `0x56 0x54 0x52 0x58` (`"VTRX"`) | `vtorrent-core/src/network.rs:43` |
 | P2P port | `22526` | `vtorrent-core/src/network.rs:46` |
-| RPC port | `22527` (daemon default `22525`) | `vtorrent-core/src/network.rs:49` |
-| Protocol version | `5` (bincode wire; hard boundary for the 2 MB PQ block rules) | `vtorrent-p2p/src/message.rs` |
+| RPC port | `22527` (daemon default `22525`) | `vtorrent-core/src/network.rs:49`, `vtorrent-daemon/src/config.rs:23` |
+| Protocol version | `5` (bincode wire; hard boundary for the 2 MB PQ block rules) | `vtorrent-p2p/src/message.rs:107` |
 
 ## Address Format
 
 | Parameter | Value | Source |
 |---|---|---|
-| Address prefix | `70` (Base58Check → `V...`) | `vtorrent-core/src/network.rs:37` |
-| WIF prefix | `198` (→ `W...`) | `vtorrent-core/src/network.rs:40` |
+| Address prefix | `70` (Base58Check -> `V...`) | `vtorrent-core/src/network.rs:37` |
+| WIF version byte | `198` (uncompressed keys start `7...`; compressed keys start `W...`) | `vtorrent-core/src/network.rs:40`, `vtorrent-core/src/keys.rs:82` |
 | Checksum | Double-SHA256 first 4 bytes | `vtorrent-core/src/address.rs` |
 
 ## Consensus Rules
 
 | Parameter | Value | Source |
 |---|---|---|
-| Target block time | 60 seconds | `vtorrent-node/src/consensus.rs:53` |
-| Annual reward rate | 5% (5/100) | `vtorrent-node/src/consensus.rs:28` |
-| Min stake amount | 1 VTR (100,000,000 sats) | `vtorrent-node/src/consensus.rs:43` |
-| Min stake age | 6 hours (21,600 s) | `vtorrent-node/src/consensus.rs:31` |
-| Max stake age | 6 days (518,400 s) | `vtorrent-node/src/consensus.rs:34` |
-| Max supply | 20,000,000 VTR (2×10¹⁵ sats) | `vtorrent-node/src/consensus.rs` |
-| Max block size | 2,000,000 bytes (`MAX_BLOCK_SIZE`); genesis is exempt | `vtorrent-node/src/consensus.rs` |
-| Max block sigops | 40,000 (`MAX_BLOCK_SIZE / 50`, legacy rule) | `vtorrent-node/src/consensus.rs` |
-| Max future block drift | 5 seconds (`MAX_FUTURE_BLOCK_DRIFT`), relative to `max(wall clock, parent timestamp)` | `vtorrent-node/src/consensus.rs` |
-| Minimum block spacing | 55 seconds (60 − 5s drift); enforced for production blocks, waived for test/regtest fixtures | `vtorrent-node/src/consensus.rs` |
-| Difficulty | Fixed: each block's `bits` must equal its parent's | `vtorrent-node/src/consensus.rs` |
+| Target block time | 60 seconds | `vtorrent-node/src/consensus.rs:173` |
+| Annual reward rate | 5% (5/100) | `vtorrent-node/src/consensus.rs:148` |
+| Min stake amount | 1 VTR (100,000,000 sats) | `vtorrent-node/src/consensus.rs:163` |
+| Min stake age | 6 hours (21,600 s) | `vtorrent-node/src/consensus.rs:151` |
+| Max stake age | 6 days (518,400 s) | `vtorrent-node/src/consensus.rs:154` |
+| Max supply | 20,000,000 VTR (2 x 10^15 sats) | `vtorrent-node/src/consensus.rs:166` |
+| Max block size | 2,000,000 bytes (`MAX_BLOCK_SIZE`); genesis is exempt | `vtorrent-node/src/consensus.rs:19` |
+| Max block sigops | 40,000 (`MAX_BLOCK_SIZE / 50`, legacy rule) | `vtorrent-node/src/consensus.rs:22` |
+| Max future block drift | 5 seconds (`MAX_FUTURE_BLOCK_DRIFT`), relative to `max(wall clock, parent timestamp)` | `vtorrent-node/src/consensus.rs:42` |
+| Minimum block spacing | 55 seconds (60 - 5 s drift); enforced for production blocks, waived for test/regtest fixtures | `vtorrent-node/src/consensus.rs:50` |
+| Difficulty | Fixed: each block's `bits` must equal its parent's | `vtorrent-node/src/consensus.rs:460` |
 | Genesis bits | `0x1e0fffff` | `vtorrent-node/src/genesis.rs:27` |
 | Genesis timestamp | `1700000000` | `vtorrent-node/src/genesis.rs:24` |
 
@@ -43,10 +45,11 @@ rule: the genesis block is about 3.09 MB and is never relayed. Protocol version
 5 prevents 1 MB and 2 MB images from peering and then rejecting each other's
 blocks.
 
-There is **no activation height**. v2.0.0's genesis and every node use 2 MB /
-40,000 sigops / protocol 5 from block 1. A pre-existing 1 MB soak chain cannot
-be mixed with these rules; the stage-5 soak starts from a fresh image and a
-fresh chain.
+There is **no activation height for the PQ block rules**. The v2.0.0 genesis
+and every node use 2 MB / 40,000 sigops / protocol 5 from height 1. A
+pre-existing 1 MB soak chain cannot be mixed with these rules; the next
+soak starts from a fresh image and a fresh chain. Governance has its own fixed
+activation height; see [governance and state rent](#governance-and-state-rent).
 
 ## Genesis Block
 
@@ -144,9 +147,44 @@ Use the local comparison above to verify the UTXO root.
 
 ## Launch-time floor
 
-Production blocks must be dated at or after `LAUNCH_TIME - MAX_PAST_DRIFT`:
+Production blocks must respect the launch-time floor. At height 1 the block
+timestamp must be at or after `LAUNCH_TIME`; later blocks may be as much as
+`MAX_PAST_DRIFT` seconds earlier than `LAUNCH_TIME`:
 
 - `LAUNCH_TIME = 1_796_515_200` (2026-12-06T00:00:00Z)
-- `MAX_PAST_DRIFT = 7_200` seconds
+- `MAX_PAST_DRIFT = 7_200` seconds (two hours)
 
-`LAUNCH_TIME` must never be later than the actual launch. Rebuilding with a later value after blocks exist is a consensus change. Test and regtest fixtures bypass the floor through `allow_pow`. This rule exists because genesis is years older than launch; without it, the bootstrap claimer can walk chain time forward in six-day steps and mint the early reward stream in seconds. See `docs/2026-11-26_ai-security-review-4ce7d31.md`.
+The check is `timestamp >= LAUNCH_TIME` at `height <= 1`, and
+`timestamp >= LAUNCH_TIME - MAX_PAST_DRIFT` at later heights. Test and regtest
+fixtures bypass the floor through `allow_pow`; the source also allows later
+blocks relative to `max(wall clock, parent timestamp)` for future drift. This
+is a consensus floor, not a launch date or release approval. A production
+deployment whose height-1 block predates `LAUNCH_TIME` is rejected. Rebuilding
+with a later value after blocks exist is a consensus change. The floor exists
+because genesis is years older than launch: without it, the bootstrap claimer
+could walk chain time forward in six-day steps and mint the early reward
+stream in seconds. See `docs/2026-11-26_ai-security-review-4ce7d31.md` and the
+[production launch decision](mainnet-readiness.md#release-decision).
+
+## Governance and state rent
+
+Governance activates at fixed height **120** without version-bit signalling.
+`GOVERNANCE_ACTIVATION_HEIGHT` is defined in
+`vtorrent-node/src/deployments.rs:47`; the chain applies it in
+`vtorrent-node/src/chain.rs:459`. Proposals require a 100 VTR deposit, which is
+burned (`vtorrent-node/src/governance.rs:25`). The governance parameter set
+allows votes on the annual rate, reward age cap, stake age bounds, minimum
+stake, target block time, and state-rent lifetime. The proposal and activation
+windows are validated in `vtorrent-node/src/governance.rs:125`.
+
+State rent is **disabled by default** (`state_rent_expiry_blocks` defaults to
+zero in `vtorrent-node/src/consensus.rs:229`). It does not activate with
+governance and no state-rent proposal is pending. If enabled by a future
+proposal, the lifetime must be between **525,600 and 21,024,000 blocks**
+(one to forty years at a 60-second target). A proposal cannot set zero.
+After activation, a later proposal may only set an equal or higher value; it
+cannot shorten or disable the lifetime (`vtorrent-node/src/governance.rs:75-79`).
+The expiry height is creation height plus the active lifetime
+(`vtorrent-node/src/chain.rs:441-447`). An input whose expiry has passed is
+rejected (`vtorrent-node/src/chain/chain_reorg.rs:674-682`). State rent has
+never been active on a public chain.

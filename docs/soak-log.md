@@ -5512,3 +5512,17 @@ No shipping-daemon change may land after this start.
   time). Both keep evidence and `RETIRED.md`.
 
 No shipping-daemon change may land after this start.
+
+## 2026-12-14: retirement of release-bf0c6800
+
+The maintainer retired `release-bf0c6800` at `2026-12-14T00:41:45Z` to
+continue testnet development. The window started at `2026-12-13T02:19:42Z`
+and ran for 22 h 22 min 3 s. `2026-12-20T02:19:42Z` was the scheduled end.
+The freeze above ended with retirement. The early `DRY RUN PASS` did not
+sign off the window. Do not finalize it. **Zero hours carry forward.**
+
+This entry records the [maintainer's decision](../HANDOVER.md) and the
+[retirement time](torrent-testnet-audit-2026-12-14.md#evidence). The
+[testnet roadmap](testnet-vision.md#7-roadmap-and-acceptance-criteria)
+requires a fresh 168-hour soak on the feature-complete image after security
+review and platform validation. See the [release decision](mainnet-readiness.md#release-decision).

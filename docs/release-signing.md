@@ -14,11 +14,15 @@ repository secret `MINISIGN_SECRET_KEY` is set, it also:
 2. signs `SHA256SUMS` with the CI secret;
 3. uploads `SHA256SUMS.minisig`.
 
-Without the secret, releases remain unsigned and the release notes say so.
-Once `release/minisign.pub` is committed, a missing secret is a hard failure
-rather than a silent downgrade to unsigned. A repository variable
-`VTR_REQUIRE_SIGNING=1` enforces the same rule even for tags that predate the
-public key.
+Without the secret, the workflow publishes unsigned checksums only when
+`release/minisign.pub` is absent and `VTR_REQUIRE_SIGNING` is not `1`; the
+release notes must disclose that result. Once `release/minisign.pub` is
+committed, a missing secret is a hard failure rather than a silent downgrade
+to unsigned. The repository variable `VTR_REQUIRE_SIGNING=1` enforces the same
+rule. This repository tracks no `release/minisign.pub`, and repository
+contents cannot establish whether `MINISIGN_SECRET_KEY` or
+`VTR_REQUIRE_SIGNING` is configured in GitHub. Confirm the environment before
+publishing.
 
 ## Key setup (operator, offline)
 
@@ -43,7 +47,7 @@ scripts/generate-release-key.sh /secure/offline/vtorrent-release-keys
 # With a signature and the published public key
 scripts/verify-release.sh ./release-assets release/minisign.pub --require-signature
 
-# Integrity only (current unsigned releases)
+# Integrity only when no signature is expected
 scripts/verify-release.sh ./release-assets
 ```
 
@@ -66,8 +70,10 @@ commit, but they do not prove that an attached installer came from the
 `build-desktop` job. Until same-run build attestation is added, the release
 operator must attach only assets produced by `build-desktop` for the same tag
 and commit, and record the workflow run ID with the release. The daemon image is
-built separately by the `docker-image` CI job from `release/Cargo.lock`; its
-image ID is the comparison point for the local clean rebuild.
+built separately by the `docker-image` CI job from `release/Cargo.lock`. The
+release identity is both binary SHA-256 digests plus platform and entrypoint.
+Docker image IDs are informational across image stores; the finalizer separately
+checks the local image ID and start times for the fleet containers.
 
 ## Platform code signing
 
@@ -77,5 +83,6 @@ Minisign does not make macOS or Windows trust the installer. Those require:
   credentials (`signingIdentity` in `vtorrent-tauri/tauri.conf.json`).
 - **Windows:** an Authenticode certificate (`certificateThumbprint`).
 
-Both are separate operator key-management tasks. Until they exist, the release
-notes must continue to say the installers are unsigned.
+Both are separate operator key-management tasks. If they are absent, the
+release notes must say the installers are unsigned; a verified minisign
+signature over checksums does not make the platform installers trusted.

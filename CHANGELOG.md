@@ -7,9 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.0.0] — unreleased
 
-Release candidate `bf0c6800` is in its 168-hour soak (2026-12-13 →
-2026-12-20). Full notes: `docs/release-notes-v2.0.0.md`; soak record:
-`docs/soak-log.md`. Desktop installers are unsigned.
+The maintainer [retired `release-bf0c6800`](docs/soak-log.md#2026-12-14-retirement-of-release-bf0c6800)
+on 2026-12-14 without sign-off. A fresh 168-hour soak is required.
+See the [release decision](docs/mainnet-readiness.md#release-decision) and
+[draft notes](docs/release-notes-v2.0.0.md). The candidate installers were unsigned.
 
 ### Added
 - **Torrents** — pause/resume, DHT announce, desktop seeder, creator/adopt/
