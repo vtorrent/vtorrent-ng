@@ -516,7 +516,7 @@ pub async fn send_chat_address_proof(
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashSet};
-    use std::net::SocketAddr;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -524,6 +524,7 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use tokio::net::UdpSocket;
     use tokio::sync::{mpsc, oneshot, watch};
     use tower::ServiceExt;
 
@@ -538,7 +539,7 @@ mod tests {
     };
     use vtorrent_core::keys::PrivateKey;
     use vtorrent_node::node::{decode_chat_netmessage, ChatOverlay, OverlayChatDatagram};
-    use vtorrent_overlay::{Overlay, OverlayConfig, OverlayEvent};
+    use vtorrent_overlay::{Overlay, OverlayEvent};
     use zeroize::Zeroizing;
 
     use crate::chat_host::RpcChatHost;
@@ -2286,9 +2287,20 @@ mod tests {
         }};
     }
 
-    fn free_udp_port() -> u16 {
-        let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind ephemeral UDP port");
-        socket.local_addr().expect("local UDP address").port()
+    const EPHEMERAL_LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
+    async fn start_chat_overlay(
+        dir: &Path,
+        name: &str,
+        addr: SocketAddr,
+    ) -> (Overlay, mpsc::Receiver<OverlayEvent>) {
+        let socket = UdpSocket::bind(addr)
+            .await
+            .unwrap_or_else(|e| panic!("bind {name} chat overlay at {addr}: {e}"));
+        let bound = socket.local_addr().expect("bound chat overlay address");
+        Overlay::start_loopback_for_test(socket, dir.join(format!("{name}.overlay.key")))
+            .await
+            .unwrap_or_else(|e| panic!("start {name} chat overlay at {bound}: {e}"))
     }
 
     async fn client_wallet_state(dir: &Path, seed: u8) -> AppState {
@@ -2346,9 +2358,7 @@ mod tests {
     async fn start_client(name: &str, seed: u8) -> TestClient {
         let dir = tempfile::tempdir().unwrap();
         let state = client_wallet_state(dir.path(), seed).await;
-        let port = free_udp_port();
-        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        start_client_at(name, dir, state, addr).await
+        start_client_at(name, dir, state, EPHEMERAL_LOOPBACK).await
     }
 
     async fn start_client_at(
@@ -2357,13 +2367,7 @@ mod tests {
         state: AppState,
         addr: SocketAddr,
     ) -> TestClient {
-        let config = OverlayConfig {
-            listen_port: addr.port(),
-            advertised_addr: Some(addr),
-            key_file: Some(dir.path().join(format!("{name}.overlay.key"))),
-            ..OverlayConfig::default()
-        };
-        let (overlay, mut events) = Overlay::start(config).await.expect("overlay starts");
+        let (overlay, mut events) = start_chat_overlay(dir.path(), name, addr).await;
         let chat_overlay = ChatOverlay::new(overlay.clone());
         let (chat_tx, chat_rx) = mpsc::channel(64);
         let (overlay_tx, overlay_rx) = watch::channel(Some(chat_overlay.clone()));
@@ -2707,15 +2711,7 @@ mod tests {
     async fn start_relay_client(name: &str, seed: u8) -> RelayClient {
         let dir = tempfile::tempdir().unwrap();
         let state = client_wallet_state(dir.path(), seed).await;
-        let port = free_udp_port();
-        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        let config = OverlayConfig {
-            listen_port: port,
-            advertised_addr: Some(addr),
-            key_file: Some(dir.path().join(format!("{name}.overlay.key"))),
-            ..OverlayConfig::default()
-        };
-        let (overlay, mut events) = Overlay::start(config).await.expect("overlay starts");
+        let (overlay, mut events) = start_chat_overlay(dir.path(), name, EPHEMERAL_LOOPBACK).await;
         let chat_overlay = ChatOverlay::new(overlay.clone());
         let transport = Arc::new(DirectBlockedTransport {
             inner: OverlayTransport::new(chat_overlay.clone()),
@@ -2801,16 +2797,9 @@ mod tests {
 
     async fn start_relay_overlay(name: &str) -> RelayOverlay {
         let dir = tempfile::tempdir().unwrap();
-        let port = free_udp_port();
-        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        let config = OverlayConfig {
-            listen_port: port,
-            advertised_addr: Some(addr),
-            key_file: Some(dir.path().join(format!("{name}.overlay.key"))),
-            ..OverlayConfig::default()
-        };
-        let (overlay, mut events) = Overlay::start(config).await.expect("overlay starts");
+        let (overlay, mut events) = start_chat_overlay(dir.path(), name, EPHEMERAL_LOOPBACK).await;
         let chat_overlay = ChatOverlay::new(overlay.clone());
+        let addr = chat_overlay.endpoint().expect("relay endpoint");
         let node_id = chat_overlay.node_id().to_string();
         let drain_task = tokio::spawn(async move { while events.recv().await.is_some() {} });
         RelayOverlay {
