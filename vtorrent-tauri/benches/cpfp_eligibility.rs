@@ -23,6 +23,12 @@ use vtorrent_wallet::{
 const WARMUP: usize = 8;
 const SAMPLES: usize = 100;
 
+// Response lengths and SHA-256 digests come from docs/cpfp-eligibility-benchmark.md.
+const EMPTY_RESPONSE: (usize, &str) = (
+    2,
+    "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+);
+
 fn parent(chain: &mut Chain, pool: &mut Mempool, outputs: &[(&str, u64)]) -> String {
     let key = PrivateKey::from_bytes([37; 32], true).unwrap();
     let sender = Address::from_pubkey(&key.public_key().unwrap(), true, 70).to_string();
@@ -80,10 +86,39 @@ async fn main() {
     chain.mint_to_address(&second, 20_000).unwrap();
     let mut make = |outputs: &[(&str, u64)]| parent(&mut chain, &mut pool, outputs);
     let cases = [
-        ("large", make(&[(&first, 9_999_000)]), vec![(0, None)]),
-        ("small", make(&[(&first, 1_000)]), vec![(0, Some(9_000))]),
-        ("foreign", make(&[(&foreign, 100_000)]), vec![]),
-        ("unused", make(&[(&unused, 100_000)]), vec![(0, None)]),
+        (
+            "large",
+            make(&[(&first, 9_999_000)]),
+            vec![(0, None)],
+            (
+                144,
+                "18c5453e35b8a736daf037c80b0715bbfe9e2e5ab403316ed05e6865253c621a",
+            ),
+        ),
+        (
+            "small",
+            make(&[(&first, 1_000)]),
+            vec![(0, Some(9_000))],
+            (
+                135,
+                "3398c5ef363ca6b6f7e48b47c2e74b86223a48834da5b2e105913b948525b1ff",
+            ),
+        ),
+        (
+            "foreign",
+            make(&[(&foreign, 100_000)]),
+            vec![],
+            EMPTY_RESPONSE,
+        ),
+        (
+            "unused",
+            make(&[(&unused, 100_000)]),
+            vec![(0, None)],
+            (
+                141,
+                "72432b5a310fc2115900e97bb3e9de9bf8139dc1dd82483d94786a7dace269d5",
+            ),
+        ),
         (
             "split",
             make(&[
@@ -93,8 +128,12 @@ async fn main() {
                 (&first, 1_000),
             ]),
             vec![(0, Some(108_000)), (2, Some(20_454)), (3, Some(9_000))],
+            (
+                458,
+                "ed726c4c50a60ff4afa0f92f64f809b96e1a7f8dbe399a225c216373721562dd",
+            ),
         ),
-        ("absent", "00".repeat(32), vec![]),
+        ("absent", "00".repeat(32), vec![], EMPTY_RESPONSE),
     ];
     if std::env::args().any(|arg| arg == "--dense") {
         let mut background = Mempool::new(32);
@@ -121,7 +160,7 @@ async fn main() {
         stop,
         tasks: NodeTasks::default(),
     });
-    for (case, id, expected) in cases {
+    for (case, id, expected, expected_response) in cases {
         let chain = rpc.chain.lock().await;
         let pool = rpc.mempool.lock().await;
         let rows = eligible_outputs(&chain, &pool, &addresses, &id);
@@ -132,6 +171,12 @@ async fn main() {
             let mixed = &serde_json::to_value(row).unwrap()["mixed"];
             assert_eq!(mixed["maximum_fee_sats"], json!(maximum));
         }
+        let digest = hex::encode(Sha256::digest(&reference));
+        assert_eq!(
+            (reference.len(), digest.as_str()),
+            expected_response,
+            "{case}: actual vs expected (bytes, sha256)"
+        );
         let mut direct = Vec::with_capacity(SAMPLES);
         for i in 0..WARMUP + SAMPLES {
             let start = Instant::now();
@@ -159,7 +204,7 @@ async fn main() {
             "{}",
             json!({
                 "case": case, "utxos": utxos, "keys": addresses.len(), "n": SAMPLES,
-                "bytes": reference.len(), "sha256": hex::encode(Sha256::digest(&reference)),
+                "bytes": reference.len(), "sha256": digest,
                 "direct_ns": percentiles(direct), "command_ns": percentiles(command),
             })
         );
