@@ -516,6 +516,7 @@ pub async fn send_chat_address_proof(
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashSet};
+    use std::io::ErrorKind;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2289,12 +2290,28 @@ mod tests {
 
     const EPHEMERAL_LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
+    async fn bind_chat_socket(addr: SocketAddr) -> std::io::Result<UdpSocket> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            match UdpSocket::bind(addr).await {
+                Err(err) if addr.port() != 0 && err.kind() == ErrorKind::AddrInUse => {
+                    let retry = tokio::time::Instant::now() + Duration::from_millis(20);
+                    tokio::time::sleep_until(retry.min(deadline)).await;
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(err);
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+
     async fn start_chat_overlay(
         dir: &Path,
         name: &str,
         addr: SocketAddr,
     ) -> (Overlay, mpsc::Receiver<OverlayEvent>) {
-        let socket = UdpSocket::bind(addr)
+        let socket = bind_chat_socket(addr)
             .await
             .unwrap_or_else(|e| panic!("bind {name} chat overlay at {addr}: {e}"));
         let bound = socket.local_addr().expect("bound chat overlay address");
@@ -3367,6 +3384,19 @@ mod tests {
         overlay.shutdown();
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn receiver_restart_reports_busy_address() {
+        let held = UdpSocket::bind(EPHEMERAL_LOOPBACK).await.unwrap();
+        let addr = held.local_addr().unwrap();
+        let start = tokio::time::Instant::now();
+        let err = tokio::time::timeout(Duration::from_millis(8_020), bind_chat_socket(addr))
+            .await
+            .expect("receiver bind exceeded its deadline")
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+        assert!(start.elapsed() >= Duration::from_secs(8));
+    }
+
     #[tokio::test]
     async fn receiver_overlay_restart_recovers_the_original_message_without_sender_restart() {
         let ConnectedPair {
@@ -3384,13 +3414,10 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), stopped.closed())
             .await
             .unwrap();
-        wait_until!(
-            "receiver socket released",
-            std::net::UdpSocket::bind(endpoint).is_ok()
-        );
         let b = start_client_at("b", dir, saved, endpoint).await;
         wait_until!("receiver chat active", b.runtime.engine_active_for_test());
         assert_eq!(b.chat_overlay.node_id(), peer);
+        assert_eq!(b.chat_overlay.endpoint(), Some(endpoint));
         assert!(a.chat_overlay.is_connected(&peer).await);
         assert!(!b.chat_overlay.is_connected(a.chat_overlay.node_id()).await);
         assert!(a.runtime.engine_sessions_for_test() > 0);
