@@ -65,6 +65,29 @@ async fn node_with_chat(dir: &Path) -> (Node, mpsc::Receiver<super::OverlayChatD
     (node, ingress)
 }
 
+#[tokio::test]
+async fn chat_nodes_bind_their_advertised_addresses() {
+    let da = tempfile::tempdir().unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let (a, b) = tokio::join!(overlay_node(da.path()), overlay_node(db.path()));
+    let a = a.overlay.as_ref().unwrap();
+    let b = b.overlay.as_ref().unwrap();
+    assert_ne!(a.local_addr, b.local_addr);
+    for overlay in [a, b] {
+        assert_eq!(overlay.external_addr, Some(overlay.local_addr));
+        assert!(overlay.local_addr.ip().is_loopback());
+        assert_ne!(overlay.local_addr.port(), 0);
+    }
+}
+
+#[tokio::test]
+#[should_panic(expected = "invalid key file length")]
+async fn chat_fixture_reports_invalid_key() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("overlay.key"), []).unwrap();
+    overlay_node(dir.path()).await;
+}
+
 fn negotiated(node: &Node, addr: SocketAddr) -> bool {
     node.overlay_peers
         .get(&addr)
