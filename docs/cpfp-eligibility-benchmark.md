@@ -65,36 +65,60 @@ transaction. A foreign payment requires no search.
 
 ## Reproduce the checks
 
-Use the [pinned toolchain](../rust-toolchain.toml) and the desktop build
-dependencies listed in the [Linux CI workflow](../.github/workflows/build.yml).
-In a fresh checkout, copy `release/Cargo.lock` to `Cargo.lock` at the workspace
-root. Offline builds require the locked dependencies in Cargo's cache.
-To isolate replay state, set `VTORRENT_TOTP_STATE_DIR` to a fresh private
-directory for each run.
+On Linux, use the [pinned toolchain](../rust-toolchain.toml) and the desktop
+build dependencies listed in the [Linux CI workflow](../.github/workflows/build.yml).
+Offline builds require the locked dependencies in Cargo's cache.
 
-Run these commands from the workspace root at `59af680e`. The test command
-runs four polling tests. To measure the baseline, run only the two benchmark
-commands at `3fba4a36`.
+Run the whole block from the root of a fresh checkout at `ba2e7031`.
+The subshell copies the reviewed lockfile and gives each Cargo command a
+private directory for [TOTP replay state](totp-replay.md).
 
 ```sh
-cargo test --offline --locked -p vtorrent-rpc --lib cpfp_poll
-cargo bench --offline --locked -p vtorrent-tauri --bench cpfp_eligibility
-cargo bench --offline --locked -p vtorrent-tauri --bench cpfp_eligibility -- --dense
+(
+	set -e
+	umask 077
+	cp release/Cargo.lock Cargo.lock
+	export TMPDIR="$PWD/target/test-tmp"
+	export TMP="$TMPDIR" TEMP="$TMPDIR"
+	mkdir -p "$TMPDIR"
+	export VTORRENT_TOTP_STATE_DIR
+
+	VTORRENT_TOTP_STATE_DIR=$(mktemp -d)
+	cargo test --offline --locked -p vtorrent-rpc --lib cpfp_poll
+
+	VTORRENT_TOTP_STATE_DIR=$(mktemp -d)
+	cargo bench --offline --locked -p vtorrent-tauri --bench cpfp_eligibility
+
+	VTORRENT_TOTP_STATE_DIR=$(mktemp -d)
+	cargo bench --offline --locked -p vtorrent-tauri --bench cpfp_eligibility -- --dense
+)
 ```
 
-Each benchmark command prints six JSON records. `direct_ns` gives the helper
-times and `command_ns` gives the command times. To repeat the comparison,
-alternate the two builds for seven pairs per chain size. Pin the benchmark
-processes to one logical CPU. The runs above used `taskset -c 3` on Linux.
+Expect four passing polling tests, then six JSON records for the sparse
+chain and six for the dense chain. `direct_ns` gives the helper times and
+`command_ns` gives the command times.
+
+To repeat the historical comparison, run the two benchmark commands at
+`3fba4a36` and `59af680e`. Skip the polling tests at `3fba4a36`. Alternate
+the builds for seven pairs per chain size. Pin the benchmark processes to
+one logical CPU. The runs above used `taskset -c 3` on Linux.
 
 ## Check the response bytes
 
-The benchmark checks output indices and maximum mixed fees against fixed
-expectations. It compares each serialized response with the helper's initial
-result for that case. A change shared by both paths can pass that check.
-Compare the printed `bytes` and `sha256` fields with this baseline for both
-chain sizes. All 33,600 timed responses matched their respective cases.
-The foreign and absent cases both return `[]`.
+At `ba2e7031`, the benchmark checks output indices and maximum mixed fees.
+It then checks the byte count and SHA-256 digest of the initial serialized
+helper response against the table below. Both chains use the same values.
+On a mismatch, the benchmark reports the case name and the actual and
+expected `(bytes, sha256)` pairs. It stops before the first warmup and
+prints no timing record for that case.
+
+Both paths compare every warmup and timed response with the verified bytes.
+The benchmark computes the digest once per case, outside both timers.
+The `bytes` and `sha256` fields report the measured values. The `foreign`
+and `absent` cases both return `[]`.
+
+For the two historical builds, compare the printed fields with the table
+manually. All 33,600 timed responses in the original comparison matched.
 
 | Case | Bytes | SHA-256 of the serialized response |
 | --- | ---: | --- |
