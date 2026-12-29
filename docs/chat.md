@@ -141,6 +141,45 @@ The store is version 3. Version 2 stores migrate by bumping the version and pres
 
 If chat data exists for a different profile, including when this wallet has its own chat keys but no store for them, the client fails closed with a `chat data exists` message. Restore the wallet backup that created the data, or move the chat directory aside before creating a new identity. The client never silently replaces missing keys, creates a second profile beside existing data, or reads another profile's history.
 
+## Run the local chat tests
+
+On Linux, use the [pinned Rust toolchain](../rust-toolchain.toml) with the
+locked dependencies in Cargo's cache. Run the whole block from the root of
+a fresh checkout. The subshell gives each test command a private directory
+for [TOTP replay state](totp-replay.md) and leaves your shell settings intact.
+
+```sh
+(
+	set -e
+	umask 077
+	cp release/Cargo.lock Cargo.lock
+	export TMPDIR="$PWD/target/test-tmp"
+	export TMP="$TMPDIR" TEMP="$TMPDIR"
+	mkdir -p "$TMPDIR"
+	export VTORRENT_TOTP_STATE_DIR
+
+	VTORRENT_TOTP_STATE_DIR=$(mktemp -d)
+	cargo test --offline --locked -p vtorrent-overlay --lib loopback_overlay_
+
+	VTORRENT_TOTP_STATE_DIR=$(mktemp -d)
+	cargo test --offline --locked -p vtorrent-node --lib node::chat_integration_tests::
+
+	VTORRENT_TOTP_STATE_DIR=$(mktemp -d)
+	cargo test --offline --locked -p vtorrent-rpc --lib handlers::chat::tests::
+)
+```
+
+At `e53b1227`, these commands select 2 overlay tests, 10 node tests, and
+22 RPC tests. They cover version expiry, direct delivery, relay delivery,
+and receiver restart. The integration tests use temporary keys and real
+UDP traffic on loopback. They need no running daemon, public peers, or STUN.
+
+Each new chat peer binds `127.0.0.1:0` once, keeps the socket, and advertises
+the assigned port. On restart, the receiver reuses its identity and exact
+address while the sender stays online. Only `AddrInUse` on that address
+triggers another bind attempt every 20 ms for up to eight seconds. If startup
+fails, check the operation, address, and underlying error in the test output.
+
 ## Public NAT field test
 
 On 2026-12-18 UTC, Linux release daemons behind one NAT exchanged chat messages
