@@ -27,10 +27,10 @@ LEGACY_SNAPSHOT_HEIGHT = 1_680_456
 LEGACY_ADDRESS_COUNT = 59_375
 LEGACY_TOTAL_SUPPLY_SATOSHIS = 1_158_974_663_136_877
 EXPECTED_GENESIS_HASH = bytes.fromhex(
-    "36ca792aa45ca7850f2789ff2e62ec13e91bd5f2770d6fea8df81bc2da1da8f8"
+    "6dd3b9daba14b55ee4c1e57c99a6d013f24600330cf2fca98e193255dc51ec35"
 )
 EXPECTED_UTXO_ROOT = bytes.fromhex(
-    "65185f8a5c055c17bf7053c6b6c42993565bb5586689a8508017005b842f9105"
+    "f0ad69a9b506de11c1e3922c0201b7d1c43b78efec50295331b32ce50b58838b"
 )
 
 TX_TYPE_COINBASE = 1
@@ -84,6 +84,7 @@ def bincode_tx(version, tx_type, inputs, outputs, lock_time, claim_address=None,
         + struct.pack("<I", lock_time)
         + bincode_option(claim_address)
         + bincode_option(claim_signature)
+        + bincode_vec([])  # Both genesis transactions encode an empty auth vector.
     )
 
 
