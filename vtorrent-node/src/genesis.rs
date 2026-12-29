@@ -238,6 +238,45 @@ mod tests {
         assert_eq!(create_genesis_block().hash(), GENESIS_HASH);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn independent_genesis_verifier_matches_node() {
+        let output = std::process::Command::new("python3")
+            .args(["-I", "-S", "-B"])
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../scripts/verify-genesis.py"
+            ))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .output()
+            .expect("Python 3 is required for the Linux genesis verifier test");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "verify-genesis.py exited with {}\n{stdout}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let genesis = create_genesis_block();
+        for (label, expected) in [
+            ("coinbase txid", genesis.transactions[0].txid()),
+            ("legacy txid", genesis.transactions[1].txid()),
+            ("merkle root", genesis.header.merkle_root),
+            ("utxo root", genesis.header.utxo_root),
+            ("genesis hash", genesis.hash()),
+        ] {
+            let values: Vec<_> = stdout
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .filter(|(name, _)| name.trim() == label)
+                .map(|(_, value)| value.trim())
+                .collect();
+            assert_eq!(values, [hex::encode(expected)], "{label}");
+        }
+    }
+
     #[test]
     fn test_snapshot_sum_matches_documented_supply() {
         // Guards against accidental edits to the embedded snapshot table:
