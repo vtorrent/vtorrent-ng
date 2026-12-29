@@ -169,8 +169,8 @@ for [TOTP replay state](totp-replay.md) and leaves your shell settings intact.
 )
 ```
 
-At `e53b1227`, these commands select 2 overlay tests, 10 node tests, and
-22 RPC tests. They cover version expiry, direct delivery, relay delivery,
+At `a7952a44`, these commands select 2 overlay tests, 10 node tests, and
+23 RPC tests. They cover version expiry, direct delivery, relay delivery,
 and receiver restart. The integration tests use temporary keys and real
 UDP traffic on loopback. They need no running daemon, public peers, or STUN.
 
