@@ -93,15 +93,14 @@ Manual recovery of those records follows `docs/desktop-recovery-runbook.md`.
 There is no in-app override: the runbook requires a stopped node, a full
 snapshot, two-person review, and an explicit decision for each record.
 
-- [x] **Genesis block verification**: hash `36ca792aa45ca7850f2789ff2e62ec13e91bd5f2770d6fea8df81bc2da1da8f8`
-      (`utxo_root 65185f8a5c055c17bf7053c6b6c42993565bb5586689a8508017005b842f9105`)
-      verified via RPC + `test_snapshot_sum_matches_documented_supply` + `test_snapshot_binary_roundtrip`.
-      A standalone Python verifier (`scripts/verify-genesis.py`) independently
-      parses the snapshot, validates Base58Check prefix 70, rebuilds both
-      genesis transactions, and recomputes the txids, merkle root, UTXO root,
-      and block hash. It matches the Rust values and runs in CI. A second
-      independent human or party review is still desirable.
-      See `docs/consensus-parameters.md`.
+- [x] **Genesis block verification**: hash `6dd3b9daba14b55ee4c1e57c99a6d013f24600330cf2fca98e193255dc51ec35`,
+      UTXO root `f0ad69a9b506de11c1e3922c0201b7d1c43b78efec50295331b32ce50b58838b`.
+      At `2a4fc611`, the independent Python verifier and the Rust node agreed
+      on both transaction IDs, the Merkle root, the UTXO root, and the block hash.
+      `GET /api/v1/blockchain/block/height/0` exposes `hash` and `merkle_root`.
+      The response omits `utxo_root`. Verify that root with the
+      [local Linux comparison](consensus-parameters.md#verify-the-genesis-block),
+      which requires Python 3. An independent human review remains desirable.
 - [x] **Consensus parameter sign-off**: all values frozen and documented in
       `docs/consensus-parameters.md` (network magic, ports, address/WIF prefixes,
       PoS rules, genesis hash, snapshot totals).
