@@ -1475,91 +1475,88 @@ impl Node {
         };
 
         match Overlay::start(overlay_config).await {
-            Ok((overlay, mut events)) => {
-                if let Some(ext) = overlay.external_addr {
-                    tracing::info!("Overlay ready — external UDP address: {}", ext);
-                    tracing::info!("Overlay node ID: {}", &overlay.keypair.node_id()[..16]);
-                }
-
-                // Publish our overlay endpoint to the PEX address book so peers
-                // can learn it via addr messages.
-                if let Some(ep) = overlay.our_endpoint() {
-                    tracing::debug!("Overlay endpoint: {}", ep);
-                }
-
-                let (candidate_tx, scheduler_handle) =
-                    crate::node::overlay_discovery::spawn_discovery(overlay.clone());
-                self.overlay_tasks.push(scheduler_handle);
-                self.overlay_candidate_tx = Some(candidate_tx.clone());
-                let allow_private = self.config.testnet;
-                if self.config.bootstrap_enabled {
-                    let github_tx = candidate_tx.clone();
-                    let github_handle = tokio::spawn(async move {
-                        // Overlay seeds expire from the candidate book after an
-                        // hour; refresh well inside that TTL so a long-lived
-                        // node keeps a current list without restarting.
-                        let mut refresh = interval(Duration::from_secs(1800));
-                        loop {
-                            refresh.tick().await;
-                            crate::node::bootstrap::bootstrap_overlay_via_github(
-                                &github_tx,
-                                allow_private,
-                            )
-                            .await;
-                        }
-                    });
-                    self.overlay_tasks.push(github_handle);
-                }
-                if self.config.bootstrap_enabled && self.config.use_dht {
-                    let dht_overlay = overlay.clone();
-                    let dht_tx = candidate_tx;
-                    let dht_handle = tokio::spawn(async move {
-                        let mut announce = interval(Duration::from_secs(1800));
-                        let mut discover = interval(Duration::from_secs(300));
-                        loop {
-                            tokio::select! {
-                                _ = announce.tick() => {
-                                    crate::node::bootstrap::overlay_dht_announce(&dht_overlay).await;
-                                }
-                                _ = discover.tick() => {
-                                    crate::node::bootstrap::overlay_dht_discover(
-                                        &dht_tx,
-                                        allow_private,
-                                    )
-                                    .await;
-                                }
-                            }
-                        }
-                    });
-                    self.overlay_tasks.push(dht_handle);
-                }
-
-                let chat_overlay = ChatOverlay::new(overlay.clone());
-                self.overlay = Some(overlay);
-                self.publish_chat_overlay(Some(chat_overlay));
-
-                let overlay_ingress_tx = self.overlay_tx.clone();
-                let chat_tx = self.chat_tx.clone();
-
-                // Convert authenticated overlay events into virtual P2P peer events.
-                // The node event loop owns protocol state and handles them alongside
-                // TCP peers, preserving a single validation and dispatch path.
-                let event_handle = tokio::spawn(async move {
-                    while let Some(event) = events.recv().await {
-                        if !dispatch_overlay_event(event, chat_tx.as_ref(), &overlay_ingress_tx)
-                            .await
-                        {
-                            break;
-                        }
-                    }
-                });
-                self.overlay_tasks.push(event_handle);
-            }
+            Ok((overlay, events)) => self.install_overlay(overlay, events),
             Err(e) => {
                 tracing::warn!("Overlay failed to start (non-fatal): {}", e);
                 self.publish_chat_overlay(None);
             }
         }
+    }
+
+    fn install_overlay(&mut self, overlay: Overlay, mut events: mpsc::Receiver<OverlayEvent>) {
+        if let Some(ext) = overlay.external_addr {
+            tracing::info!("Overlay ready — external UDP address: {}", ext);
+            tracing::info!("Overlay node ID: {}", &overlay.keypair.node_id()[..16]);
+        }
+
+        // Publish our overlay endpoint to the PEX address book so peers
+        // can learn it via addr messages.
+        if let Some(ep) = overlay.our_endpoint() {
+            tracing::debug!("Overlay endpoint: {}", ep);
+        }
+
+        let (candidate_tx, scheduler_handle) =
+            crate::node::overlay_discovery::spawn_discovery(overlay.clone());
+        self.overlay_tasks.push(scheduler_handle);
+        self.overlay_candidate_tx = Some(candidate_tx.clone());
+        let allow_private = self.config.testnet;
+        if self.config.bootstrap_enabled {
+            let github_tx = candidate_tx.clone();
+            let github_handle = tokio::spawn(async move {
+                // Overlay seeds expire from the candidate book after an
+                // hour; refresh well inside that TTL so a long-lived
+                // node keeps a current list without restarting.
+                let mut refresh = interval(Duration::from_secs(1800));
+                loop {
+                    refresh.tick().await;
+                    crate::node::bootstrap::bootstrap_overlay_via_github(&github_tx, allow_private)
+                        .await;
+                }
+            });
+            self.overlay_tasks.push(github_handle);
+        }
+        if self.config.bootstrap_enabled && self.config.use_dht {
+            let dht_overlay = overlay.clone();
+            let dht_tx = candidate_tx;
+            let dht_handle = tokio::spawn(async move {
+                let mut announce = interval(Duration::from_secs(1800));
+                let mut discover = interval(Duration::from_secs(300));
+                loop {
+                    tokio::select! {
+                        _ = announce.tick() => {
+                            crate::node::bootstrap::overlay_dht_announce(&dht_overlay).await;
+                        }
+                        _ = discover.tick() => {
+                            crate::node::bootstrap::overlay_dht_discover(
+                                &dht_tx,
+                                allow_private,
+                            )
+                            .await;
+                        }
+                    }
+                }
+            });
+            self.overlay_tasks.push(dht_handle);
+        }
+
+        let chat_overlay = ChatOverlay::new(overlay.clone());
+        self.overlay = Some(overlay);
+        self.publish_chat_overlay(Some(chat_overlay));
+
+        let overlay_ingress_tx = self.overlay_tx.clone();
+        let chat_tx = self.chat_tx.clone();
+
+        // Convert authenticated overlay events into virtual P2P peer events.
+        // The node event loop owns protocol state and handles them alongside
+        // TCP peers, preserving a single validation and dispatch path.
+        let event_handle = tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if !dispatch_overlay_event(event, chat_tx.as_ref(), &overlay_ingress_tx).await {
+                    break;
+                }
+            }
+        });
+        self.overlay_tasks.push(event_handle);
     }
 }
 
@@ -1842,6 +1839,30 @@ mod tests {
             "the overflow datagram must be dropped"
         );
         assert!(chain_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn overlay_bind_failure_publishes_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = held.local_addr().unwrap();
+        let mut node = Node::new(NodeConfig {
+            regtest: true,
+            listen_addr: "127.0.0.1:0".into(),
+            data_dir: dir.path().into(),
+            use_overlay: true,
+            use_dht: false,
+            bootstrap_enabled: false,
+            overlay_port: addr.port(),
+            overlay_advertised_addr: Some(addr),
+            ..NodeConfig::default()
+        })
+        .unwrap();
+        let (_ingress, rx) = node.enable_chat();
+        node.start_overlay().await;
+        assert!(rx.has_changed().unwrap() && rx.borrow().is_none());
+        assert!(node.overlay.is_none());
+        assert!(node.overlay_tasks.is_empty());
     }
 
     #[tokio::test]

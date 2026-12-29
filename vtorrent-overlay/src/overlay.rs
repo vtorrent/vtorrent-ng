@@ -126,6 +126,38 @@ impl Overlay {
                 .await
                 .map_err(OverlayError::Io)?,
         );
+        Self::start_bound(config, keypair, socket).await
+    }
+
+    /// Start a test peer on the supplied socket and advertise its bound address.
+    #[cfg(any(test, feature = "test-util"))]
+    pub async fn start_loopback_for_test(
+        socket: UdpSocket,
+        key_file: PathBuf,
+    ) -> Result<(Self, mpsc::Receiver<OverlayEvent>)> {
+        let addr = socket.local_addr()?;
+        if !addr.ip().is_loopback() || addr.port() == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("expected a bound loopback socket, got {addr}"),
+            )
+            .into());
+        }
+        let config = OverlayConfig {
+            listen_port: addr.port(),
+            advertised_addr: Some(addr),
+            key_file: Some(key_file),
+            ..OverlayConfig::default()
+        };
+        let keypair = load_or_generate_keypair(&config.key_file)?;
+        Self::start_bound(config, keypair, Arc::new(socket)).await
+    }
+
+    async fn start_bound(
+        config: OverlayConfig,
+        keypair: NodeKeypair,
+        socket: Arc<UdpSocket>,
+    ) -> Result<(Self, mpsc::Receiver<OverlayEvent>)> {
         let local_addr = socket.local_addr().map_err(OverlayError::Io)?;
         tracing::info!("Overlay listening on UDP {}", local_addr);
 
@@ -987,6 +1019,48 @@ mod tests {
         .unwrap();
         a.shutdown();
         b.shutdown();
+    }
+
+    #[tokio::test]
+    async fn loopback_overlay_keeps_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let held = socket.try_clone().unwrap();
+        let socket = UdpSocket::from_std(socket).unwrap();
+        let (overlay, mut events) =
+            Overlay::start_loopback_for_test(socket, dir.path().join("overlay.key"))
+                .await
+                .unwrap();
+        drop(held);
+
+        assert_eq!(overlay.local_addr, addr);
+        let endpoint = overlay.our_endpoint().unwrap();
+        assert_eq!(endpoint.addr, addr);
+        let registered = overlay.registry.get(&endpoint.node_id).await.unwrap();
+        assert_eq!(registered.addr, addr);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(OverlayEvent::ExternalAddrDiscovered(actual)) if actual == addr
+        ));
+        assert_eq!(
+            std::net::UdpSocket::bind(addr).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        overlay.shutdown();
+    }
+
+    #[tokio::test]
+    async fn loopback_overlay_rejects_wildcard() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        let key = dir.path().join("overlay.key");
+        assert!(matches!(
+            Overlay::start_loopback_for_test(socket, key.clone()).await,
+            Err(OverlayError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput
+        ));
+        assert!(!key.exists());
     }
 
     #[tokio::test]

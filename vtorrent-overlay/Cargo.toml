@@ -10,6 +10,9 @@ description = "vTorrent NAT traversal overlay — UDP hole punching, STUN discov
 [package.metadata.cargo-machete]
 ignored = ["hex"]
 
+[features]
+test-util = []
+
 [dependencies]
 # Async runtime
 tokio             = { version = "1", features = ["full"] }

@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -7,37 +7,25 @@ use vtorrent_chat::{
     ChatDatagram, ChatEngine, ChatIdentity, ChatNetwork, ChatRoute, ChatSecrets, ChatStore,
     MagnetCard, ThreadFilter, ThreadRef,
 };
-use vtorrent_overlay::{OverlayConfig, OverlayEvent};
+use vtorrent_overlay::{Overlay, OverlayEvent};
 
 use super::chat::{encode_chat_netmessage, ChatOverlay};
 use super::overlay::{decode_overlay_message, overlay_peer_addr};
 use super::{Node, NodeConfig, OverlayIngress};
 
-/// Serialize the reserve-then-bind window across parallel tests so two tests
-/// cannot receive the same ephemeral port before either overlay binds it.
-static OVERLAY_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn free_udp_port() -> u16 {
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind ephemeral UDP port");
-    socket.local_addr().expect("local UDP address").port()
+async fn loopback_overlay(key_file: PathBuf) -> (Overlay, mpsc::Receiver<OverlayEvent>) {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind chat overlay at 127.0.0.1:0");
+    let addr = socket.local_addr().expect("bound chat overlay address");
+    Overlay::start_loopback_for_test(socket, key_file)
+        .await
+        .unwrap_or_else(|e| panic!("start chat overlay at {addr}: {e}"))
 }
 
-async fn start_overlay(
-    dir: &Path,
-    name: &str,
-) -> (ChatOverlay, mpsc::Receiver<OverlayEvent>, SocketAddr) {
-    let _port_guard = OVERLAY_PORT_LOCK.lock().await;
-    let port = free_udp_port();
-    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let config = OverlayConfig {
-        listen_port: port,
-        advertised_addr: Some(addr),
-        key_file: Some(dir.join(format!("{name}.overlay.key"))),
-        ..OverlayConfig::default()
-    };
-    let (overlay, events) = super::Overlay::start(config).await.expect("overlay starts");
-    let chat = crate::node::chat::ChatOverlay::new(overlay);
-    (chat, events, addr)
+async fn start_overlay(dir: &Path, name: &str) -> (ChatOverlay, mpsc::Receiver<OverlayEvent>) {
+    let (overlay, events) = loopback_overlay(dir.join(format!("{name}.overlay.key"))).await;
+    (ChatOverlay::new(overlay), events)
 }
 
 async fn overlay_node(dir: &Path) -> Node {
@@ -45,8 +33,8 @@ async fn overlay_node(dir: &Path) -> Node {
 }
 
 async fn node_with_chat(dir: &Path) -> (Node, mpsc::Receiver<super::OverlayChatDatagram>) {
-    let _port_guard = OVERLAY_PORT_LOCK.lock().await;
-    let port = free_udp_port();
+    let (overlay, events) = loopback_overlay(dir.join("overlay.key")).await;
+    let addr = overlay.local_addr;
     let mut node = Node::new(NodeConfig {
         regtest: true,
         listen_addr: "127.0.0.1:0".into(),
@@ -54,14 +42,17 @@ async fn node_with_chat(dir: &Path) -> (Node, mpsc::Receiver<super::OverlayChatD
         use_overlay: true,
         use_dht: false,
         bootstrap_enabled: false,
-        overlay_port: port,
-        overlay_advertised_addr: Some(([127, 0, 0, 1], port).into()),
+        overlay_port: addr.port(),
+        overlay_advertised_addr: Some(addr),
         ..NodeConfig::default()
     })
     .unwrap();
-    let (ingress, _) = node.enable_chat();
-    node.start_overlay().await;
-    assert_eq!(node.overlay.as_ref().unwrap().local_addr.port(), port);
+    let (ingress, published) = node.enable_chat();
+    node.install_overlay(overlay, events);
+    assert_eq!(
+        published.borrow().as_ref().and_then(ChatOverlay::endpoint),
+        Some(addr)
+    );
     (node, ingress)
 }
 
@@ -536,8 +527,8 @@ async fn request_accept_and_message_cross_a_real_overlay() {
     std::fs::create_dir_all(&dir_a).unwrap();
     std::fs::create_dir_all(&dir_b).unwrap();
 
-    let (chat_a, mut events_a, _addr_a) = start_overlay(dir.path(), "a").await;
-    let (chat_b, mut events_b, _addr_b) = start_overlay(dir.path(), "b").await;
+    let (chat_a, mut events_a) = start_overlay(dir.path(), "a").await;
+    let (chat_b, mut events_b) = start_overlay(dir.path(), "b").await;
     let b_id = chat_b.node_id().to_string();
     let b_addr = chat_b.endpoint().expect("advertised endpoint");
     chat_a
@@ -655,7 +646,7 @@ async fn request_accept_and_message_cross_a_real_overlay() {
 #[tokio::test]
 async fn send_chat_relay_wrapper_maps_outcome_and_errors() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (chat, _events, _addr) = start_overlay(dir.path(), "relay-wrapper").await;
+    let (chat, _events) = start_overlay(dir.path(), "relay-wrapper").await;
     let target = "22".repeat(32);
 
     assert!(!chat
