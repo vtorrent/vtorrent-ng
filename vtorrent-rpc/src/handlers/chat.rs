@@ -3385,6 +3385,23 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn receiver_restart_retries_every_20_ms() {
+        for (hold_ms, expected_ms) in [(1, 20), (21, 40)] {
+            let held = UdpSocket::bind(EPHEMERAL_LOOPBACK).await.unwrap();
+            let addr = held.local_addr().unwrap();
+            let release = async {
+                tokio::time::sleep(Duration::from_millis(hold_ms)).await;
+                drop(held);
+            };
+            let start = tokio::time::Instant::now();
+            let (socket, ()) = tokio::join!(bind_chat_socket(addr), release);
+            let socket = socket.unwrap();
+            assert_eq!(socket.local_addr().unwrap(), addr);
+            assert_eq!(start.elapsed(), Duration::from_millis(expected_ms));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn receiver_restart_reports_busy_address() {
         let held = UdpSocket::bind(EPHEMERAL_LOOPBACK).await.unwrap();
         let addr = held.local_addr().unwrap();
