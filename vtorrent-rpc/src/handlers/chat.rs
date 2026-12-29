@@ -2866,6 +2866,12 @@ mod tests {
     #[tokio::test]
     async fn shared_runtime_two_clients_exchange_structured_thread_over_real_overlay() {
         let pair = connected_pair().await;
+        for client in [&pair.a, &pair.b] {
+            assert_eq!(
+                client.chat_overlay.endpoint(),
+                Some(client.overlay.local_addr)
+            );
+        }
         let info_hash = "ab".repeat(20);
         let body = "magnet for you";
         let magnet = format!("magnet:?xt=urn:btih:{info_hash}&dn=Linux%20ISO");
@@ -2953,6 +2959,9 @@ mod tests {
         let relay = start_relay_overlay("relay").await;
         let relay2 = start_relay_overlay("relay2").await;
         let decliner = start_relay_overlay("decliner").await;
+        for relay in [&relay, &relay2, &decliner] {
+            assert_eq!(relay.addr, relay.overlay.local_addr);
+        }
         let a = start_relay_client("a", 0x42).await;
         let b = start_relay_client("b", 0x55).await;
         let a_id = a.chat_overlay.node_id().to_string();
@@ -3290,6 +3299,12 @@ mod tests {
     async fn shared_runtime_direct_send_takes_priority_over_relay_through_wrapper() {
         let a = start_relay_client("direct-a", 0x42).await;
         let b = start_relay_client("direct-b", 0x55).await;
+        for client in [&a, &b] {
+            assert_eq!(
+                client.chat_overlay.endpoint(),
+                Some(client.overlay.local_addr)
+            );
+        }
         let a_id = a.chat_overlay.node_id().to_string();
         let b_id = b.chat_overlay.node_id().to_string();
         let b_addr = b.chat_overlay.endpoint().expect("B endpoint");
