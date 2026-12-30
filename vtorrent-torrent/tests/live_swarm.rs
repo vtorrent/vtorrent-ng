@@ -380,7 +380,7 @@ async fn live_swarm_downloads_a_single_file_at_the_download_root_and_keeps_magne
         Metainfo::from_bytes(&[b"d4:info".as_slice(), &raw_info, b"e"].concat()).unwrap();
     let backup = format!("http://{tracker_addr}/backup?x=1&y=2");
     let magnet = MagnetLink::parse(&format!(
-        "magnet:?xt=urn:btih:{}&tr={}&tr={}",
+        "magnet:?xt=urn:btih:{}&dn=single-file.bin&tr={}&tr={}",
         hex::encode(metainfo.info_hash),
         urlencoding::encode(&tracker_url),
         urlencoding::encode(&backup),
@@ -423,6 +423,42 @@ async fn live_swarm_downloads_a_single_file_at_the_download_root_and_keeps_magne
         seeder_state,
     ));
 
+    // A fresh Discover magnet has no other peer source when DHT is disabled.
+    let trackerless = MagnetLink::parse(&format!(
+        "magnet:?xt=urn:btih:{}&dn=single-file.bin",
+        hex::encode(metainfo.info_hash)
+    ))
+    .unwrap();
+    assert_eq!(trackerless.info_hash, magnet.info_hash);
+    let cold_sessions = Arc::new(RwLock::new(SessionManager::new()));
+    let cold = TorrentSession::new(Metainfo::from_magnet_link(&trackerless), WALLET.into());
+    let cold_id = cold.id.clone();
+    cold_sessions.write().await.add_session(cold).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        run_engine(
+            cold_id.clone(),
+            Arc::clone(&cold_sessions),
+            leecher_dir.path().to_owned(),
+            6881,
+            Arc::new(TorrentRateLimiter::new(0, 0)),
+            Arc::new(RwLock::new(0.0)),
+            CancellationToken::new(),
+            None,
+            Some(sidecar.clone()),
+        ),
+    )
+    .await
+    .expect("engine did not finish the discovery attempt");
+    {
+        let sessions = cold_sessions.read().await;
+        let session = sessions.get_session(&cold_id).unwrap();
+        assert_eq!(session.state, SessionState::Stopped);
+        assert!(session.peers.is_empty());
+        assert!(session.metainfo.pieces.is_empty());
+        assert!(!sidecar.exists());
+        assert!(!leecher_dir.path().join("single-file.bin").exists());
+    }
     let leecher_sessions = Arc::new(RwLock::new(SessionManager::new()));
     let leecher_session = TorrentSession::new(Metainfo::from_magnet_link(&magnet), WALLET.into());
     let leecher_id = leecher_session.id.clone();

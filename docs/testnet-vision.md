@@ -24,23 +24,26 @@ applies to vTorrent, not to independent BitTorrent clients.
 The torrent add and resume paths enforce this holding policy. The check counts
 confirmed spendable, staking-address, and registered cold-stake VTR, requires the
 outputs to be old enough, subtracts pending spends, and rechecks while a download
-runs. Chat will reuse the same check. The daemon flags are
-`--vtr-min-holding-vtr` and `--vtr-min-holding-age-secs`; local regtest defaults
-to 0, while public testnet and mainnet default to 100 VTR with a holding age.
+runs. [Chat](chat.md) uses the same holding check. The daemon defaults to
+100 VTR and 3,600 seconds via `--vtr-min-holding-vtr` and
+`--vtr-min-holding-age-secs`. The desktop defaults to zero on local regtest,
+100 VTR held for one hour on public testnet and 100 VTR held for a day on mainnet.
 
-Before implementation, decide which confirmed, staked, delegated, or reserved
-funds count. Define what happens to active sessions when the balance falls or
+Decide how swap reservations affect the qualifying balance. Verify what
+happens to active sessions when the balance falls or
 the wallet loses sync. Show the qualifying balance and shortfall before users
 start an action. Test whether a new user can reach the threshold with testnet
 coins and still cover fees. Keep the final amount open to testnet feedback.
 
 The [torrent client](torrent-status.md) already supports magnets, torrent files,
-DHT discovery, verified downloads, resume, creation, adoption, and seeding rewards.
+DHT discovery where enabled, verified downloads, resume, creation, adoption,
+and seeding rewards. Public testnet disables DHT.
 Discover now indexes version 2 announcements with a category and a derived
 publisher, and supports search, filtering, duplicate warnings, one-click add, and
 tracker scrape availability. Trade has a VTR/BTC order book and atomic swaps.
-Profiles, favorites, ratings, descriptions, publisher reputation, streaming,
-encrypted torrent transport, and dedicated P2P chat need further work. Desktop
+Local favorites and watchlists, MSE/PE transport, and encrypted P2P chat are
+available. Profiles, ratings, descriptions, publisher reputation, streaming,
+and independent-client testing still need work. Desktop
 validation across platforms remains open.
 
 ## 2. vTorrent Discover
@@ -58,8 +61,8 @@ content without depending on one listing website, search server, or tracker.
   Keep private torrents and tracker credentials out of public announcements.
 
 The first Discover MVP is implemented: search, category, publisher, duplicate
-warning, one-click add, and tracker availability. Profiles, favorites, ratings,
-comments, and moderation remain.
+warning, one-click add, local lists, and tracker availability. Profiles,
+ratings, comments, and moderation remain.
 
 Build on `torrent_catalog.rs`. The proposed design uses small signed publication
 commitments on the VTR chain, replicated off-chain metadata, and a local search
@@ -135,7 +138,7 @@ BitTorrent file sharing, disappearing messages, and device synchronization.
 
 | Phase | Deliverable | Priority |
 |---|---|---|
-| 1 | Torrent audit, interoperability, and reliability (see the [audit](torrent-testnet-audit-2026-12-14.md)) | P0 |
+| 1 | Torrent audit, interoperability, and reliability (see the [current audit](torrent-testnet-audit-2026-12-30.md) and [December 14 record](torrent-testnet-audit-2026-12-14.md)) | P0 |
 | 2 | Decentralized catalog, discovery, and search | P0 |
 | 3 | Publishing, reputation, and community features | P0 |
 | 4 | VTR access, seeding rewards, and settlement | P0 |

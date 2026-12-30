@@ -29,10 +29,10 @@ claim more than the shipped code.
   opt-in inbound seeder (`--torrent-listen`, default off) that re-hashes pieces
   before serving them and serves the exact raw BEP-9 info dict when the
   original `.torrent` sidecar is registered. The seeder advertises torrents
-  through HTTP trackers and DHT `announce_peer` queries now close the argument
-  dictionary and advertise the TCP listening port (without `implied_port`), so
-  DHT peers can discover the seeder port. The engine also uses `get_peers` for
-  lookups.
+  through HTTP trackers. Where DHT is enabled for a public torrent, the
+  seeder sends `announce_peer` with the TCP port and no `implied_port`.
+  The engine can use `get_peers` if trackers return no peers. Public testnet
+  disables DHT.
 - **Session and settings persistence**: the RPC daemon and desktop write
   `<data-dir>/torrents.json` with the source, wallet address, per-session
   download directory, paused state, creation time, rate limits, seed ratio,
@@ -77,13 +77,15 @@ claim more than the shipped code.
   Progress counts selected bytes. A piece shared with a skipped file is written
   in full, so a skipped file may contain partial data.
 - **VTR holding gate.** Adding a torrent, or resuming an incomplete one, requires
-  a confirmed VTR holding of `vtr_min_holding_sats`. The daemon, public testnet,
-  and mainnet default to 100 VTR; local regtest defaults to 0. The check counts
+  a confirmed VTR holding of `vtr_min_holding_sats`. The daemon defaults to
+  100 VTR. The desktop defaults to 100 VTR on public testnet and mainnet,
+  and zero on local regtest. The check counts
   spendable outputs, staking-address P2PKH or P2PQH outputs, and cold-stake
   scripts registered to this wallet. It does not count a P2CS output matched only
   by a staking address, so a staking service cannot qualify with delegated funds.
-  Outputs must be at least `vtr_min_holding_age_secs` old (default 1 hour on public
-  testnet, 24 hours on mainnet, 0 on local regtest); pending mempool spends of
+  Outputs must be at least `vtr_min_holding_age_secs` old. The daemon defaults
+  to one hour. Desktop defaults are one hour on public testnet, 24 hours on
+  mainnet and zero on local regtest. Pending mempool spends of
   qualifying outputs are subtracted. The engine rechecks before every retry and
   every 60 seconds while it runs, and pauses with the shortfall if the balance
   falls. A complete session can resume to seed. The daemon flags are
@@ -471,8 +473,9 @@ claim more than the shipped code.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`
-  after the 35-second final-receipt grace. The seeder also exercises the DHT
-  announce path.
+  after the 35-second final-receipt grace. The download tests disable DHT.
+  See the [December 30 audit](torrent-testnet-audit-2026-12-30.md) for the
+  trackerless comparison and the limits of DHT coverage.
 - Session persistence: RPC unit tests round-trip a paused session, settings,
   and the source map; a live debug daemon added a 4 MiB torrent, auto-adopted
   the existing payload, seeded at 100%, restarted with the wallet locked
