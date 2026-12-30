@@ -236,9 +236,15 @@ claim more than the shipped code.
   skips the older untyped layout.
   For this profile, publish a plain eligible tracker when a new downloader
   needs a first peer. A listing with a stripped token URL cannot supply one
-  by itself. The next Discover change should explain this before adding the
-  magnet and offer a way to supply a working source locally. Keep credentialed
-  URLs out of public listings. Peer exchange needs an existing connection.
+  by itself. Discover warns before adding a trackerless listing. Supply a
+  trusted tracker, choose **Add without tracker**, or cancel. If a listed
+  tracker has stopped working, choose **Use another tracker** before adding.
+  The replacement must be a plain public HTTP(S) URL with no credentials,
+  query or fragment and only the root or `/announce` path. Validation checks
+  addresses, not tracker availability. The tracker sees the torrent hash and
+  connection address. The client saves the URL with the download. Discover
+  leaves the listing and copied magnet unchanged. Peer exchange needs an
+  existing connection.
 - Version 2 announcements reserve two bytes for category and flags, leaving 43
   bytes for the name. Version 1 records still show, with category `other` and an
   unknown publisher.

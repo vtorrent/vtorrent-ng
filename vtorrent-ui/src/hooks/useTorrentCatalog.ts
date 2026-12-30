@@ -54,6 +54,10 @@ export async function listTorrentCatalog(): Promise<TorrentCatalogEntry[]> {
   return (raw ?? []).map(camelEntry)
 }
 
+export function validateDiscoverTracker(tracker: string): Promise<boolean> {
+  return tauriInvoke<boolean>('validate_discover_tracker', { tracker })
+}
+
 /** Best-effort tracker scrape for one listing. */
 export async function getTorrentCatalogAvailability(
   infoHash: string,

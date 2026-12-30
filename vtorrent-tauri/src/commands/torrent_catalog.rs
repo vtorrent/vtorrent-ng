@@ -5,6 +5,19 @@ use crate::{
 use vtorrent_rpc::handlers::torrent_catalog::CatalogSelection;
 
 #[tauri::command]
+pub async fn validate_discover_tracker(tracker: String) -> bool {
+    tracker.len() <= 512
+        && matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                vtorrent_torrent::tracker::validate_public_http_tracker_url(&tracker),
+            )
+            .await,
+            Ok(Ok(()))
+        )
+}
+
+#[tauri::command]
 pub async fn list_torrent_catalog(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<vtorrent_rpc::state::CatalogEntry>> {
@@ -106,6 +119,28 @@ mod tests {
         metainfo::Metainfo,
         session::{SessionState, TorrentSession},
     };
+
+    #[tokio::test]
+    async fn discover_override_requires_a_plain_public_http_tracker() {
+        for endpoint in ["http://9.9.9.9:8080/announce", "https://9.9.9.9/"] {
+            assert!(validate_discover_tracker(endpoint.into()).await);
+        }
+        for endpoint in [
+            "http://127.0.0.1/announce",
+            "http://[::1]/announce",
+            "http://192.168.0.1/announce",
+            "http://localhost/announce",
+            "udp://9.9.9.9:1337/announce",
+            "https://user@9.9.9.9/announce",
+            "https://9.9.9.9/announce?token=example",
+            "https://9.9.9.9/passkey/../announce",
+            "https://9.9.9.9/announce#fragment",
+            "https://9.9.9.9:0/announce",
+            "not a URL",
+        ] {
+            assert!(!validate_discover_tracker(endpoint.into()).await);
+        }
+    }
 
     #[tokio::test]
     async fn catalog_announcement_authenticates_the_desktop_wallet_before_signing() {

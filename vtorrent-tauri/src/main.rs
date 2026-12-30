@@ -118,6 +118,7 @@ fn main() {
             commands::force_remove_torrent,
             commands::list_torrent_catalog,
             commands::get_torrent_catalog_availability,
+            commands::validate_discover_tracker,
             commands::announce_torrent_catalog,
             // Standalone torrent tools
             commands::create_torrent,

@@ -12,6 +12,7 @@ import {
 import {
   getTorrentCatalogAvailability,
   listTorrentCatalog,
+  validateDiscoverTracker,
   type TorrentCatalogAvailability,
   type TorrentCatalogEntry,
 } from '../hooks/useTorrentCatalog'
@@ -38,8 +39,8 @@ function trackerHost(entry: TorrentCatalogEntry): string {
   }
 }
 
-function magnet(entry: TorrentCatalogEntry): string {
-  const tracker = entry.tracker ? `&tr=${encodeURIComponent(entry.tracker)}` : ''
+function magnet(entry: TorrentCatalogEntry, url = entry.tracker): string {
+  const tracker = url ? `&tr=${encodeURIComponent(url)}` : ''
   return `magnet:?xt=urn:btih:${entry.infoHash}&dn=${encodeURIComponent(entry.name)}${tracker}`
 }
 
@@ -81,6 +82,57 @@ function AvailabilityBadge({ entry }: { entry: TorrentCatalogEntry }) {
   )
 }
 
+function TrackerReview({ busy, replacing, cancel, add }: {
+  busy: boolean
+  replacing: boolean
+  cancel: () => void
+  add: (tracker: string | null) => void
+}) {
+  const [value, setValue] = useState('')
+  const tracker = value.trim()
+  return (
+    <form
+      className="mt-3 space-y-2 border-t border-navy-700 pt-3 text-xs"
+      onSubmit={event => {
+        event.preventDefault()
+        if (tracker && !busy) add(tracker)
+      }}
+    >
+      {!replacing && (
+        <p className="text-amber-300" role="status">
+          No tracker listed. On public testnet, this download may never find a peer because DHT is disabled.
+        </p>
+      )}
+      <p className="text-gray-400">
+        Use a trusted public HTTP(S) tracker without credentials or tokens. It receives your IP address
+        and the torrent hash. Your client saves this URL with the download. The listing and copied
+        magnet stay unchanged.
+      </p>
+      <label className="block text-gray-300">
+        Tracker URL
+        <input
+          className="input-field mt-1"
+          placeholder="https://tracker.example/announce"
+          autoComplete="off"
+          spellCheck={false}
+          disabled={busy}
+          value={value}
+          onChange={event => setValue(event.target.value)}
+        />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn-primary" disabled={!tracker || busy}>Add with tracker</button>
+        {!replacing && (
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => add(null)}>
+            Add without tracker
+          </button>
+        )}
+        <button type="button" className="btn-secondary" disabled={busy} onClick={cancel}>Cancel</button>
+      </div>
+    </form>
+  )
+}
+
 export default function DiscoverPage() {
   const [entries, setEntries] = useState<TorrentCatalogEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -89,6 +141,8 @@ export default function DiscoverPage() {
   const [category, setCategory] = useState('all')
   const [sort, setSort] = useState<'newest' | 'name' | 'size'>('newest')
   const [adding, setAdding] = useState('')
+  const [review, setReview] = useState<string | null>(null)
+  const [reviewError, setReviewError] = useState('')
   const [added, setAdded] = useState('')
   const [copied, setCopied] = useState('')
   const [favorites, setFavorites] = useState<string[]>(() => readDiscoverList('favorites'))
@@ -166,15 +220,30 @@ export default function DiscoverPage() {
     }
   }
 
-  const handleAdd = async (entry: TorrentCatalogEntry) => {
+  const reviewTracker = (txid: string | null) => {
+    setError('')
+    setReviewError('')
+    setAdded('')
+    setReview(txid)
+  }
+
+  const handleAdd = async (entry: TorrentCatalogEntry, override: string | null = null) => {
     setAdding(entry.infoHash)
     setAdded('')
     setError('')
+    setReviewError('')
     try {
-      await addTorrent(magnet(entry), 'magnet', '')
+      if (override && !(await validateDiscoverTracker(override).catch(() => false))) {
+        setReviewError('Enter a public HTTP(S) tracker that resolves, with no credentials, query, or path other than /announce.')
+        return
+      }
+      await addTorrent(magnet(entry, override ?? entry.tracker), 'magnet', '')
+      setReview(null)
       setAdded(`Added ${entry.name}`)
     } catch (reason) {
-      setError(formatInvokeError(reason, 'Could not add the catalog torrent'))
+      const message = formatInvokeError(reason, 'Could not add the catalog torrent')
+      if (review === entry.txid) setReviewError(message)
+      else setError(message)
     } finally {
       setAdding('')
     }
@@ -264,7 +333,7 @@ export default function DiscoverPage() {
       </div>
 
       {error && (
-        <p className="text-xs text-red-400" data-testid="discover-error">
+        <p role="alert" className="text-xs text-red-400" data-testid="discover-error">
           {error}
         </p>
       )}
@@ -316,6 +385,16 @@ export default function DiscoverPage() {
                       <span>publisher unknown</span>
                     )}
                     <AvailabilityBadge entry={entry} />
+                    {entry.tracker && (
+                      <button
+                        type="button"
+                        className="text-vtorrent-300 hover:underline"
+                        disabled={!!adding || review === entry.txid}
+                        onClick={() => reviewTracker(entry.txid)}
+                      >
+                        Use another tracker
+                      </button>
+                    )}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -374,14 +453,28 @@ export default function DiscoverPage() {
                   <button
                     type="button"
                     className="btn-primary text-xs flex items-center gap-1"
-                    onClick={() => void handleAdd(entry)}
-                    disabled={adding === entry.infoHash}
+                    onClick={() => {
+                      reviewTracker(entry.tracker ? null : entry.txid)
+                      if (entry.tracker) void handleAdd(entry)
+                    }}
+                    disabled={!!adding || review === entry.txid}
                   >
                     <Plus size={11} />
                     {adding === entry.infoHash ? 'Adding…' : 'Add'}
                   </button>
                 </div>
               </div>
+              {review === entry.txid && (
+                <>
+                  <TrackerReview
+                    busy={!!adding}
+                    replacing={!!entry.tracker}
+                    cancel={() => reviewTracker(null)}
+                    add={tracker => void handleAdd(entry, tracker)}
+                  />
+                  {reviewError && <p role="alert" className="mt-2 text-xs text-red-400">{reviewError}</p>}
+                </>
+              )}
             </li>
           ))}
         </ul>
