@@ -234,6 +234,11 @@ claim more than the shipped code.
   before publishing. Downloaders may find no peers on public testnet because
   DHT is disabled there. Existing typed listings remain readable. The indexer
   skips the older untyped layout.
+  For this profile, publish a plain eligible tracker when a new downloader
+  needs a first peer. A listing with a stripped token URL cannot supply one
+  by itself. The next Discover change should explain this before adding the
+  magnet and offer a way to supply a working source locally. Keep credentialed
+  URLs out of public listings. Peer exchange needs an existing connection.
 - Version 2 announcements reserve two bytes for category and flags, leaving 43
   bytes for the name. Version 1 records still show, with category `other` and an
   unknown publisher.
@@ -470,6 +475,32 @@ claim more than the shipped code.
   race/error handling, settlement-failure notice, port-mapping notices and
   preference, sequential toggle, move action, SelectField reset/viewport
   placement/live repositioning, and the full desktop session shape.
+- [Two-client discovery test](../scripts/test-torrent-discovery.sh): on Linux,
+  run `scripts/test-torrent-discovery.sh` with `iproute2`, `unshare`, user
+  namespaces, cached Cargo dependencies and a root `Cargo.lock` matching
+  `release/Cargo.lock`. The script gives a disposable network namespace only
+  loopback, with a literal tracker address assigned to it. Public endpoint
+  validation stays on. The ignored test runs alone because DHT settings are
+  process-wide.
+  - Two RPC clients in one process use distinct synthetic wallets, data
+    directories and chains. A registers verified data, reviews the tracker and
+    signs a listing. The fixture passes blocks directly to B and invokes the
+    catalog indexer. B reads the listing with zero balance and constructs a
+    magnet from the returned fields.
+  - With a one-hour minimum age and old fixture blocks, the test compares
+    torrent admission and chat eligibility at 0, 99.99, 100 and 100.01 VTR.
+    The token-only tracker stays out of the signed listing and the magnet.
+    Even above the threshold, the resulting session cannot find a first peer.
+  - With a plain tracker at exactly 100 VTR, B receives part of a 512 KiB
+    file. A stops serving and the tracker returns HTTP 503 on retry. Once
+    both return, the same session must finish, match the original bytes and
+    register for seeding. The incentive worker submits one payment to a
+    local channel. The fixture checks the recipient, the amount, pending
+    status at five confirmations, settlement at six and one budget charge.
+    The trackerless case must incur no charge.
+  - This exercises in-process HTTP routes and real TCP transfers. It does
+    not drive the Discover UI, relay blocks over P2P, test an installed
+    client, or establish that trackerless downloads work on public testnet.
 - `cargo test -p vtorrent-torrent --test live_swarm` — a real seeder listener, a
   local HTTP tracker, and the real engine over TCP. A 50,000-byte torrent is
   downloaded, SHA-verified, written to disk, and the session reaches `Seeding`

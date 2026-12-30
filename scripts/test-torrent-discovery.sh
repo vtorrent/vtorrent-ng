@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+export PATH="$HOME/.install-action/bin:$PATH"
+export TMPDIR="$PWD/target/test-tmp" TMP="$PWD/target/test-tmp" TEMP="$PWD/target/test-tmp"
+mkdir -p "$TMPDIR"
+state=$(mktemp -d "$TMPDIR/discovery.XXXXXXXX")
+trap 'rm -f "$state/result"; rmdir "$state" 2>/dev/null || true' EXIT
+export VTORRENT_TOTP_STATE_DIR="$state"
+cmp release/Cargo.lock Cargo.lock
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+export NO_PROXY='*' no_proxy='*'
+# A literal address on lo exercises the public tracker policy without an uplink.
+unshare -Urn bash -ec '
+    ip link set lo up
+    ip addr add 9.9.9.9/32 dev lo
+    test -z "$(ip route show default)"
+    exec cargo test --offline --locked -p vtorrent-rpc --lib -- \
+        --ignored --exact server::server_tests::discovery::publish_discover_and_recover
+' | tee "$state/result"
+grep -q '^test result: ok. 1 passed; 0 failed;' "$state/result"

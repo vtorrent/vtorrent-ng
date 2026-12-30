@@ -7,6 +7,8 @@ use axum::{
 use tower::ServiceExt; // for `oneshot`
 
 mod cpfp;
+#[cfg(target_os = "linux")]
+mod discovery;
 
 async fn get(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
     let response = app

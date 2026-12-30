@@ -2632,14 +2632,14 @@ pub async fn create_cold_stake(
 }
 
 #[cfg(test)]
-mod holding_tests {
+pub(crate) mod holding_tests {
     use super::*;
     use vtorrent_node::block::{Block, BlockHeader, Transaction, TxInput, TxOutput, TxType};
     use vtorrent_node::chain::Chain;
     use vtorrent_node::consensus::compute_stake_modifier;
     use vtorrent_node::genesis::GENESIS_BITS;
 
-    fn coinbase_block(
+    pub(crate) fn coinbase_block(
         prev_hash: [u8; 32],
         prev_stake_modifier: u64,
         height: u32,
