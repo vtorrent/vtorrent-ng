@@ -9,8 +9,8 @@ pub(super) struct Key {
     pub size: u64,
 }
 
-#[derive(Default)]
-pub(super) struct Cache(pub Vec<Grant>);
+#[derive(Default, Clone)]
+pub(super) struct Cache(std::sync::Arc<std::sync::Mutex<Vec<Grant>>>);
 
 #[derive(Clone, Copy)]
 pub(super) struct Grant {
@@ -19,18 +19,21 @@ pub(super) struct Grant {
     generation: u128,
 }
 impl Cache {
-    pub fn insert(&mut self, key: Key, now: u64) {
-        let generation = self
-            .select(Some(key.tx), now)
-            .filter(|old| old.key == key)
+    pub fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+    pub fn insert(&self, key: Key, now: u64) {
+        let mut entries = self.0.lock().unwrap();
+        let generation = entries
+            .iter()
+            .find(|old| old.key == key && old.until > now)
             .map(|old| old.generation)
             .unwrap_or_else(rand::random);
-        self.0
-            .retain(|old| old.key.tx != key.tx && old.key.hash != key.hash && old.until > now);
-        if self.0.len() == 256 {
-            self.0.remove(0);
+        entries.retain(|old| old.key.tx != key.tx && old.key.hash != key.hash && old.until > now);
+        if entries.len() == 256 {
+            entries.remove(0);
         }
-        self.0.push(Grant {
+        entries.push(Grant {
             key,
             until: now + 600,
             generation,
@@ -38,12 +41,16 @@ impl Cache {
     }
     pub fn select(&self, tx: Option<[u8; 32]>, now: u64) -> Option<Grant> {
         self.0
+            .lock()
+            .unwrap()
             .iter()
             .find(|entry| Some(entry.key.tx) == tx && entry.until > now)
             .copied()
     }
-    pub fn reconcile(&mut self, catalog: &[Key], enabled: bool) {
+    pub fn reconcile(&self, catalog: &[Key], enabled: bool) {
         self.0
+            .lock()
+            .unwrap()
             .retain(|entry| enabled && catalog.contains(&entry.key));
     }
     pub fn valid(&self, queued: Grant, now: u64) -> bool {
@@ -129,7 +136,7 @@ pub(super) async fn canonical(state: &AppState) -> Vec<Key> {
 
 #[test]
 fn renewal_cannot_extend_a_queued_add() {
-    let mut cache = Cache::default();
+    let cache = Cache::default();
     let key = Key {
         block: [0; 32],
         tx: [0; 32],
@@ -158,7 +165,7 @@ fn renewal_cannot_extend_a_queued_add() {
         let pending = cache.select(Some(key.tx), 601).unwrap();
         cache.reconcile(&rows, enabled);
         cache.reconcile(&[key], true);
-        assert!(cache.0.is_empty());
+        assert_eq!(cache.len(), 0);
         cache.insert(key, 602);
         assert!(!cache.valid(pending, 602));
     }
@@ -166,7 +173,7 @@ fn renewal_cannot_extend_a_queued_add() {
 
 #[test]
 fn expiry_and_eviction() {
-    let mut cache = Cache::default();
+    let cache = Cache::default();
     let key = Key {
         block: [0; 32],
         tx: [0; 32],
@@ -183,6 +190,6 @@ fn expiry_and_eviction() {
         other.hash[..2].copy_from_slice(&n.to_be_bytes());
         cache.insert(other, 1);
     }
-    assert_eq!(cache.0.len(), 256);
+    assert_eq!(cache.len(), 256);
     assert!(cache.select(Some(key.tx), 1).is_none());
 }

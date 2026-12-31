@@ -438,7 +438,11 @@ impl Lab {
                     );
                     self.down.send(direct, request, challenge).await.unwrap();
                 } else {
-                    lease.stop.cancel();
+                    if self.permit.is_some() {
+                        lease.publication.cancel();
+                    } else {
+                        lease.stop.cancel();
+                    }
                     self.down.send(direct, request, challenge).await.unwrap();
                 }
             };

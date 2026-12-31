@@ -51,6 +51,7 @@ impl Ticket {
 }
 
 struct Lease<'a> {
+    publication: &'a CancellationToken,
     ticket: Ticket,
     seed: &'a AppState,
     port: u16,
@@ -76,7 +77,8 @@ impl Lease<'_> {
                 && s.metainfo.info_hash == hash
                 && !s.metainfo.is_private
                 && s.selected_bytes_total == s.metainfo.total_size
-        }) && !self.stop.is_cancelled()
+        }) && !self.publication.is_cancelled()
+            && !self.stop.is_cancelled()
             && !self.listener.is_finished()
     }
 }
@@ -158,7 +160,9 @@ async fn journey_via_neighbor(forward: bool, batches: bool) {
     let tcp = listener.local_addr().unwrap();
     let mut lab = Lab::new(source.path(), tcp).await;
     let (stop, task) = start_seed(&seed, listener).await;
+    let publication = CancellationToken::new();
     let lease = Lease {
+        publication: &publication,
         ticket,
         seed: &seed,
         port: tcp.port(),
@@ -167,6 +171,16 @@ async fn journey_via_neighbor(forward: bool, batches: bool) {
     };
     let cancel = CancellationToken::new();
     assert!(lease.live(ticket.txid).await);
+    if batches && !forward {
+        let revoked = CancellationToken::new();
+        revoked.cancel();
+        let withdrawn = Lease {
+            publication: &revoked,
+            ..lease
+        };
+        assert!(!withdrawn.live(ticket.txid).await);
+        assert!(lease.live(ticket.txid).await);
+    }
     assert!(lab
         .introduce(
             ticket.select(&downloader, Some(txid)).await,
@@ -191,7 +205,14 @@ async fn journey_via_neighbor(forward: bool, batches: bool) {
         .introduce(admitted, &lease, true, &cancelled)
         .await
         .is_none());
-    assert_eq!(lab.counts(), [usize::from(batches && forward), 0, 0]);
+    assert_eq!(
+        lab.counts(),
+        if batches && forward {
+            [2, 1, 0]
+        } else {
+            [0, 0, 0]
+        }
+    );
     let payload = target.path().join("data/sample");
     let sidecar = target.path().join(format!("torrents/{hash}.torrent"));
     assert!(!payload.exists() && !sidecar.exists());
@@ -199,7 +220,11 @@ async fn journey_via_neighbor(forward: bool, batches: bool) {
     assert_eq!(
         lab.counts(),
         if forward {
-            [2 + usize::from(batches), 2, 2]
+            if batches {
+                [4, 3, 2]
+            } else {
+                [2, 2, 2]
+            }
         } else if batches {
             [0, 0, 0]
         } else {

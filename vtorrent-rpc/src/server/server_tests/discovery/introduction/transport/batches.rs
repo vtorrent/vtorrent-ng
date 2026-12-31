@@ -20,6 +20,8 @@ pub(super) struct Permit {
 
 impl Permit {
     pub async fn check(&self, ticket: Ticket) -> Result<(), ()> {
+        self.cache
+            .reconcile(&canonical(&self.state).await, !self.consent.is_cancelled());
         if ticket != self.queued.key.ticket()
             || ticket
                 .select(&self.state, Some(&hex::encode(ticket.txid)))
@@ -152,6 +154,11 @@ async fn hop(
     if stop.is_cancelled() || to.observed(incoming).is_none() {
         return (stats, vec![]);
     }
+    let valid = validated(receiver, &active, &mut stats);
+    (stats, valid)
+}
+
+fn validated(receiver: Receiver, active: &[Key], stats: &mut Stats) -> Vec<(Key, Record)> {
     let mut valid = vec![];
     for r in receiver.finish() {
         if let Some(key) = active.iter().find(|k| k.matches(&r)) {
@@ -161,10 +168,71 @@ async fn hop(
             stats.rejected += 1;
         }
     }
-    (stats, valid)
+    valid
+}
+
+async fn cold_controls(lab: &mut Lab, lease: &Lease<'_>, down: &AppState, record: &Record) {
+    use sha1::{Digest, Sha1};
+    let cold = Cache::default();
+    let now = Instant::now();
+    for suffix in [
+        b"7:privatei1ee".as_slice(),
+        b"7:privatei0e7:privatei0ee",
+        b"7:private1:0e",
+        b"3:url1:xe",
+        b"ee",
+        b"e",
+    ] {
+        let mut bad = record.clone();
+        bad.raw.pop();
+        bad.raw.extend(suffix);
+        let key = Key {
+            tx: bad.tx,
+            block: bad.block,
+            hash: Sha1::digest(&bad.raw).into(),
+            size: super::super::SIZE as u64,
+        };
+        let mut packet = frames(0, &[bad]).pop().unwrap();
+        if suffix == b"e" {
+            packet[78..82].copy_from_slice(&65537_u32.to_be_bytes());
+        }
+        for link in [
+            lab.middle.link(lab.seed.id()).unwrap(),
+            lab.down.link(lab.middle.id()).unwrap(),
+        ] {
+            let mut rx = Receiver::new(link, 0, now);
+            rx.push(link, now, &packet);
+            let accepted = validated(rx, &[key], &mut Stats::default());
+            for (key, _) in &accepted {
+                cold.insert(*key, 0);
+            }
+            assert!(accepted.is_empty());
+            let selected = cold.select(Some(key.tx), 0).map(|grant| grant.key.ticket());
+            assert!(lab
+                .introduce(selected, lease, true, &CancellationToken::new())
+                .await
+                .is_none());
+        }
+    }
+    assert_eq!(lab.counts(), [0; 3]);
+    assert!(lab.down.link(lab.seed.id()).is_none());
+    assert!(down
+        .torrent_sessions
+        .read()
+        .await
+        .list_sessions()
+        .is_empty());
+    assert!(!down.download_dir.read().await.join("sample").exists());
+    assert!(!down
+        .torrent_state_path
+        .as_ref()
+        .unwrap()
+        .with_file_name("torrents")
+        .exists());
 }
 
 struct Schedule<'a> {
+    publication: &'a CancellationToken,
     relay: &'a AppState,
     down: &'a AppState,
     cache: Cache,
@@ -173,6 +241,20 @@ struct Schedule<'a> {
 }
 
 impl Schedule<'_> {
+    async fn catalog_changed(&self) {
+        self.cache
+            .reconcile(&canonical(self.down).await, !self.receive.is_cancelled());
+    }
+    fn permit(&self, queued: cache::Grant, tick: u64) -> Permit {
+        Permit {
+            state: self.down.clone(),
+            cache: self.cache.clone(),
+            queued,
+            consent: self.receive.clone(),
+            start: Instant::now(),
+            tick,
+        }
+    }
     async fn tick(&mut self, lab: &mut Lab, now: u64, records: &[Record]) -> [Stats; 2] {
         let round = now / 60;
         let (first, verified) = hop(
@@ -181,7 +263,7 @@ impl Schedule<'_> {
             round,
             records,
             self.relay,
-            &CancellationToken::new(),
+            self.publication,
         )
         .await;
         let outgoing: Vec<_> = verified
@@ -201,8 +283,7 @@ impl Schedule<'_> {
         for (key, _) in received {
             self.cache.insert(key, now);
         }
-        self.cache
-            .reconcile(&canonical(self.down).await, !self.receive.is_cancelled());
+        self.catalog_changed().await;
         [first, second]
     }
 }
@@ -233,8 +314,10 @@ impl Lab {
         assert!(publish(lease, &[]).await.is_empty());
         let records = publish(lease, &consent).await;
         assert_eq!(records.len(), 2);
+        cold_controls(self, lease, down, &records[1]).await;
         let selected = hex::decode(txid).unwrap().try_into().unwrap();
         let mut feed = Schedule {
+            publication: lease.publication,
             relay: &relay,
             down,
             cache: Cache::default(),
@@ -244,7 +327,7 @@ impl Lab {
         assert!(feed.cache.select(Some(selected), 0).is_none());
         let first = feed.tick(self, 0, &records).await;
         assert_eq!(first[0].records.len(), 2);
-        assert_eq!(feed.cache.0.len(), if forward { 2 } else { 0 });
+        assert_eq!(feed.cache.len(), if forward { 2 } else { 0 });
         assert_eq!(
             feed.tick(self, 59, &records).await,
             [Stats::default(), Stats::default()]
@@ -285,19 +368,44 @@ impl Lab {
         .await;
         assert_eq!(direct.rejected, 3);
         assert!(accepted.is_empty());
-        eprintln!("batch rounds=5 first_frames={} first_bytes={} forwarded_frames={} forwarded_bytes={} cached={} rejected_per_hop=3 (private, block mismatch, trailing data)",first[0].frames,first[0].bytes,first[1].frames,first[1].bytes,feed.cache.0.len());
+        eprintln!("batch rounds=5 first_frames={} first_bytes={} forwarded_frames={} forwarded_bytes={} cached={} rejected_per_hop=3 (private, block mismatch, trailing data)",first[0].frames,first[0].bytes,first[1].frames,first[1].bytes,feed.cache.len());
         if !forward {
             return None;
         }
         assert_eq!(first[0], first[1]);
+        let raw = format!(
+            "magnet:?xt=urn:btih:{}&dn=second",
+            hex::encode(keys[0].hash)
+        );
+        let id = super::super::access(down, 100 * super::super::COIN, &raw)
+            .await
+            .unwrap();
+        crate::handlers::torrent::pause_torrent_session(down, &id)
+            .await
+            .unwrap();
+        assert_eq!(self.counts(), [0; 3]);
+        assert!(down
+            .torrent_sessions
+            .read()
+            .await
+            .get_session(&id)
+            .unwrap()
+            .peers
+            .is_empty());
         let queued = feed.cache.select(Some(selected), 420)?;
+        self.permit = Some(feed.permit(queued, 420));
+        let old = Some(queued.key.ticket());
         let mut switched = down.clone();
         switched.public_testnet = false;
         assert!(canonical(&switched).await.is_empty());
         let saved = down.torrent_catalog.read().await.clone();
         let height = saved.entries.iter().map(|e| e.block_height).min().unwrap();
         crate::handlers::torrent_catalog::rollback_catalog(down, height).await;
-        feed.cache.reconcile(&canonical(down).await, true);
+        feed.catalog_changed().await;
+        assert!(self
+            .introduce(old, lease, true, &CancellationToken::new())
+            .await
+            .is_none());
         for h in height..=saved.last_height {
             let block = down
                 .chain
@@ -313,37 +421,74 @@ impl Lab {
                 &block.transactions,
             )
             .await;
+            feed.catalog_changed().await;
         }
         assert!(!feed.cache.valid(queued, 420));
+        assert!(self
+            .introduce(old, lease, true, &CancellationToken::new())
+            .await
+            .is_none());
         assert_eq!(feed.tick(self, 420, &records).await, first);
         assert!(!feed.cache.valid(queued, 420));
+        assert!(self
+            .introduce(old, lease, true, &CancellationToken::new())
+            .await
+            .is_none());
+        assert_eq!(self.counts(), [0; 3]);
         feed.receive.cancel();
         assert_eq!(feed.tick(self, 480, &records).await[1].frames, 0);
-        assert!(feed.cache.0.is_empty());
+        assert_eq!(feed.cache.len(), 0);
         feed.receive = CancellationToken::new();
         assert_eq!(feed.tick(self, 540, &records).await, first);
         let queued = feed.cache.select(Some(selected), 540)?;
         feed.forward = false;
         assert_eq!(feed.tick(self, 600, &records).await[1].frames, 0);
         assert!(feed.cache.valid(queued, 600));
-        let mut permit = Permit {
-            state: down.clone(),
-            cache: feed.cache,
-            queued,
-            consent: feed.receive,
-            start: Instant::now(),
-            tick: 1140,
-        };
+        let permit = feed.permit(queued, 600);
         let ticket = queued.key.ticket();
+        assert!(feed.permit(queued, 1140).check(ticket).await.is_err());
+        let saved = down.torrent_catalog.read().await.clone();
+        down.torrent_catalog
+            .write()
+            .await
+            .entries
+            .iter_mut()
+            .find(|e| e.txid == txid)
+            .unwrap()
+            .txid = "00".repeat(32);
+        feed.catalog_changed().await;
+        *down.torrent_catalog.write().await = saved;
+        feed.catalog_changed().await;
         assert!(permit.check(ticket).await.is_err());
-        permit.tick = 600;
-        self.permit = Some(permit);
+        feed.forward = true;
+        assert_eq!(feed.tick(self, 660, &records).await, first);
+        assert!(permit.check(ticket).await.is_err());
+        let renewed = feed.cache.select(Some(selected), 660)?;
+        self.permit = Some(feed.permit(renewed, 660));
+        feed.forward = false;
         let admitted = ticket.select(down, Some(txid)).await;
         assert!(self
             .introduce(admitted, lease, feed.forward, &CancellationToken::new())
             .await
             .is_none());
         assert_eq!(self.counts(), [1, 0, 0]);
+        let revoked = CancellationToken::new();
+        revoked.cancel();
+        let withdrawn = Lease {
+            publication: &revoked,
+            ..*lease
+        };
+        feed.publication = &revoked;
+        assert_eq!(
+            feed.tick(self, 720, &records).await,
+            [Stats::default(), Stats::default()]
+        );
+        assert!(publish(&withdrawn, &consent).await.is_empty());
+        assert!(self
+            .introduce(admitted, &withdrawn, true, &CancellationToken::new())
+            .await
+            .is_none());
+        assert_eq!(self.counts(), [2, 1, 0]);
         admitted
     }
 }
