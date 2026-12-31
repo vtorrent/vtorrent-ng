@@ -230,20 +230,43 @@ async fn journey_via_neighbor(forward: bool) {
         assert!(session.incentive_accounts.is_empty());
         assert_eq!(registry.accepts.load(Ordering::Relaxed), 0);
         assert!(!payload.exists() && !sidecar.exists());
+        lab.interrupted(ticket).await;
+        let mut stopped = Lab::new(target.path(), tcp).await;
+        let attempt = stopped
+            .introduce(admitted, &lease, true, &cancel)
+            .await
+            .unwrap();
+        stopped.downloader().shutdown();
+        assert!(!(attempt.current)());
+        assert!(lease.live(ticket.txid).await);
         let seed_id = registry
             .public_metadata_session(&ticket.hash)
             .await
             .unwrap();
         let meta = Metainfo::from_bytes(&original).unwrap();
         let dir = seed.download_dir.read().await.clone();
-        registry.register(seed_id, meta, dir, None).await;
+        registry
+            .register(seed_id.clone(), meta.clone(), dir.clone(), None)
+            .await;
         assert!(!lease.live(ticket.txid).await);
         assert!(lab
             .introduce(admitted, &lease, true, &cancel)
             .await
             .is_none());
-        assert_eq!(lab.counts(), [2, 1, 0]);
+        assert_eq!(lab.counts(), [3, 1, 0]);
         assert_eq!(registry.accepts.load(Ordering::Relaxed), 0);
+        registry
+            .register(
+                seed_id,
+                meta,
+                dir,
+                Some(
+                    vtorrent_torrent::metainfo::info_dict_bytes(&original)
+                        .unwrap()
+                        .to_vec(),
+                ),
+            )
+            .await;
     }
     drop(sessions);
     if !forward {
@@ -255,6 +278,11 @@ async fn journey_via_neighbor(forward: bool) {
             &target,
         ))
         .await;
+        let attempt = lab
+            .introduce(admitted, &lease, true, &cancel)
+            .await
+            .unwrap();
+        controls::stale_payload(&downloader, &lab, attempt, &id, &registry, target.path()).await;
     }
     stop.cancel();
     assert!(!lease.live(ticket.txid).await);

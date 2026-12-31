@@ -210,23 +210,27 @@ impl Node {
             Message::Candidate(self.id(), self.overlay.local_addr),
         )
         .await?;
-        let (direct, challenge) = self.next().await?;
-        let Message::Challenge(nonce) = challenge.message else {
-            return Err(());
-        };
-        let expected = Pending {
-            link: self.link(requester).ok_or(())?,
-            request,
-            until,
-        };
-        if !expected.matches(Instant::now(), direct, challenge)
-            || !lease.live(request.listing).await
-            || self.observed(via).is_none()
-        {
-            return Err(());
+        loop {
+            let (direct, challenge) = timeout_at(until, self.next()).await.map_err(|_| ())??;
+            if Instant::now() >= until || self.observed(via).is_none() {
+                return Err(());
+            }
+            let Message::Challenge(nonce) = challenge.message else {
+                continue;
+            };
+            if direct.0 != requester || challenge.request != request {
+                continue;
+            }
+            if !lease.live(request.listing).await
+                || self.observed(via).is_none()
+                || Instant::now() >= until
+            {
+                return Err(());
+            }
+            return self
+                .send(direct, request, Message::Confirm(nonce, lease.port))
+                .await;
         }
-        self.send(direct, request, Message::Confirm(nonce, lease.port))
-            .await
     }
 
     async fn lookup(
@@ -393,6 +397,21 @@ impl Lab {
                         .send(provider, request, challenge)
                         .await
                         .unwrap();
+                    tokio::task::yield_now().await;
+                    self.down.send(direct, request, challenge).await.unwrap();
+                    let pending = Pending {
+                        link: direct,
+                        request,
+                        until,
+                    };
+                    let Message::Challenge(nonce) = challenge else {
+                        unreachable!()
+                    };
+                    assert_eq!(
+                        self.down.reply(pending).await,
+                        Ok(Message::Confirm(nonce, lease.port))
+                    );
+                    self.down.send(direct, request, challenge).await.unwrap();
                 } else {
                     lease.stop.cancel();
                     self.down.send(direct, request, challenge).await.unwrap();
@@ -403,14 +422,42 @@ impl Lab {
             })
             .await
             .unwrap();
-            assert!(result.is_err());
+            assert_eq!(result.is_ok(), wrong_identity);
+            if wrong_identity {
+                assert_eq!(self.seed.next().await.unwrap().1.message, challenge);
+            }
             self.middle.send(provider, request, forward).await.unwrap();
             assert!(timeout_at(until, self.seed.offer(via, lease, until))
                 .await
                 .unwrap()
                 .is_err());
         }
-        assert_eq!(self.seed.sent, initial + 2);
+        assert_eq!(self.seed.sent, initial + 3);
+    }
+
+    pub async fn interrupted(&mut self, ticket: Ticket) {
+        let via = self.down.link(self.middle.id()).unwrap();
+        let token = CancellationToken::new();
+        let pending = token.run_until_cancelled(self.down.lookup(
+            via,
+            ticket,
+            &self.sockets,
+            Instant::now() + WINDOW,
+        ));
+        let interrupt = async {
+            assert_eq!(
+                self.middle.next().await.unwrap().1.message,
+                Message::Request
+            );
+            token.cancel();
+        };
+        let (result, ()) = tokio::join!(pending, interrupt);
+        assert!(result.is_none());
+        assert!(self.down.link(self.seed.id()).is_none());
+    }
+
+    pub fn downloader(&self) -> Overlay {
+        self.down.overlay.clone()
     }
 
     pub async fn introduce(

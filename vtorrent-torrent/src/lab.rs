@@ -19,8 +19,8 @@ pub(crate) fn current() -> Option<Arc<Attempt>> {
     ACTIVE.try_with(Clone::clone).ok().flatten()
 }
 
-pub async fn scope<T>(attempt: Option<Attempt>, run: impl Future<Output = T>) -> T {
-    ACTIVE.scope(attempt.map(Arc::new), run).await
+pub fn scope<T>(attempt: Option<Attempt>, run: impl Future<Output = T>) -> impl Future<Output = T> {
+    ACTIVE.scope(attempt.map(Arc::new), Box::pin(run))
 }
 
 pub(crate) fn inherit<T>(task: impl Future<Output = T>) -> impl Future<Output = T> {

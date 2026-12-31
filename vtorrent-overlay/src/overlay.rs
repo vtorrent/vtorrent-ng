@@ -182,6 +182,9 @@ impl Overlay {
 
     #[cfg(feature = "test-util")]
     pub fn observed_for_test(&self, node_id: &str, connection: ConnectionId) -> Option<SocketAddr> {
+        if *self.shutdown_tx.borrow() {
+            return None;
+        }
         self.puncher.observed(node_id, connection)
     }
 

@@ -1,8 +1,57 @@
 use super::*;
+use std::sync::atomic::AtomicUsize;
 use vtorrent_torrent::{
     lab::{scope, Attempt},
     metainfo::{info_dict_bytes, MagnetLink},
 };
+
+pub(super) async fn stale_payload(
+    b: &AppState,
+    lab: &Lab,
+    mut attempt: Attempt,
+    id: &str,
+    registry: &SeederRegistry,
+    path: &Path,
+) {
+    let before = registry.accepts.load(Ordering::Relaxed);
+    let checks = Arc::new(AtomicUsize::new(0));
+    let calls = checks.clone();
+    let overlay = lab.downloader();
+    let current = attempt.current;
+    attempt.current = Arc::new(move || {
+        if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+            overlay.shutdown();
+        }
+        current()
+    });
+    let sidecar = path.join("public.torrent");
+    let run = vtorrent_torrent::engine::run_engine(
+        id.to_owned(),
+        b.torrent_sessions.clone(),
+        path.join("public"),
+        22630,
+        b.torrent_limits.clone(),
+        b.seed_ratio_target.clone(),
+        attempt.cancel.clone(),
+        None,
+        Some(sidecar.clone()),
+    );
+    timeout(Duration::from_secs(15), scope(Some(attempt), run))
+        .await
+        .unwrap();
+    assert!(sidecar.exists());
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
+    assert_eq!(registry.accepts.load(Ordering::Relaxed), before + 1);
+    assert_eq!(
+        b.torrent_sessions
+            .read()
+            .await
+            .get_session(id)
+            .unwrap()
+            .bytes_downloaded,
+        0
+    );
+}
 
 pub(super) async fn hostile_metadata(
     seed: &AppState,
