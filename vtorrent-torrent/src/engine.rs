@@ -563,6 +563,8 @@ impl PeerConnection {
         our_peer_id: [u8; 20],
         mode: crate::mse::MseMode,
     ) -> Result<Self> {
+        #[cfg(feature = "test-util")]
+        crate::lab::guard(addr, info_hash)?;
         let stream = tokio::time::timeout(PEER_CONNECT_TIMEOUT, TcpStream::connect(addr))
             .await
             .map_err(|_| TorrentError::PeerWireError("peer connect timed out".into()))?
@@ -576,6 +578,8 @@ impl PeerConnection {
                 Err(_) if mode == crate::mse::MseMode::Prefer => {
                     // The peer did not complete MSE. Reconnect and use the
                     // plaintext handshake.
+                    #[cfg(feature = "test-util")]
+                    crate::lab::guard(addr, info_hash)?;
                     let stream =
                         tokio::time::timeout(PEER_CONNECT_TIMEOUT, TcpStream::connect(addr))
                             .await
@@ -899,6 +903,16 @@ pub async fn run_engine(
         }
     }
 
+    #[cfg(feature = "test-util")]
+    if trackers.is_empty()
+        && peers.is_empty()
+        && !crate::dht::dht_enabled()
+        && !metainfo.is_private
+        && metainfo.pieces.is_empty()
+    {
+        peers.extend(crate::lab::peer(metainfo.info_hash));
+    }
+
     // If this is a magnet link (no pieces), fetch the info dict from a peer.
     let mut metainfo = metainfo;
     if metainfo.pieces.is_empty() {
@@ -927,6 +941,10 @@ pub async fn run_engine(
                     return;
                 };
                 if let Ok(Some((full, raw_torrent))) = fetched {
+                    #[cfg(feature = "test-util")]
+                    if full.is_private && crate::lab::current().is_some() {
+                        continue;
+                    }
                     if let Some(path) = metadata_path.as_ref() {
                         if let Err(error) = write_metadata_sidecar(path, &raw_torrent).await {
                             tracing::warn!("Could not persist fetched torrent metadata: {error}");
@@ -1093,6 +1111,8 @@ pub async fn run_engine(
     // samples; discovered addresses go through this bounded channel to the
     // supervisor, which validates and deduplicates them before spawning.
     let pex_enabled = !shared_metainfo.is_private;
+    #[cfg(feature = "test-util")]
+    let pex_enabled = pex_enabled && crate::lab::current().is_none();
     let known_peers: Arc<StdMutex<HashSet<SocketAddr>>> = Arc::new(StdMutex::new(HashSet::new()));
     let (pex_tx, mut pex_rx) = mpsc::channel(MAX_PEX_QUEUE);
     let pool = PeerPool {
@@ -1306,9 +1326,12 @@ impl PeerPool {
         let mut context = self.template.clone();
         context.task_id = task_id;
         self.active_tasks.fetch_add(1, Ordering::Relaxed);
-        tasks.spawn(async move {
+        let task = async move {
             run_peer_task(address, context).await;
-        });
+        };
+        #[cfg(feature = "test-util")]
+        let task = crate::lab::inherit(task);
+        tasks.spawn(task);
     }
 
     fn task_finished(&self) {

@@ -205,11 +205,29 @@ impl SeedTorrent {
 /// Torrents this node will serve to inbound peers.
 #[derive(Default)]
 pub struct SeederRegistry {
+    #[cfg(feature = "test-util")]
+    pub accepts: std::sync::atomic::AtomicUsize,
     entries: RwLock<HashMap<[u8; 20], Arc<SeedTorrent>>>,
     port_mapping: Arc<RwLock<PortMappingStatus>>,
 }
 
 impl SeederRegistry {
+    #[cfg(feature = "test-util")]
+    pub async fn public_metadata_session(&self, hash: &[u8; 20]) -> Option<String> {
+        let entry = self.get(hash).await?;
+        let info = entry.info_dict.as_ref()?;
+        if entry.cancel.is_cancelled()
+            || entry.metainfo.is_private
+            || info.is_empty()
+            || info.len() > 64 * 1024 * 1024
+        {
+            return None;
+        }
+        let bytes = [b"d4:info".as_slice(), info.as_slice(), b"e"].concat();
+        let parsed = Metainfo::from_bytes(&bytes).ok()?;
+        (!parsed.is_private && parsed.info_hash == *hash).then(|| entry.session_id.clone())
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -584,6 +602,11 @@ pub async fn run_seeder(
                 continue;
             }
         };
+        #[cfg(feature = "test-util")]
+        state
+            .registry
+            .accepts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if !tracker_target_allowed_with(addr.ip(), crate::tracker::private_targets_allowed()) {
             tracing::debug!(peer = %addr, "Refusing inbound torrent peer by address policy");
             drop(permit);

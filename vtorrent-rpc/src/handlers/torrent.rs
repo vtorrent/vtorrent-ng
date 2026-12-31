@@ -713,6 +713,11 @@ async fn tracker_port(state: &AppState) -> u16 {
     )
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static INTRODUCTION: std::cell::RefCell<Option<vtorrent_torrent::lab::Attempt>>;
+}
+
 /// Spawn the download/seed engine for a session and register it with the
 /// inbound seeder when it completes. Shared by the daemon RPC and the desktop
 /// Tauri commands so pause/resume/add all use the same completion path.
@@ -792,6 +797,8 @@ pub async fn spawn_torrent_engine(
     let state_for_metadata = state.clone();
     let sid = session_id.clone();
     let engine_sessions = Arc::clone(&sessions);
+    #[cfg(test)]
+    let mut introduction = INTRODUCTION.try_with(|slot| slot.take()).ok().flatten();
     state.torrent_tasks.spawn(async move {
         if cancel.is_cancelled() || state_for_metadata.torrent_tasks.is_closed() {
             return;
@@ -878,6 +885,14 @@ pub async fn spawn_torrent_engine(
                 cancel.clone(),
                 local_wif.clone(),
                 metadata_path.clone(),
+            );
+            #[cfg(test)]
+            let run = vtorrent_torrent::lab::scope(
+                introduction.take().map(|mut attempt| {
+                    attempt.cancel = cancel.clone();
+                    attempt
+                }),
+                run,
             );
             if state_for_metadata.vtr_min_holding_sats > 0 {
                 tokio::select! {

@@ -153,6 +153,38 @@ impl Overlay {
         Self::start_bound(config, keypair, Arc::new(socket)).await
     }
 
+    #[cfg(all(feature = "test-util", target_os = "linux"))]
+    pub async fn start_namespace_for_test(
+        socket: UdpSocket,
+        key_file: PathBuf,
+    ) -> Result<(Self, mpsc::Receiver<OverlayEvent>)> {
+        let addr = socket.local_addr()?;
+        let devices = std::fs::read_to_string("/proc/net/dev")?;
+        if !devices
+            .lines()
+            .skip(2)
+            .map(|line| line.split(':').next().unwrap_or_default().trim())
+            .eq(["lo"])
+            || addr.port() == 0
+            || !matches!(addr.ip(),std::net::IpAddr::V4(ip) if ip.octets()==[9,9,9,9])
+        {
+            return Err(std::io::Error::other("expected namespace fixture socket").into());
+        }
+        let config = OverlayConfig {
+            advertised_addr: Some(addr),
+            listen_port: addr.port(),
+            key_file: Some(key_file),
+            ..Default::default()
+        };
+        let keypair = load_or_generate_keypair(&config.key_file)?;
+        Self::start_bound(config, keypair, Arc::new(socket)).await
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn observed_for_test(&self, node_id: &str, connection: ConnectionId) -> Option<SocketAddr> {
+        self.puncher.observed(node_id, connection)
+    }
+
     async fn start_bound(
         config: OverlayConfig,
         keypair: NodeKeypair,

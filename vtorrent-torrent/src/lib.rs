@@ -14,6 +14,8 @@ pub mod engine;
 pub mod engine_disk;
 pub mod error;
 pub mod incentive;
+#[cfg(feature = "test-util")]
+pub mod lab;
 pub mod limits;
 pub mod metadata;
 pub mod metainfo;

@@ -101,9 +101,16 @@ async fn publish(a: &AppState, tracker: &str, data: &[u8]) -> Value {
         info.extend_from_slice(&Sha1::digest(chunk));
     }
     info.push(b'e');
-    let mut bytes = format!("d8:announce{}:{tracker}4:info", tracker.len()).into_bytes();
+    let mut bytes = if tracker.is_empty() {
+        b"d4:info".to_vec()
+    } else {
+        format!("d8:announce{}:{tracker}4:info", tracker.len()).into_bytes()
+    };
     bytes.extend_from_slice(&info);
     bytes.push(b'e');
+    if tracker.is_empty() {
+        std::fs::write(dir.with_file_name("original.torrent"), &bytes).unwrap();
+    }
     let meta = Metainfo::from_bytes(&bytes).unwrap();
     adopt_existing_torrent(&meta, &dir).await.unwrap();
     let address = a.wallet_change_address.read().await.clone().unwrap();

@@ -1079,6 +1079,17 @@ impl HolePuncher {
         }
     }
 
+    #[cfg(feature = "test-util")]
+    pub(crate) fn observed(&self, node_id: &str, connection: ConnectionId) -> Option<SocketAddr> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .active
+            .get(node_id)
+            .filter(|s| s.id == connection)
+            .map(|s| s.remote_addr)
+    }
+
     pub(crate) fn current(&self, node_id: &str) -> Option<ConnectionId> {
         self.sessions
             .lock()

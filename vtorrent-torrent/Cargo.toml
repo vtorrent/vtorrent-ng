@@ -6,6 +6,9 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+test-util = []
+
 [dependencies]
 vtorrent-core = { path = "../vtorrent-core" }
 bincode = { workspace = true }

@@ -481,6 +481,18 @@ claim more than the shipped code.
   race/error handling, settlement-failure notice, port-mapping notices and
   preference, sequential toggle, move action, SelectField reset/viewport
   placement/live repositioning, and the full desktop session shape.
+- **Mutual neighbor experiment**: `scripts/test-torrent-discovery.sh --introduction`
+  runs a Linux-only test with three authenticated overlay identities. The
+  downloader and seed initially know only their mutual neighbor. The neighbor
+  learns the requested catalog transaction and forwards it once. The seed
+  confirms its torrent port over a new direct overlay link. The downloader
+  then requests metadata and file bytes over TCP. No torrent bytes pass through
+  the neighbor.
+  The fixture checks the original public torrent independently and restricts
+  dialing to prebound test sockets. Neither safeguard has a public equivalent
+  here. The experiment does not enable overlay torrent discovery in the
+  desktop or daemon, prove NAT traversal, or change the need for a first peer
+  on public testnet. See the [design](superpowers/specs/2026-12-30-overlay-mutual-introduction-design.md).
 - [Two-client discovery test](../scripts/test-torrent-discovery.sh): on Linux,
   run `scripts/test-torrent-discovery.sh` with `iproute2`, `unshare`, user
   namespaces, cached Cargo dependencies and a root `Cargo.lock` matching

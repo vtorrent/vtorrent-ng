@@ -54,6 +54,7 @@ tempfile = { workspace = true }
 tracing = "0.1"
 
 [dev-dependencies]
+vtorrent-torrent = { path = "../vtorrent-torrent", features = ["test-util"] }
 sha1 = "0.10"
 tokio-tungstenite = "0.24"
 vtorrent-node = { path = "../vtorrent-node", features = ["test-util"] }
