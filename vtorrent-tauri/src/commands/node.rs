@@ -621,6 +621,10 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
 
     rpc_state.public_testnet = public_testnet;
     rpc_state.regtest = regtest;
+    #[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
+    if let Some(slots) = fixture.as_ref().and_then(|cfg| cfg.max_active_downloads()) {
+        rpc_state.max_active_downloads = slots;
+    }
     rpc_state.chat_data_dir = state
         .app_data_dir
         .lock()

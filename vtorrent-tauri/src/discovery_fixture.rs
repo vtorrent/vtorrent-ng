@@ -2,13 +2,17 @@
 //! on Linux and only active when a private fixture file and namespace are present.
 
 use crate::state::AppState as DesktopState;
+use axum::{extract::RawQuery, http::StatusCode, routing::get, Router};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     net::Ipv4Addr,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU16, AtomicU64, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 use tokio::{
@@ -27,7 +31,7 @@ use vtorrent_node::{
     mempool::Mempool,
 };
 use vtorrent_rpc::{
-    discovery::{execute, Action, Fixture, Settings},
+    discovery::{execute, Action, Fixture, Listing, Settings},
     handlers::{
         torrent::run_torrent_queue_supervisor,
         torrent_catalog::{announce_catalog_with_wif, index_catalog_block, CatalogSelection},
@@ -58,18 +62,45 @@ pub(crate) enum Role {
     Publisher,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Scenario {
+    #[default]
+    Default,
+    Withdraw,
+    Missing,
+    Replace,
+    Expire,
+    Fallback,
+    Queue,
+    Restore,
+    Crash,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Config {
     pub(crate) role: Role,
     pub(crate) stage: u8,
+    #[serde(default)]
+    scenario: Scenario,
     #[serde(default = "default_size")]
     size: usize,
     #[serde(default = "default_slow_upload_bps")]
     slow_upload_bps: u64,
+    #[serde(default)]
+    max_active_downloads: Option<usize>,
+    #[serde(default)]
+    crash_after_bytes: Option<u64>,
     status: PathBuf,
     #[serde(skip)]
     root: PathBuf,
+}
+
+impl Config {
+    pub(crate) fn max_active_downloads(&self) -> Option<usize> {
+        self.max_active_downloads
+    }
 }
 
 fn default_size() -> usize {
@@ -134,6 +165,29 @@ struct RunStatus {
     restored_chain_height: u64,
     download_file_bytes: u64,
     restored_file_bytes: u64,
+    sessions: Vec<SessionSummary>,
+    settings_kib: u8,
+    effective_download_rate: u64,
+    effective_upload_rate: u64,
+    sent: u64,
+    received: u64,
+    withdrawal_verified: bool,
+    round_cancelled: bool,
+    tracker_url: Option<String>,
+    tracker_requests: u64,
+    replacement_txid: Option<String>,
+    evidence_expired: bool,
+    crashed: bool,
+    seed_uploaded_bytes: u64,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionSummary {
+    id: String,
+    info_hash: String,
+    state: String,
+    bytes: u64,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -225,6 +279,15 @@ pub(crate) fn requested() -> Result<Option<Config>, String> {
     if config.slow_upload_bps > 1024 * 1024 {
         return Err("fixture upload limit is above the fixture bound".into());
     }
+    if config
+        .max_active_downloads
+        .is_some_and(|slots| !(1..=8).contains(&slots))
+    {
+        return Err("fixture maxActiveDownloads must be between one and eight".into());
+    }
+    if config.crash_after_bytes.is_some_and(|bytes| bytes == 0) {
+        return Err("fixture crashAfterBytes must be positive".into());
+    }
     validate_namespace()?;
     config.root = parent.to_path_buf();
     Ok(Some(config))
@@ -301,6 +364,73 @@ fn write_status(path: &Path, status: &RunStatus) -> Result<(), String> {
             .map_err(|e| format!("could not protect fixture status: {e}"))?;
     }
     std::fs::rename(&tmp, path).map_err(|e| format!("could not publish fixture status: {e}"))
+}
+
+fn effective_rates(state: &RpcState, settings: &Settings) -> (u64, u64) {
+    let cap = u64::from(settings.kib) * 1024;
+    let download = state.torrent_limits.download_rate();
+    let upload = state.torrent_limits.upload_rate();
+    (
+        if download == 0 {
+            cap
+        } else {
+            cap.min(download)
+        },
+        if upload == 0 { cap } else { cap.min(upload) },
+    )
+}
+
+async fn session_summaries(state: &RpcState) -> Vec<SessionSummary> {
+    state
+        .torrent_sessions
+        .read()
+        .await
+        .list_sessions()
+        .into_iter()
+        .map(|s| SessionSummary {
+            id: s.id.clone(),
+            info_hash: hex::encode(s.metainfo.info_hash),
+            state: format!("{:?}", s.state).to_lowercase(),
+            bytes: s.bytes_downloaded,
+        })
+        .collect()
+}
+
+async fn spawn_local_tracker(
+    seed_port: Arc<AtomicU16>,
+) -> Result<(String, Arc<AtomicU64>, TaskGuard), String> {
+    let listener = TcpListener::bind((IP, 0))
+        .await
+        .map_err(|e| format!("fixture tracker bind: {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("fixture tracker address: {e}"))?;
+    let hits = Arc::new(AtomicU64::new(0));
+    let counter = hits.clone();
+    let route = get(move |RawQuery(_): RawQuery| {
+        let counter = counter.clone();
+        let port = seed_port.clone();
+        async move {
+            counter.fetch_add(1, Ordering::Relaxed);
+            let port = port.load(Ordering::SeqCst);
+            if port == 0 {
+                return (StatusCode::SERVICE_UNAVAILABLE, Vec::new());
+            }
+            let mut body = b"d8:intervali60e5:peers6:".to_vec();
+            body.extend(IP.octets());
+            body.extend(port.to_be_bytes());
+            body.push(b'e');
+            (StatusCode::OK, body)
+        }
+    });
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, Router::new().route("/announce", route)).await;
+    });
+    Ok((
+        format!("http://{addr}/announce"),
+        hits,
+        TaskGuard(Some(task)),
+    ))
 }
 
 fn payload(index: usize, size: usize) -> Vec<u8> {
@@ -624,57 +754,83 @@ async fn run_receiver(
     if stop.is_cancelled() {
         return Ok(());
     }
-    tracing::info!("desktop discovery fixture: funding shared chain");
-    mine(&seed, &store, &states, &seed_script, FUNDED).await?;
-    mine(&live, &store, &states, &app_script, RECEIVER_FUNDING).await?;
+    let scenario = cfg.scenario;
     let mut listings = Vec::new();
-    for (index, name) in FILES.iter().enumerate() {
-        if stop.is_cancelled() {
-            return Ok(());
-        }
-        tracing::info!(name, "desktop discovery fixture: preparing listing");
-        let data = payload(index, cfg.size);
+    if matches!(scenario, Scenario::Restore | Scenario::Fallback) {
         let dir = seed_dir.join("data");
-        let (session_id, meta, _raw) = prepare_torrent(&seed, &dir, name, &data).await?;
-        tracing::info!(name, "desktop discovery fixture: announcing listing");
-        seed.catalog_announce_cooldowns.lock().unwrap().clear();
-        let response = announce_catalog_with_wif(
-            &seed,
-            &meta.info_hash_hex(),
-            name.to_string(),
-            meta.total_size,
-            Some("other"),
-            Some(&CatalogSelection {
-                session_id: session_id.clone(),
-                tracker: None,
-            }),
-            &seed_wif,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        tracing::info!(name, "desktop discovery fixture: mining listing");
-        mine_one_coinbase(&seed, &store, &states, &seed_script).await?;
-        tracing::info!(name, "desktop discovery fixture: listing mined");
-        if stop.is_cancelled() {
-            return Ok(());
+        for (index, name) in FILES.iter().enumerate() {
+            let data = payload(index, cfg.size);
+            let (info_hash, session_id) = if scenario == Scenario::Fallback && index == 0 {
+                let (session_id, meta, _raw) = prepare_torrent(&seed, &dir, name, &data).await?;
+                (meta.info_hash_hex(), session_id)
+            } else {
+                let (meta, _raw) = Metainfo::fixture_single_file(name, &data, PIECE as u64)
+                    .map_err(|e| e.to_string())?;
+                (meta.info_hash_hex(), String::new())
+            };
+            listings.push(ListingSummary {
+                name: name.to_string(),
+                info_hash,
+                txid: String::new(),
+                block_hash: String::new(),
+                block_height: live.chain.lock().await.best_height(),
+                size: cfg.size as u64,
+                expected_sha256: sha256_hex(&data),
+                session_id,
+            });
         }
-        let (block_hash, block_height) = {
-            let chain = live.chain.lock().await;
-            (
-                chain.best_hash().map(hex::encode).unwrap_or_default(),
-                chain.best_height(),
+    } else {
+        tracing::info!("desktop discovery fixture: funding shared chain");
+        mine(&seed, &store, &states, &seed_script, FUNDED).await?;
+        mine(&live, &store, &states, &app_script, RECEIVER_FUNDING).await?;
+        for (index, name) in FILES.iter().enumerate() {
+            if stop.is_cancelled() {
+                return Ok(());
+            }
+            tracing::info!(name, "desktop discovery fixture: preparing listing");
+            let data = payload(index, cfg.size);
+            let dir = seed_dir.join("data");
+            let (session_id, meta, _raw) = prepare_torrent(&seed, &dir, name, &data).await?;
+            tracing::info!(name, "desktop discovery fixture: announcing listing");
+            seed.catalog_announce_cooldowns.lock().unwrap().clear();
+            let response = announce_catalog_with_wif(
+                &seed,
+                &meta.info_hash_hex(),
+                name.to_string(),
+                meta.total_size,
+                Some("other"),
+                Some(&CatalogSelection {
+                    session_id: session_id.clone(),
+                    tracker: None,
+                }),
+                &seed_wif,
             )
-        };
-        listings.push(ListingSummary {
-            name: name.to_string(),
-            info_hash: meta.info_hash_hex(),
-            txid: response.txid,
-            block_hash,
-            block_height,
-            size: cfg.size as u64,
-            expected_sha256: sha256_hex(&data),
-            session_id: session_id.clone(),
-        });
+            .await
+            .map_err(|e| e.to_string())?;
+            tracing::info!(name, "desktop discovery fixture: mining listing");
+            mine_one_coinbase(&seed, &store, &states, &seed_script).await?;
+            tracing::info!(name, "desktop discovery fixture: listing mined");
+            if stop.is_cancelled() {
+                return Ok(());
+            }
+            let (block_hash, block_height) = {
+                let chain = live.chain.lock().await;
+                (
+                    chain.best_hash().map(hex::encode).unwrap_or_default(),
+                    chain.best_height(),
+                )
+            };
+            listings.push(ListingSummary {
+                name: name.to_string(),
+                info_hash: meta.info_hash_hex(),
+                txid: response.txid,
+                block_hash,
+                block_height,
+                size: cfg.size as u64,
+                expected_sha256: sha256_hex(&data),
+                session_id: session_id.clone(),
+            });
+        }
     }
     status.listings = listings.clone();
     status.expected_file = Some(FILES[0].to_string());
@@ -690,14 +846,43 @@ async fn run_receiver(
     let listener = TcpListener::bind((IP, 0))
         .await
         .map_err(|e| format!("fixture listener bind: {e}"))?;
-    let lab = Fixture::start(&cfg.root, states, listener).await?;
+    seed.torrent_limits.set_rates(0, cfg.slow_upload_bps);
+    let lab = Fixture::start(&cfg.root, states.clone(), listener).await?;
+    let seed_port = Arc::new(AtomicU16::new(
+        seed.torrent_announce_port.load(Ordering::Relaxed),
+    ));
+    let mut tracker_hits = None;
+    let _tracker_guard = if scenario == Scenario::Fallback {
+        let (url, hits, guard) = spawn_local_tracker(seed_port).await?;
+        status.tracker_url = Some(url);
+        tracker_hits = Some(hits);
+        Some(guard)
+    } else {
+        None
+    };
     let outcome: Result<(), String> = async {
-        tracing::info!("desktop discovery fixture: configuring sharing consent");
-        configure_seed(&seed, &middle, cfg.slow_upload_bps).await?;
+        if !matches!(
+            scenario,
+            Scenario::Restore | Scenario::Fallback | Scenario::Missing
+        ) {
+            tracing::info!("desktop discovery fixture: configuring sharing consent");
+            configure_seed(&seed, &middle, cfg.slow_upload_bps).await?;
+        }
         tracing::info!("desktop discovery fixture: ready for UI");
         status.phase = "ready".into();
         let _ = write_status(&cfg.status, status);
+        let should_round = matches!(
+            scenario,
+            Scenario::Default
+                | Scenario::Replace
+                | Scenario::Expire
+                | Scenario::Queue
+                | Scenario::Crash
+        );
+        let needs_settlement = scenario == Scenario::Default && cfg.stage == 2;
         let mut round_done = false;
+        let mut verified_since: Option<std::time::Instant> = None;
+        let mut invalidated = false;
         let mut settlement_requested = false;
         let mut settlement_txid: Option<[u8; 32]> = None;
         let mut settlement_blocks = 0u32;
@@ -719,7 +904,7 @@ async fn run_receiver(
             let st = execute(&live, Action::Status)
                 .await
                 .map_err(|e| e.to_string())?;
-            if st.available && !round_done && st.settings.find {
+            if st.available && should_round && !round_done && st.settings.find {
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
@@ -732,9 +917,74 @@ async fn run_receiver(
             status.inbound_seeding = live.torrent_seeder.read().await.is_some();
             status.verified_txids = st.verified.iter().map(|row| row.txid.clone()).collect();
             status.shared_seeds = st.seeds.iter().filter(|row| row.enabled).count();
+            status.settings_kib = st.settings.kib;
+            let (effective_download, effective_upload) = effective_rates(&live, &st.settings);
+            status.effective_download_rate = effective_download;
+            status.effective_upload_rate = effective_upload;
+            status.sent = st.sent;
+            status.received = st.received;
+            if let Some(hits) = &tracker_hits {
+                status.tracker_requests = hits.load(Ordering::Relaxed);
+            }
+            if matches!(scenario, Scenario::Replace | Scenario::Expire)
+                && round_done
+                && !invalidated
+            {
+                if st.verified.is_empty() {
+                    verified_since = None;
+                } else {
+                    let since = *verified_since.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed() >= Duration::from_secs(10) {
+                        if scenario == Scenario::Replace {
+                            let listing = listings
+                                .first()
+                                .ok_or_else(|| "fixture listing missing".to_string())?;
+                            seed.catalog_announce_cooldowns.lock().unwrap().clear();
+                            let response = announce_catalog_with_wif(
+                                &seed,
+                                &listing.info_hash,
+                                listing.name.clone(),
+                                listing.size,
+                                Some("other"),
+                                Some(&CatalogSelection {
+                                    session_id: listing.session_id.clone(),
+                                    tracker: None,
+                                }),
+                                &seed_wif,
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                            mine_one_coinbase(&seed, &store, &states, &seed_script).await?;
+                            status.replacement_txid = Some(response.txid);
+                        } else {
+                            lab.expire_receiver_cache();
+                            status.evidence_expired = true;
+                        }
+                        execute(
+                            &seed,
+                            Action::Settings {
+                                settings: Settings::default(),
+                            },
+                        )
+                        .await?;
+                        invalidated = true;
+                        verified_since = None;
+                    }
+                }
+            }
+            status.sessions = session_summaries(&live).await;
+            status.session_count = status.sessions.len();
+            status.seed_uploaded_bytes = seed
+                .torrent_sessions
+                .read()
+                .await
+                .list_sessions()
+                .into_iter()
+                .find(|s| s.metainfo.info_hash == app_info_hash)
+                .map(|s| s.bytes_uploaded)
+                .unwrap_or(0);
             let session = {
                 let sessions = live.torrent_sessions.read().await;
-                status.session_count = sessions.list_sessions().len();
                 sessions
                     .list_sessions()
                     .into_iter()
@@ -773,7 +1023,18 @@ async fn run_receiver(
                         && sha256_hex(&bytes) == listings[0].expected_sha256;
                 }
             }
-            if cfg.stage == 2
+            if scenario == Scenario::Crash
+                && !status.crashed
+                && cfg
+                    .crash_after_bytes
+                    .is_some_and(|limit| status.download_file_bytes >= limit)
+            {
+                status.phase = "crashed".into();
+                status.crashed = true;
+                let _ = write_status(&cfg.status, status);
+                std::process::abort();
+            }
+            if needs_settlement
                 && status.receiver_seeding
                 && status.receiver_exact
                 && !status.settlement_confirmed
@@ -875,7 +1136,7 @@ async fn run_receiver(
                     }
                 }
             }
-            if cfg.stage == 2 && status.settlement_confirmed {
+            if needs_settlement && status.settlement_confirmed {
                 status.ledger_emitted_total =
                     vtorrent_rpc::incentive::ledger::IncentiveLedger::load(
                         &_data_dir.join("incentive-ledger.json"),
@@ -885,7 +1146,7 @@ async fn run_receiver(
             }
             if status.receiver_seeding
                 && status.receiver_exact
-                && (cfg.stage == 1 || status.settlement_confirmed)
+                && (cfg.stage == 1 || !needs_settlement || status.settlement_confirmed)
             {
                 status.phase = "complete".into();
             } else if status.receiver_session_id.is_some() {
@@ -980,7 +1241,7 @@ async fn run_publisher(
     let listener = TcpListener::bind((IP, 0))
         .await
         .map_err(|e| format!("fixture listener bind: {e}"))?;
-    let lab = Fixture::start(&cfg.root, states, listener).await?;
+    let lab = Fixture::start(&cfg.root, states.clone(), listener).await?;
     let outcome: Result<(), String> = async {
         execute(
             &middle,
@@ -1011,8 +1272,11 @@ async fn run_publisher(
         ))));
         status.phase = "ready".into();
         let _ = write_status(&cfg.status, status);
+        let scenario = cfg.scenario;
         let mut round_done = false;
         let mut receiver_added = false;
+        let mut withdrawal_verified = false;
+        let mut observed_listing: Option<Listing> = None;
         let mut result = Ok(());
         loop {
             if stop.is_cancelled() {
@@ -1041,10 +1305,19 @@ async fn run_publisher(
             };
             status.verified_txids = st.verified.iter().map(|row| row.txid.clone()).collect();
             status.shared_seeds = st.seeds.iter().filter(|row| row.enabled).count();
+            status.settings_kib = st.settings.kib;
+            let (effective_download, effective_upload) = effective_rates(&live, &st.settings);
+            status.effective_download_rate = effective_download;
+            status.effective_upload_rate = effective_upload;
+            status.sent = st.sent;
+            status.received = st.received;
             let seed = st
                 .seeds
                 .iter()
                 .find(|seed| seed.listing.info_hash == info_hash);
+            if let Some(listing) = seed.map(|seed| seed.listing.clone()) {
+                observed_listing = Some(listing);
+            }
             if let Some(row) = status.listings.first_mut() {
                 if let Some(listing) = seed.map(|seed| &seed.listing) {
                     row.txid = listing.txid.clone();
@@ -1059,15 +1332,31 @@ async fn run_publisher(
                 status.expected_file = Some(name.to_string());
                 status.phase = "sharing".into();
                 if !round_done {
+                    let ready_file = cfg.status.with_extension("round-active");
+                    let _ = std::fs::remove_file(&ready_file);
+                    let ready_path = ready_file.clone();
                     let round = tokio::select! {
                         biased;
                         _ = stop.cancelled() => break,
-                        result = lab.round() => result,
+                        result = lab.round_observed(move || {
+                            let _ = std::fs::write(&ready_path, b"ready");
+                        }) => result,
                     };
+                    let _ = std::fs::remove_file(&ready_file);
                     match round {
                         Ok(()) => {
                             round_done = true;
                             status.round_done = true;
+                        }
+                        Err(error)
+                            if scenario == Scenario::Withdraw
+                                && error == "Discovery authorization expired" =>
+                        {
+                            tracing::info!(
+                                "desktop discovery fixture: pending round cancelled: {error}"
+                            );
+                            round_done = true;
+                            status.round_cancelled = true;
                         }
                         Err(error) => {
                             result = Err(error);
@@ -1075,7 +1364,7 @@ async fn run_publisher(
                         }
                     }
                 }
-                if round_done && !receiver_added {
+                if scenario != Scenario::Withdraw && round_done && !receiver_added {
                     let receiver_status = match execute(&receiver, Action::Status).await {
                         Ok(status) => status,
                         Err(error) => {
@@ -1149,7 +1438,54 @@ async fn run_publisher(
                     }
                 }
             }
-            if status.receiver_seeding && status.receiver_exact {
+            status.sessions = session_summaries(&receiver).await;
+            status.session_count = status.sessions.len();
+            if scenario == Scenario::Withdraw
+                && round_done
+                && !withdrawal_verified
+                && status.shared_seeds == 0
+            {
+                let receiver_status = match execute(&receiver, Action::Status).await {
+                    Ok(status) => status,
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
+                };
+                if !receiver_status.verified.is_empty() {
+                    result =
+                        Err("fixture withdrawal occurred after metadata round completed".into());
+                    break;
+                }
+                let Some(listing) = observed_listing.clone() else {
+                    result = Err("fixture withdrawal listing unavailable".into());
+                    break;
+                };
+                let before = receiver.torrent_sessions.read().await.list_sessions().len();
+                if execute(
+                    &receiver,
+                    Action::Add {
+                        listing,
+                        wallet_address: String::new(),
+                        download_dir: None,
+                    },
+                )
+                .await
+                .is_ok()
+                {
+                    result = Err("fixture withdrawn listing was addable".into());
+                    break;
+                }
+                if receiver.torrent_sessions.read().await.list_sessions().len() != before {
+                    result = Err("fixture withdrawn listing created a session".into());
+                    break;
+                }
+                withdrawal_verified = true;
+                status.withdrawal_verified = true;
+            }
+            if scenario == Scenario::Withdraw && withdrawal_verified {
+                status.phase = "withdrawn".into();
+            } else if status.receiver_seeding && status.receiver_exact {
                 status.phase = "complete".into();
             } else if receiver_added {
                 status.phase = "active".into();
@@ -1185,6 +1521,20 @@ mod tests {
             &format!("{devices}  eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"),
             routes
         ));
+    }
+
+    #[test]
+    fn fixture_effective_rates_respect_lower_finite_limits() {
+        let state = RpcState::new();
+        let settings = Settings {
+            share: false,
+            help: false,
+            find: true,
+            kib: 32,
+        };
+        assert_eq!(effective_rates(&state, &settings), (32768, 32768));
+        state.torrent_limits.set_rates(1024, 4096);
+        assert_eq!(effective_rates(&state, &settings), (1024, 4096));
     }
 
     #[test]

@@ -250,7 +250,7 @@ impl Fixture {
             loop {
                 tokio::select! {
                     _=runtime.stop.cancelled()=>break,
-                    _=ticks.tick()=>{if runtime.batch().await.is_err(){for state in &runtime.states{state.discovery.local().last_failure=Some("metadata round failed");}}}
+                    _=ticks.tick()=>{if runtime.batch::<fn()>(None).await.is_err(){for state in &runtime.states{state.discovery.local().last_failure=Some("metadata round failed");}}}
                 }
             }
             for p in &mut runtime.mesh.lock().await.peers {
@@ -265,7 +265,17 @@ impl Fixture {
     }
     /// Drive a scheduled fixture round. Calls within the same minute are ignored.
     pub async fn round(&self) -> Result<(), String> {
-        self.inner.batch().await
+        self.inner.batch::<fn()>(None).await
+    }
+    pub async fn round_observed<F: FnOnce()>(&self, ready: F) -> Result<(), String> {
+        self.inner.batch(Some(ready)).await
+    }
+    pub fn expire_receiver_cache(&self) {
+        self.inner.states[2]
+            .discovery
+            .local()
+            .cache
+            .reconcile(&[], true);
     }
     pub async fn shutdown(mut self) {
         self.inner.stop.cancel();
@@ -351,7 +361,7 @@ impl Network {
         }
         Ok((Link(inbound.0, inbound.1), data))
     }
-    async fn batch(&self) -> Result<(), String> {
+    async fn batch<F: FnOnce()>(&self, ready: Option<F>) -> Result<(), String> {
         let mut m = self.mesh.lock().await;
         let versions = self.generations();
         if !self.enabled(versions)
@@ -393,6 +403,12 @@ impl Network {
                 records.push(record);
                 tokens.push(token.clone())
             }
+        }
+        if records.is_empty() {
+            return Ok(());
+        }
+        if let Some(ready) = ready {
+            ready();
         }
         for i in 0..2 {
             if records.is_empty() {

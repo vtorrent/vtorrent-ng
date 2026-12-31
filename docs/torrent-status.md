@@ -507,10 +507,18 @@ claim more than the shipped code.
   confirms the exact 24,414-base-unit incentive settlement. The
   publisher journey uses the packaged UI to announce a trackerless public seed,
   enable sharing and per-seed consent, serve a synthetic receiver and verify
-  exact bytes and reseeding. Synthetic peers are in-process; this does not yet
-  prove two independent installed app processes or public networking. Ordinary
-  builds never enable the fixture. The [design](superpowers/specs/2026-12-31-installed-discovery-acceptance-design.md)
-  describes the boundaries.
+  exact bytes and reseeding. Additional packaged resilience journeys cover
+  per-seed withdrawal cancelling a pending round, missing/replaced/expired
+  evidence failing closed without lookup, same-session local tracker fallback
+  from an isolated partial copy with payload bytes served by the fixture seed,
+  1/8/32 KiB/s discovery settings capped by lower finite torrent limits, one-slot
+  queueing across wallet lock and restart, and hard-kill recovery to the same
+  paused Discover session, preserved partial file and no automatic overlay retry. Synthetic peers are in-process;
+  this does not yet prove two independent installed app processes or public
+  networking. Ordinary builds never enable the fixture. The
+  [acceptance design](superpowers/specs/2026-12-31-installed-discovery-acceptance-design.md)
+  and [resilience design](superpowers/specs/2026-12-31-desktop-discovery-resilience-design.md)
+  describe the boundaries.
 - **Public metadata experiment**: `scripts/test-torrent-discovery.sh --batches`
   runs the [batch design](superpowers/specs/2026-12-31-public-metadata-batches-design.md)
   in an isolated Linux namespace. A consenting seed sends two public `info`

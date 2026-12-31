@@ -95,6 +95,7 @@ export VTORRENT_E2E_ROOT="$ROOT"
 
 cat >"$state/inside.sh" <<'INNER'
 set -euo pipefail
+ulimit -c 0 || true
 ip link set lo up
 ip addr add 9.9.9.9/32 dev lo
 if ip route show default | grep -q .; then
@@ -134,15 +135,27 @@ trap cleanup_inner EXIT
 
 start_stage() {
     local label="$1" spec="$2" role="$3" stage="$4" slow="$5" port="$6" home="$7" fixture_root="$8"
+    local scenario="${9:-default}" slots="${10:-}" crash="${11:-}" size="${12:-524288}"
+    local expected_sessions="${13:-}"
+    local expect_failure=0
+    if [[ "$label" == crash-1 ]]; then
+        expect_failure=1
+    fi
     mkdir -p "$home/.config" "$home/.local/share" "$home/.cache"
     mkdir -m 700 "$fixture_root"
     local status="$fixture_root/status.json"
-    python3 - "$role" "$stage" "$slow" "$status" "$fixture_root/config.json" <<'PY'
+    python3 - "$role" "$stage" "$slow" "$status" "$fixture_root/config.json" \
+        "$scenario" "$slots" "$crash" "$size" <<'PY'
 import json, sys
-role, stage, slow, status, path = sys.argv[1:]
+role, stage, slow, status, path, scenario, slots, crash, size = sys.argv[1:]
+cfg = {"role": role, "stage": int(stage), "scenario": scenario, "size": int(size),
+       "slowUploadBps": int(slow), "status": status}
+if slots:
+    cfg["maxActiveDownloads"] = int(slots)
+if crash:
+    cfg["crashAfterBytes"] = int(crash)
 with open(path, 'w') as f:
-    json.dump({"role": role, "stage": int(stage), "size": 524288,
-               "slowUploadBps": int(slow), "status": status}, f)
+    json.dump(cfg, f)
 PY
     chmod 600 "$fixture_root/config.json"
     rm -f "$status"
@@ -189,12 +202,16 @@ PY
         VTORRENT_E2E_SPEC="./e2e/$spec" \
         VTORRENT_E2E_FIXTURE_STATUS="$status" \
         VTORRENT_E2E_STAGE="$stage" \
+        VTORRENT_E2E_EXPECTED_SESSIONS="$expected_sessions" \
         VTORRENT_DESKTOP_APP="$APP" \
         TAURI_DRIVER_PORT="$port" \
         VTORRENT_TOTP_STATE_DIR="$totp" \
         pnpm test:desktop
     ) || rc=$?
-    if (( rc != 0 )); then
+    if (( rc != 0 && expect_failure == 1 )); then
+        echo "$label exited as expected after fixture hard kill (rc=$rc)"
+        rc=0
+    elif (( rc != 0 )); then
         echo "---- $label driver log ----" >&2
         tail -40 "$driver_log" >&2 || true
         local app_log
@@ -231,6 +248,20 @@ assert status['expectedCharge'] == 24414, status
 assert 0 < status['downloadFileBytes'] < status['listings'][0]['size'], status
 print('receiver stage 1 paused at', status['receiverBytes'], 'bytes')
 PY
+cp -a "$receiver_home" "$STATE/fallback-home"
+fallback_downloads="$STATE/fallback-home/.vtorrent/testnet/downloads"
+python3 - "$STATE/fallback-home/.vtorrent/testnet/torrents.json" "$fallback_downloads" <<'PY'
+import json, sys
+path, downloads = sys.argv[1:]
+with open(path) as f:
+    state = json.load(f)
+state['download_dir'] = downloads
+for session in state.get('sessions', []):
+    session['download_dir'] = downloads
+with open(path, 'w') as f:
+    json.dump(state, f, indent=2)
+PY
+chmod 600 "$STATE/fallback-home/.vtorrent/testnet/torrents.json"
 
 start_stage receiver-2 desktop-discovery-receiver.spec.js receiver 2 0 4445 \
     "$receiver_home" "$STATE/fixture-receiver-2"
@@ -252,6 +283,31 @@ assert status['restoredFileBytes'] >= first['downloadFileBytes'] and status['res
 print('receiver stage 2 settled', status['settlementTxid'], 'ledger', status['ledgerEmittedTotal'])
 PY
 
+start_stage receiver-fallback desktop-discovery-fallback.spec.js receiver 2 0 4447 \
+    "$STATE/fallback-home" "$STATE/fixture-receiver-fallback" fallback
+python3 - "$STATE/fixture-receiver-fallback/status.json" \
+    "$STATE/fallback-home/.vtorrent/testnet/torrents.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    status = json.load(f)
+with open(sys.argv[2]) as f:
+    saved = json.load(f)
+assert status['phase'] == 'complete', status
+assert status['receiverExact'] and status['receiverSeeding'], status
+assert status['sessionCount'] == 1, status
+assert status['roundDone'] is False and status['verifiedTxids'] == [], status
+assert status['trackerRequests'] >= 1, status
+size = status['listings'][0]['size']
+assert 0 < status['restoredFileBytes'] < size, status
+assert status['seedUploadedBytes'] > 0, status
+assert status['seedUploadedBytes'] + status['restoredFileBytes'] >= size, status
+sessions = saved['sessions']
+assert len(sessions) == 1, saved
+assert not any(row.get('discover_origin') for row in sessions), saved
+assert not sessions[0].get('paused'), saved
+print('receiver fallback completed through', status['trackerUrl'])
+PY
+
 publisher_home="$STATE/publisher-home"
 mkdir -m 700 "$publisher_home"
 start_stage publisher desktop-discovery-publisher.spec.js publisher 1 0 4446 \
@@ -265,6 +321,136 @@ assert status['roundDone'] and status['receiverExact'] and status['receiverSeedi
 assert status['sharedSeeds'] == 1, status
 assert status['sessionCount'] == 1, status
 print('publisher served', status['expectedFile'], 'to', status['receiverSessionId'])
+PY
+
+withdraw_home="$STATE/withdraw-home"
+mkdir -m 700 "$withdraw_home"
+start_stage publisher-withdraw desktop-discovery-withdraw.spec.js publisher 1 0 4448 \
+    "$withdraw_home" "$STATE/fixture-withdraw" withdraw "" "" 1048576
+python3 - "$STATE/fixture-withdraw/status.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    status = json.load(f)
+assert status['phase'] == 'withdrawn', status
+assert status['roundCancelled'] and status['withdrawalVerified'], status
+assert status['sharedSeeds'] == 0 and status['sessionCount'] == 0, status
+assert status['settingsKib'] == 1, status
+print('publisher withdrawal cancelled pending round without evidence or session')
+PY
+
+missing_home="$STATE/missing-home"
+mkdir -m 700 "$missing_home"
+start_stage missing desktop-discovery-missing.spec.js receiver 1 0 4449 \
+    "$missing_home" "$STATE/fixture-missing" missing
+python3 - "$STATE/fixture-missing/status.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    status = json.load(f)
+assert status['phase'] == 'ready', status
+assert status['roundDone'] is False and status['verifiedTxids'] == [], status
+assert status['sessionCount'] == 0 and status['sent'] == 0 and status['received'] == 0, status
+print('missing evidence failed closed with zero discovery traffic')
+PY
+
+replace_home="$STATE/replace-home"
+mkdir -m 700 "$replace_home"
+start_stage replace desktop-discovery-invalidated.spec.js receiver 1 0 4450 \
+    "$replace_home" "$STATE/fixture-replace" replace
+python3 - "$STATE/fixture-replace/status.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    status = json.load(f)
+assert status['replacementTxid'] and not status['evidenceExpired'], status
+assert status['roundDone'], status
+assert status['listings'][0]['txid'] not in status['verifiedTxids'], status
+assert status['replacementTxid'] not in status['verifiedTxids'], status
+assert status['sessionCount'] == 0, status
+print('replacement invalidated evidence', status['replacementTxid'])
+PY
+
+expire_home="$STATE/expire-home"
+mkdir -m 700 "$expire_home"
+start_stage expire desktop-discovery-invalidated.spec.js receiver 1 0 4451 \
+    "$expire_home" "$STATE/fixture-expire" expire
+python3 - "$STATE/fixture-expire/status.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    status = json.load(f)
+assert status['evidenceExpired'] and not status['replacementTxid'], status
+assert status['roundDone'] and status['verifiedTxids'] == [], status
+assert status['sessionCount'] == 0, status
+print('expired evidence cleared verification without a session')
+PY
+
+queue_home="$STATE/queue-home"
+mkdir -m 700 "$queue_home"
+start_stage queue desktop-discovery-queue.spec.js receiver 1 8192 4452 \
+    "$queue_home" "$STATE/fixture-queue" queue 1
+python3 - "$STATE/fixture-queue/status.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    status = json.load(f)
+assert status['phase'] == 'active', status
+assert status['roundDone'] and len(status['verifiedTxids']) == 2, status
+assert status['sessionCount'] == 2 and len(status['sessions']) == 2, status
+waiting = [row for row in status['sessions'] if row['state'] == 'waiting' and row['bytes'] == 0]
+assert len(waiting) == 1, status
+assert any(row['bytes'] > 0 for row in status['sessions']), status
+assert status['settingsKib'] == 32 and status['effectiveDownloadRate'] == 32768, status
+assert status['effectiveUploadRate'] == 32768, status
+assert status['downloadFileBytes'] > 0, status
+print('queue held one waiting session while one slot was occupied')
+PY
+
+start_stage queue-restore desktop-discovery-restore.spec.js receiver 2 0 4453 \
+    "$queue_home" "$STATE/fixture-queue-restore" restore 1 "" 524288 2
+python3 - "$STATE/fixture-queue/status.json" "$STATE/fixture-queue-restore/status.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    before = json.load(f)
+with open(sys.argv[2]) as f:
+    status = json.load(f)
+assert status['sessionCount'] == 2 and len(status['sessions']) == 2, status
+assert all(row['state'] == 'paused' for row in status['sessions']), status
+listing_hashes = {row['infoHash'] for row in status['listings']}
+assert {row['infoHash'] for row in status['sessions']} <= listing_hashes, status
+assert status['roundDone'] is False and status['verifiedTxids'] == [], status
+assert status['sent'] == 0 and status['received'] == 0 and not status['receiverSeeding'], status
+assert status['restoredChainHeight'] == before['chainHeight'], (before, status)
+assert status['restoredFileBytes'] >= before['downloadFileBytes'] > 0, (before, status)
+print('wallet lock restore kept two paused sessions with no automatic lookup')
+PY
+
+crash_home="$STATE/crash-home"
+mkdir -m 700 "$crash_home"
+start_stage crash-1 desktop-discovery-crash.spec.js receiver 1 32768 4454 \
+    "$crash_home" "$STATE/fixture-crash" crash "" 65536
+python3 - "$STATE/fixture-crash/status.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    status = json.load(f)
+assert status['phase'] == 'crashed' and status['crashed'], status
+assert status['downloadFileBytes'] >= 65536, status
+assert status['receiverSessionId'], status
+print('hard-killed app at', status['downloadFileBytes'], 'bytes')
+PY
+
+start_stage crash-restore desktop-discovery-restore.spec.js receiver 2 0 4455 \
+    "$crash_home" "$STATE/fixture-crash-restore" restore "" "" 524288 1
+python3 - "$STATE/fixture-crash/status.json" "$STATE/fixture-crash-restore/status.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    before = json.load(f)
+with open(sys.argv[2]) as f:
+    status = json.load(f)
+assert status['sessionCount'] == 1 and len(status['sessions']) == 1, status
+assert status['sessions'][0]['state'] == 'paused', status
+assert status['sessions'][0]['infoHash'] == status['listings'][0]['infoHash'], status
+assert status['roundDone'] is False and status['verifiedTxids'] == [], status
+assert status['sent'] == 0 and status['received'] == 0 and not status['receiverSeeding'], status
+assert status['restoredChainHeight'] == before['chainHeight'], (before, status)
+assert status['restoredFileBytes'] >= before['downloadFileBytes'] >= 65536, (before, status)
+print('hard-kill restore kept the paused session without automatic overlay retry')
 PY
 
 echo "desktop discovery acceptance passed"
