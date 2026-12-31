@@ -67,6 +67,7 @@ tracing-appender = { workspace = true }
 
 [features]
 discovery-lab = ["vtorrent-rpc/discovery-lab"]
+e2e-discovery-fixture = ["discovery-lab"]
 # Test-only helpers for the automated desktop journeys. Never enabled in a
 # release build; the commands refuse paths outside the app data directory.
 test-util = []

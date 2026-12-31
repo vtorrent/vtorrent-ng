@@ -6,6 +6,8 @@
 pub mod activity_journal;
 pub mod chat_runtime;
 pub mod commands;
+#[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
+pub mod discovery_fixture;
 pub mod error;
 pub use vtorrent_rpc::incentive;
 pub mod state;

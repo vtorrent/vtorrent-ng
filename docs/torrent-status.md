@@ -493,6 +493,24 @@ claim more than the shipped code.
   loopback interface. These tests cover neither public negotiation nor NAT.
   The [design](superpowers/specs/2026-12-31-opt-in-torrent-discovery-design.md)
   describes the disclosure, consent, bandwidth and recovery boundaries.
+- **Installed desktop discovery acceptance**: the non-default
+  `e2e-discovery-fixture` feature lets a packaged Linux desktop binary attach
+  the existing namespace fixture to the live node for `tauri-driver` and
+  WebKitWebDriver journeys. `scripts/desktop-discovery-e2e.sh` builds and
+  verifies a `.deb`, extracts it into a private directory and runs inside a
+  loopback-only namespace. It requires an owner-only fixture config, no
+  default route and no bootstrap or DHT traffic. The receiver journey creates
+  a wallet, enables opt-in discovery and inbound seeding, waits for verified
+  metadata, starts a throttled download, pauses it, restarts the same profile
+  while checking the chain tip and partial file survived, retries the paused
+  session with fresh evidence, verifies the exact file and reseeding, and
+  confirms the exact 24,414-base-unit incentive settlement. The
+  publisher journey uses the packaged UI to announce a trackerless public seed,
+  enable sharing and per-seed consent, serve a synthetic receiver and verify
+  exact bytes and reseeding. Synthetic peers are in-process; this does not yet
+  prove two independent installed app processes or public networking. Ordinary
+  builds never enable the fixture. The [design](superpowers/specs/2026-12-31-installed-discovery-acceptance-design.md)
+  describes the boundaries.
 - **Public metadata experiment**: `scripts/test-torrent-discovery.sh --batches`
   runs the [batch design](superpowers/specs/2026-12-31-public-metadata-batches-design.md)
   in an isolated Linux namespace. A consenting seed sends two public `info`

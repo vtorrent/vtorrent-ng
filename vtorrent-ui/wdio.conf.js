@@ -6,7 +6,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const config = {
   runner: 'local',
   hostname: '127.0.0.1',
-  port: 4444,
+  port: Number(process.env.TAURI_DRIVER_PORT || 4444),
   path: '/',
   specs: process.env.VTORRENT_E2E_SPEC
     ? [process.env.VTORRENT_E2E_SPEC]
@@ -16,7 +16,7 @@ export const config = {
     {
       maxInstances: 1,
       'tauri:options': {
-        application: path.resolve(__dirname, '../target/release/vtorrent-tauri'),
+        application: process.env.VTORRENT_DESKTOP_APP || path.resolve(__dirname, '../target/release/vtorrent-tauri'),
       },
     },
   ],

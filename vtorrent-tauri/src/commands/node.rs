@@ -437,6 +437,14 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     let effective_btc_peer =
         select_start_btc_peer(std::env::var("VTORRENT_BTC_PEER").ok(), btc_peer)?;
     let network_name = resolve_network(network.as_deref());
+    #[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
+    let fixture = crate::discovery_fixture::requested().map_err(TauriError::InvalidInput)?;
+    #[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
+    if fixture.is_some() && network_name != "vtorrent-regtest" {
+        return Err(TauriError::InvalidInput(
+            "desktop discovery fixture requires testnet".into(),
+        ));
+    }
 
     let access = state.wallet_access()?;
     let _lifecycle = state.inner().node_lifecycle.lock().await;
@@ -473,6 +481,8 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
         apply_testnet_profile(&mut config, seeds.unwrap_or_default());
         prepare_testnet_data_dir(&config.data_dir, chain_epoch.as_deref())?;
     }
+    #[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
+    crate::discovery_fixture::adjust_node_config(&mut config, fixture.is_some());
     // Keep the torrent engine's DHT fallback consistent with the node profile.
     vtorrent_torrent::dht::set_dht_enabled(!config.isolated && config.use_dht);
     // The saved desktop choice wins; the environment variable is the fallback
@@ -490,7 +500,13 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     vtorrent_torrent::mse::set_mode(encryption_mode);
     // Local and public-testnet swarms use loopback or LAN trackers. The
     // announcement path already permits them; the scrape endpoint must too.
-    vtorrent_torrent::tracker::set_allow_private_tracker_targets(config.testnet || config.regtest);
+    #[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
+    let fixture_active = fixture.is_some();
+    #[cfg(not(all(feature = "e2e-discovery-fixture", target_os = "linux")))]
+    let fixture_active = false;
+    vtorrent_torrent::tracker::set_allow_private_tracker_targets(
+        (config.testnet || config.regtest) && !fixture_active,
+    );
     let btc_network = if config.regtest {
         bitcoin::Network::Regtest
     } else if config.testnet {
@@ -928,6 +944,14 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
         }
     });
 
+    #[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
+    let fixture_inputs = fixture.as_ref().map(|_| {
+        (
+            rpc_state.clone(),
+            Arc::clone(&block_store),
+            data_dir.clone(),
+        )
+    });
     *node_guard = Some(NodeHandle {
         rpc_state,
         network: network_name.to_string(),
@@ -949,6 +973,12 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
     drop(node_guard);
     if access.is_cancelled() {
         return Err(TauriError::WalletLocked);
+    }
+    #[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
+    if let (Some(config), Some((live, store, data_dir))) = (fixture, fixture_inputs) {
+        crate::discovery_fixture::start(state.inner(), live, store, data_dir, config)
+            .await
+            .map_err(TauriError::NodeError)?;
     }
     get_node_info(state).await
 }
@@ -980,6 +1010,8 @@ pub(crate) async fn shutdown_node(state: &AppState, mode: Shutdown<'_>) -> Resul
     let mut failed = false;
     let mut recovery_warning = false;
     handle.tasks.commands.close();
+    #[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
+    crate::discovery_fixture::stop(state).await;
     #[cfg(feature = "discovery-lab")]
     handle.rpc_state.discovery.shutdown().await;
     if let Some(worker) = &mut handle.tasks.incentive {

@@ -275,6 +275,33 @@ impl Metainfo {
         })
     }
 
+    /// Build a trackerless single-file metadata dictionary for isolated fixtures.
+    #[cfg(feature = "discovery-lab")]
+    pub fn fixture_single_file(
+        name: &str,
+        data: &[u8],
+        piece_length: u64,
+    ) -> Result<(Self, Vec<u8>)> {
+        if data.is_empty() || piece_length == 0 || piece_length > MAX_PIECE_LENGTH {
+            return Err(TorrentError::InvalidMetainfo(
+                "fixture metadata requires non-empty data and a valid piece length".into(),
+            ));
+        }
+        let mut raw = format!(
+            "d6:lengthi{}e4:name{}:{name}12:piece lengthi{piece_length}e6:pieces{}:",
+            data.len(),
+            name.len(),
+            20 * data.len().div_ceil(piece_length as usize)
+        )
+        .into_bytes();
+        for piece in data.chunks(piece_length as usize) {
+            raw.extend_from_slice(&Sha1::digest(piece));
+        }
+        raw.push(b'e');
+        let torrent = [b"d4:info".as_slice(), &raw, b"e"].concat();
+        Ok((Self::from_bytes(&torrent)?, raw))
+    }
+
     /// Return the info hash as a hex string.
     pub fn info_hash_hex(&self) -> String {
         hex::encode(self.info_hash)
