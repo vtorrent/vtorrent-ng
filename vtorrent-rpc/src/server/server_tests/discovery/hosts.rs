@@ -125,6 +125,8 @@ async fn journey(fallback: bool) {
         .await
         .unwrap();
     }
+    let contention = lab.hold_transport().await;
+    let retry = st.verified[0].clone();
     for listing in st.verified {
         let (code, result) = super::super::post_json_from(
             build_router((*down).clone()),
@@ -135,6 +137,59 @@ async fn journey(fallback: bool) {
         .await;
         assert_eq!(code, StatusCode::OK, "{result}");
     }
+    if !fallback {
+        let waiting = timeout(Duration::from_secs(10), async {
+            loop {
+                let status = execute(&down, Action::Status).await.unwrap();
+                if status.sessions.len() == 2
+                    && status
+                        .sessions
+                        .iter()
+                        .all(|s| !down.discovery.pending(&s.session_id))
+                {
+                    break status;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(waiting.sent, 0);
+        for session in &waiting.sessions {
+            assert_eq!(session.status, "queued");
+        }
+        let id = &waiting
+            .sessions
+            .iter()
+            .find(|s| s.info_hash == retry.info_hash)
+            .unwrap()
+            .session_id;
+        timeout(
+            Duration::from_secs(5),
+            crate::handlers::torrent::pause_torrent_session(&down, id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let paused = execute(&down, Action::Status).await.unwrap();
+        assert_eq!(paused.sent, 0);
+        assert!(paused
+            .sessions
+            .iter()
+            .any(|s| s.session_id == *id && s.status == "paused"));
+        let retried = execute(
+            &down,
+            Action::Retry {
+                listing: retry,
+                session_id: id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(retried.sessions.len(), 2);
+        assert_eq!(retried.sent, 0);
+    }
+    drop(contention);
     let mut tracker = if fallback {
         Some(tracker(port).await)
     } else {

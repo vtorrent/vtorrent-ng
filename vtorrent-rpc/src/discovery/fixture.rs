@@ -176,6 +176,11 @@ impl Drop for Fixture {
     }
 }
 impl Fixture {
+    #[cfg(test)]
+    pub(crate) async fn hold_transport(&self) -> impl Drop + '_ {
+        self.inner.mesh.lock().await
+    }
+
     /// Enroll a publisher, one mutual neighbor and a receiver in a closed namespace.
     pub async fn start(
         dir: &Path,
@@ -494,11 +499,14 @@ impl Network {
                 nonce: rand::random(),
             };
             let frame = |message| Frame { request, message };
-            if !m.peers[2].budget.admit(Instant::now(), relay.id(), request)
-                || self
-                    .control(&mut m, 2, 1, frame(Message::Request), until)
-                    .await?
-                    != Message::Request
+            if !m.peers[2].budget.admit(Instant::now(), relay.id(), request) {
+                return Err(FAILED.into());
+            }
+            let _introduction = self.states[2].discovery_sessions.introducing(session)?;
+            if self
+                .control(&mut m, 2, 1, frame(Message::Request), until)
+                .await?
+                != Message::Request
             {
                 return Err(FAILED.into());
             }

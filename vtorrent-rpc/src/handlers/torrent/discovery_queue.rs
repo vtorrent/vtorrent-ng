@@ -21,7 +21,29 @@ enum Phase {
     },
 }
 
+#[cfg(target_os = "linux")]
+struct Introduction<'a>(&'a DiscoverySessions, &'a str);
+
+#[cfg(target_os = "linux")]
+impl Drop for Introduction<'_> {
+    fn drop(&mut self) {
+        if let Some(Phase::Running { finding, .. }) = self.0.origins().get_mut(self.1) {
+            *finding = false;
+        }
+    }
+}
+
 impl DiscoverySessions {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn introducing<'a>(&'a self, id: &'a str) -> Result<impl Drop + 'a, String> {
+        let mut origins = self.origins();
+        let Some(Phase::Running { finding, .. }) = origins.get_mut(id) else {
+            return Err("Discovery cancelled".into());
+        };
+        *finding = true;
+        Ok(Introduction(self, id))
+    }
+
     fn origins(&self) -> std::sync::MutexGuard<'_, HashMap<String, Phase>> {
         self.origins.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -92,6 +114,30 @@ pub(super) async fn expire_waiting(state: &AppState) {
     });
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn discovery_status_tracks_only_the_live_introduction() {
+    let state = AppState::new();
+    let session = TorrentSession::new(super::tests::test_metainfo(), String::new());
+    let id = session.id.clone();
+    state
+        .torrent_sessions
+        .write()
+        .await
+        .add_session(session)
+        .unwrap();
+    let sessions = &state.discovery_sessions;
+    sessions.origins().insert(id.clone(), Phase::Waiting);
+    let _run = sessions.begin(&id).unwrap().unwrap();
+    assert_eq!(discovery_sessions(&state).await[0].status, "queued");
+    let active = sessions.introducing(&id).unwrap();
+    assert_eq!(discovery_sessions(&state).await[0].status, "Finding a seed");
+    drop(active);
+    assert_eq!(discovery_sessions(&state).await[0].status, "queued");
+    sessions.restore(&id);
+    assert!(sessions.introducing(&id).is_err());
+}
+
 pub(super) async fn prune_removed(state: &AppState) {
     let sessions = state.torrent_sessions.read().await;
     state.discovery_sessions.origins().retain(|id, _| {
@@ -149,20 +195,11 @@ pub(super) async fn lookup(
     torrent_signer(state, &address)
         .await
         .map_err(|_| "Wallet locked or holding unavailable")?;
-    if let Some(Phase::Running { finding, .. }) = state.discovery_sessions.origins().get_mut(id) {
-        *finding = true
-    } else {
-        return Err("Discovery cancelled".into());
-    }
-    let result = tokio::select! {
+    tokio::select! {
         biased;
         _=cancel.cancelled()=>Err("Discovery cancelled".into()),
         result=state.discovery.lookup(state,id)=>result,
-    };
-    if let Some(Phase::Running { finding, .. }) = state.discovery_sessions.origins().get_mut(id) {
-        *finding = false
     }
-    result
 }
 
 pub(super) async fn finish(state: &AppState, id: &str, reason: Option<String>) {
