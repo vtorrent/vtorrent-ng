@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom'
 import { Bookmark, Check, Compass, Copy, Plus, Search, Star, Users } from 'lucide-react'
 import { formatInvokeError } from '../api'
 import SelectField from '../components/SelectField'
-import { addTorrent } from '../hooks/useNode'
+import { addTorrent, pauseTorrent } from '../hooks/useNode'
+import { useTorrentDiscovery, verifiedListing } from '../hooks/useTorrentDiscovery'
 import {
   readDiscoverList,
   toggleDiscoverList,
@@ -134,6 +135,7 @@ function TrackerReview({ busy, replacing, cancel, add }: {
 }
 
 export default function DiscoverPage() {
+  const { status, change } = useTorrentDiscovery()
   const [entries, setEntries] = useState<TorrentCatalogEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -142,6 +144,7 @@ export default function DiscoverPage() {
   const [sort, setSort] = useState<'newest' | 'name' | 'size'>('newest')
   const [adding, setAdding] = useState('')
   const [review, setReview] = useState<string | null>(null)
+  const [reviewSession, setReviewSession] = useState<string | undefined>()
   const [reviewError, setReviewError] = useState('')
   const [added, setAdded] = useState('')
   const [copied, setCopied] = useState('')
@@ -220,29 +223,53 @@ export default function DiscoverPage() {
     }
   }
 
-  const reviewTracker = (txid: string | null) => {
+  const reviewTracker = (txid: string | null, sessionId?: string) => {
     setError('')
     setReviewError('')
     setAdded('')
     setReview(txid)
+    setReviewSession(sessionId)
   }
 
-  const handleAdd = async (entry: TorrentCatalogEntry, override: string | null = null) => {
+  type Action =
+    | { kind: 'ordinary'; tracker?: string | null; sessionId?: string }
+    | { kind: 'lookup'; listing: NonNullable<ReturnType<typeof verifiedListing>>; sessionId?: string }
+    | { kind: 'cancel'; sessionId: string }
+
+  const handleAdd = async (entry: TorrentCatalogEntry, action: Action) => {
     setAdding(entry.infoHash)
     setAdded('')
     setError('')
     setReviewError('')
     try {
-      if (override && !(await validateDiscoverTracker(override).catch(() => false))) {
-        setReviewError('Enter a public HTTP(S) tracker that resolves, with no credentials, query, or path other than /announce.')
-        return
+      const { sessionId } = action
+      if (action.kind === 'cancel') {
+        await pauseTorrent(action.sessionId)
+      } else if (action.kind === 'lookup') {
+        await change(sessionId
+          ? { action: 'retry', sessionId, listing: action.listing }
+          : { action: 'add', listing: action.listing, walletAddress: '' })
+      } else {
+        const { tracker } = action
+        if (tracker && !(await validateDiscoverTracker(tracker).catch(() => false))) {
+          setReviewError('Enter a public HTTP(S) tracker that resolves, with no credentials, query, or path other than /announce.')
+          return
+        }
+        if (sessionId) {
+          if (!tracker) return
+          await change({ action: 'tracker', sessionId, tracker })
+        } else {
+          await addTorrent(magnet(entry, tracker ?? entry.tracker), 'magnet', '')
+        }
       }
-      await addTorrent(magnet(entry, override ?? entry.tracker), 'magnet', '')
       setReview(null)
-      setAdded(`Added ${entry.name}`)
+      setAdded(`${action.kind === 'cancel' ? 'Paused' : sessionId ? 'Updated' : 'Added'} ${entry.name}`)
     } catch (reason) {
       const message = formatInvokeError(reason, 'Could not add the catalog torrent')
-      if (review === entry.txid) setReviewError(message)
+      if (action.kind === 'lookup' && !action.sessionId) {
+        reviewTracker(entry.txid)
+        setReviewError(message)
+      } else if (review === entry.txid) setReviewError(message)
       else setError(message)
     } finally {
       setAdding('')
@@ -347,7 +374,13 @@ export default function DiscoverPage() {
         </p>
       ) : (
         <ul className="space-y-3" data-testid="discover-list">
-          {visible.map(entry => (
+          {visible.map(entry => {
+            const listing = verifiedListing(status, entry)
+            const session = !entry.tracker ? status?.sessions.find(row => row.infoHash === entry.infoHash) : undefined
+            const active = session && ['finding', 'Finding a seed', 'queued', 'downloading', 'connecting'].includes(session.status)
+            const reviewing = review === entry.txid && reviewSession === session?.sessionId
+            const discovery = status && !entry.tracker
+            return (
             <li key={entry.txid} className="card" data-testid="discover-entry">
               <div className="flex items-start gap-3">
                 <div className="min-w-0 flex-1">
@@ -385,6 +418,14 @@ export default function DiscoverPage() {
                       <span>publisher unknown</span>
                     )}
                     <AvailabilityBadge entry={entry} />
+                    {discovery && (
+                      <span>{!status.settings.find ? 'Off' : listing ? 'Verified for lookup' : 'Waiting for verified metadata'}</span>
+                    )}
+                    {session && <span>{session.status === 'finding' ? 'Finding a seed' : session.status}</span>}
+                    {(listing || session) && (
+                      <button type="button" className="text-vtorrent-300 hover:underline" disabled={!!adding || reviewing}
+                        onClick={() => reviewTracker(entry.txid, session?.sessionId)}>Use a tracker</button>
+                    )}
                     {entry.tracker && (
                       <button
                         type="button"
@@ -396,6 +437,7 @@ export default function DiscoverPage() {
                       </button>
                     )}
                   </p>
+                  {listing && <p className="mt-1 text-[11px] text-gray-400">Only the metadata is verified. A seed may be unreachable. Lookup reveals this listing to your neighbor and contacted seeds, and your address to the seed.</p>}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -450,33 +492,42 @@ export default function DiscoverPage() {
                     {copied === entry.infoHash ? <Check size={11} /> : <Copy size={11} />}
                     {copied === entry.infoHash ? 'Copied' : 'Magnet'}
                   </button>
-                  <button
+                  {session ? (
+                    <>
+                      {!active && <button type="button" className="btn-primary text-xs" disabled={!listing || !!adding || reviewing}
+                        onClick={() => listing && void handleAdd(entry, { kind: 'lookup', listing, sessionId: session.sessionId })}>Try again</button>}
+                      {!reviewing && <button type="button" className="btn-secondary text-xs" disabled={!!adding}
+                        onClick={() => void handleAdd(entry, { kind: 'cancel', sessionId: session.sessionId })}>Cancel</button>}
+                    </>
+                  ) : <button
                     type="button"
                     className="btn-primary text-xs flex items-center gap-1"
                     onClick={() => {
-                      reviewTracker(entry.tracker ? null : entry.txid)
-                      if (entry.tracker) void handleAdd(entry)
+                      reviewTracker(entry.tracker || listing ? null : entry.txid)
+                      if (entry.tracker) void handleAdd(entry, { kind: 'ordinary' })
+                      else if (listing) void handleAdd(entry, { kind: 'lookup', listing })
                     }}
-                    disabled={!!adding || review === entry.txid}
+                    disabled={!!adding || reviewing}
                   >
                     <Plus size={11} />
                     {adding === entry.infoHash ? 'Adding…' : 'Add'}
-                  </button>
+                  </button>}
                 </div>
               </div>
-              {review === entry.txid && (
+              {reviewing && (
                 <>
                   <TrackerReview
                     busy={!!adding}
-                    replacing={!!entry.tracker}
+                    replacing={!!entry.tracker || !!reviewSession}
                     cancel={() => reviewTracker(null)}
-                    add={tracker => void handleAdd(entry, tracker)}
+                    add={tracker => void handleAdd(entry, { kind: 'ordinary', tracker, sessionId: reviewSession })}
                   />
                   {reviewError && <p role="alert" className="mt-2 text-xs text-red-400">{reviewError}</p>}
                 </>
               )}
             </li>
-          ))}
+            )
+          })}
         </ul>
       )}
     </div>

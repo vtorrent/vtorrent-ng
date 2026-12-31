@@ -46,6 +46,7 @@ fn tiny_transfer(dir: &std::path::Path, piece_count: u32) -> PeerTaskContext {
     scheduler.max_pipelined_blocks = 1;
     scheduler.set_assembling_limit(TINY_LIMIT);
     PeerTaskContext {
+        source: PeerSource::Ordinary,
         metainfo: Arc::new(info),
         peer_id: [1; 20],
         task_id: [2; 20],
@@ -97,6 +98,7 @@ fn transfer(dir: &std::path::Path) -> PeerTaskContext {
     let mut scheduler = SchedulerState::new(1);
     scheduler.max_pipelined_blocks = 1;
     PeerTaskContext {
+        source: PeerSource::Ordinary,
         metainfo: Arc::new(info),
         peer_id: [1; 20],
         task_id: [2; 20],

@@ -78,6 +78,22 @@ async fn rate_limit(
     }
 }
 
+#[cfg(feature = "discovery-lab")]
+async fn torrent_discovery(
+    State(state): State<Arc<AppState>>,
+    axum::Json(request): axum::Json<crate::discovery::Action>,
+) -> Result<axum::Json<crate::discovery::Status>, crate::error::RpcError> {
+    if state.rpc_api_key.as_deref().is_none_or(str::is_empty) {
+        return Err(crate::error::RpcError::Unauthorized(
+            "Discovery requires an API key".into(),
+        ));
+    }
+    crate::discovery::execute(&state, request)
+        .await
+        .map(axum::Json)
+        .map_err(crate::error::RpcError::BadRequest)
+}
+
 /// Build the Axum router with all API routes.
 pub fn build_router(state: AppState) -> Router {
     let state = Arc::new(state);
@@ -397,6 +413,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/peers/unban", post(unban_peer));
     #[cfg(feature = "test-util")]
     let protected = protected.route("/api/v1/blockchain/mine", post(mine_block));
+    #[cfg(feature = "discovery-lab")]
+    let protected = protected.route("/api/v1/torrent/discovery", post(torrent_discovery));
     // Order matters: `auth` must be the outer layer so unauthenticated
     // requests are rejected before they can consume one of the 5 global
     // concurrency permits (otherwise 5 keyless requests starve the

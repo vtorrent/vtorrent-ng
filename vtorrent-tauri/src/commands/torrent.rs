@@ -315,6 +315,126 @@ pub async fn get_torrent_sessions(
         .map_err(|error| TauriError::Torrent(error.to_string()))
 }
 
+async fn desktop_torrent_wallet(
+    rpc: &vtorrent_rpc::state::AppState,
+    requested: &str,
+) -> Result<String> {
+    if !rpc.is_wallet_unlocked().await {
+        return Err(TauriError::InvalidInput(
+            "wallet is locked or no wallet is imported; unlock the wallet before adding a torrent"
+                .into(),
+        ));
+    }
+    let requested = requested.trim();
+    let hot = rpc.wallet_change_address.read().await.clone().ok_or_else(|| {
+        TauriError::InvalidInput(if requested.is_empty() {
+            "wallet is locked or no wallet is imported; unlock/import a wallet before adding a torrent".into()
+        } else {
+            "wallet is locked or no wallet is imported; unlock/import the wallet that owns wallet_address so receipts can be signed".into()
+        })
+    })?;
+    if !requested.is_empty() && requested != hot {
+        return Err(TauriError::InvalidInput(
+            "wallet_address must match the unlocked hot wallet; unlock that wallet or omit wallet_address".into(),
+        ));
+    }
+    vtorrent_core::address::validate_p2pkh(&hot)
+        .map_err(|error| TauriError::InvalidInput(format!("invalid wallet_address: {error}")))?;
+    if rpc.wallet_wif.read().await.is_none() {
+        return Err(TauriError::InvalidInput(
+            "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
+        ));
+    }
+    Ok(hot)
+}
+
+fn desktop_download_dir(dir: impl AsRef<std::path::Path>) -> Result<std::path::PathBuf> {
+    let dir = dir.as_ref();
+    if !dir.is_absolute() {
+        return Err(TauriError::InvalidInput(
+            "download_dir must be an absolute path".into(),
+        ));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            return Err(TauriError::InvalidInput(
+                "download_dir must not be a symlink".into(),
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(TauriError::InvalidInput(
+                "download_dir is not a directory".into(),
+            ));
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|error| {
+        TauriError::InvalidInput(format!("Cannot create download_dir: {error}"))
+    })?;
+    dir.canonicalize()
+        .map_err(|error| TauriError::InvalidInput(format!("Cannot resolve download_dir: {error}")))
+}
+
+#[cfg(feature = "discovery-lab")]
+#[tauri::command]
+pub async fn torrent_discovery(
+    state: tauri::State<'_, AppState>,
+    request: vtorrent_rpc::discovery::Action,
+) -> Result<vtorrent_rpc::discovery::Status> {
+    let rpc = state.command_rpc().await?;
+    desktop_torrent_discovery(&Arc::new(rpc.clone()), request).await
+}
+
+#[cfg(feature = "discovery-lab")]
+pub async fn desktop_torrent_discovery(
+    rpc: &Arc<vtorrent_rpc::state::AppState>,
+    mut request: vtorrent_rpc::discovery::Action,
+) -> Result<vtorrent_rpc::discovery::Status> {
+    use vtorrent_rpc::discovery::Action;
+    match &mut request {
+        Action::Add {
+            wallet_address,
+            download_dir,
+            ..
+        } => {
+            *wallet_address = desktop_torrent_wallet(rpc, wallet_address).await?;
+            let dir = match download_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(dir) => desktop_download_dir(dir)?,
+                None => {
+                    let default = rpc.download_dir.read().await.clone();
+                    desktop_download_dir(default)?
+                }
+            };
+            *download_dir = Some(dir.into_os_string().into_string().map_err(|_| {
+                TauriError::InvalidInput("download_dir must be valid UTF-8".into())
+            })?);
+        }
+        Action::Retry { session_id, .. } | Action::Tracker { session_id, .. } => {
+            let address = rpc
+                .torrent_sessions
+                .read()
+                .await
+                .get_session(session_id)
+                .map_err(|error| TauriError::Torrent(error.to_string()))?
+                .wallet_address
+                .clone();
+            let hot = desktop_torrent_wallet(rpc, &address).await?;
+            if hot != address {
+                return Err(TauriError::InvalidInput(
+                    "Session must belong to the unlocked hot wallet".into(),
+                ));
+            }
+        }
+        Action::Status | Action::Settings { .. } | Action::Consent { .. } => {}
+    }
+    vtorrent_rpc::discovery::execute(rpc, request)
+        .await
+        .map_err(TauriError::Torrent)
+}
+
 #[tauri::command]
 pub async fn add_torrent(
     state: tauri::State<'_, AppState>,
@@ -347,45 +467,7 @@ pub async fn add_torrent(
     let handle = guard
         .as_ref()
         .ok_or_else(|| TauriError::NodeError("Node not running".into()))?;
-    if !handle.rpc_state.is_wallet_unlocked().await {
-        return Err(TauriError::InvalidInput(
-            "wallet is locked or no wallet is imported; unlock the wallet before adding a torrent"
-                .into(),
-        ));
-    }
-    let requested_address = wallet_address.trim();
-    let hot_address = handle.rpc_state.wallet_change_address.read().await.clone();
-    let wallet_address = if requested_address.is_empty() {
-        match hot_address.as_deref() {
-            Some(address) => address.to_owned(),
-            None => {
-                return Err(TauriError::InvalidInput(
-                    "wallet is locked or no wallet is imported; unlock/import a wallet before adding a torrent".into(),
-                ))
-            }
-        }
-    } else {
-        match hot_address.as_deref() {
-            Some(hot) if requested_address == hot => requested_address.to_owned(),
-            Some(_) => {
-                return Err(TauriError::InvalidInput(
-                    "wallet_address must match the unlocked hot wallet; unlock that wallet or omit wallet_address".into(),
-                ))
-            }
-            None => {
-                return Err(TauriError::InvalidInput(
-                    "wallet is locked or no wallet is imported; unlock/import the wallet that owns wallet_address so receipts can be signed".into(),
-                ))
-            }
-        }
-    };
-    vtorrent_core::address::validate_p2pkh(&wallet_address)
-        .map_err(|error| TauriError::InvalidInput(format!("invalid wallet_address: {error}")))?;
-    if handle.rpc_state.wallet_wif.read().await.is_none() {
-        return Err(TauriError::InvalidInput(
-            "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
-        ));
-    }
+    let wallet_address = desktop_torrent_wallet(&handle.rpc_state, &wallet_address).await?;
     vtorrent_rpc::handlers::wallet::require_vtr_holding(&handle.rpc_state, "Adding a torrent")
         .await
         .map_err(TauriError::InvalidInput)?;
@@ -426,33 +508,7 @@ pub async fn add_torrent(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(dir) => {
-            let dir = std::path::PathBuf::from(dir);
-            if !dir.is_absolute() {
-                return Err(TauriError::InvalidInput(
-                    "download_dir must be an absolute path".into(),
-                ));
-            }
-            match std::fs::symlink_metadata(&dir) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(TauriError::InvalidInput(
-                        "download_dir must not be a symlink".into(),
-                    ))
-                }
-                Ok(meta) if !meta.is_dir() => {
-                    return Err(TauriError::InvalidInput(
-                        "download_dir is not a directory".into(),
-                    ))
-                }
-                _ => {}
-            }
-            std::fs::create_dir_all(&dir).map_err(|error| {
-                TauriError::InvalidInput(format!("Cannot create download_dir: {error}"))
-            })?;
-            dir.canonicalize().map_err(|error| {
-                TauriError::InvalidInput(format!("Cannot resolve download_dir: {error}"))
-            })?
-        }
+        Some(dir) => desktop_download_dir(dir)?,
         None => handle.rpc_state.download_dir.read().await.clone(),
     };
     handle.rpc_state.torrent_sources.write().await.insert(
@@ -716,6 +772,104 @@ mod tests {
     use super::*;
     use vtorrent_torrent::incentive::{COIN, MIN_PAYMENT_SATS};
     use vtorrent_torrent::metainfo::{Metainfo, TorrentFile};
+
+    #[cfg(feature = "discovery-lab")]
+    #[tokio::test]
+    async fn torrent_discovery_uses_live_node_and_checks_retry_wallet() {
+        use tauri::Manager;
+        use vtorrent_rpc::discovery::Action;
+        let app = tauri::test::mock_builder()
+            .invoke_handler(crate::guard_wallet_commands(tauri::generate_handler![
+                crate::commands::torrent_discovery
+            ]))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        assert!(torrent_discovery(state.clone(), Action::Status)
+            .await
+            .is_err());
+        let rpc = vtorrent_rpc::state::AppState::new();
+        let session_id = rpc
+            .torrent_sessions
+            .write()
+            .await
+            .add_session(TorrentSession::new(test_metainfo(), "other".into()))
+            .unwrap();
+        *state.node.lock().await = Some(crate::state::NodeHandle {
+            rpc_state: rpc.clone(),
+            network: rpc.network.clone(),
+            start_time: std::time::Instant::now(),
+            mempool_path: None,
+            stop: tokio::sync::watch::channel(false).0,
+            tasks: Default::default(),
+        });
+        let actual = torrent_discovery(state.clone(), Action::Status)
+            .await
+            .unwrap();
+        assert!(!actual.available);
+        assert_eq!(actual.sent, 0);
+        let result = torrent_discovery(
+            state.clone(),
+            Action::Tracker {
+                session_id: session_id.clone(),
+                tracker: "http://127.0.0.1/announce".into(),
+            },
+        )
+        .await;
+        assert!(
+            matches!(result, Err(TauriError::InvalidInput(message)) if message.contains("wallet is locked"))
+        );
+        let listing = vtorrent_rpc::discovery::Listing {
+            network: rpc.network.clone(),
+            block_hash: "ab".repeat(32),
+            txid: "01".repeat(32),
+            info_hash: hex::encode(test_metainfo().info_hash),
+        };
+        *rpc.wallet_unlock_expiry.write().await = Some(0);
+        *rpc.wallet_change_address.write().await =
+            Some("VPskT3V4CSyoRAYTCgyxZQ2FByJmCCLUUT".into());
+        let result = torrent_discovery(
+            state.clone(),
+            Action::Retry {
+                listing: listing.clone(),
+                session_id,
+            },
+        )
+        .await;
+        assert!(
+            matches!(result, Err(TauriError::InvalidInput(message)) if message.contains("must match the unlocked hot wallet"))
+        );
+        *rpc.wallet_wif.write().await = Some(zeroize::Zeroizing::new("fixture".into()));
+        let result = torrent_discovery(
+            state,
+            Action::Add {
+                listing,
+                wallet_address: String::new(),
+                download_dir: Some("relative".into()),
+            },
+        )
+        .await;
+        assert!(
+            matches!(result, Err(TauriError::InvalidInput(message)) if message.contains("absolute path"))
+        );
+        assert_eq!(rpc.torrent_sessions.read().await.list_sessions().len(), 1);
+    }
+
+    #[cfg(feature = "discovery-lab")]
+    #[test]
+    fn torrent_discovery_rejects_relative_and_non_directory_destinations() {
+        assert!(desktop_download_dir("relative").is_err());
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(desktop_download_dir(file.path().to_str().unwrap()).is_err());
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+            assert!(desktop_download_dir(link.to_str().unwrap()).is_err());
+        }
+    }
 
     fn test_metainfo() -> Metainfo {
         Metainfo {

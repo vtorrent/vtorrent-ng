@@ -18,6 +18,8 @@ use vtorrent_torrent::{
     session::{SessionState, TorrentSession},
 };
 
+#[cfg(feature = "discovery-lab")]
+mod hosts;
 mod introduction;
 
 const IP: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 9);

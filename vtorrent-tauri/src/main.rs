@@ -106,6 +106,8 @@ fn main() {
             commands::set_torrent_settings,
             commands::set_torrent_seeding,
             commands::add_torrent,
+            #[cfg(feature = "discovery-lab")]
+            commands::torrent_discovery,
             commands::pause_torrent,
             commands::resume_torrent,
             commands::recheck_torrent,

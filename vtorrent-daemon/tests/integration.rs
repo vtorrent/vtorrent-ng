@@ -56,6 +56,57 @@ fn app() -> axum::Router {
     build_router(AppState::new())
 }
 
+#[cfg(not(feature = "discovery-lab"))]
+#[tokio::test]
+async fn torrent_discovery_is_not_registered_by_default() {
+    let (status, _) = post_json(
+        app(),
+        "/api/v1/torrent/discovery",
+        serde_json::json!({"action":"status"}),
+    )
+    .await;
+    assert!(matches!(
+        status,
+        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+    ));
+}
+
+#[cfg(feature = "discovery-lab")]
+#[tokio::test]
+async fn torrent_discovery_requires_auth_and_reports_default_state() {
+    const URI: &str = "/api/v1/torrent/discovery";
+    let mut state = AppState::new();
+    state.rpc_api_key = Some("fixture-key".into());
+    let router = build_router(state);
+    let payload = serde_json::json!({"action":"status"});
+    assert_eq!(
+        post_json(app(), URI, payload.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, _) = post_json(router.clone(), URI, payload.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let response = router
+        .oneshot(
+            Request::post(URI)
+                .header("content-type", "application/json")
+                .header("x-api-key", "fixture-key")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    let status: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status["available"], false);
+    assert_eq!(status["sent"], 0);
+    for role in ["find", "help", "share"] {
+        assert_eq!(status["settings"][role], false);
+    }
+}
+
 // ─── Node info ────────────────────────────────────────────────────────────────
 
 #[tokio::test]

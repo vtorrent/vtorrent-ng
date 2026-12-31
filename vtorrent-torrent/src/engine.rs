@@ -545,6 +545,63 @@ pub struct PeerConnection {
     max_message_len: usize,
 }
 
+#[cfg(feature = "discovery-lab")]
+mod discovery;
+#[cfg(feature = "discovery-lab")]
+pub use discovery::{run_engine_with_discovery, DiscoveryPeer};
+
+#[derive(Clone)]
+enum PeerSource {
+    Ordinary,
+    #[cfg(feature = "discovery-lab")]
+    Discovery(Arc<DiscoveryPeer>),
+}
+
+impl PeerSource {
+    async fn while_active<T>(&self, work: impl std::future::Future<Output = T>) -> Option<T> {
+        match self {
+            Self::Ordinary => Some(work.await),
+            #[cfg(feature = "discovery-lab")]
+            Self::Discovery(peer) => peer.cancel.run_until_cancelled(work).await,
+        }
+    }
+
+    fn introduced(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Ordinary => None,
+            #[cfg(feature = "discovery-lab")]
+            Self::Discovery(peer) => Some(peer.endpoint),
+        }
+    }
+
+    async fn dial(&self, addr: SocketAddr, _hash: [u8; 20]) -> Result<TcpStream> {
+        match self {
+            Self::Ordinary => {
+                #[cfg(feature = "test-util")]
+                crate::lab::guard(addr, _hash)?;
+            }
+            #[cfg(feature = "discovery-lab")]
+            Self::Discovery(peer) => {
+                if addr != peer.endpoint
+                    || _hash != peer.hash
+                    || !discovery::fixture_address(addr)
+                    || addr.port() == 0
+                    || peer.cancel.is_cancelled()
+                    || !(peer.eligible)().await
+                    || !(peer.allow_dial)(addr)
+                    || peer.cancel.is_cancelled()
+                {
+                    return Err(TorrentError::PeerWireError("inactive introduction".into()));
+                }
+            }
+        }
+        tokio::time::timeout(PEER_CONNECT_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .map_err(|_| TorrentError::PeerWireError("peer connect timed out".into()))?
+            .map_err(|e| TorrentError::PeerWireError(e.to_string()))
+    }
+}
+
 impl PeerConnection {
     /// Connect to a peer and perform the handshake.
     pub async fn connect(
@@ -563,12 +620,17 @@ impl PeerConnection {
         our_peer_id: [u8; 20],
         mode: crate::mse::MseMode,
     ) -> Result<Self> {
-        #[cfg(feature = "test-util")]
-        crate::lab::guard(addr, info_hash)?;
-        let stream = tokio::time::timeout(PEER_CONNECT_TIMEOUT, TcpStream::connect(addr))
-            .await
-            .map_err(|_| TorrentError::PeerWireError("peer connect timed out".into()))?
-            .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
+        Self::connect_from(addr, info_hash, our_peer_id, mode, &PeerSource::Ordinary).await
+    }
+
+    async fn connect_from(
+        addr: SocketAddr,
+        info_hash: [u8; 20],
+        our_peer_id: [u8; 20],
+        mode: crate::mse::MseMode,
+        source: &PeerSource,
+    ) -> Result<Self> {
+        let stream = source.dial(addr, info_hash).await?;
 
         let mut io = if mode == crate::mse::MseMode::Off {
             PeerIo::Plain(stream)
@@ -578,15 +640,7 @@ impl PeerConnection {
                 Err(_) if mode == crate::mse::MseMode::Prefer => {
                     // The peer did not complete MSE. Reconnect and use the
                     // plaintext handshake.
-                    #[cfg(feature = "test-util")]
-                    crate::lab::guard(addr, info_hash)?;
-                    let stream =
-                        tokio::time::timeout(PEER_CONNECT_TIMEOUT, TcpStream::connect(addr))
-                            .await
-                            .map_err(|_| {
-                                TorrentError::PeerWireError("peer connect timed out".into())
-                            })?
-                            .map_err(|e| TorrentError::PeerWireError(e.to_string()))?;
+                    let stream = source.dial(addr, info_hash).await?;
                     PeerIo::Plain(stream)
                 }
                 Err(error) => return Err(error),
@@ -630,7 +684,7 @@ impl PeerConnection {
         };
 
         tracing::debug!(
-            peer = %addr,
+            peer = ?source.introduced().is_none().then_some(addr),
             encrypted = io.is_encrypted(),
             "outbound peer wire handshake complete"
         );
@@ -814,6 +868,34 @@ pub async fn run_engine(
     local_wif: Option<zeroize::Zeroizing<String>>,
     metadata_path: Option<PathBuf>,
 ) {
+    Box::pin(run_engine_from(
+        session_id,
+        sessions,
+        download_dir,
+        announce_port,
+        limits,
+        seed_ratio_target,
+        cancel,
+        local_wif,
+        metadata_path,
+        PeerSource::Ordinary,
+    ))
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_engine_from(
+    session_id: String,
+    sessions: Arc<RwLock<SessionManager>>,
+    download_dir: PathBuf,
+    announce_port: u16,
+    limits: Arc<crate::limits::TorrentRateLimiter>,
+    seed_ratio_target: Arc<RwLock<f64>>,
+    cancel: CancellationToken,
+    local_wif: Option<zeroize::Zeroizing<String>>,
+    metadata_path: Option<PathBuf>,
+    source: PeerSource,
+) {
     if cancel.is_cancelled() {
         return;
     }
@@ -832,6 +914,23 @@ pub async fn run_engine(
             Err(_) => return,
         }
     };
+    let introduced = source.introduced();
+    #[cfg(feature = "discovery-lab")]
+    if let PeerSource::Discovery(peer) = &source {
+        if peer.session_id != session_id
+            || peer.hash != metainfo.info_hash
+            || metainfo.is_private
+            || !trackers.is_empty()
+            || peer.cancel.is_cancelled()
+        {
+            if let Ok(s) = sessions.write().await.get_session_mut(&session_id) {
+                if !cancel.is_cancelled() {
+                    s.state = SessionState::Stopped;
+                }
+            }
+            return;
+        }
+    }
     let receipt_key = local_wif
         .as_ref()
         .and_then(|wif| vtorrent_core::keys::PrivateKey::from_wif(wif).ok())
@@ -853,31 +952,39 @@ pub async fn run_engine(
     let announce_deadline = tokio::time::Instant::now() + ANNOUNCE_DEADLINE;
     let peer_id = crate::peer_wire::random_peer_id(); // unique per session/process
     let trackers: Vec<String> = trackers.into_iter().take(MAX_TRACKER_ATTEMPTS).collect();
-    let announce = tokio::time::timeout_at(
-        announce_deadline,
-        announce_trackers(announce_port, &trackers, &metainfo, peer_id, left),
-    );
-    let Some(announced) = cancel.run_until_cancelled(announce).await else {
-        return;
-    };
-    let mut peers = match announced {
-        Ok(Some(p)) => p,
-        Ok(None) => {
-            let mut guard = sessions.write().await;
-            if let Ok(s) = guard.get_session_mut(&session_id) {
-                s.state = SessionState::Stopped;
-            }
+    let mut peers = if introduced.is_some() {
+        Vec::new()
+    } else {
+        let announce = tokio::time::timeout_at(
+            announce_deadline,
+            announce_trackers(announce_port, &trackers, &metainfo, peer_id, left),
+        );
+        let Some(announced) = cancel.run_until_cancelled(announce).await else {
             return;
-        }
-        Err(_) => {
-            tracing::warn!("Torrent tracker announce timed out; continuing without peers");
-            Vec::new()
+        };
+        match announced {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                let mut guard = sessions.write().await;
+                if let Ok(s) = guard.get_session_mut(&session_id) {
+                    s.state = SessionState::Stopped;
+                }
+                return;
+            }
+            Err(_) => {
+                tracing::warn!("Torrent tracker announce timed out; continuing without peers");
+                Vec::new()
+            }
         }
     };
 
     // If no peers were found via trackers, fall back to DHT (BEP-5), unless
     // the torrent is private or the node runs with --no-dht or --isolated.
-    if peers.is_empty() && metainfo.may_use_dht() && crate::dht::dht_enabled() {
+    if introduced.is_none()
+        && peers.is_empty()
+        && metainfo.may_use_dht()
+        && crate::dht::dht_enabled()
+    {
         let lookup = async {
             let dht = crate::dht::DhtClient::with_default_bootstrap_async().await;
             tokio::time::timeout_at(announce_deadline, dht.get_peers(&metainfo.info_hash)).await
@@ -904,7 +1011,8 @@ pub async fn run_engine(
     }
 
     #[cfg(feature = "test-util")]
-    if trackers.is_empty()
+    if introduced.is_none()
+        && trackers.is_empty()
         && peers.is_empty()
         && !crate::dht::dht_enabled()
         && !metainfo.is_private
@@ -915,34 +1023,52 @@ pub async fn run_engine(
 
     // If this is a magnet link (no pieces), fetch the info dict from a peer.
     let mut metainfo = metainfo;
-    if metainfo.pieces.is_empty() {
+    if introduced.is_some() || metainfo.pieces.is_empty() {
+        let mut accepted = false;
         let metadata_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        for peer in peers
+        for addr in peers
             .iter()
             .filter(|peer| peer_target_allowed(peer, crate::tracker::private_targets_allowed()))
             .take(8)
+            .filter_map(peer_socket_addr)
+            .chain(introduced)
         {
-            let Some(addr) = peer_socket_addr(peer) else {
-                continue;
-            };
             let connect = tokio::time::timeout_at(
                 metadata_deadline,
-                PeerConnection::connect(addr, metainfo.info_hash, peer_id),
+                PeerConnection::connect_from(
+                    addr,
+                    metainfo.info_hash,
+                    peer_id,
+                    crate::mse::mode(),
+                    &source,
+                ),
             );
-            let Some(connected) = cancel.run_until_cancelled(connect).await else {
+            let Some(connected) = cancel
+                .run_until_cancelled(source.while_active(connect))
+                .await
+            else {
                 return;
             };
-            if let Ok(Ok(mut conn)) = connected {
+            if let Some(Ok(Ok(mut conn))) = connected {
                 let fetch = tokio::time::timeout_at(
                     metadata_deadline,
-                    fetch_metadata_from_peer(&mut conn, &metainfo),
+                    fetch_metadata_from_peer(&mut conn, &metainfo, &source),
                 );
-                let Some(fetched) = cancel.run_until_cancelled(fetch).await else {
+                let Some(fetched) = cancel.run_until_cancelled(source.while_active(fetch)).await
+                else {
                     return;
                 };
-                if let Ok(Some((full, raw_torrent))) = fetched {
+                if let Some(Ok(Some((full, raw_torrent)))) = fetched {
                     #[cfg(feature = "test-util")]
-                    if full.is_private && crate::lab::current().is_some() {
+                    if full.is_private && introduced.is_none() && crate::lab::current().is_some() {
+                        continue;
+                    }
+                    if introduced.is_some()
+                        && (full.is_private
+                            || full.info_hash != metainfo.info_hash
+                            || full.total_size == 0
+                            || full.pieces.is_empty())
+                    {
                         continue;
                     }
                     if let Some(path) = metadata_path.as_ref() {
@@ -951,6 +1077,7 @@ pub async fn run_engine(
                         }
                     }
                     metainfo = full;
+                    accepted = true;
                     break;
                 }
             }
@@ -959,21 +1086,23 @@ pub async fn run_engine(
                 break;
             }
         }
-        // Persist the fetched metainfo back into the session.
-        {
-            let mut guard = sessions.write().await;
-            if let Ok(s) = guard.get_session_mut(&session_id) {
-                s.metainfo = metainfo.clone();
-            }
-        }
-        if metainfo.pieces.is_empty() || metainfo.piece_count == 0 || metainfo.total_size == 0 {
-            tracing::warn!("Magnet metadata fetch failed; stopping the session");
-            let mut guard = sessions.write().await;
-            if let Ok(s) = guard.get_session_mut(&session_id) {
-                s.state = SessionState::Stopped;
-            }
+        let mut guard = sessions.write().await;
+        if cancel.is_cancelled() {
             return;
         }
+        let Ok(s) = guard.get_session_mut(&session_id) else {
+            return;
+        };
+        if !accepted
+            || metainfo.pieces.is_empty()
+            || metainfo.piece_count == 0
+            || metainfo.total_size == 0
+        {
+            tracing::warn!("Magnet metadata fetch failed; stopping the session");
+            s.state = SessionState::Stopped;
+            return;
+        }
+        s.metainfo = metainfo.clone();
     }
 
     // Build the shared scheduler state and load any resume bitfield.
@@ -1110,13 +1239,14 @@ pub async fn run_engine(
     // ut_pex. Every peer task shares the known-peer set for its outbound
     // samples; discovered addresses go through this bounded channel to the
     // supervisor, which validates and deduplicates them before spawning.
-    let pex_enabled = !shared_metainfo.is_private;
+    let pex_enabled = introduced.is_none() && !shared_metainfo.is_private;
     #[cfg(feature = "test-util")]
     let pex_enabled = pex_enabled && crate::lab::current().is_none();
     let known_peers: Arc<StdMutex<HashSet<SocketAddr>>> = Arc::new(StdMutex::new(HashSet::new()));
     let (pex_tx, mut pex_rx) = mpsc::channel(MAX_PEX_QUEUE);
     let pool = PeerPool {
         template: PeerTaskContext {
+            source,
             metainfo: Arc::clone(&shared_metainfo),
             peer_id,
             task_id: [0u8; 20],
@@ -1139,13 +1269,12 @@ pub async fn run_engine(
     let mut tasks: JoinSet<()> = JoinSet::new();
     let mut queue: VecDeque<SocketAddr> = VecDeque::new();
 
-    for peer in peers {
-        if !peer_target_allowed(&peer, allow_private) {
-            continue;
-        }
-        let Some(addr) = peer_socket_addr(&peer) else {
-            continue;
-        };
+    for addr in peers
+        .iter()
+        .filter(|peer| peer_target_allowed(peer, allow_private))
+        .filter_map(peer_socket_addr)
+        .chain(introduced)
+    {
         offer_peer(
             &pool,
             &mut tasks,
@@ -1277,6 +1406,7 @@ pub async fn run_engine(
 /// copy the entire piece hash list up to 200 times for large torrents.
 #[derive(Clone)]
 struct PeerTaskContext {
+    source: PeerSource,
     metainfo: Arc<Metainfo>,
     peer_id: [u8; 20],
     /// Stable, unique scheduler key for this peer task. Never the remote's
@@ -1330,7 +1460,10 @@ impl PeerPool {
             run_peer_task(address, context).await;
         };
         #[cfg(feature = "test-util")]
-        let task = crate::lab::inherit(task);
+        if self.template.source.introduced().is_none() {
+            tasks.spawn(crate::lab::inherit(task));
+            return;
+        }
         tasks.spawn(task);
     }
 
@@ -1378,12 +1511,12 @@ fn record_peer_bitfield(
     task_id: [u8; 20],
     bitfield_seen: &mut bool,
     bits: &[u8],
-    addr: SocketAddr,
+    addr: Option<SocketAddr>,
 ) {
     let expected = (metainfo.piece_count as usize).div_ceil(8);
     if *bitfield_seen || bits.len() > expected {
         tracing::debug!(
-            "Ignoring invalid or repeated bitfield from {} ({} bytes, expected at most {})",
+            "Ignoring invalid or repeated bitfield from {:?} ({} bytes, expected at most {})",
             addr,
             bits.len(),
             expected
@@ -1407,6 +1540,7 @@ fn record_peer_have(scheduler: &Arc<StdMutex<SchedulerState>>, task_id: [u8; 20]
 /// write verified pieces to disk, coordinated through the shared scheduler.
 async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
     let PeerTaskContext {
+        source,
         metainfo,
         peer_id,
         task_id,
@@ -1424,10 +1558,24 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
         pex_enabled,
     } = ctx;
 
-    let mut conn = match PeerConnection::connect(addr, metainfo.info_hash, peer_id).await {
+    let log_addr = source.introduced().is_none().then_some(addr);
+    let connect = PeerConnection::connect_from(
+        addr,
+        metainfo.info_hash,
+        peer_id,
+        crate::mse::mode(),
+        &source,
+    );
+    let Some(Some(connected)) = cancel
+        .run_until_cancelled(source.while_active(connect))
+        .await
+    else {
+        return;
+    };
+    let mut conn = match connected {
         Ok(c) => c,
         Err(error) => {
-            tracing::debug!(%addr, "Peer connection failed: {error}");
+            tracing::debug!(peer = ?log_addr, "Peer connection failed: {error}");
             return;
         }
     };
@@ -1440,7 +1588,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
     // self-connection is harmless but wastes a slot; the echoed peer id is the
     // reliable signal.
     if conn.remote_peer_id == peer_id {
-        tracing::debug!(%addr, "Ignoring a peer connection that echoes our own peer id");
+        tracing::debug!(peer = ?log_addr, "Ignoring a peer connection that echoes our own peer id");
         return;
     }
 
@@ -1527,7 +1675,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                         task_id,
                         &mut bitfield_seen,
                         &bits,
-                        addr,
+                        log_addr,
                     );
                     continue;
                 }
@@ -1598,7 +1746,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                             task_id,
                             &mut bitfield_seen,
                             &bits,
-                            addr,
+                            log_addr,
                         );
                         continue;
                     }
@@ -1752,7 +1900,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                 .have_count();
             if !watchdog.observe(have as u64, accepted_bytes, std::time::Instant::now()) {
                 tracing::warn!(
-                    peer = %addr,
+                    peer = ?log_addr,
                     "Torrent made no verified or partial progress for 15 minutes; stopping this peer task"
                 );
                 break;
@@ -1887,7 +2035,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                     task_id,
                     &mut bitfield_seen,
                     &bits,
-                    addr,
+                    log_addr,
                 );
             }
             Ok(PeerMessage::Have { index }) => {
@@ -2021,19 +2169,19 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                     .requested_block_length(index, begin, task_id);
                 let Some(expected_len) = leased else {
                     tracing::debug!(
-                        "Ignoring unsolicited block {}:{} from {}",
+                        "Ignoring unsolicited block {}:{} from {:?}",
                         index,
                         begin,
-                        addr
+                        log_addr
                     );
                     continue;
                 };
                 if data.is_empty() || data.len() as u32 != expected_len {
                     tracing::debug!(
-                        "Ignoring block {}:{} from {} with length {} (expected {})",
+                        "Ignoring block {}:{} from {:?} with length {} (expected {})",
                         index,
                         begin,
-                        addr,
+                        log_addr,
                         data.len(),
                         expected_len
                     );
@@ -2230,7 +2378,7 @@ async fn run_peer_task(addr: SocketAddr, ctx: PeerTaskContext) {
                                 .clear_piece(index, task_id);
                             if hash_failures >= 3 {
                                 tracing::warn!(
-                                    peer = %addr,
+                                    peer = ?log_addr,
                                     "Dropping peer after repeated corrupt pieces"
                                 );
                                 break;
@@ -2425,6 +2573,7 @@ pub(crate) async fn send_bandwidth_receipt(
 async fn fetch_metadata_from_peer(
     conn: &mut PeerConnection,
     magnet: &Metainfo,
+    source: &PeerSource,
 ) -> Option<(Metainfo, Vec<u8>)> {
     use crate::metadata;
     use sha1::{Digest as _, Sha1};
@@ -2470,7 +2619,9 @@ async fn fetch_metadata_from_peer(
     }
     // Cap the metadata size from the peer so we don't loop over a huge
     // piece count or allocate unbounded memory.
-    if metadata_size > 64 * 1024 * 1024 {
+    if metadata_size > 64 * 1024 * 1024
+        || (source.introduced().is_some() && metadata_size > 64 * 1024)
+    {
         return None;
     }
 
@@ -2525,12 +2676,22 @@ async fn fetch_metadata_from_peer(
     // magnet's identity.
     let computed: [u8; 20] = Sha1::digest(&info_dict).into();
     if computed != magnet.info_hash {
+        if source.introduced().is_some() {
+            return None;
+        }
         tracing::warn!(
             "ut_metadata info_hash mismatch: got {}, expected {}",
             hex::encode(computed),
             hex::encode(magnet.info_hash)
         );
         return None;
+    }
+
+    #[cfg(feature = "discovery-lab")]
+    if let PeerSource::Discovery(peer) = source {
+        if peer.cancel.is_cancelled() || !(peer.validate_info)(&info_dict) {
+            return None;
+        }
     }
 
     // Restarts use this file instead of the magnet. Trackers belong outside
@@ -2667,6 +2828,9 @@ async fn announce_trackers(
 #[cfg(test)]
 mod accounting_tests;
 
+#[cfg(all(test, feature = "discovery-lab"))]
+mod discovery_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2765,6 +2929,7 @@ mod tests {
         let finish = CancellationToken::new();
         let pool = PeerPool {
             template: PeerTaskContext {
+                source: PeerSource::Ordinary,
                 metainfo,
                 peer_id: [0x11; 20],
                 task_id: [0u8; 20],

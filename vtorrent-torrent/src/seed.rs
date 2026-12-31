@@ -212,6 +212,26 @@ pub struct SeederRegistry {
 }
 
 impl SeederRegistry {
+    #[cfg(feature = "discovery-lab")]
+    pub async fn discovery_metadata(
+        &self,
+        hash: &[u8; 20],
+    ) -> Option<(String, Vec<u8>, CancellationToken)> {
+        let entry = self.get(hash).await?;
+        let raw = entry.info_dict.as_ref()?;
+        if entry.cancel.is_cancelled()
+            || entry.metainfo.is_private
+            || raw.len() > 65536
+            || !entry.metainfo.all_trackers().is_empty()
+        {
+            return None;
+        }
+        Some((
+            entry.session_id.clone(),
+            raw.to_vec(),
+            entry.cancel.child_token(),
+        ))
+    }
     #[cfg(feature = "test-util")]
     pub async fn public_metadata_session(&self, hash: &[u8; 20]) -> Option<String> {
         let entry = self.get(hash).await?;

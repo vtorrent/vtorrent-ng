@@ -14,6 +14,13 @@ use tokio_util::sync::CancellationToken;
 use vtorrent_torrent::metainfo::FilePriority;
 use vtorrent_torrent::session::{SessionState, TorrentSession};
 
+#[cfg(feature = "discovery-lab")]
+mod discovery_queue;
+#[cfg(all(test, feature = "discovery-lab"))]
+mod discovery_queue_tests;
+#[cfg(feature = "discovery-lab")]
+pub use discovery_queue::{discovery_action, discovery_sessions, DiscoverySessions};
+
 pub async fn list_torrent_sessions(
     State(state): State<Arc<AppState>>,
 ) -> RpcResult<Json<Vec<TorrentSessionResponse>>> {
@@ -299,6 +306,9 @@ struct TorrentStateFile {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct PersistedTorrentSession {
+    #[cfg(feature = "discovery-lab")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    discover_origin: bool,
     source_type: String,
     source: String,
     wallet_address: String,
@@ -345,6 +355,10 @@ pub fn write_torrent_sidecar(
 /// Persist the live session list, sources, and torrent settings. Best effort:
 /// the caller logs a warning on failure without failing the torrent operation.
 pub async fn save_torrent_state(state: &AppState) -> std::io::Result<()> {
+    #[cfg(feature = "discovery-lab")]
+    let _save = state.discovery_sessions.save.lock().await;
+    #[cfg(feature = "discovery-lab")]
+    discovery_queue::prune_removed(state).await;
     let Some(path) = state.torrent_state_path.as_ref() else {
         return Ok(());
     };
@@ -367,7 +381,14 @@ pub async fn save_torrent_state(state: &AppState) -> std::io::Result<()> {
             let Some(source) = sources.get(&session.id) else {
                 continue;
             };
+            #[cfg(feature = "discovery-lab")]
+            let discover_origin =
+                state.discovery_sessions.contains(&session.id) && !session.can_seed();
+            #[cfg(not(feature = "discovery-lab"))]
+            let discover_origin = false;
             sessions.push(PersistedTorrentSession {
+                #[cfg(feature = "discovery-lab")]
+                discover_origin,
                 source_type: source.source_type.clone(),
                 source: source.source.clone(),
                 wallet_address: session.wallet_address.clone(),
@@ -376,13 +397,14 @@ pub async fn save_torrent_state(state: &AppState) -> std::io::Result<()> {
                     .as_ref()
                     .map(|dir| dir.to_string_lossy().to_string())
                     .unwrap_or_default(),
-                paused: matches!(
-                    session.state,
-                    SessionState::Paused | SessionState::Stopped | SessionState::Error
-                ),
+                paused: discover_origin
+                    || matches!(
+                        session.state,
+                        SessionState::Paused | SessionState::Stopped | SessionState::Error
+                    ),
                 created_at: session.created_at,
                 file_priorities: session.file_priorities.clone(),
-                waiting: session.state == SessionState::Waiting,
+                waiting: !discover_origin && session.state == SessionState::Waiting,
                 download_limit_bytes_per_sec: session.download_limit_bytes_per_sec,
                 upload_limit_bytes_per_sec: session.upload_limit_bytes_per_sec,
                 sequential: session.sequential,
@@ -482,7 +504,11 @@ pub async fn load_torrent_state(state: &AppState) -> std::io::Result<()> {
             );
             continue;
         }
-        let wait_for_unlock = !unlocked && !entry.paused;
+        #[cfg(feature = "discovery-lab")]
+        let discover_origin = entry.discover_origin;
+        #[cfg(not(feature = "discovery-lab"))]
+        let discover_origin = false;
+        let wait_for_unlock = !unlocked && !entry.paused && !discover_origin;
         let mut session = TorrentSession::new(metainfo.clone(), entry.wallet_address);
         session.download_limit_bytes_per_sec = entry.download_limit_bytes_per_sec;
         session.upload_limit_bytes_per_sec = entry.upload_limit_bytes_per_sec;
@@ -498,11 +524,15 @@ pub async fn load_torrent_state(state: &AppState) -> std::io::Result<()> {
                 selection_progress(&session.metainfo, &session.file_priorities, &download_dir);
             session.selected_bytes_total = selected_total;
             session.selected_bytes_done = selected_done;
+            if discover_origin {
+                session.bytes_downloaded =
+                    verified_bytes_from_resume(&session.metainfo, &download_dir);
+            }
         }
         if entry.created_at > 0 {
             session.created_at = entry.created_at;
         }
-        if entry.paused || wait_for_unlock {
+        if discover_origin || entry.paused || wait_for_unlock {
             session.state = SessionState::Paused;
         } else if entry.waiting {
             session.state = SessionState::Waiting;
@@ -528,6 +558,11 @@ pub async fn load_torrent_state(state: &AppState) -> std::io::Result<()> {
                 download_dir: Some(download_dir.clone()),
             },
         );
+        #[cfg(feature = "discovery-lab")]
+        if discover_origin {
+            state.discovery_sessions.restore(&session_id);
+            continue;
+        }
         if wait_for_unlock {
             state
                 .torrent_resume_on_unlock
@@ -649,6 +684,10 @@ pub async fn start_or_queue_torrent(state: &AppState, id: &str, download_dir: Pa
 /// Start waiting sessions until the download slots are full or the queue is
 /// empty. Stale ids are dropped.
 pub async fn pump_torrent_queue(state: &AppState) {
+    #[cfg(feature = "discovery-lab")]
+    let _dispatch = state.discovery_sessions.dispatch.lock().await;
+    #[cfg(feature = "discovery-lab")]
+    discovery_queue::expire_waiting(state).await;
     loop {
         if active_download_count(state, None).await >= download_slot_limit(state) {
             return;
@@ -680,6 +719,15 @@ pub async fn pump_torrent_queue(state: &AppState) {
             let Ok(session) = sessions.get_session_mut(&id) else {
                 continue;
             };
+            if session.state != SessionState::Waiting {
+                continue;
+            }
+            #[cfg(feature = "discovery-lab")]
+            if state.discovery_sessions.paused(&id) {
+                session.state = SessionState::Paused;
+                session.error = Some("Discovery authorization expired".into());
+                continue;
+            }
             session.state = SessionState::Queued;
             session.error = None;
         }
@@ -727,6 +775,10 @@ pub async fn spawn_torrent_engine(
     download_dir: PathBuf,
     cancel: CancellationToken,
 ) {
+    #[cfg(feature = "discovery-lab")]
+    let Ok(discovery_run) = state.discovery_sessions.begin(&session_id) else {
+        return;
+    };
     let sessions = Arc::clone(&state.torrent_sessions);
     // If inbound seeding is enabled, publish this torrent as soon as the
     // engine completes. The engine flips the session to `Seeding` and returns,
@@ -800,6 +852,8 @@ pub async fn spawn_torrent_engine(
     #[cfg(test)]
     let mut introduction = INTRODUCTION.try_with(|slot| slot.take()).ok().flatten();
     state.torrent_tasks.spawn(async move {
+        #[cfg(feature = "discovery-lab")]
+        let mut discovery_error = None;
         if cancel.is_cancelled() || state_for_metadata.torrent_tasks.is_closed() {
             return;
         }
@@ -842,6 +896,11 @@ pub async fn spawn_torrent_engine(
                 )
                 .await
                 {
+                    #[cfg(feature = "discovery-lab")]
+                    if discovery_run.is_some() {
+                        discovery_error = Some("VTR holding unavailable".into());
+                        break;
+                    }
                     let progress = if attempt == 0 {
                         let (info, priorities) = {
                             let guard = engine_sessions.read().await;
@@ -875,17 +934,38 @@ pub async fn spawn_torrent_engine(
                     break;
                 }
             }
-            let run = vtorrent_torrent::engine::run_engine(
-                sid.clone(),
-                engine_sessions.clone(),
-                download_dir.clone(),
-                tracker_port(&state_for_metadata).await,
-                Arc::clone(&limits),
-                Arc::clone(&seed_ratio_target),
-                cancel.clone(),
-                local_wif.clone(),
-                metadata_path.clone(),
-            );
+            #[cfg(feature = "discovery-lab")]
+            let peer = if discovery_run.is_some() {
+                if local_wif.is_none() {
+                    discovery_error = Some("Wallet locked".into());
+                    break;
+                }
+                match discovery_queue::lookup(&state_for_metadata, &sid, &cancel).await {
+                    Ok(peer) => Some(peer),
+                    Err(error) => {
+                        discovery_error = Some(error);
+                        break;
+                    }
+                }
+            } else {
+                None
+            };
+            let run = async {
+                let port = tracker_port(&state_for_metadata).await;
+                #[cfg(feature = "discovery-lab")]
+                if let Some(peer) = peer {
+                    return vtorrent_torrent::engine::run_engine_with_discovery(
+                        sid.clone(), engine_sessions.clone(), download_dir.clone(), port,
+                        Arc::clone(&limits), Arc::clone(&seed_ratio_target), cancel.clone(),
+                        local_wif.clone(), metadata_path.clone(), peer,
+                    ).await;
+                }
+                vtorrent_torrent::engine::run_engine(
+                    sid.clone(), engine_sessions.clone(), download_dir.clone(), port,
+                    Arc::clone(&limits), Arc::clone(&seed_ratio_target), cancel.clone(),
+                    local_wif.clone(), metadata_path.clone(),
+                ).await
+            };
             #[cfg(test)]
             let run = vtorrent_torrent::lab::scope(
                 introduction.take().map(|mut attempt| {
@@ -898,6 +978,10 @@ pub async fn spawn_torrent_engine(
                 tokio::select! {
                     _ = run => {}
                     error = holding_watch(&state_for_metadata) => {
+                        #[cfg(feature = "discovery-lab")]
+                        if discovery_run.is_some() {
+                            discovery_error = Some("VTR holding unavailable".into());
+                        }
                         let complete = {
                             let guard = engine_sessions.read().await;
                             guard
@@ -928,7 +1012,11 @@ pub async fn spawn_torrent_engine(
             // sidecar; switch the persisted source to it so a restart does not
             // re-fetch the metadata.
             if let Some(path) = metadata_path.as_ref() {
-                if path.exists() {
+                #[cfg(feature = "discovery-lab")]
+                let accepted = discovery_run.is_none() || discovery_queue::accepted_sidecar(&state_for_metadata, &sid, path).await;
+                #[cfg(not(feature = "discovery-lab"))]
+                let accepted = true;
+                if accepted && path.exists() {
                     let switched = {
                         let mut sources = state_for_metadata.torrent_sources.write().await;
                         match sources.get_mut(&sid) {
@@ -948,6 +1036,10 @@ pub async fn spawn_torrent_engine(
                         }
                     }
                 }
+            }
+            #[cfg(feature = "discovery-lab")]
+            if discovery_run.is_some() {
+                break;
             }
             let (state_now, total) = {
                 let guard = engine_sessions.read().await;
@@ -1009,6 +1101,10 @@ pub async fn spawn_torrent_engine(
                     break;
                 }
             }
+        }
+        #[cfg(feature = "discovery-lab")]
+        if discovery_run.is_some() {
+            discovery_queue::finish(&state_for_metadata, &sid, discovery_error).await;
         }
         let final_state = {
             let guard = engine_sessions.read().await;
@@ -1126,6 +1222,8 @@ fn engine_step(
 /// Pause a live torrent session. Cancelling the engine preserves the resume
 /// bitfield; the engine's final state update must not overwrite `Paused`.
 pub async fn pause_torrent_session(state: &AppState, id: &str) -> Result<(), String> {
+    #[cfg(feature = "discovery-lab")]
+    let dispatch = state.discovery_sessions.dispatch.lock().await;
     let info_hash = {
         let mut sessions = state.torrent_sessions.write().await;
         let session = sessions
@@ -1142,6 +1240,8 @@ pub async fn pause_torrent_session(state: &AppState, id: &str) -> Result<(), Str
         session.error = None;
         session.metainfo.info_hash
     };
+    #[cfg(feature = "discovery-lab")]
+    discovery_queue::stop(state, id).await;
     if let Some(seeder) = state.torrent_seeder.read().await.clone() {
         seeder.unregister_session(&info_hash, id).await;
     }
@@ -1157,12 +1257,18 @@ pub async fn pause_torrent_session(state: &AppState, id: &str) -> Result<(), Str
     if let Err(error) = save_torrent_state(state).await {
         tracing::warn!("Could not persist paused torrent state: {error}");
     }
+    #[cfg(feature = "discovery-lab")]
+    drop(dispatch);
     pump_torrent_queue(state).await;
     Ok(())
 }
 
 /// Resume a paused session from its persisted resume bitfield.
 pub async fn resume_torrent_session(state: &AppState, id: &str) -> Result<(), String> {
+    #[cfg(feature = "discovery-lab")]
+    if state.discovery_sessions.contains(id) {
+        return Err("Use Try again or choose a tracker for this Discover download".into());
+    }
     let complete = {
         let sessions = state.torrent_sessions.read().await;
         let session = sessions
@@ -1664,31 +1770,7 @@ async fn add_torrent_metainfo(
 
     let info_hash = hex::encode(metainfo.info_hash);
     let name = metainfo.name.clone();
-    // Receipts are signed with this wallet and addressed back to it. A locked
-    // hot wallet has an address but no signing key; accepting the address would
-    // produce receipts the engine can never sign. Require the live key here.
-    if !state.is_wallet_unlocked().await {
-        return Err(RpcError::BadRequest(
-            "wallet is locked or no wallet is imported; unlock the wallet before adding a torrent"
-                .into(),
-        ));
-    }
-    let hot_address = state.wallet_change_address.read().await.clone();
-    let owned_addresses = crate::handlers::wallet::wallet_spendable_v_addresses(state).await;
-    let wallet_address =
-        resolve_torrent_wallet_address(requested_address, hot_address.as_deref(), &owned_addresses)
-            .map_err(RpcError::BadRequest)?;
-    vtorrent_core::address::validate_p2pkh(&wallet_address)
-        .map_err(|error| RpcError::BadRequest(format!("invalid wallet_address: {error}")))?;
-    let live_wif = crate::handlers::wallet::wallet_wif_for_address(state, &wallet_address).await;
-    if live_wif.is_none() {
-        return Err(RpcError::BadRequest(
-            "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
-        ));
-    }
-    crate::handlers::wallet::require_vtr_holding(state, "Adding a torrent")
-        .await
-        .map_err(RpcError::BadRequest)?;
+    let wallet_address = torrent_signer(state, requested_address).await?;
     let session = TorrentSession::new(metainfo, wallet_address);
     let session_id = {
         let mut sessions = state.torrent_sessions.write().await;
@@ -1729,6 +1811,35 @@ async fn add_torrent_metainfo(
         info_hash,
         name,
     })
+}
+
+async fn torrent_signer(state: &AppState, requested_address: &str) -> Result<String, RpcError> {
+    // Receipts are signed with this wallet and addressed back to it. A locked
+    // hot wallet has an address but no signing key; accepting the address would
+    // produce receipts the engine can never sign. Require the live key here.
+    if !state.is_wallet_unlocked().await {
+        return Err(RpcError::BadRequest(
+            "wallet is locked or no wallet is imported; unlock the wallet before adding a torrent"
+                .into(),
+        ));
+    }
+    let hot_address = state.wallet_change_address.read().await.clone();
+    let owned_addresses = crate::handlers::wallet::wallet_spendable_v_addresses(state).await;
+    let wallet_address =
+        resolve_torrent_wallet_address(requested_address, hot_address.as_deref(), &owned_addresses)
+            .map_err(RpcError::BadRequest)?;
+    vtorrent_core::address::validate_p2pkh(&wallet_address)
+        .map_err(|error| RpcError::BadRequest(format!("invalid wallet_address: {error}")))?;
+    let live_wif = crate::handlers::wallet::wallet_wif_for_address(state, &wallet_address).await;
+    if live_wif.is_none() {
+        return Err(RpcError::BadRequest(
+            "wallet signing key is not loaded; unlock the wallet before adding a torrent".into(),
+        ));
+    }
+    crate::handlers::wallet::require_vtr_holding(state, "Adding a torrent")
+        .await
+        .map_err(RpcError::BadRequest)?;
+    Ok(wallet_address)
 }
 
 pub async fn adopt_torrent(
@@ -1970,6 +2081,8 @@ async fn remove_torrent_inner(
         ));
     }
     sessions.remove_session(id);
+    #[cfg(feature = "discovery-lab")]
+    state.discovery.cancel(id);
     drop(sessions);
     if let Some(cancel) = state.torrent_cancels.write().await.remove(id) {
         cancel.cancel();
@@ -2025,7 +2138,7 @@ mod tests {
         assert_eq!(tracker_port(&state).await, 22_630);
     }
 
-    fn test_metainfo() -> Metainfo {
+    pub(super) fn test_metainfo() -> Metainfo {
         Metainfo {
             info_hash: [0xAB; 20],
             name: "removal-guard-test.iso".into(),
@@ -3334,7 +3447,7 @@ mod tests {
             .contains(&restored_id));
     }
 
-    fn single_file_torrent_bytes(data: &[u8]) -> Vec<u8> {
+    pub(super) fn single_file_torrent_bytes(data: &[u8]) -> Vec<u8> {
         use sha1::{Digest, Sha1};
         let digest = Sha1::digest(data);
         let mut info = Vec::new();

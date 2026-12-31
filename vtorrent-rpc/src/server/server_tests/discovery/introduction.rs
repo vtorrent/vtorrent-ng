@@ -1,4 +1,8 @@
 mod controls;
+#[cfg(feature = "discovery-lab")]
+use crate::discovery::protocol;
+#[cfg(not(feature = "discovery-lab"))]
+#[path = "../../../discovery/protocol.rs"]
 mod protocol;
 mod transport;
 

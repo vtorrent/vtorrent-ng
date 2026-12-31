@@ -1,0 +1,456 @@
+use crate::state::AppState;
+use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
+use tokio::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Listing {
+    pub network: String,
+    pub block_hash: String,
+    pub txid: String,
+    pub info_hash: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub find: bool,
+    pub help: bool,
+    pub share: bool,
+    pub kib: u8,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            find: false,
+            help: false,
+            share: false,
+            kib: 8,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Action {
+    Status,
+    Settings {
+        settings: Settings,
+    },
+    Consent {
+        listing: Listing,
+        session_id: String,
+        enabled: bool,
+    },
+    Add {
+        listing: Listing,
+        wallet_address: String,
+        download_dir: Option<String>,
+    },
+    Retry {
+        listing: Listing,
+        session_id: String,
+    },
+    Tracker {
+        session_id: String,
+        tracker: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub session_id: String,
+    pub info_hash: String,
+    pub status: String,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Seed {
+    pub listing: Listing,
+    pub session_id: String,
+    pub files: Vec<String>,
+    pub enabled: bool,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Status {
+    pub available: bool,
+    pub settings: Settings,
+    pub verified: Vec<Listing>,
+    pub seeds: Vec<Seed>,
+    pub sessions: Vec<Session>,
+    pub sent: u64,
+    pub received: u64,
+    pub drops: u64,
+}
+
+pub(crate) mod batches;
+#[cfg(target_os = "linux")]
+mod fixture;
+#[cfg(not(target_os = "linux"))]
+mod fixture {
+    use super::*;
+    pub(super) struct Network {
+        pub states: [Arc<AppState>; 3],
+        pub stop: CancellationToken,
+    }
+    impl Network {
+        pub fn live(&self) -> bool {
+            false
+        }
+        pub fn receiver(&self, _: &Service) -> bool {
+            false
+        }
+        pub fn publisher(&self, _: &Service) -> bool {
+            false
+        }
+        pub fn now(&self) -> u64 {
+            0
+        }
+        pub async fn introduce(
+            &self,
+            _: &str,
+            _: Grant,
+            _: CancellationToken,
+        ) -> Result<vtorrent_torrent::engine::DiscoveryPeer, String> {
+            Err(OFF.into())
+        }
+    }
+}
+pub(crate) mod protocol;
+use crate::handlers::torrent;
+use batches::*;
+#[cfg(target_os = "linux")]
+pub use fixture::Fixture;
+use protocol::*;
+use std::{collections::HashMap, sync::Weak};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Default)]
+struct Local {
+    fixture: Weak<fixture::Network>,
+    settings: Settings,
+    consent: HashMap<String, (Key, CancellationToken)>,
+    queue: HashMap<String, (Option<Grant>, CancellationToken)>,
+    generation: u64,
+    cache: Cache,
+    rates: [Rate; 2],
+    bytes: [u64; 2],
+    drops: u64,
+}
+impl Local {
+    fn attach(&mut self, fixture: Weak<fixture::Network>) {
+        self.clear();
+        *self = Self {
+            fixture,
+            ..Self::default()
+        };
+    }
+    fn begin(&mut self, id: &str) -> Option<(Grant, CancellationToken)> {
+        let (grant, stop) = self.queue.get_mut(id)?;
+        Some((grant.take()?, stop.clone()))
+    }
+    fn clear(&mut self) {
+        self.generation += 1;
+        self.cache.reconcile(&[], false);
+        for (_, (_, stop)) in self.queue.drain() {
+            stop.cancel()
+        }
+        for (_, (_, stop)) in self.consent.drain() {
+            stop.cancel()
+        }
+    }
+}
+#[derive(Default)]
+pub struct Service(Mutex<Local>);
+const OFF: &str = "Discovery unavailable";
+const STALE: &str = "Discovery authorization expired";
+impl Service {
+    fn local(&self) -> std::sync::MutexGuard<'_, Local> {
+        self.0.lock().unwrap()
+    }
+    fn network(&self) -> Result<Arc<fixture::Network>, String> {
+        self.local()
+            .fixture
+            .upgrade()
+            .filter(|f| f.live())
+            .ok_or_else(|| OFF.into())
+    }
+    pub async fn shutdown(&self) {
+        let mut l = self.local();
+        if let Some(f) = l.fixture.upgrade() {
+            f.stop.cancel()
+        }
+        l.clear();
+        *l = Local::default();
+    }
+    pub(crate) fn invalidate(&self) {
+        self.local().clear()
+    }
+    pub(crate) fn cancel_all(&self) {
+        for (_, (_, stop)) in self.local().queue.drain() {
+            stop.cancel()
+        }
+    }
+    pub(crate) fn cancel(&self, id: &str) {
+        if let Some((_, stop)) = self.local().queue.remove(id) {
+            stop.cancel()
+        }
+    }
+    pub(crate) fn pending(&self, id: &str) -> bool {
+        let Ok(f) = self.network() else { return false };
+        let l = self.local();
+        matches!(l.queue.get(id),Some((Some(g),stop)) if !stop.is_cancelled() && l.cache.valid(*g,f.now()))
+    }
+    pub(crate) async fn reserve(
+        &self,
+        state: &AppState,
+        listing: &Listing,
+        id: &str,
+    ) -> Result<(), String> {
+        let f = self.network()?;
+        let rows = canonical(state).await;
+        let key = rows.iter().find(|k| k.listing() == *listing).ok_or(STALE)?;
+        let mut l = self.local();
+        if !l.settings.find || l.queue.len() >= 128 || l.queue.contains_key(id) || !f.receiver(self)
+        {
+            return Err(OFF.into());
+        }
+        let grant = l
+            .cache
+            .select(Some(key.tx), f.now())
+            .filter(|g| g.key == *key)
+            .ok_or(STALE)?;
+        l.queue
+            .insert(id.into(), (Some(grant), f.stop.child_token()));
+        Ok(())
+    }
+    pub(crate) async fn lookup(
+        &self,
+        state: &AppState,
+        id: &str,
+    ) -> Result<vtorrent_torrent::engine::DiscoveryPeer, String> {
+        let f = self.network()?;
+        let (grant, stop) = self.local().begin(id).ok_or(STALE)?;
+        if !f.receiver(self) || !Arc::ptr_eq(&state.discovery, &f.states[2].discovery) {
+            return Err(OFF.into());
+        }
+        tokio::select! {
+            biased;
+            _=stop.cancelled()=>Err(STALE.into()),
+            result=tokio::time::timeout(Duration::from_secs(5),f.introduce(id,grant,stop.clone()))=>result.map_err(|_|"Introduction timed out")?,
+        }
+    }
+}
+
+pub async fn execute(state: &Arc<AppState>, action: Action) -> Result<Status, String> {
+    let service = &state.discovery;
+    let Ok(f) = service.network() else {
+        return if matches!(action, Action::Status) {
+            Ok(Status::default())
+        } else {
+            Err(OFF.into())
+        };
+    };
+    match action {
+        Action::Status => {}
+        Action::Settings { settings } => {
+            if !(1..=32).contains(&settings.kib) {
+                return Err("Expected 1–32 KiB/s".into());
+            }
+            let mut l = service.local();
+            if l.settings.find && !settings.find {
+                l.cache.reconcile(&[], false);
+                for (_, (_, stop)) in l.queue.drain() {
+                    stop.cancel()
+                }
+            }
+            if !settings.share {
+                for (_, (_, stop)) in l.consent.drain() {
+                    stop.cancel()
+                }
+            }
+            if settings != l.settings {
+                l.generation += 1;
+            }
+            l.settings = settings;
+        }
+        Action::Consent {
+            listing,
+            session_id,
+            enabled,
+        } => {
+            if enabled {
+                let generation = service.local().generation;
+                let key = canonical(state)
+                    .await
+                    .into_iter()
+                    .find(|k| k.listing() == listing)
+                    .ok_or(STALE)?;
+                let (seed, _, token) = seed_record(state, key).await.ok_or(STALE)?;
+                let mut l = service.local();
+                if !l.settings.share
+                    || !f.publisher(service)
+                    || seed.session_id != session_id
+                    || generation != l.generation
+                    || token.is_cancelled()
+                {
+                    return Err(STALE.into());
+                }
+                if let Some((_, old)) = l.consent.insert(session_id, (key, token)) {
+                    old.cancel()
+                }
+            } else if let Some((_, old)) = service.local().consent.remove(&session_id) {
+                old.cancel()
+            }
+        }
+        other => torrent::discovery_action(state, other).await?,
+    }
+    let rows = canonical(state).await;
+    let mut status = Status {
+        available: f.live(),
+        sessions: torrent::discovery_sessions(state).await,
+        ..Default::default()
+    };
+    if f.publisher(service) {
+        for &key in &rows {
+            if let Some((seed, _, _)) = seed_record(state, key).await {
+                status.seeds.push(seed)
+            }
+        }
+    }
+    let l = service.local();
+    status.settings = l.settings;
+    [status.sent, status.received] = l.bytes;
+    status.drops = l.drops;
+    if l.settings.find {
+        status.verified = rows
+            .into_iter()
+            .filter(|k| {
+                l.cache
+                    .select(Some(k.tx), f.now())
+                    .is_some_and(|g| g.key == *k)
+            })
+            .map(Key::listing)
+            .collect();
+    }
+    Ok(status)
+}
+
+#[derive(Default)]
+struct Rate([Option<(Instant, u128)>; 2]);
+impl Rate {
+    fn take(&mut self, now: Instant, rate: u64, metadata: bool, bytes: u64) -> bool {
+        let cap = if metadata { 1200 } else { 512 };
+        let scale = 4_000_000_000u128;
+        let (last, balance) = self.0[metadata as usize].get_or_insert((now, cap * scale));
+        let accrued =
+            now.duration_since(*last).as_nanos() * u128::from(rate) * if metadata { 3 } else { 1 };
+        *last = now;
+        *balance = (*balance + accrued).min(cap * scale);
+        let cost = u128::from(bytes) * scale;
+        if cost > *balance {
+            return false;
+        }
+        *balance -= cost;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn no_fixture_no_discovery() {
+        let s = Arc::new(AppState::new());
+        let status = execute(&s, Action::Status).await.unwrap();
+        assert!(!status.available);
+        assert_eq!(
+            status.settings,
+            Settings {
+                find: false,
+                help: false,
+                share: false,
+                kib: 8
+            }
+        );
+        assert!(execute(
+            &s,
+            Action::Settings {
+                settings: Settings {
+                    find: true,
+                    ..status.settings
+                }
+            }
+        )
+        .await
+        .is_err());
+        assert_eq!(execute(&s, Action::Status).await.unwrap().sent, 0);
+    }
+
+    #[test]
+    fn a_reservation_can_start_only_once() {
+        let mut l = Local::default();
+        let key = Key {
+            tx: [1; 32],
+            block: [2; 32],
+            hash: [3; 20],
+            size: 1,
+        };
+        l.cache.insert(key, 0);
+        let grant = l.cache.select(Some(key.tx), 0).unwrap();
+        l.queue
+            .insert("session".into(), (Some(grant), CancellationToken::new()));
+        let (_, stop) = l.begin("session").unwrap();
+        assert!(l.begin("session").is_none());
+        l.clear();
+        assert!(stop.is_cancelled());
+    }
+
+    #[test]
+    fn dropping_a_fixture_cannot_reuse_consent_or_settings() {
+        let mut l = Local::default();
+        l.settings.share = true;
+        let token = CancellationToken::new();
+        l.consent.insert(
+            "old".into(),
+            (
+                Key {
+                    tx: [1; 32],
+                    block: [2; 32],
+                    hash: [3; 20],
+                    size: 1,
+                },
+                token.clone(),
+            ),
+        );
+        l.attach(Weak::new());
+        assert!(token.is_cancelled());
+        assert_eq!(l.settings, Settings::default());
+        assert!(l.consent.is_empty());
+    }
+
+    #[test]
+    fn separate_budgets() {
+        for kib in [1, 8, 32] {
+            let mut rate = Rate::default();
+            let now = Instant::now();
+            assert!(rate.take(now, kib * 1024, true, 1200));
+            assert!(!rate.take(now, kib * 1024, true, 1));
+            assert!(rate.take(now, kib * 1024, false, 512));
+            assert!(!rate.take(now, kib * 1024, false, 1));
+            let later = now + Duration::from_micros(31250);
+            assert!(rate.take(later, kib * 1024, true, kib * 24));
+            assert!(!rate.take(later, kib * 1024, true, 1));
+            assert!(rate.take(later, kib * 1024, false, kib * 8));
+            assert!(!rate.take(later, kib * 1024, false, 1));
+        }
+    }
+}

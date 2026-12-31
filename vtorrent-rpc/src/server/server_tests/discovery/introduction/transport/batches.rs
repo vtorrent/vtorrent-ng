@@ -1,6 +1,22 @@
+#[cfg(feature = "discovery-lab")]
+use crate::discovery::batches::{cache, wire};
+#[cfg(not(feature = "discovery-lab"))]
+#[path = "../../../../../discovery/batches/cache.rs"]
 mod cache;
+#[cfg(not(feature = "discovery-lab"))]
+#[path = "../../../../../discovery/batches/verify.rs"]
 mod verify;
+#[cfg(not(feature = "discovery-lab"))]
+#[path = "../../../../../discovery/batches/wire.rs"]
 mod wire;
+impl Key {
+    fn ticket(self) -> Ticket {
+        Ticket {
+            txid: self.tx,
+            hash: self.hash,
+        }
+    }
+}
 use super::super::{index_catalog_block, testnet_state, AppState};
 use super::{timeout_at, Duration, Instant, Lab, Lease, Node, Ticket, WINDOW};
 use cache::{canonical, Cache, Key};

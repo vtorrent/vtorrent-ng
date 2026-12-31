@@ -69,6 +69,7 @@ serde_json       = "1"
 tokio            = { version = "1", features = ["full"] }
 
 [features]
+discovery-lab = ["vtorrent-rpc/discovery-lab"]
 # Heap profiling via dhat. Off by default and never enabled in release builds.
 # When on, the daemon writes a dhat-heap.json profile on exit (or SIGUSR1).
 heap-profile = ["dep:dhat"]

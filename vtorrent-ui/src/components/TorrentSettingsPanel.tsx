@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { AlertCircle, CheckCircle, Gauge, RefreshCw } from 'lucide-react'
 import { formatInvokeError, isTauri } from '../api'
 import SelectField from './SelectField'
+import TorrentDiscoverySettings from './TorrentDiscoverySettings'
 import { setTorrentSeeding, setTorrentSettings, type useTorrentSettings, type TorrentEncryption, type TorrentSettings } from '../hooks/useNode'
 
 const COIN_SATS = 100_000_000
@@ -376,6 +377,7 @@ export default function TorrentSettingsPanel({
         )}
       </div>
       {seedingError && <p className="text-xs text-red-400">{seedingError}</p>}
+      {desktop && <TorrentDiscoverySettings />}
 
       {error && <p className="text-xs text-red-400">{error}</p>}
       {saveError && (

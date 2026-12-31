@@ -34,6 +34,8 @@ pub mod cold_stake_attestation;
 pub mod cold_stake_attestor;
 pub mod consolidation;
 pub mod cpfp;
+#[cfg(feature = "discovery-lab")]
+pub mod discovery;
 pub mod error;
 pub mod handlers;
 pub mod incentive;

@@ -160,11 +160,16 @@ impl Overlay {
     ) -> Result<(Self, mpsc::Receiver<OverlayEvent>)> {
         let addr = socket.local_addr()?;
         let devices = std::fs::read_to_string("/proc/net/dev")?;
+        let routes = std::fs::read_to_string("/proc/net/route")?;
         if !devices
             .lines()
             .skip(2)
             .map(|line| line.split(':').next().unwrap_or_default().trim())
             .eq(["lo"])
+            || routes
+                .lines()
+                .skip(1)
+                .any(|line| line.split_whitespace().nth(7) == Some("00000000"))
             || addr.port() == 0
             || !matches!(addr.ip(),std::net::IpAddr::V4(ip) if ip.octets()==[9,9,9,9])
         {
@@ -425,6 +430,17 @@ impl Overlay {
                 handle.abort();
             }
         }
+    }
+
+    #[cfg(feature = "test-util")]
+    pub async fn shutdown_and_join_for_test(&self) {
+        self.shutdown_tx.send_replace(true);
+        let tasks = std::mem::take(&mut *self.tasks.lock().unwrap());
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
+        self.shutdown_tx.closed().await;
     }
 
     /// Send data to a connected peer.

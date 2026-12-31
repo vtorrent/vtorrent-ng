@@ -7,9 +7,11 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+discovery-lab = ["dep:vtorrent-overlay", "vtorrent-node/discovery-lab", "vtorrent-torrent/discovery-lab"]
 test-util = ["vtorrent-node/test-util"]
 
 [dependencies]
+vtorrent-overlay = { path = "../vtorrent-overlay", optional = true, features = ["test-util"] }
 vtorrent-core    = { path = "../vtorrent-core" }
 rand             = { workspace = true }
 vtorrent-node    = { path = "../vtorrent-node" }

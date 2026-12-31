@@ -481,6 +481,18 @@ claim more than the shipped code.
   race/error handling, settlement-failure notice, port-mapping notices and
   preference, sequential toggle, move action, SelectField reset/viewport
   placement/live repositioning, and the full desktop session shape.
+- **Isolated host integration**: the non-default `discovery-lab` feature
+  adds `POST /api/v1/torrent/discovery` (API key required) and the Tauri
+  `torrent_discovery` command. Only an enrolled Rust fixture can enable
+  traffic. Ordinary startup has no fixture, even with all features built.
+  Run `scripts/test-torrent-discovery.sh --hosts` for concurrent trackerless
+  transfers or `--fallback` for the separate local HTTP tracker case. Run
+  `scripts/test-torrent-hosts.sh` for the daemon and desktop adapters.
+  The three nodes share an in-process fixture coordinator. Authenticated
+  frames cross UDP sockets and file transfers use TCP on the namespace's
+  loopback interface. These tests cover neither public negotiation nor NAT.
+  The [design](superpowers/specs/2026-12-31-opt-in-torrent-discovery-design.md)
+  describes the disclosure, consent, bandwidth and recovery boundaries.
 - **Public metadata experiment**: `scripts/test-torrent-discovery.sh --batches`
   runs the [batch design](superpowers/specs/2026-12-31-public-metadata-batches-design.md)
   in an isolated Linux namespace. A consenting seed sends two public `info`
@@ -489,8 +501,8 @@ claim more than the shipped code.
   causes no listing request. Publishers disclose file paths and piece hashes
   to recipients. Opting out stops local participation but cannot recall
   distributed metadata. The lab covers a fixed testnet topology, a strict
-  subset of v1 torrents and an in-memory cache. Desktop and daemon discovery
-  remain unchanged.
+  subset of v1 torrents and an in-memory cache. Default desktop and daemon
+  discovery remain unchanged.
 - **Mutual neighbor experiment**: `scripts/test-torrent-discovery.sh --introduction`
   runs a Linux-only test with three authenticated overlay identities. The
   downloader and seed initially know only their mutual neighbor. The neighbor

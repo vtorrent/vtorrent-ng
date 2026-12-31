@@ -54,6 +54,7 @@ vtorrent-chat = { path = "../vtorrent-chat" }
 vtorrent-overlay = { path = "../vtorrent-overlay", features = ["test-util"] }
 
 [features]
+discovery-lab = ["vtorrent-overlay/test-util"]
 # Exposes test-only seams (e.g. synthetic legacy balances) to dependent crates'
 # test targets. Never enabled in release builds.
 test-util = []

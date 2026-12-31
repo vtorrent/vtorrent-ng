@@ -644,6 +644,8 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
             catalog.missing.len()
         );
     }
+    #[cfg(feature = "discovery-lab")]
+    state.discovery.invalidate();
     *state.torrent_catalog.write().await = catalog;
     save_catalog(state).await
 }
@@ -660,6 +662,10 @@ pub async fn index_catalog_block(
     let changed = !entries.is_empty();
     {
         let mut catalog = state.torrent_catalog.write().await;
+        #[cfg(feature = "discovery-lab")]
+        if changed || height != catalog.last_height.saturating_add(1) {
+            state.discovery.invalidate();
+        }
         for entry in entries {
             merge_entry(&mut catalog, entry, state.catalog_max_entries);
         }
@@ -690,6 +696,8 @@ pub async fn rollback_catalog(state: &AppState, height: u32) {
         .unwrap_or_default();
     {
         let mut catalog = state.torrent_catalog.write().await;
+        #[cfg(feature = "discovery-lab")]
+        state.discovery.invalidate();
         catalog.entries.retain(|entry| entry.block_height < height);
         while catalog.undo.back().is_some_and(|(at, _)| *at >= height) {
             let (_, previous) = catalog.undo.pop_back().unwrap();

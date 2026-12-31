@@ -4,16 +4,16 @@ use std::{collections::VecDeque, net::SocketAddr};
 use tokio::time::{Duration, Instant};
 use vtorrent_overlay::ConnectionId;
 
-pub(super) type Identity = [u8; 32];
+pub(crate) type Identity = [u8; 32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Request {
+pub(crate) struct Request {
     pub listing: [u8; 32],
     pub nonce: [u8; 16],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum Message {
+pub(crate) enum Message {
     Request,
     Forward(Identity),
     Candidate(Identity, SocketAddr),
@@ -22,7 +22,7 @@ pub(super) enum Message {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Frame {
+pub(crate) struct Frame {
     pub request: Request,
     pub message: Message,
 }
@@ -45,7 +45,7 @@ impl Frame {
 }
 
 #[derive(Default)]
-pub(super) struct Budget(VecDeque<(Instant, Identity, Request)>);
+pub(crate) struct Budget(VecDeque<(Instant, Identity, Request)>);
 
 impl Budget {
     pub fn admit(&mut self, now: Instant, peer: Identity, request: Request) -> bool {
@@ -68,9 +68,9 @@ impl Budget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Link(pub Identity, pub ConnectionId);
+pub(crate) struct Link(pub Identity, pub ConnectionId);
 
-pub(super) struct Pending {
+pub(crate) struct Pending {
     pub link: Link,
     pub request: Request,
     pub until: Instant,

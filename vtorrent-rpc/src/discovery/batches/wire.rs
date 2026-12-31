@@ -2,18 +2,31 @@ use super::super::Link;
 use tokio::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Record {
+pub(crate) struct Record {
     pub block: [u8; 32],
     pub tx: [u8; 32],
     pub raw: Vec<u8>,
 }
 
 const CHUNK: usize = 1024;
-pub(super) const MAX_BYTES: usize = 256 * 1024;
-pub(in super::super) const TAG: &[u8; 4] = b"BMT1";
+pub(crate) const MAX_BYTES: usize = 256 * 1024;
+pub(crate) const TAG: &[u8; 4] = b"BMT1";
 const HEADER: usize = 4 + 8 + 2 + 32 + 32 + 4 + 1;
 
-pub(super) fn frames(round: u64, records: &[Record]) -> Vec<Vec<u8>> {
+#[cfg(feature = "discovery-lab")]
+pub(crate) fn fits(budget: &mut usize, len: usize) -> bool {
+    if !(1..=65536).contains(&len) {
+        return false;
+    }
+    let cost = len + len.div_ceil(CHUNK) * HEADER;
+    if cost > *budget {
+        return false;
+    }
+    *budget -= cost;
+    true
+}
+
+pub(crate) fn frames(round: u64, records: &[Record]) -> Vec<Vec<u8>> {
     if records.len() > 16
         || records
             .iter()
@@ -91,7 +104,7 @@ struct Slot {
     conflict: bool,
 }
 
-pub(super) struct Receiver {
+pub(crate) struct Receiver {
     link: Link,
     round: u64,
     until: Instant,

@@ -196,6 +196,10 @@ impl std::fmt::Debug for UnlockedHotWalletKey {
 /// read access.
 #[derive(Clone)]
 pub struct AppState {
+    #[cfg(feature = "discovery-lab")]
+    pub discovery: Arc<crate::discovery::Service>,
+    #[cfg(feature = "discovery-lab")]
+    pub discovery_sessions: Arc<crate::handlers::torrent::DiscoverySessions>,
     /// The blockchain state — shared with the P2P node.
     pub chain: Arc<Mutex<Chain>>,
     /// The transaction mempool — shared with the P2P node.
@@ -485,6 +489,10 @@ impl AppState {
             swaps: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_sessions: Arc::new(RwLock::new(SessionManager::new())),
             download_dir: Arc::new(RwLock::new(std::path::PathBuf::from("downloads"))),
+            #[cfg(feature = "discovery-lab")]
+            discovery: Arc::default(),
+            #[cfg(feature = "discovery-lab")]
+            discovery_sessions: Arc::default(),
             torrent_limits: Arc::new(vtorrent_torrent::limits::TorrentRateLimiter::new(0, 0)),
             seed_ratio_target: Arc::new(RwLock::new(0.0)),
             torrent_cancels: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -614,6 +622,10 @@ impl AppState {
             swaps: Arc::new(RwLock::new(std::collections::HashMap::new())),
             torrent_sessions: Arc::new(RwLock::new(SessionManager::new())),
             download_dir: Arc::new(RwLock::new(std::path::PathBuf::from("downloads"))),
+            #[cfg(feature = "discovery-lab")]
+            discovery: Arc::default(),
+            #[cfg(feature = "discovery-lab")]
+            discovery_sessions: Arc::default(),
             torrent_limits: Arc::new(vtorrent_torrent::limits::TorrentRateLimiter::new(0, 0)),
             seed_ratio_target: Arc::new(RwLock::new(0.0)),
             torrent_cancels: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -761,6 +773,8 @@ impl AppState {
     /// Clear in-memory unlocked wallet state. Caller must hold
     /// `wallet_chat_lock`.
     pub(crate) async fn clear_unlocked_wallet_state(&self) {
+        #[cfg(feature = "discovery-lab")]
+        self.discovery.cancel_all();
         self.cpfp_quotes.lock().await.clear();
         let cancel = self.incentive_lock_cancel.read().await.clone();
         cancel.cancel();

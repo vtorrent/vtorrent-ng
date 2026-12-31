@@ -1417,6 +1417,8 @@ async fn main() -> anyhow::Result<()> {
     };
     let unexpected = rpc_exit.is_some() || node_exit.is_some();
     rpc_stop.cancel();
+    #[cfg(feature = "discovery-lab")]
+    rpc_state_for_shutdown.discovery.shutdown().await;
     if let Some(worker) = &mut incentive {
         worker.request_stop();
     }

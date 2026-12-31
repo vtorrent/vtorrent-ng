@@ -11,6 +11,8 @@
 pub mod bootstrap;
 pub mod chain;
 pub mod chat;
+#[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+pub mod discovery;
 pub(crate) mod handler;
 pub mod overlay;
 pub(crate) mod overlay_discovery;
@@ -100,7 +102,24 @@ async fn dispatch_overlay_event(
     event: OverlayEvent,
     chat_tx: Option<&mpsc::Sender<chat::OverlayChatDatagram>>,
     overlay_ingress_tx: &mpsc::Sender<OverlayIngress>,
+    #[cfg(all(feature = "discovery-lab", target_os = "linux"))] discovery: Option<
+        &discovery::Route,
+    >,
 ) -> bool {
+    #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+    if let (
+        Some(route),
+        OverlayEvent::DataReceived {
+            from_node_id,
+            connection,
+            payload,
+        },
+    ) = (discovery, &event)
+    {
+        if route.dispatch(from_node_id, *connection, payload) {
+            return true;
+        }
+    }
     let ingress = match event {
         OverlayEvent::PeerConnected(endpoint, connection) => {
             tracing::info!(peer = %endpoint.node_id, "Overlay: peer connected");
@@ -516,6 +535,8 @@ pub struct Node {
     chat_tx: Option<mpsc::Sender<OverlayChatDatagram>>,
     /// Publishes the overlay transport handle once overlay startup settles.
     chat_overlay_tx: Option<watch::Sender<Option<ChatOverlay>>>,
+    #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+    discovery: Option<discovery::Route>,
     /// Candidate sender for the overlay discovery scheduler.
     pub(crate) overlay_candidate_tx:
         Option<mpsc::Sender<crate::node::overlay_discovery::OverlayCandidate>>,
@@ -678,6 +699,8 @@ impl Node {
             overlay_tx,
             chat_tx: None,
             chat_overlay_tx: None,
+            #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+            discovery: None,
             overlay_candidate_tx: None,
             overlay_tasks: Vec::new(),
             overlay_peers: HashMap::new(),
@@ -770,6 +793,8 @@ impl Node {
             overlay_tx,
             chat_tx: None,
             chat_overlay_tx: None,
+            #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+            discovery: None,
             overlay_candidate_tx: None,
             overlay_tasks: Vec::new(),
             overlay_peers: HashMap::new(),
@@ -1072,6 +1097,8 @@ impl Node {
     /// Start the node and release its listeners before returning.
     pub async fn start(&mut self) -> Result<()> {
         let result = self.run_until_stopped().await;
+        #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+        self.stop_discovery_fixture().await;
         self.peer_manager.stop_listening().await;
         result
     }
@@ -1483,7 +1510,7 @@ impl Node {
         }
     }
 
-    fn install_overlay(&mut self, overlay: Overlay, mut events: mpsc::Receiver<OverlayEvent>) {
+    fn install_overlay(&mut self, overlay: Overlay, events: mpsc::Receiver<OverlayEvent>) {
         if let Some(ext) = overlay.external_addr {
             tracing::info!("Overlay ready — external UDP address: {}", ext);
             tracing::info!("Overlay node ID: {}", &overlay.keypair.node_id()[..16]);
@@ -1542,7 +1569,12 @@ impl Node {
         let chat_overlay = ChatOverlay::new(overlay.clone());
         self.overlay = Some(overlay);
         self.publish_chat_overlay(Some(chat_overlay));
+        self.spawn_overlay_dispatch(events);
+    }
 
+    fn spawn_overlay_dispatch(&mut self, mut events: mpsc::Receiver<OverlayEvent>) {
+        #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+        let discovery = self.discovery.clone();
         let overlay_ingress_tx = self.overlay_tx.clone();
         let chat_tx = self.chat_tx.clone();
 
@@ -1551,7 +1583,15 @@ impl Node {
         // TCP peers, preserving a single validation and dispatch path.
         let event_handle = tokio::spawn(async move {
             while let Some(event) = events.recv().await {
-                if !dispatch_overlay_event(event, chat_tx.as_ref(), &overlay_ingress_tx).await {
+                if !dispatch_overlay_event(
+                    event,
+                    chat_tx.as_ref(),
+                    &overlay_ingress_tx,
+                    #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+                    discovery.as_ref(),
+                )
+                .await
+                {
                     break;
                 }
             }
@@ -1562,6 +1602,10 @@ impl Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
+        #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+        if let Some(route) = self.discovery.take() {
+            route.shutdown();
+        }
         if let Some(overlay) = &self.overlay {
             overlay.shutdown();
         }
@@ -1729,6 +1773,8 @@ mod tests {
                 },
                 Some(&chat_tx),
                 &chain_tx,
+                #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+                None,
             )
             .await
         );
@@ -1751,6 +1797,8 @@ mod tests {
                 },
                 Some(&chat_tx),
                 &chain_tx,
+                #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+                None,
             )
             .await
         );

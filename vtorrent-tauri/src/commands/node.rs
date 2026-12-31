@@ -978,6 +978,8 @@ pub(crate) async fn shutdown_node(state: &AppState, mode: Shutdown<'_>) -> Resul
     let mut failed = false;
     let mut recovery_warning = false;
     handle.tasks.commands.close();
+    #[cfg(feature = "discovery-lab")]
+    handle.rpc_state.discovery.shutdown().await;
     if let Some(worker) = &mut handle.tasks.incentive {
         worker.request_stop();
     }

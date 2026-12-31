@@ -1,8 +1,8 @@
-use super::{verify::public, wire::Record, AppState, Ticket};
+use super::{verify::public, wire::Record, AppState};
 use crate::handlers::torrent_catalog::{decode_announcement, decode_tracker, op_return_payload};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Key {
+pub(crate) struct Key {
     pub block: [u8; 32],
     pub tx: [u8; 32],
     pub hash: [u8; 20],
@@ -10,15 +10,16 @@ pub(super) struct Key {
 }
 
 #[derive(Default, Clone)]
-pub(super) struct Cache(std::sync::Arc<std::sync::Mutex<Vec<Grant>>>);
+pub(crate) struct Cache(std::sync::Arc<std::sync::Mutex<Vec<Grant>>>);
 
 #[derive(Clone, Copy)]
-pub(super) struct Grant {
+pub(crate) struct Grant {
     pub key: Key,
     until: u64,
     generation: u128,
 }
 impl Cache {
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.0.lock().unwrap().len()
     }
@@ -62,12 +63,6 @@ impl Cache {
 }
 
 impl Key {
-    pub fn ticket(self) -> Ticket {
-        Ticket {
-            txid: self.tx,
-            hash: self.hash,
-        }
-    }
     pub fn matches(self, r: &Record) -> bool {
         self.tx == r.tx
             && self.block == r.block
@@ -75,7 +70,7 @@ impl Key {
     }
 }
 
-pub(super) async fn canonical(state: &AppState) -> Vec<Key> {
+pub(crate) async fn canonical(state: &AppState) -> Vec<Key> {
     if !state.public_testnet {
         return vec![];
     }
