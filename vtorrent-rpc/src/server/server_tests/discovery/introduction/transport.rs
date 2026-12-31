@@ -1,3 +1,5 @@
+mod batches;
+
 use super::{protocol::*, Lease, Ticket, IP};
 use std::{net::SocketAddr, path::Path, sync::Arc};
 use tokio::{
