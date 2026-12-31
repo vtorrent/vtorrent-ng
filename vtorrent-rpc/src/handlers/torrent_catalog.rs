@@ -650,6 +650,37 @@ pub async fn load_catalog(state: &AppState) -> std::io::Result<()> {
     save_catalog(state).await
 }
 
+#[cfg(feature = "discovery-lab")]
+pub async fn reconcile_discovery_catalog(state: &AppState) {
+    if !state.discovery.attached() {
+        return;
+    }
+    state.discovery.suspend();
+    let chain = state.chain.lock().await;
+    let tip = chain.best_height();
+    if tip > state.catalog_catchup_blocks {
+        return;
+    }
+    let mut catalog = TorrentCatalog::default();
+    for height in 1..=tip {
+        let Some(block) = chain.get_block_at_height(height) else {
+            return;
+        };
+        for entry in entries_for_block(
+            height,
+            &block.hash(),
+            block.header.timestamp,
+            &block.transactions,
+        ) {
+            merge_entry(&mut catalog, entry, state.catalog_max_entries);
+        }
+    }
+    catalog.last_height = tip;
+    catalog.last_hash = chain.best_hash().map(hex::encode).unwrap_or_default();
+    *state.torrent_catalog.write().await = catalog;
+    state.discovery.reconciled();
+}
+
 /// Index one accepted block. Called from the node event bridge.
 pub async fn index_catalog_block(
     state: &AppState,
@@ -663,14 +694,21 @@ pub async fn index_catalog_block(
     {
         let mut catalog = state.torrent_catalog.write().await;
         #[cfg(feature = "discovery-lab")]
-        if changed || height != catalog.last_height.saturating_add(1) {
-            state.discovery.invalidate();
+        if state.discovery.attached() && height != catalog.last_height.saturating_add(1) {
+            state.discovery.suspend();
+            drop(catalog);
+            reconcile_discovery_catalog(state).await;
+            return;
         }
         for entry in entries {
             merge_entry(&mut catalog, entry, state.catalog_max_entries);
         }
         catalog.last_height = height;
         catalog.last_hash = hex::encode(block_hash);
+        #[cfg(feature = "discovery-lab")]
+        if changed && state.discovery.attached() {
+            state.discovery.catalog_changed(&catalog.entries);
+        }
         let cleared = catalog.missing.remove(&height);
         // Writes happen when an announcement was found or a queued height is
         // finally available; the in-memory cursor advances on every block, and

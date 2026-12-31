@@ -13,6 +13,7 @@ type Status = {
   sent: number
   received: number
   drops: number
+  lastFailure: string | null
 }
 type Change =
   | { action: 'settings'; settings: Settings }
@@ -26,7 +27,7 @@ function invoke(request: Change | { action: 'status' }) {
 }
 
 export function verifiedListing(status: Status | null, entry: TorrentCatalogEntry) {
-  if (!status?.settings.find || entry.tracker || !entry.txid || !entry.blockHash || !entry.infoHash) return
+  if (!status?.available || !status.settings.find || entry.tracker || !entry.txid || !entry.blockHash || !entry.infoHash) return
   const matches = status.verified.filter(row => row.txid === entry.txid &&
     row.blockHash === entry.blockHash && row.infoHash === entry.infoHash)
   if (matches.length !== 1 || !matches[0].network) return
@@ -49,11 +50,7 @@ export function useTorrentDiscovery() {
         const result = await invoke({ action: 'status' }).catch(() => null)
         if (disposed) return
         if (start === generation.current) {
-          if (!result?.available) {
-            setStatus(null)
-            return
-          }
-          setStatus(result)
+          setStatus(previous => result ?? (previous && { ...previous, available: false, verified: [], sessions: [] }))
         }
       }
       timer = setTimeout(poll, 3000)
@@ -69,7 +66,7 @@ export function useTorrentDiscovery() {
     try {
       const result = await invoke(request)
       if (!result?.available) {
-        setStatus(null)
+        setStatus(result ?? null)
         throw new Error('Unavailable')
       }
       setStatus(result)

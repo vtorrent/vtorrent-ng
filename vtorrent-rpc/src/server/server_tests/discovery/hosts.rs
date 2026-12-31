@@ -203,6 +203,20 @@ async fn journey(fallback: bool) {
     let status = execute(&down, Action::Status).await.unwrap();
     assert_eq!(status.sent == 0, fallback);
     assert_eq!(down.torrent_sessions.read().await.list_sessions().len(), 2);
+    down.torrent_catalog.write().await.entries.clear();
+    crate::handlers::torrent_catalog::reconcile_discovery_catalog(&down).await;
+    assert_eq!(down.torrent_catalog.read().await.entries.len(), 2);
+    assert!(execute(&down, Action::Status)
+        .await
+        .unwrap()
+        .verified
+        .is_empty());
+    let mut limited = (*down).clone();
+    limited.catalog_catchup_blocks = 0;
+    crate::handlers::torrent_catalog::reconcile_discovery_catalog(&limited).await;
+    assert!(!execute(&down, Action::Status).await.unwrap().available);
+    crate::handlers::torrent_catalog::reconcile_discovery_catalog(&down).await;
+    assert!(execute(&down, Action::Status).await.unwrap().available);
     lab.shutdown().await;
     assert!(!execute(&down, Action::Status).await.unwrap().available);
 }

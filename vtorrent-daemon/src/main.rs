@@ -1108,6 +1108,11 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        #[cfg(feature = "discovery-lab")]
+                        vtorrent_rpc::handlers::torrent_catalog::reconcile_discovery_catalog(
+                            &state_for_bridge,
+                        )
+                        .await;
                         // Dropped events may include NewBlock persistence — the
                         // store can now be behind the in-memory chain. Rebuild
                         // derived state from the chain's full block list.

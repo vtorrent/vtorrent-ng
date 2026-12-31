@@ -29,6 +29,13 @@ function browse() {
   render(<MemoryRouter><DiscoverPage /></MemoryRouter>)
 }
 
+it('recovers from temporary fixture unavailability without remounting', async () => {
+  discovery.mockResolvedValueOnce({ ...status, available: false })
+  browse()
+  await screen.findByText('Unavailable')
+  await screen.findByText('Verified for lookup', {}, { timeout: 4500 })
+})
+
 it('sends only a verified reference and wallet preference on explicit Add', async () => {
   browse()
   await screen.findByText('Verified for lookup')

@@ -1,7 +1,9 @@
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
-use tokio::time::{Duration, Instant};
+#[cfg(any(test, target_os = "linux"))]
+use tokio::time::Duration;
+use tokio::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -88,6 +90,8 @@ pub struct Status {
     pub sent: u64,
     pub received: u64,
     pub drops: u64,
+    #[serde(rename = "lastFailure")]
+    pub last_failure: Option<&'static str>,
 }
 
 pub(crate) mod batches;
@@ -143,6 +147,8 @@ struct Local {
     rates: [Rate; 2],
     bytes: [u64; 2],
     drops: u64,
+    last_failure: Option<&'static str>,
+    suspended: bool,
 }
 impl Local {
     fn attach(&mut self, fixture: Weak<fixture::Network>) {
@@ -193,6 +199,54 @@ impl Service {
     pub(crate) fn invalidate(&self) {
         self.local().clear()
     }
+    pub(crate) fn attached(&self) -> bool {
+        self.network().is_ok()
+    }
+    pub(crate) fn suspend(&self) {
+        let mut l = self.local();
+        l.clear();
+        l.suspended = true;
+        l.last_failure = Some("catalog lag");
+    }
+    pub(crate) fn suspended(&self) -> bool {
+        self.local().suspended
+    }
+    pub(crate) fn reconciled(&self) {
+        self.local().suspended = false;
+    }
+    pub(crate) fn catalog_changed(&self, entries: &[crate::state::CatalogEntry]) {
+        let keys: Vec<_> = entries
+            .iter()
+            .filter(|e| e.tracker.is_none())
+            .filter_map(|e| {
+                Some(Key {
+                    block: hex::decode(&e.block_hash).ok()?.try_into().ok()?,
+                    tx: hex::decode(&e.txid).ok()?.try_into().ok()?,
+                    hash: hex::decode(&e.info_hash).ok()?.try_into().ok()?,
+                    size: e.total_size,
+                })
+            })
+            .collect();
+        self.reconcile(&keys);
+    }
+    fn reconcile(&self, keys: &[Key]) {
+        let mut l = self.local();
+        l.cache.reconcile(keys, true);
+        l.consent.retain(|_, (key, stop)| {
+            if keys.contains(key) {
+                return !stop.is_cancelled();
+            }
+            stop.cancel();
+            false
+        });
+        l.queue.retain(|_, (grant, stop)| {
+            if grant.is_none_or(|g| keys.contains(&g.key)) {
+                return true;
+            }
+            stop.cancel();
+            false
+        });
+    }
     pub(crate) fn cancel_all(&self) {
         for (_, (_, stop)) in self.local().queue.drain() {
             stop.cancel()
@@ -241,11 +295,15 @@ impl Service {
         if !f.receiver(self) || !Arc::ptr_eq(&state.discovery, &f.states[2].discovery) {
             return Err(OFF.into());
         }
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _=stop.cancelled()=>Err(STALE.into()),
-            result=tokio::time::timeout(Duration::from_secs(5),f.introduce(id,grant,stop.clone()))=>result.map_err(|_|"Introduction timed out")?,
+            result=f.introduce(id,grant,stop.clone())=>result,
+        };
+        if result.is_err() {
+            self.local().last_failure = Some("introduction failed");
         }
+        result
     }
 }
 
@@ -314,7 +372,7 @@ pub async fn execute(state: &Arc<AppState>, action: Action) -> Result<Status, St
     }
     let rows = canonical(state).await;
     let mut status = Status {
-        available: f.live(),
+        available: f.live() && !service.suspended(),
         sessions: torrent::discovery_sessions(state).await,
         ..Default::default()
     };
@@ -329,6 +387,7 @@ pub async fn execute(state: &Arc<AppState>, action: Action) -> Result<Status, St
     status.settings = l.settings;
     [status.sent, status.received] = l.bytes;
     status.drops = l.drops;
+    status.last_failure = l.last_failure;
     if l.settings.find {
         status.verified = rows
             .into_iter()
@@ -435,6 +494,25 @@ mod tests {
         assert!(token.is_cancelled());
         assert_eq!(l.settings, Settings::default());
         assert!(l.consent.is_empty());
+    }
+
+    #[test]
+    fn unrelated_rows_preserve_grants_and_lag_suspends_them() {
+        let service = Service::default();
+        let key = Key {
+            tx: [1; 32],
+            block: [2; 32],
+            hash: [3; 20],
+            size: 1,
+        };
+        service.local().cache.insert(key, 1);
+        service.reconcile(&[key]);
+        assert!(service.local().cache.select(Some(key.tx), 1).is_some());
+        service.suspend();
+        assert!(service.suspended());
+        assert!(service.local().cache.select(Some(key.tx), 1).is_none());
+        service.reconcile(&[key]);
+        assert!(service.suspended());
     }
 
     #[test]

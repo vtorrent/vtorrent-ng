@@ -867,6 +867,8 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
                         _ => {}
                     },
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        #[cfg(feature="discovery-lab")]
+                        vtorrent_rpc::handlers::torrent_catalog::reconcile_discovery_catalog(&catalog_state).await;
                         // Dropped events may include NewBlock/Reorg persistence.
                         // Rebuild the store from the chain so a restart cannot
                         // replay a stale or diverged tail.

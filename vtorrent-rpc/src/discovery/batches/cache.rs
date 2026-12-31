@@ -76,6 +76,10 @@ pub(crate) async fn canonical(state: &AppState) -> Vec<Key> {
     }
     let chain = state.chain.lock().await;
     let catalog = state.torrent_catalog.read().await;
+    #[cfg(feature = "discovery-lab")]
+    if state.discovery.suspended() {
+        return vec![];
+    }
     if !catalog.missing.is_empty()
         || catalog.last_height != chain.best_height()
         || chain.best_hash().map(hex::encode).as_ref() != Some(&catalog.last_hash)

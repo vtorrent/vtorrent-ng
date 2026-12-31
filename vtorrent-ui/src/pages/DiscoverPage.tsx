@@ -376,7 +376,7 @@ export default function DiscoverPage() {
         <ul className="space-y-3" data-testid="discover-list">
           {visible.map(entry => {
             const listing = verifiedListing(status, entry)
-            const session = !entry.tracker ? status?.sessions.find(row => row.infoHash === entry.infoHash) : undefined
+            const session = !entry.tracker && status?.available ? status.sessions.find(row => row.infoHash === entry.infoHash) : undefined
             const active = session && ['finding', 'Finding a seed', 'queued', 'downloading', 'connecting'].includes(session.status)
             const reviewing = review === entry.txid && reviewSession === session?.sessionId
             const discovery = status && !entry.tracker
@@ -419,7 +419,7 @@ export default function DiscoverPage() {
                     )}
                     <AvailabilityBadge entry={entry} />
                     {discovery && (
-                      <span>{!status.settings.find ? 'Off' : listing ? 'Verified for lookup' : 'Waiting for verified metadata'}</span>
+                      <span>{!status.available ? 'Unavailable' : !status.settings.find ? 'Off' : listing ? 'Verified for lookup' : 'Waiting for verified metadata'}</span>
                     )}
                     {session && <span>{session.status === 'finding' ? 'Finding a seed' : session.status}</span>}
                     {(listing || session) && (

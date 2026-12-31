@@ -6,7 +6,7 @@ export default function TorrentDiscoverySettings() {
   const { status, change } = useTorrentDiscovery()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  if (!status) return null
+  if (!status?.available) return null
   const { settings, seeds, sent, received, drops } = status
 
   async function save(request: Parameters<typeof change>[0]) {
@@ -59,6 +59,7 @@ export default function TorrentDiscoverySettings() {
       </label>
       <p>Lower torrent limits also apply. Incoming limits cap local processing. Payload limits remain separate per torrent.</p>
       <p>Sent {sent} B · Received {received} B · Drops {drops}</p>
+      {status.lastFailure && <p>Last discovery issue: {status.lastFailure}</p>}
       {error && <p role="alert" className="text-red-400">{error}</p>}
     </fieldset>
   )
