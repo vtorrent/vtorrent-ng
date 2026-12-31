@@ -84,6 +84,16 @@ impl Lease<'_> {
 #[tokio::test]
 #[ignore = "scripts/test-torrent-discovery.sh --introduction"]
 async fn three_nodes() {
+    isolated(false).await;
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-torrent-discovery.sh --batches"]
+async fn public_batches() {
+    isolated(true).await;
+}
+
+async fn isolated(batches: bool) {
     assert!(std::fs::read_to_string("/proc/net/dev")
         .unwrap()
         .lines()
@@ -93,14 +103,14 @@ async fn three_nodes() {
     assert!(!vtorrent_torrent::tracker::private_targets_allowed());
     timeout(Duration::from_secs(270), async {
         for forward in [false, true, true] {
-            journey_via_neighbor(forward).await;
+            journey_via_neighbor(forward, batches).await;
         }
     })
     .await
     .unwrap();
 }
 
-async fn journey_via_neighbor(forward: bool) {
+async fn journey_via_neighbor(forward: bool, batches: bool) {
     let source = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
     let mut seed = client(source.path(), 11).await;
@@ -122,6 +132,22 @@ async fn journey_via_neighbor(forward: bool) {
     let hash = listing["info_hash"].as_str().unwrap();
     let txid = listing["txid"].as_str().unwrap();
     let original = std::fs::read(source.path().join("original.torrent")).unwrap();
+    if batches {
+        append(&seed, &downloader, &seed, 150 * COIN, None).await;
+        for last in seed.catalog_announce_cooldowns.lock().unwrap().values_mut() {
+            *last -= Duration::from_secs(3600);
+        }
+        publish_named(&seed, "", &data, "second").await;
+        append(
+            &seed,
+            &downloader,
+            &seed,
+            COIN,
+            Some(submitted.try_recv().unwrap()),
+        )
+        .await;
+        assert_eq!(downloader.torrent_catalog.read().await.entries.len(), 2);
+    }
     let ticket = Ticket::verify(&original, &listing).unwrap();
     let mut mismatch = listing.clone();
     mismatch["info_hash"] = json!("00".repeat(20));
@@ -153,20 +179,33 @@ async fn journey_via_neighbor(forward: bool) {
     append(&seed, &downloader, &downloader, 100 * COIN, None).await;
     assert!(ticket.select(&downloader, None).await.is_none());
     assert!(ticket.select(&downloader, Some("unknown")).await.is_none());
-    let admitted = ticket.select(&downloader, Some(txid)).await;
-    assert!(admitted.is_some());
+    let admitted = if batches {
+        lab.scheduled(&lease, &downloader, txid, forward).await
+    } else {
+        ticket.select(&downloader, Some(txid)).await
+    };
+    assert_eq!(admitted.is_some(), !batches || forward);
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(lab
         .introduce(admitted, &lease, true, &cancelled)
         .await
         .is_none());
-    assert_eq!(lab.counts(), [0, 0, 0]);
+    assert_eq!(lab.counts(), [usize::from(batches && forward), 0, 0]);
     let payload = target.path().join("data/sample");
     let sidecar = target.path().join(format!("torrents/{hash}.torrent"));
     assert!(!payload.exists() && !sidecar.exists());
     let attempt = lab.introduce(admitted, &lease, forward, &cancel).await;
-    assert_eq!(lab.counts(), if forward { [2, 2, 2] } else { [1, 0, 0] });
+    assert_eq!(
+        lab.counts(),
+        if forward {
+            [2 + usize::from(batches), 2, 2]
+        } else if batches {
+            [0, 0, 0]
+        } else {
+            [1, 0, 0]
+        }
+    );
     assert_eq!(attempt.is_some(), forward);
     let registry = seed.torrent_seeder.read().await.clone().unwrap();
     assert_eq!(registry.accepts.load(Ordering::Relaxed), 0);
@@ -230,6 +269,12 @@ async fn journey_via_neighbor(forward: bool) {
         assert!(session.incentive_accounts.is_empty());
         assert_eq!(registry.accepts.load(Ordering::Relaxed), 0);
         assert!(!payload.exists() && !sidecar.exists());
+        if batches {
+            drop(sessions);
+            stop.cancel();
+            task.await.unwrap();
+            return;
+        }
         lab.interrupted(ticket).await;
         let mut stopped = Lab::new(target.path(), tcp).await;
         let attempt = stopped

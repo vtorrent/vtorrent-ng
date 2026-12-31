@@ -89,11 +89,16 @@ async fn append(
 }
 
 async fn publish(a: &AppState, tracker: &str, data: &[u8]) -> Value {
+    publish_named(a, tracker, data, "sample").await
+}
+
+async fn publish_named(a: &AppState, tracker: &str, data: &[u8], name: &str) -> Value {
     let dir = a.download_dir.read().await.clone();
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("sample"), data).unwrap();
+    std::fs::write(dir.join(name), data).unwrap();
     let mut info = format!(
-        "d6:lengthi{SIZE}e4:name6:sample12:piece lengthi{PIECE}e6:pieces{}:",
+        "d6:lengthi{SIZE}e4:name{}:{name}12:piece lengthi{PIECE}e6:pieces{}:",
+        name.len(),
         20 * SIZE / PIECE
     )
     .into_bytes();
@@ -109,7 +114,15 @@ async fn publish(a: &AppState, tracker: &str, data: &[u8]) -> Value {
     bytes.extend_from_slice(&info);
     bytes.push(b'e');
     if tracker.is_empty() {
-        std::fs::write(dir.with_file_name("original.torrent"), &bytes).unwrap();
+        std::fs::write(
+            dir.with_file_name(if name == "sample" {
+                "original.torrent"
+            } else {
+                "second.torrent"
+            }),
+            &bytes,
+        )
+        .unwrap();
     }
     let meta = Metainfo::from_bytes(&bytes).unwrap();
     adopt_existing_torrent(&meta, &dir).await.unwrap();
@@ -129,8 +142,13 @@ async fn publish(a: &AppState, tracker: &str, data: &[u8]) -> Value {
     let router = build_router(a.clone());
     let (status, sessions) = get(router.clone(), "/api/v1/torrent/sessions").await;
     assert_eq!(status, StatusCode::OK);
-    let preview = &sessions[0]["catalog_preview"];
-    assert_eq!(preview["name"], "sample");
+    let preview = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| &v["catalog_preview"])
+        .find(|p| p["name"] == name)
+        .unwrap();
     let (status, response) = post_json(router, CATALOG_ANNOUNCE, json!({
         "name":preview["name"],"info_hash":meta.info_hash_hex(),"total_size":SIZE,
         "passphrase":"catalog-test-pass","selection":{"sessionId":id,"tracker":preview["tracker"]}

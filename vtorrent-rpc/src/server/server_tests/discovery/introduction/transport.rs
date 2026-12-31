@@ -16,7 +16,7 @@ const WINDOW: Duration = Duration::from_secs(5);
 #[tokio::test]
 async fn ingress_drops_excess_before_dispatch() {
     let (tx, rx) = mpsc::channel(130);
-    let (mut inbox, task) = ingress(rx);
+    let (mut inbox, task) = ingress(rx, mpsc::channel(1).0);
     let connection = vtorrent_overlay::ConnectionId::fresh();
     for i in 0..129 {
         let frame = Frame {
@@ -67,6 +67,8 @@ fn reject_forged_confirmations_and_redirects() {
 }
 
 struct Node {
+    batches: mpsc::Receiver<(Link, Vec<u8>)>,
+    last_round: Option<u64>,
     overlay: Overlay,
     pump: tokio::task::JoinHandle<()>,
     inbox: mpsc::Receiver<(Link, Frame)>,
@@ -83,6 +85,7 @@ impl Drop for Node {
 
 fn ingress(
     mut events: mpsc::Receiver<OverlayEvent>,
+    batches: mpsc::Sender<(Link, Vec<u8>)>,
 ) -> (mpsc::Receiver<(Link, Frame)>, tokio::task::JoinHandle<()>) {
     let (tx, inbox) = mpsc::channel(128);
     let pump = tokio::spawn(async move {
@@ -93,9 +96,14 @@ fn ingress(
                 payload,
             } = event
             {
-                if let (Some(frame), Some(id)) = (Frame::decode(&payload), identity(&from_node_id))
-                {
-                    let _ = tx.try_send((Link(id, connection), frame));
+                let Some(id) = identity(&from_node_id) else {
+                    continue;
+                };
+                let link = Link(id, connection);
+                if payload.starts_with(batches::TAG) && payload.len() <= 1200 {
+                    let _ = batches.try_send((link, payload));
+                } else if let Some(frame) = Frame::decode(&payload) {
+                    let _ = tx.try_send((link, frame));
                 }
             }
         }
@@ -109,8 +117,11 @@ impl Node {
         let (overlay, events) = Overlay::start_namespace_for_test(socket, path.to_owned())
             .await
             .unwrap();
-        let (inbox, pump) = ingress(events);
+        let (tx, batches) = mpsc::channel(128);
+        let (inbox, pump) = ingress(events, tx);
         Self {
+            batches,
+            last_round: None,
             overlay,
             pump,
             inbox,
@@ -240,8 +251,12 @@ impl Node {
         via: Link,
         ticket: Ticket,
         guard: &Sockets,
+        permit: Option<&batches::Permit>,
         until: Instant,
     ) -> Result<Attempt, ()> {
+        if let Some(p) = permit {
+            p.check(ticket).await?;
+        }
         let request = Request {
             listing: ticket.txid,
             nonce: rand::random(),
@@ -263,6 +278,9 @@ impl Node {
         if id == self.id() || id == via.0 || self.link(id).is_some() || udp != guard.udp {
             return Err(());
         }
+        if let Some(p) = permit {
+            p.check(ticket).await?;
+        }
         self.overlay
             .connect(&Endpoint::new(hex::encode(id), udp))
             .await
@@ -281,6 +299,9 @@ impl Node {
         let observed = self.observed(direct).ok_or(())?;
         self.observed(via).ok_or(())?;
         let endpoint = guard.confirm(observed, challenge, confirmation).ok_or(())?;
+        if let Some(p) = permit {
+            p.check(ticket).await?;
+        }
         let overlay = self.overlay.clone();
         Ok(Attempt {
             hash: ticket.hash,
@@ -323,6 +344,7 @@ impl Sockets {
 }
 
 pub(super) struct Lab {
+    permit: Option<batches::Permit>,
     down: Node,
     middle: Node,
     seed: Node,
@@ -348,6 +370,7 @@ impl Lab {
             tcp,
         };
         Self {
+            permit: None,
             down,
             middle,
             seed,
@@ -444,6 +467,7 @@ impl Lab {
             via,
             ticket,
             &self.sockets,
+            None,
             Instant::now() + WINDOW,
         ));
         let interrupt = async {
@@ -480,7 +504,8 @@ impl Lab {
         let neighbor = self.seed.link(self.middle.id())?;
         let exchange = async {
             tokio::try_join!(
-                self.down.lookup(via, ticket, &self.sockets, until),
+                self.down
+                    .lookup(via, ticket, &self.sockets, self.permit.as_ref(), until),
                 self.middle.mediate(requester, provider, until, forward),
                 self.seed.offer(neighbor, lease, until)
             )

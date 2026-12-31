@@ -1,0 +1,188 @@
+use super::{verify::public, wire::Record, AppState, Ticket};
+use crate::handlers::torrent_catalog::{decode_announcement, decode_tracker, op_return_payload};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Key {
+    pub block: [u8; 32],
+    pub tx: [u8; 32],
+    pub hash: [u8; 20],
+    pub size: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Cache(pub Vec<Grant>);
+
+#[derive(Clone, Copy)]
+pub(super) struct Grant {
+    pub key: Key,
+    until: u64,
+    generation: u128,
+}
+impl Cache {
+    pub fn insert(&mut self, key: Key, now: u64) {
+        let generation = self
+            .select(Some(key.tx), now)
+            .filter(|old| old.key == key)
+            .map(|old| old.generation)
+            .unwrap_or_else(rand::random);
+        self.0
+            .retain(|old| old.key.tx != key.tx && old.key.hash != key.hash && old.until > now);
+        if self.0.len() == 256 {
+            self.0.remove(0);
+        }
+        self.0.push(Grant {
+            key,
+            until: now + 600,
+            generation,
+        });
+    }
+    pub fn select(&self, tx: Option<[u8; 32]>, now: u64) -> Option<Grant> {
+        self.0
+            .iter()
+            .find(|entry| Some(entry.key.tx) == tx && entry.until > now)
+            .copied()
+    }
+    pub fn reconcile(&mut self, catalog: &[Key], enabled: bool) {
+        self.0
+            .retain(|entry| enabled && catalog.contains(&entry.key));
+    }
+    pub fn valid(&self, queued: Grant, now: u64) -> bool {
+        now < queued.until
+            && self.select(Some(queued.key.tx), now).is_some_and(|entry| {
+                entry.key == queued.key && entry.generation == queued.generation
+            })
+    }
+}
+
+impl Key {
+    pub fn ticket(self) -> Ticket {
+        Ticket {
+            txid: self.tx,
+            hash: self.hash,
+        }
+    }
+    pub fn matches(self, r: &Record) -> bool {
+        self.tx == r.tx
+            && self.block == r.block
+            && public(&r.raw).is_some_and(|m| m.info_hash == self.hash && m.total_size == self.size)
+    }
+}
+
+pub(super) async fn canonical(state: &AppState) -> Vec<Key> {
+    if !state.public_testnet {
+        return vec![];
+    }
+    let chain = state.chain.lock().await;
+    let catalog = state.torrent_catalog.read().await;
+    if !catalog.missing.is_empty()
+        || catalog.last_height != chain.best_height()
+        || chain.best_hash().map(hex::encode).as_ref() != Some(&catalog.last_hash)
+    {
+        return vec![];
+    }
+    let mut rows: Vec<_> = catalog
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            if entry.tracker.is_some() {
+                return None;
+            }
+            let block = chain.get_block_at_height(entry.block_height)?;
+            let id = block.hash();
+            if entry.block_hash != hex::encode(id) {
+                return None;
+            }
+            let tx = block
+                .transactions
+                .iter()
+                .find(|tx| hex::encode(tx.txid()) == entry.txid)?;
+            let mut found = None;
+            for data in tx
+                .outputs
+                .iter()
+                .filter_map(|o| op_return_payload(&o.script_pubkey))
+            {
+                if decode_tracker(data).is_some() {
+                    return None;
+                }
+                if let Some((hash, _, size, _)) = decode_announcement(data) {
+                    if found.is_some()
+                        || entry.info_hash != hex::encode(hash)
+                        || entry.total_size != size
+                    {
+                        return None;
+                    }
+                    found = Some(Key {
+                        block: id,
+                        tx: tx.txid(),
+                        hash,
+                        size,
+                    });
+                }
+            }
+            Some((entry.block_height, found?))
+        })
+        .collect();
+    rows.sort_by_key(|(height, key)| (std::cmp::Reverse(*height), key.tx));
+    rows.into_iter().map(|(_, key)| key).collect()
+}
+
+#[test]
+fn renewal_cannot_extend_a_queued_add() {
+    let mut cache = Cache::default();
+    let key = Key {
+        block: [0; 32],
+        tx: [0; 32],
+        hash: [0; 20],
+        size: 1,
+    };
+    cache.insert(key, 0);
+    let queued = cache.select(Some(key.tx), 0).unwrap();
+    cache.insert(key, 540);
+    assert!(cache.valid(queued, 599));
+    assert!(!cache.valid(queued, 600));
+    assert!(cache.select(Some(key.tx), 600).is_some());
+    for (rows, enabled) in [
+        (
+            vec![Key {
+                block: [1; 32],
+                ..key
+            }],
+            true,
+        ),
+        (vec![Key { tx: [1; 32], ..key }], true),
+        (vec![], true),
+        (vec![key], false),
+    ] {
+        cache.insert(key, 601);
+        let pending = cache.select(Some(key.tx), 601).unwrap();
+        cache.reconcile(&rows, enabled);
+        cache.reconcile(&[key], true);
+        assert!(cache.0.is_empty());
+        cache.insert(key, 602);
+        assert!(!cache.valid(pending, 602));
+    }
+}
+
+#[test]
+fn expiry_and_eviction() {
+    let mut cache = Cache::default();
+    let key = Key {
+        block: [0; 32],
+        tx: [0; 32],
+        hash: [0; 20],
+        size: 1,
+    };
+    cache.insert(key, 0);
+    assert!(cache.select(None, 0).is_none());
+    assert!(cache.select(Some(key.tx), 599).is_some());
+    assert!(cache.select(Some(key.tx), 600).is_none());
+    for n in 1..=256_u16 {
+        let mut other = key;
+        other.tx[..2].copy_from_slice(&n.to_be_bytes());
+        other.hash[..2].copy_from_slice(&n.to_be_bytes());
+        cache.insert(other, 1);
+    }
+    assert_eq!(cache.0.len(), 256);
+    assert!(cache.select(Some(key.tx), 1).is_none());
+}

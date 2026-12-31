@@ -13,10 +13,11 @@ unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 export NO_PROXY='*' no_proxy='*'
 case ${1:-} in
     '') test_name=publish_discover_and_recover ;;
-    --introduction)
+    --introduction|--batches)
         # The debug test drives three overlay handshakes and the RPC journey on one thread.
         export RUST_MIN_STACK=16777216
-        test_name=introduction::three_nodes ;;
+        test_name=introduction::three_nodes
+        if [[ $1 == --batches ]]; then test_name=introduction::public_batches; fi ;;
     *) exit 2 ;;
 esac
 # A literal address on lo exercises the public tracker policy without an uplink.
@@ -25,6 +26,6 @@ unshare -Urn bash -ec '
     ip addr add 9.9.9.9/32 dev lo
     test -z "$(ip route show default)"
     exec cargo test --offline --locked -p vtorrent-rpc --lib -- \
-        --ignored --exact "server::server_tests::discovery::$1"
+        --ignored --exact "server::server_tests::discovery::$1" --show-output
 ' _ "$test_name" | tee "$state/result"
 grep -q '^test result: ok. 1 passed; 0 failed;' "$state/result"

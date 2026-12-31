@@ -481,6 +481,16 @@ claim more than the shipped code.
   race/error handling, settlement-failure notice, port-mapping notices and
   preference, sequential toggle, move action, SelectField reset/viewport
   placement/live repositioning, and the full desktop session shape.
+- **Public metadata experiment**: `scripts/test-torrent-discovery.sh --batches`
+  runs the [batch design](superpowers/specs/2026-12-31-public-metadata-batches-design.md)
+  in an isolated Linux namespace. A consenting seed sends two public `info`
+  dictionaries on simulated minute ticks. The neighbor and downloader each
+  check the exact bytes against their own catalog and chain. A missing entry
+  causes no listing request. Publishers disclose file paths and piece hashes
+  to recipients. Opting out stops local participation but cannot recall
+  distributed metadata. The lab covers a fixed testnet topology, a strict
+  subset of v1 torrents and an in-memory cache. Desktop and daemon discovery
+  remain unchanged.
 - **Mutual neighbor experiment**: `scripts/test-torrent-discovery.sh --introduction`
   runs a Linux-only test with three authenticated overlay identities. The
   downloader and seed initially know only their mutual neighbor. The neighbor

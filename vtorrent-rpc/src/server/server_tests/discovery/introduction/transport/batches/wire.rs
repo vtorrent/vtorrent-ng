@@ -10,7 +10,7 @@ pub(super) struct Record {
 
 const CHUNK: usize = 1024;
 pub(super) const MAX_BYTES: usize = 256 * 1024;
-pub(super) const TAG: &[u8; 4] = b"BMT1";
+pub(in super::super) const TAG: &[u8; 4] = b"BMT1";
 const HEADER: usize = 4 + 8 + 2 + 32 + 32 + 4 + 1;
 
 pub(super) fn frames(round: u64, records: &[Record]) -> Vec<Vec<u8>> {
