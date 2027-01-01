@@ -1413,7 +1413,7 @@ pub async fn agent_receive_frame(
     }
 }
 
-fn capture_approval(state: &AppState, key: Key) -> Option<(agent::ConsentDto, CancellationToken)> {
+pub(super) fn capture_approval(state: &AppState, key: Key) -> Option<(agent::ConsentDto, CancellationToken)> {
     let local = state.discovery.local();
     if !local.settings.share || local.suspended {
         return None;
@@ -1429,7 +1429,7 @@ fn capture_approval(state: &AppState, key: Key) -> Option<(agent::ConsentDto, Ca
     ))
 }
 
-async fn publisher_approval(
+pub(super) async fn publisher_approval(
     state: &AppState,
     key: Key,
 ) -> Result<(agent::ConsentDto, CancellationToken), String> {
@@ -1481,7 +1481,7 @@ pub(super) async fn approved_records(
     records
 }
 
-fn active_approval<'a>(
+pub(super) fn active_approval<'a>(
     local: &'a Local,
     expected: &agent::ConsentDto,
     key: Key,
@@ -1490,6 +1490,15 @@ fn active_approval<'a>(
         .consent
         .get(&expected.session_id)
         .filter(|c| c.active(key) && c.activation == expected.activation)
+}
+
+pub(super) fn approval_active(local: &Local, expected: &agent::ConsentDto) -> bool {
+    expected
+        .key
+        .to_key()
+        .ok()
+        .and_then(|key| active_approval(local, expected, key))
+        .is_some()
 }
 
 pub fn agent_publisher_consents_active(

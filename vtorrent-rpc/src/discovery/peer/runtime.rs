@@ -2,7 +2,6 @@ use super::config::{
     read_enrollment, write_identity, Enrollment, PeerBootstrap, PeerIdentity, PeerMetrics,
 };
 use crate::discovery::fixture;
-use crate::discovery::Grant;
 use crate::state::AppState;
 use std::{
     collections::HashSet,
@@ -20,9 +19,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use vtorrent_node::node::discovery::{Inbox, Transport};
-use vtorrent_torrent::engine::DiscoveryPeer;
 
-const OFF: &str = "Discovery unavailable";
 const STALE: &str = "Discovery authorization expired";
 
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +50,9 @@ pub struct PeerRuntime {
     pub(super) stop: CancellationToken,
     pub(super) metrics: Mutex<PeerMetrics>,
     pub(super) barrier_dir: Option<PathBuf>,
+    pub(super) intro: Mutex<super::introduction::IntroState>,
+    pub(super) admit: tokio::sync::Mutex<()>,
+    pub(super) tcp_addr: Option<SocketAddr>,
     start: Instant,
     live: AtomicBool,
 }
@@ -171,6 +171,9 @@ impl PeerRuntime {
             stop: stop.clone(),
             metrics: Mutex::new(PeerMetrics::default()),
             barrier_dir: bootstrap.barrier_dir,
+            intro: Mutex::new(super::introduction::IntroState::default()),
+            admit: tokio::sync::Mutex::new(()),
+            tcp_addr,
             start: Instant::now(),
             live: AtomicBool::new(true),
         });
@@ -227,17 +230,10 @@ impl PeerRuntime {
                 Some(peer.node_id.clone())
             })
             .collect();
+        let (pending, confirmed) = self.intro.lock().unwrap().counts();
+        metrics.pending_introductions = pending;
+        metrics.confirmed_introductions = confirmed;
         metrics
-    }
-
-    pub(crate) async fn introduce(
-        &self,
-        _state: &AppState,
-        _session: &str,
-        _grant: Grant,
-        _stop: CancellationToken,
-    ) -> Result<DiscoveryPeer, String> {
-        Err(OFF.into())
     }
 
     pub(super) fn note_drop(&self, failure: &'static str) {
@@ -304,6 +300,7 @@ impl PeerRuntime {
                 break;
             }
             let now = Instant::now();
+            super::introduction::expire(&self, now);
             super::metadata::expire(&self, &mut metadata, now);
             super::metadata::poll(&self, &mut metadata, now).await;
             if self.stop.is_cancelled() {
@@ -318,7 +315,14 @@ impl PeerRuntime {
                 frame = inbox.recv() => {
                     match frame {
                         Some((route, bytes)) => {
-                            super::metadata::handle_inbox(&self, &mut metadata, &mut forwards, route, bytes, Instant::now()).await;
+                            let now = Instant::now();
+                            if bytes.starts_with(super::metadata::TAG) {
+                                super::metadata::handle_inbox(&self, &mut metadata, &mut forwards, route, bytes, now).await;
+                            } else if bytes.starts_with(b"LAB1") {
+                                super::introduction::handle_inbox(&self, &mut forwards, route, bytes, now).await;
+                            } else {
+                                self.note_drop("stale frame");
+                            }
                         }
                         None => break,
                     }
@@ -352,19 +356,27 @@ pub(super) async fn fixture_barrier(
     }
     loop {
         if stop.is_cancelled() {
+            let _ = std::fs::remove_file(&arm);
             return Ok(false);
         }
         if !active() {
+            let _ = std::fs::remove_file(&arm);
             return Ok(false);
         }
         if release.is_file() {
+            let _ = std::fs::remove_file(&arm);
+            let _ = std::fs::remove_file(&waiting);
             return Ok(true);
         }
         if Instant::now() >= until {
+            let _ = std::fs::remove_file(&arm);
             return Ok(false);
         }
         tokio::select! {
-            _ = stop.cancelled() => return Ok(false),
+            _ = stop.cancelled() => {
+                let _ = std::fs::remove_file(&arm);
+                return Ok(false);
+            }
             _ = sleep(Duration::from_millis(20)) => {}
         }
     }

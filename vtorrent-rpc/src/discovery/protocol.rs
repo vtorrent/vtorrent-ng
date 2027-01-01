@@ -6,7 +6,7 @@ use vtorrent_overlay::ConnectionId;
 
 pub(crate) type Identity = [u8; 32];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Request {
     pub listing: [u8; 32],
     pub nonce: [u8; 16],

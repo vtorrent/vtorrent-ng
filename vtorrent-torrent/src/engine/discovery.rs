@@ -36,6 +36,19 @@ type Eligibility = std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Se
 
 type InfoValidator = dyn Fn(&[u8]) -> bool + Send + Sync;
 
+#[cfg(feature = "discovery-lab")]
+impl DiscoveryPeer {
+    pub fn endpoint(&self) -> SocketAddr {
+        self.endpoint
+    }
+    pub fn allow_dial(&self, addr: SocketAddr) -> bool {
+        (self.allow_dial)(addr)
+    }
+    pub async fn check_eligible(&self) -> bool {
+        (self.eligible)().await
+    }
+}
+
 impl DiscoveryPeer {
     pub fn new(
         session_id: String,

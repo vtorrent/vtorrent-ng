@@ -1,6 +1,8 @@
 use super::super::{
-    agent, batches::wire::{frames, Receiver, Record, TAG}, fixture, protocol::Link as ProtocolLink,
+    agent, batches::wire::{frames, Receiver, Record}, fixture, protocol::Link as ProtocolLink,
 };
+
+pub(super) const TAG: &[u8; 4] = b"BMT1";
 use super::runtime::{fixture_barrier, PeerRuntime, PeerTiming};
 use std::collections::VecDeque;
 use std::sync::Arc;

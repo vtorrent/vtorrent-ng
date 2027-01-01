@@ -9,10 +9,15 @@ use crate::discovery::peer::{
 use crate::handlers::torrent_catalog::index_catalog_block;
 use std::{
     fs,
+    net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
+};
+use vtorrent_torrent::{
+    metainfo::{MagnetLink, Metainfo},
+    session::{SessionState, TorrentSession},
 };
 use tokio::{
     net::UdpSocket,
@@ -40,7 +45,8 @@ fn timing() -> PeerTiming {
 async fn states(root: &Path) -> [Arc<crate::state::AppState>; 3] {
     let seed = client(&root.join("seed"), 11).await;
     let neighbor = client(&root.join("neighbor"), 12).await;
-    let receiver = client(&root.join("receiver"), 13).await;
+    let mut receiver = client(&root.join("receiver"), 13).await;
+    receiver.vtr_min_holding_age_secs = 0;
     let (tx, mut submitted) = mpsc::channel(1);
     let mut seed = seed;
     seed.tx_submit = Some(tx);
@@ -150,9 +156,10 @@ impl Mesh {
             let transport = transports[i].clone();
             let inbox = inboxes[i].take().unwrap();
             let stop = stop.clone();
+            let tcp = (i == 0).then_some(SocketAddr::from(([127, 0, 0, 1], 41001)));
             starts.push(tokio::spawn(async move {
                 PeerRuntime::start_with_timing(
-                    state, transport, inbox, bootstrap, None, stop, timing,
+                    state, transport, inbox, bootstrap, tcp, stop, timing,
                 )
                 .await
             }));
@@ -193,7 +200,7 @@ impl Mesh {
                     forward_from: None,
                     forward_to: None,
                     introduce_via: None,
-                    introduce_from: None,
+                    introduce_from: Some(ids[1].clone()),
                     introduce_to: None,
                 },
             },
@@ -206,8 +213,8 @@ impl Mesh {
                     forward_from: Some(ids[0].clone()),
                     forward_to: Some(ids[2].clone()),
                     introduce_via: None,
-                    introduce_from: None,
-                    introduce_to: None,
+                    introduce_from: Some(ids[2].clone()),
+                    introduce_to: Some(ids[0].clone()),
                 },
             },
             Enrollment {
@@ -218,7 +225,7 @@ impl Mesh {
                     metadata_source: Some(ids[1].clone()),
                     forward_from: None,
                     forward_to: None,
-                    introduce_via: None,
+                    introduce_via: Some(ids[1].clone()),
                     introduce_from: None,
                     introduce_to: None,
                 },
@@ -333,6 +340,320 @@ async fn enable_roles(states: &[Arc<crate::state::AppState>; 3]) -> Listing {
     .await
     .unwrap();
     listing
+}
+
+async fn wait_verified(states: &[Arc<crate::state::AppState>; 3], listing: &Listing) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if execute(&states[2], Action::Status)
+                .await
+                .unwrap()
+                .verified
+                .contains(listing)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("metadata did not verify");
+}
+
+async fn queued_receiver(state: &Arc<crate::state::AppState>, listing: &Listing) -> String {
+    let magnet = format!("magnet:?xt=urn:btih:{}", listing.info_hash);
+    let meta = Metainfo::from_magnet_link(&MagnetLink::parse(&magnet).unwrap());
+    let address = state.wallet_change_address.read().await.clone().unwrap();
+    let mut session = TorrentSession::new(meta, address);
+    session.state = SessionState::Queued;
+    let id = state.torrent_sessions.write().await.add_session(session).unwrap();
+    state.discovery_sessions.running_for_test(&id);
+    id
+}
+
+async fn reserve_lookup(
+    state: &Arc<crate::state::AppState>,
+    listing: &Listing,
+) -> (String, Result<vtorrent_torrent::engine::DiscoveryPeer, String>) {
+    let id = queued_receiver(state, listing).await;
+    state.discovery.reserve(state, listing, &id).await.unwrap();
+    let result = state.discovery.lookup(state, &id).await;
+    (id, result)
+}
+
+#[tokio::test]
+async fn introduction_uses_neighbor_one_hop_direct_udp_confirmation_and_recheck() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mesh = Mesh::start(states.clone(), timing()).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    let (_id, peer) = reserve_lookup(&states[2], &listing).await;
+    let peer = peer.unwrap();
+    assert_eq!(
+        peer.endpoint(),
+        SocketAddr::from(([127, 0, 0, 1], 41001))
+    );
+    assert!(peer.allow_dial(peer.endpoint()));
+    assert_eq!(states[0].discovery.peer_metrics().unwrap().introductions, 1);
+    assert!(states[0]
+        .discovery
+        .peer_metrics()
+        .unwrap()
+        .direct_link_observed);
+    assert!(peer.check_eligible().await);
+    assert_eq!(states[2].discovery.peer_metrics().unwrap().dial_checks, 1);
+    assert_eq!(states[0].discovery.peer_metrics().unwrap().consent_denials, 0);
+    execute(
+        &states[0],
+        Action::Consent {
+            listing: listing.clone(),
+            session_id: execute(&states[0], Action::Status).await.unwrap().seeds[0]
+                .session_id
+                .clone(),
+            enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!peer.check_eligible().await);
+    assert_eq!(states[2].discovery.peer_metrics().unwrap().dial_checks, 2);
+    assert!(states[0].discovery.peer_metrics().unwrap().consent_denials >= 1);
+    execute(
+        &states[0],
+        Action::Consent {
+            listing: listing.clone(),
+            session_id: execute(&states[0], Action::Status).await.unwrap().seeds[0]
+                .session_id
+                .clone(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!peer.check_eligible().await);
+    assert_eq!(states[2].discovery.peer_metrics().unwrap().dial_checks, 3);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn withdrawal_and_new_activation_deny_pending_confirm_and_recheck() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mut timing = timing();
+    timing.window = Duration::from_millis(1200);
+    let mesh = Mesh::start(states.clone(), timing).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    let session_id = execute(&states[0], Action::Status).await.unwrap().seeds[0]
+        .session_id
+        .clone();
+    write_private(&mesh.barriers[2].join("candidate.arm"), b"arm");
+    let state = states[2].clone();
+    let listing_task = listing.clone();
+    let lookup = tokio::spawn(async move {
+        let id = queued_receiver(&state, &listing_task).await;
+        state.discovery.reserve(&state, &listing_task, &id).await.unwrap();
+        state.discovery.lookup(&state, &id).await.map(|_| id)
+    });
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if mesh.barriers[2].join("candidate.waiting").is_file() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("candidate barrier did not appear");
+    for enabled in [false, true] {
+        execute(
+            &states[0],
+            Action::Consent {
+                listing: listing.clone(),
+                session_id: session_id.clone(),
+                enabled,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    write_private(&mesh.barriers[2].join("candidate.release"), b"release");
+    let result = timeout(Duration::from_secs(5), lookup)
+        .await
+        .expect("lookup hung")
+        .unwrap();
+    assert!(result.is_err());
+    assert_eq!(states[0].discovery.peer_metrics().unwrap().introductions, 0);
+    assert!(states[0].discovery.peer_metrics().unwrap().consent_denials >= 1);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_withdrawal_limit_lets_neighbor_forward_before_publisher_denial() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mut timing = timing();
+    timing.window = Duration::from_millis(400);
+    let mesh = Mesh::start(states.clone(), timing).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    let session_id = execute(&states[0], Action::Status).await.unwrap().seeds[0]
+        .session_id
+        .clone();
+    execute(
+        &states[0],
+        Action::Consent {
+            listing: listing.clone(),
+            session_id,
+            enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+    let neighbor_sent = execute(&states[1], Action::Status).await.unwrap().sent;
+    let (_id, peer) = reserve_lookup(&states[2], &listing).await;
+    assert!(peer.is_err());
+    let neighbor_after = execute(&states[1], Action::Status).await.unwrap().sent;
+    assert!(neighbor_after > neighbor_sent);
+    assert!(states[0].discovery.peer_metrics().unwrap().consent_denials >= 1);
+    assert_eq!(states[0].discovery.peer_metrics().unwrap().introductions, 0);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn cancel_deadline_wrong_generation_duplicate_challenge_and_quota_fail_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mut timing = timing();
+    timing.window = Duration::from_millis(250);
+    let mesh = Mesh::start(states.clone(), timing).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    write_private(&mesh.barriers[2].join("candidate.arm"), b"arm");
+    let id = queued_receiver(&states[2], &listing).await;
+    states[2]
+        .discovery
+        .reserve(&states[2], &listing, &id)
+        .await
+        .unwrap();
+    let cancel_state = states[2].clone();
+    let cancel_id = id.clone();
+    let lookup = tokio::spawn(async move {
+        cancel_state.discovery.lookup(&cancel_state, &cancel_id).await
+    });
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if mesh.barriers[2].join("candidate.waiting").is_file() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("candidate barrier did not appear");
+    states[2].discovery.cancel(&id);
+    assert!(timeout(Duration::from_secs(2), lookup)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_err());
+    let id = queued_receiver(&states[2], &listing).await;
+    states[2].discovery.lookup(&states[2], &id).await.err().unwrap();
+    execute(&states[1], Action::Settings { settings: Settings::default() })
+        .await
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let (_id, peer) = reserve_lookup(&states[2], &listing).await;
+    assert!(peer.is_err());
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn fixture_barriers_pause_without_bypassing_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mut timing = timing();
+    timing.window = Duration::from_millis(1200);
+    let mesh = Mesh::start(states.clone(), timing).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    let session_id = execute(&states[0], Action::Status).await.unwrap().seeds[0]
+        .session_id
+        .clone();
+    write_private(&mesh.barriers[2].join("confirmed.arm"), b"arm");
+    let (_id, peer) = reserve_lookup(&states[2], &listing).await;
+    let peer = peer.unwrap();
+    let check = tokio::spawn(async move { peer.check_eligible().await });
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if mesh.barriers[2].join("confirmed.waiting").is_file() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("confirmed barrier did not appear");
+    execute(
+        &states[0],
+        Action::Consent {
+            listing: listing.clone(),
+            session_id: session_id.clone(),
+            enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+    write_private(&mesh.barriers[2].join("confirmed.release"), b"release");
+    assert!(!timeout(Duration::from_secs(5), check).await.unwrap().unwrap());
+    assert_eq!(states[2].discovery.peer_metrics().unwrap().dial_checks, 1);
+    assert!(states[0].discovery.peer_metrics().unwrap().consent_denials >= 1);
+
+    execute(
+        &states[0],
+        Action::Consent {
+            listing: listing.clone(),
+            session_id,
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let (_id, peer) = reserve_lookup(&states[2], &listing).await;
+    let peer = peer.unwrap();
+    assert!(peer.check_eligible().await);
+    write_private(&mesh.barriers[2].join("fallback.arm"), b"arm");
+    let check = tokio::spawn(async move { peer.check_eligible().await });
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if mesh.barriers[2].join("fallback.waiting").is_file() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("fallback barrier did not appear");
+    for enabled in [false, true] {
+        execute(
+            &states[0],
+            Action::Consent {
+                listing: listing.clone(),
+                session_id: execute(&states[0], Action::Status).await.unwrap().seeds[0]
+                    .session_id
+                    .clone(),
+                enabled,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    write_private(&mesh.barriers[2].join("fallback.release"), b"release");
+    assert!(!timeout(Duration::from_secs(5), check).await.unwrap().unwrap());
+    assert_eq!(states[2].discovery.peer_metrics().unwrap().dial_checks, 3);
+    mesh.close().await;
 }
 
 #[tokio::test]

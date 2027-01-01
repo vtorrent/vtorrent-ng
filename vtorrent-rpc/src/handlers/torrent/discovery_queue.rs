@@ -65,6 +65,17 @@ impl DiscoverySessions {
         self.origins().insert(id.into(), Phase::Paused);
     }
 
+    #[cfg(test)]
+    pub(crate) fn running_for_test(&self, id: &str) {
+        self.origins().insert(
+            id.into(),
+            Phase::Running {
+                done: CancellationToken::new(),
+                finding: false,
+            },
+        );
+    }
+
     pub(super) fn begin(&self, id: &str) -> Result<Option<tokio_util::sync::DropGuard>, ()> {
         let mut origins = self.origins();
         let Some(phase) = origins.get_mut(id) else {
