@@ -247,6 +247,45 @@ print('signalled' if signal.SIGTERM in signal.sigpending() else 'untouched')
             with self.assertRaises(AssertionError):
                 self.fixture.check_disk(home, 23651)
 
+    def test_both_launchers_reject_hard_linked_payloads_and_markers(self):
+        root = self.folder / 'linked'
+        downloads = root / 'receiver-home/.vtorrent/testnet/downloads'
+        downloads.mkdir(parents=True)
+        payload = downloads / self.fixture.NAME
+        payload.write_bytes(self.fixture.EXPECTED[:16384])
+        marker = downloads / ('.vtorrent-torrent-' + self.fixture.INFO_HASH)
+        marker.write_text(f'v1:{self.fixture.INFO_HASH}\n')
+        status = root / 'fixture-receiver-1/status.json'
+        status.parent.mkdir()
+        status.write_text(json.dumps(dict(
+            phase='active', receiverState='paused', sessionCount=1, receiverBytes=16384,
+            seedUploadedBytes=16384, downloadFileBytes=16384, appDownloadDir=str(downloads),
+            receiptObserved=False, settlementTxid=None, settlementConfirmed=False,
+            settledBytes=0, ledgerEmittedTotal=0, expectedCharge=24414,
+            listings=[dict(size=524288, infoHash=self.fixture.INFO_HASH)])))
+        script = (ROOT / 'scripts/desktop-discovery-e2e.sh').read_text()
+        check = script.split('"$STATE/fixture-receiver-1/status.json" <<\'PY\'\n', 1)[1].split('\nPY\n', 1)[0]
+
+        def single_desktop():
+            return subprocess.run([sys.executable, '-I', '-', str(status)], input=check,
+                                  capture_output=True, text=True, timeout=5)
+
+        for path in (payload, marker):
+            alias = root / 'alias'
+            alias.hardlink_to(path)
+            try:
+                with self.subTest(path=path.name, launcher='multiprocess'):
+                    with self.assertRaises(AssertionError):
+                        self.fixture.check_partial(downloads)
+                with self.subTest(path=path.name, launcher='single'):
+                    result = single_desktop()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('AssertionError', result.stderr)
+            finally:
+                alias.unlink()
+            self.assertEqual(self.fixture.check_partial(downloads)['length'], 16384)
+            self.assertEqual(single_desktop().returncode, 0)
+
     def test_partial_must_be_owned_and_match_exactly_one_piece(self):
         folder = self.folder / 'partial'
         folder.mkdir()

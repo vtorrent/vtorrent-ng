@@ -554,7 +554,8 @@ claim more than the shipped code.
   the final outcome again at shutdown and records the last sequence number.
   `restoredFileBytes` records the receiver's initial file length before opt-in.
   `downloadFileBytes` tracks the file as it grows. The launcher checks that the
-  payload and ownership marker are regular files at their original paths.
+  payload and ownership marker are regular files at their original paths
+  and that neither file has another hard link.
   The `consent` case withdraws sharing before forwarding, just before the
   publisher sends its candidate, after the candidate reply, after direct
   confirmation, before plaintext fallback, and between metadata and payload

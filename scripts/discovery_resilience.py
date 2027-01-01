@@ -148,6 +148,7 @@ def owned_payload(directory):
     marker = directory / f'.vtorrent-torrent-{INFO_HASH}'
     for path in (payload, marker):
         assert path.resolve(strict=True) == path and path.is_file(), f'expected regular file: {path.name}'
+        assert path.stat().st_nlink == 1, f'additional hard link: {path.name}'
     assert marker.read_bytes() == f'v1:{INFO_HASH}\n'.encode()
     return payload.read_bytes()
 

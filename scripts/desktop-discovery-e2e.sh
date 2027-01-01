@@ -253,12 +253,13 @@ assert status['expectedCharge'] == 24414 and listing['size'] == 524288, status
 downloads = Path(sys.argv[1]).parents[1] / 'receiver-home/.vtorrent/testnet/downloads'
 assert downloads == Path(status['appDownloadDir'])
 partial = downloads / 'desktop-discovery-one.bin'
-assert partial.resolve() == partial and partial.is_file()
+assert partial.resolve() == partial and partial.is_file() and partial.stat().st_nlink == 1
 assert hashlib.sha256(partial.read_bytes()).hexdigest() == '826e40c8c04af9c820cfb5f579234b0c8b83da955bc485ab54624bc74c3cf804'
 info = listing['infoHash']
 assert info == '41601dcc2da1dc60ada37e9bed38e03acf77e3e1'
 marker = downloads / f'.vtorrent-torrent-{info}'
-assert marker.resolve() == marker and marker.is_file() and marker.read_bytes() == f'v1:{info}\n'.encode()
+assert marker.resolve() == marker and marker.is_file() and marker.stat().st_nlink == 1
+assert marker.read_bytes() == f'v1:{info}\n'.encode()
 print('receiver stage 1 paused at', status['receiverBytes'], 'bytes')
 PY
 cp -a "$receiver_home" "$STATE/fallback-home"
