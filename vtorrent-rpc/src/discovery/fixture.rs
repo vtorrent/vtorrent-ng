@@ -1152,7 +1152,10 @@ pub async fn agent_receive_frame(
     }
 }
 
-pub(super) fn capture_approval(state: &AppState, key: Key) -> Option<(agent::ConsentDto, CancellationToken)> {
+pub(super) fn capture_approval(
+    state: &AppState,
+    key: Key,
+) -> Option<(agent::ConsentDto, CancellationToken)> {
     let local = state.discovery.local();
     if !local.settings.share || local.suspended {
         return None;

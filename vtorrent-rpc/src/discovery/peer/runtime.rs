@@ -92,7 +92,10 @@ impl PeerAttachment {
             }
         }
         if let Some(mut connector) = connector {
-            if timeout(Duration::from_secs(5), &mut connector).await.is_err() {
+            if timeout(Duration::from_secs(5), &mut connector)
+                .await
+                .is_err()
+            {
                 connector.abort();
                 let _ = connector.await;
             }

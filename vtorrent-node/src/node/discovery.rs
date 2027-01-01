@@ -500,7 +500,11 @@ mod tests {
         x.enroll_remote(y.id(), y.local_addr()).unwrap();
         x.connect(y.id(), y.local_addr()).await.unwrap();
         for _ in 0..100 {
-            if y.0.overlay.current_connection(&hex::encode(x.id())).is_some() {
+            if y.0
+                .overlay
+                .current_connection(&hex::encode(x.id()))
+                .is_some()
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

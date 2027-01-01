@@ -175,7 +175,11 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| "fixture file name is invalid".to_string())?;
-    let tmp = parent.join(format!(".{name}.tmp-{}-{:016x}", std::process::id(), rand::random::<u64>()));
+    let tmp = parent.join(format!(
+        ".{name}.tmp-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
     let result = (|| -> Result<(), String> {
         let mut file = OpenOptions::new()
             .write(true)
@@ -186,7 +190,8 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         use std::io::Write;
         file.write_all(bytes)
             .map_err(|error| format!("fixture write: {error}"))?;
-        file.sync_all().map_err(|error| format!("fixture sync: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("fixture sync: {error}"))?;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
             .map_err(|error| format!("fixture permissions: {error}"))?;
         fs::rename(&tmp, path).map_err(|error| format!("fixture publish: {error}"))

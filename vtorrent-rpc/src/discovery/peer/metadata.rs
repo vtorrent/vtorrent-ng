@@ -1,5 +1,8 @@
 use super::super::{
-    agent, batches::wire::{frames, Receiver, Record}, fixture, protocol::Link as ProtocolLink,
+    agent,
+    batches::wire::{frames, Receiver, Record},
+    fixture,
+    protocol::Link as ProtocolLink,
 };
 
 pub(super) const TAG: &[u8; 4] = b"BMT1";
@@ -47,10 +50,16 @@ pub(super) fn expire(runtime: &PeerRuntime, state: &mut MetadataState, now: Inst
         state.assembly = None;
         runtime.note_drop("metadata timeout");
     }
-    if state.active.as_ref().is_some_and(|active| {
-        now >= active.started + runtime.timing.window
-    }) {
-        let round = state.active.as_ref().map(|active| active.round).unwrap_or(0);
+    if state
+        .active
+        .as_ref()
+        .is_some_and(|active| now >= active.started + runtime.timing.window)
+    {
+        let round = state
+            .active
+            .as_ref()
+            .map(|active| active.round)
+            .unwrap_or(0);
         state.active = None;
         runtime.update_metrics(|metrics| {
             metrics.round = round;
@@ -91,11 +100,7 @@ pub(super) fn next_deadline(
     }
 }
 
-pub(super) async fn poll(
-    runtime: &Arc<PeerRuntime>,
-    state: &mut MetadataState,
-    now: Instant,
-) {
+pub(super) async fn poll(runtime: &Arc<PeerRuntime>, state: &mut MetadataState, now: Instant) {
     if let Some(active) = state.active.as_mut() {
         if now < active.next_at {
             return;
@@ -137,7 +142,12 @@ pub(super) async fn poll(
             });
             return;
         }
-        if runtime.transport.send(active.target, &packet).await.is_err() {
+        if runtime
+            .transport
+            .send(active.target, &packet)
+            .await
+            .is_err()
+        {
             let round = active.round;
             state.active = None;
             runtime.update_metrics(|metrics| {
@@ -181,7 +191,8 @@ pub(super) async fn poll(
     {
         return;
     }
-    let Some(target) = PeerRuntime::peer_id(target_id).and_then(|id| runtime.transport.link(id)) else {
+    let Some(target) = PeerRuntime::peer_id(target_id).and_then(|id| runtime.transport.link(id))
+    else {
         return;
     };
     let capacity = (fixture::rate(&runtime.state, false, settings) as usize).saturating_mul(3);
@@ -307,10 +318,7 @@ pub(super) async fn handle_inbox(
     let Some(assembly) = state.assembly.as_mut() else {
         return;
     };
-    if assembly.route != route
-        || assembly.round != round
-        || assembly.generation != generation
-    {
+    if assembly.route != route || assembly.round != round || assembly.generation != generation {
         runtime.note_drop("stale frame");
         return;
     }
@@ -332,7 +340,11 @@ pub(super) async fn handle_inbox(
         state.last_completed = Some(round);
         return;
     }
-    if done.find && settings.find && !suspended && runtime.state.discovery.generation() == done.generation {
+    if done.find
+        && settings.find
+        && !suspended
+        && runtime.state.discovery.generation() == done.generation
+    {
         let local = runtime.state.discovery.local();
         for key in keys
             .iter()
@@ -342,10 +354,14 @@ pub(super) async fn handle_inbox(
         }
     }
     let mut forwarded = false;
-    if done.forward && settings.help && !suspended && runtime.state.discovery.generation() == done.generation {
+    if done.forward
+        && settings.help
+        && !suspended
+        && runtime.state.discovery.generation() == done.generation
+    {
         if let Some(target_id) = runtime.topology.forward_to.as_deref() {
-            if let Some(target) = PeerRuntime::peer_id(target_id)
-                .and_then(|id| runtime.transport.link(id))
+            if let Some(target) =
+                PeerRuntime::peer_id(target_id).and_then(|id| runtime.transport.link(id))
             {
                 if forwards.is_empty() {
                     let runtime = runtime.clone();

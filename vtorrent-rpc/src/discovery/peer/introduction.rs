@@ -109,7 +109,9 @@ fn peer_entry(runtime: &PeerRuntime, id: &[u8; 32]) -> Option<PeerEntry> {
 
 pub(super) fn expire(runtime: &PeerRuntime, now: Instant) {
     let mut state = runtime.intro.lock().unwrap();
-    state.seed_pending.retain(|_, pending| now < pending.deadline);
+    state
+        .seed_pending
+        .retain(|_, pending| now < pending.deadline);
     state.seed_confirmed.retain(|_, intro| now < intro.expires);
 }
 
@@ -296,10 +298,7 @@ async fn handle_request(
         let local = runtime.state.discovery.local();
         (local.settings.help, local.suspended)
     };
-    if !help
-        || suspended
-        || runtime.topology.introduce_from.as_deref() != Some(sender.as_str())
-    {
+    if !help || suspended || runtime.topology.introduce_from.as_deref() != Some(sender.as_str()) {
         runtime.note_drop("stale frame");
         return;
     }
@@ -357,7 +356,7 @@ async fn relay_forward(
         until,
     )
     .await
-    != Ok(true)
+        != Ok(true)
     {
         return;
     }
@@ -382,16 +381,7 @@ async fn relay_forward(
         runtime.intro.lock().unwrap().candidate_wait.remove(&key);
         return;
     }
-    let Ok(reply) = await_reply(
-        &runtime,
-        ReplyKind::Candidate,
-        key,
-        rx,
-        until,
-        &stop,
-    )
-    .await
-    else {
+    let Ok(reply) = await_reply(&runtime, ReplyKind::Candidate, key, rx, until, &stop).await else {
         return;
     };
     let Message::Candidate(id, addr) = reply.message else {
@@ -461,7 +451,7 @@ async fn handle_forward(
         until,
     )
     .await
-    != Ok(true)
+        != Ok(true)
     {
         return;
     }
@@ -571,7 +561,9 @@ async fn handle_challenge(
                 state.seed_confirmed.remove(&key);
             }
         }
-        state.seed_confirmed.insert((requester, frame.request), confirmed);
+        state
+            .seed_confirmed
+            .insert((requester, frame.request), confirmed);
     }
     let confirm = Frame {
         request: frame.request,
@@ -601,12 +593,7 @@ async fn handle_challenge(
     });
 }
 
-async fn handle_recheck(
-    runtime: &Arc<PeerRuntime>,
-    route: Route,
-    frame: Frame,
-    now: Instant,
-) {
+async fn handle_recheck(runtime: &Arc<PeerRuntime>, route: Route, frame: Frame, now: Instant) {
     let requester = route.0;
     let Some(entry) = peer_entry(runtime, &requester) else {
         runtime.note_drop("stale frame");
@@ -742,7 +729,7 @@ impl PeerRuntime {
             until,
         )
         .await
-        != Ok(true)
+            != Ok(true)
         {
             return Err(STALE.into());
         }
@@ -868,10 +855,7 @@ impl PeerRuntime {
                     && !dial_stop.is_cancelled()
                     && dial_runtime.live()
                     && dial_runtime.transport.observed(direct) == Some(seed_udp)
-                    && dial_runtime
-                        .state
-                        .discovery_sessions
-                        .active(&dial_session)
+                    && dial_runtime.state.discovery_sessions.active(&dial_session)
                     && {
                         let local = dial_runtime.state.discovery.local();
                         local.settings.find
@@ -910,7 +894,9 @@ impl PeerRuntime {
                 if let Some(name) = barrier {
                     let deadline = Instant::now() + runtime.timing.window;
                     let barrier_dir = runtime.barrier_dir.as_deref();
-                    if fixture_barrier(barrier_dir, name, || true, &stop, deadline).await != Ok(true) {
+                    if fixture_barrier(barrier_dir, name, || true, &stop, deadline).await
+                        != Ok(true)
+                    {
                         return false;
                     }
                 }

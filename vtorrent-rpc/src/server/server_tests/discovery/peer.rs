@@ -1,11 +1,9 @@
 use super::{append, client, publish_named, SIZE};
-use crate::discovery::{
-    execute, Action, Listing, Settings,
-};
 use crate::discovery::peer::{
     Enrollment, PeerAttachment, PeerBootstrap, PeerEntry, PeerIdentity, PeerRuntime, PeerTiming,
     Topology,
 };
+use crate::discovery::{execute, Action, Listing, Settings};
 use crate::handlers::torrent_catalog::index_catalog_block;
 use std::{
     fs,
@@ -14,10 +12,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
-};
-use vtorrent_torrent::{
-    metainfo::{MagnetLink, Metainfo},
-    session::{SessionState, TorrentSession},
 };
 use tokio::{
     net::UdpSocket,
@@ -31,6 +25,10 @@ use vtorrent_node::{
         discovery::{Inbox, Transport},
         Node, NodeConfig,
     },
+};
+use vtorrent_torrent::{
+    metainfo::{MagnetLink, Metainfo},
+    session::{SessionState, TorrentSession},
 };
 
 fn timing() -> PeerTiming {
@@ -131,9 +129,12 @@ impl Mesh {
             .unwrap();
             let (inbox, status) = node.enable_discovery();
             let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            node.start_discovery_loopback_for_test(socket, dir.path().join(format!("node-{i}.key")))
-                .await
-                .unwrap();
+            node.start_discovery_loopback_for_test(
+                socket,
+                dir.path().join(format!("node-{i}.key")),
+            )
+            .await
+            .unwrap();
             let transport: Transport = status.borrow().clone().unwrap();
             let barrier = dir.path().join(format!("barrier-{i}"));
             private_dir(&barrier);
@@ -166,10 +167,7 @@ impl Mesh {
         }
         let mut identities = Vec::new();
         for i in 0..3 {
-            let path = dir
-                .path()
-                .join(format!("role-{i}"))
-                .join("identity.json");
+            let path = dir.path().join(format!("role-{i}")).join("identity.json");
             let identity = timeout(Duration::from_secs(5), async {
                 loop {
                     if let Ok(bytes) = fs::read(&path) {
@@ -232,10 +230,7 @@ impl Mesh {
             },
         ];
         for (i, enrollment) in enrollments.into_iter().enumerate() {
-            let path = dir
-                .path()
-                .join(format!("role-{i}"))
-                .join("enrollment.json");
+            let path = dir.path().join(format!("role-{i}")).join("enrollment.json");
             write_private(&path, &serde_json::to_vec(&enrollment).unwrap());
         }
         let mut attachments = Vec::new();
@@ -252,7 +247,11 @@ impl Mesh {
             nodes,
             states,
             attachments,
-            barriers: [barriers[0].clone(), barriers[1].clone(), barriers[2].clone()],
+            barriers: [
+                barriers[0].clone(),
+                barriers[1].clone(),
+                barriers[2].clone(),
+            ],
             _dir: dir,
         };
         timeout(Duration::from_secs(5), async {
@@ -366,7 +365,12 @@ async fn queued_receiver(state: &Arc<crate::state::AppState>, listing: &Listing)
     let address = state.wallet_change_address.read().await.clone().unwrap();
     let mut session = TorrentSession::new(meta, address);
     session.state = SessionState::Queued;
-    let id = state.torrent_sessions.write().await.add_session(session).unwrap();
+    let id = state
+        .torrent_sessions
+        .write()
+        .await
+        .add_session(session)
+        .unwrap();
     state.discovery_sessions.running_for_test(&id);
     id
 }
@@ -374,7 +378,10 @@ async fn queued_receiver(state: &Arc<crate::state::AppState>, listing: &Listing)
 async fn reserve_lookup(
     state: &Arc<crate::state::AppState>,
     listing: &Listing,
-) -> (String, Result<vtorrent_torrent::engine::DiscoveryPeer, String>) {
+) -> (
+    String,
+    Result<vtorrent_torrent::engine::DiscoveryPeer, String>,
+) {
     let id = queued_receiver(state, listing).await;
     state.discovery.reserve(state, listing, &id).await.unwrap();
     let result = state.discovery.lookup(state, &id).await;
@@ -390,20 +397,22 @@ async fn introduction_uses_neighbor_one_hop_direct_udp_confirmation_and_recheck(
     wait_verified(&states, &listing).await;
     let (_id, peer) = reserve_lookup(&states[2], &listing).await;
     let peer = peer.unwrap();
-    assert_eq!(
-        peer.endpoint(),
-        SocketAddr::from(([127, 0, 0, 1], 41001))
-    );
+    assert_eq!(peer.endpoint(), SocketAddr::from(([127, 0, 0, 1], 41001)));
     assert!(peer.allow_dial(peer.endpoint()));
     assert_eq!(states[0].discovery.peer_metrics().unwrap().introductions, 1);
-    assert!(states[0]
-        .discovery
-        .peer_metrics()
-        .unwrap()
-        .direct_link_observed);
+    assert!(
+        states[0]
+            .discovery
+            .peer_metrics()
+            .unwrap()
+            .direct_link_observed
+    );
     assert!(peer.check_eligible().await);
     assert_eq!(states[2].discovery.peer_metrics().unwrap().dial_checks, 1);
-    assert_eq!(states[0].discovery.peer_metrics().unwrap().consent_denials, 0);
+    assert_eq!(
+        states[0].discovery.peer_metrics().unwrap().consent_denials,
+        0
+    );
     execute(
         &states[0],
         Action::Consent {
@@ -453,7 +462,11 @@ async fn withdrawal_and_new_activation_deny_pending_confirm_and_recheck() {
     let listing_task = listing.clone();
     let lookup = tokio::spawn(async move {
         let id = queued_receiver(&state, &listing_task).await;
-        state.discovery.reserve(&state, &listing_task, &id).await.unwrap();
+        state
+            .discovery
+            .reserve(&state, &listing_task, &id)
+            .await
+            .unwrap();
         state.discovery.lookup(&state, &id).await.map(|_| id)
     });
     timeout(Duration::from_secs(5), async {
@@ -540,7 +553,10 @@ async fn cancel_deadline_wrong_generation_duplicate_challenge_and_quota_fail_clo
     let cancel_state = states[2].clone();
     let cancel_id = id.clone();
     let lookup = tokio::spawn(async move {
-        cancel_state.discovery.lookup(&cancel_state, &cancel_id).await
+        cancel_state
+            .discovery
+            .lookup(&cancel_state, &cancel_id)
+            .await
     });
     timeout(Duration::from_secs(5), async {
         loop {
@@ -559,10 +575,20 @@ async fn cancel_deadline_wrong_generation_duplicate_challenge_and_quota_fail_clo
         .unwrap()
         .is_err());
     let id = queued_receiver(&states[2], &listing).await;
-    states[2].discovery.lookup(&states[2], &id).await.err().unwrap();
-    execute(&states[1], Action::Settings { settings: Settings::default() })
+    states[2]
+        .discovery
+        .lookup(&states[2], &id)
         .await
+        .err()
         .unwrap();
+    execute(
+        &states[1],
+        Action::Settings {
+            settings: Settings::default(),
+        },
+    )
+    .await
+    .unwrap();
     let started = tokio::time::Instant::now();
     let (_id, peer) = reserve_lookup(&states[2], &listing).await;
     assert!(peer.is_err());
@@ -607,7 +633,10 @@ async fn fixture_barriers_pause_without_bypassing_checks() {
     .await
     .unwrap();
     write_private(&mesh.barriers[2].join("confirmed.release"), b"release");
-    assert!(!timeout(Duration::from_secs(5), check).await.unwrap().unwrap());
+    assert!(!timeout(Duration::from_secs(5), check)
+        .await
+        .unwrap()
+        .unwrap());
     assert_eq!(states[2].discovery.peer_metrics().unwrap().dial_checks, 1);
     assert!(states[0].discovery.peer_metrics().unwrap().consent_denials >= 1);
 
@@ -651,7 +680,10 @@ async fn fixture_barriers_pause_without_bypassing_checks() {
         .unwrap();
     }
     write_private(&mesh.barriers[2].join("fallback.release"), b"release");
-    assert!(!timeout(Duration::from_secs(5), check).await.unwrap().unwrap());
+    assert!(!timeout(Duration::from_secs(5), check)
+        .await
+        .unwrap()
+        .unwrap());
     assert_eq!(states[2].discovery.peer_metrics().unwrap().dial_checks, 3);
     mesh.close().await;
 }
@@ -785,19 +817,21 @@ async fn metadata_opt_out_and_generation_change_cancel_send_and_clear_cache() {
     })
     .await
     .unwrap();
-    execute(&states[2], Action::Settings { settings: Settings::default() })
-        .await
-        .unwrap();
+    execute(
+        &states[2],
+        Action::Settings {
+            settings: Settings::default(),
+        },
+    )
+    .await
+    .unwrap();
     assert!(execute(&states[2], Action::Status)
         .await
         .unwrap()
         .verified
         .is_empty());
     let sent_before = states[0].discovery.peer_metrics().unwrap().metadata_sent;
-    write_private(
-        &mesh.barriers[0].join("withdraw-round.arm"),
-        b"arm",
-    );
+    write_private(&mesh.barriers[0].join("withdraw-round.arm"), b"arm");
     timeout(Duration::from_secs(5), async {
         loop {
             if mesh.barriers[0].join("withdraw-round.waiting").is_file() {

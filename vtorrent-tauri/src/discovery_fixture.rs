@@ -30,10 +30,7 @@ use vtorrent_node::{
     consensus::{compute_stake_modifier, COIN},
     genesis::GENESIS_BITS,
     mempool::Mempool,
-    node::{
-        discovery::Transport,
-        Node as FixtureNode, NodeConfig as FixtureNodeConfig,
-    },
+    node::{discovery::Transport, Node as FixtureNode, NodeConfig as FixtureNodeConfig},
 };
 use vtorrent_rpc::{
     discovery::{
@@ -2012,7 +2009,8 @@ async fn handle_agent_request(
         }
         agent::Request::ReplayBlock { height } => {
             let chain = state.live.chain.lock().await;
-            if state.role != agent::Role::Publisher || chain.best_height() != agent::LISTING_HEIGHT {
+            if state.role != agent::Role::Publisher || chain.best_height() != agent::LISTING_HEIGHT
+            {
                 return Err("replay requires the original publisher tip".into());
             }
             let block = chain
@@ -2056,11 +2054,7 @@ async fn handle_agent_request(
                 return Err("fixture role cannot check receiver cache".into());
             }
             Ok(agent::Response::Bool {
-                value: agent_receiver_cache_valid(
-                    &state.live,
-                    grant,
-                    state.live.discovery.now(),
-                )?,
+                value: agent_receiver_cache_valid(&state.live, grant, state.live.discovery.now())?,
             })
         }
         agent::Request::RetrySettlement { session } => {
@@ -2087,7 +2081,11 @@ async fn multi_snapshot(
     file_name: Option<String>,
 ) -> Result<agent::Snapshot, String> {
     let mut snapshot = build_multi_snapshot(state, file_name).await?;
-    snapshot.sequence = state.status.lock().unwrap_or_else(|e| e.into_inner()).sequence;
+    snapshot.sequence = state
+        .status
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .sequence;
     Ok(snapshot)
 }
 
@@ -2558,7 +2556,10 @@ mod tests {
             let link = root.path().join(name);
             std::os::unix::fs::symlink(&target, &link).unwrap();
             let path = write_config(root.path(), &multi_json(root.path(), false));
-            assert!(load_config_inner(&path, false).is_err(), "accepted {name} symlink");
+            assert!(
+                load_config_inner(&path, false).is_err(),
+                "accepted {name} symlink"
+            );
             std::fs::remove_file(&link).unwrap();
             std::fs::remove_file(&target).unwrap();
         }
@@ -2678,7 +2679,11 @@ mod tests {
             }
         });
         let enrollment_path = dir.path().join("enrollment.json");
-        write_owner_file(&enrollment_path, &serde_json::to_vec(&enrollment).unwrap(), 0o600);
+        write_owner_file(
+            &enrollment_path,
+            &serde_json::to_vec(&enrollment).unwrap(),
+            0o600,
+        );
         let bootstrap = PeerBootstrap {
             identity_file: dir.path().join("identity.json"),
             enrollment_file: enrollment_path,
