@@ -52,7 +52,7 @@ pub(super) async fn seed_record(
         .local()
         .consent
         .get(&session_id)
-        .is_some_and(|(k, t)| *k == key && !t.is_cancelled());
+        .is_some_and(|consent| consent.active(key));
     Some((
         Seed {
             listing: key.listing(),

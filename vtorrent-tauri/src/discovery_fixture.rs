@@ -1934,29 +1934,20 @@ async fn handle_agent_request(
                 records: agent_publisher_records(&state.live, capacity, fixture_now()).await?,
             })
         }
-        agent::Request::PublisherConsentsActive {
-            keys,
-            session_ids,
-            now: _,
-        } => {
+        agent::Request::PublisherConsentsActive { consents } => {
             if state.role != RemoteRole::Publisher {
                 return Err("fixture role cannot check publisher consent".into());
             }
             Ok(agent::Response::Bool {
-                value: agent_publisher_consents_active(
-                    &state.live,
-                    &keys,
-                    &session_ids,
-                    fixture_now(),
-                )?,
+                value: agent_publisher_consents_active(&state.live, &consents)?,
             })
         }
         agent::Request::PublisherConsentFor { key } => {
             if state.role != RemoteRole::Publisher {
                 return Err("fixture role cannot check publisher consent".into());
             }
-            Ok(agent::Response::Session {
-                session_id: agent_publisher_consent_for(&state.live, key).await?,
+            Ok(agent::Response::Consent {
+                consent: agent_publisher_consent_for(&state.live, key).await?,
             })
         }
         agent::Request::InsertVerified {

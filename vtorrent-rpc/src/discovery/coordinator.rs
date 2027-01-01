@@ -486,28 +486,32 @@ impl AgentClient {
         &self,
         entries: &[agent::RecordEntry],
     ) -> Result<bool, String> {
-        let keys = entries.iter().map(|entry| entry.key.clone()).collect();
-        let session_ids = entries
-            .iter()
-            .map(|entry| entry.session_id.clone())
-            .collect();
+        let consents = entries.iter().map(|entry| entry.consent.clone()).collect();
         match self
-            .call(AgentRequest::PublisherConsentsActive {
-                keys,
-                session_ids,
-                now: now_secs(),
-            })
+            .call(AgentRequest::PublisherConsentsActive { consents })
             .await?
         {
             AgentResponse::Bool { value } => Ok(value),
             _ => Err(FAILED.into()),
         }
     }
-    async fn publisher_consent_for(&self, key: agent::KeyDto) -> Result<String, String> {
-        match self.call(AgentRequest::PublisherConsentFor { key }).await? {
-            AgentResponse::Session { session_id } => Ok(session_id),
+    async fn publisher_consent_for(
+        &self,
+        key: &agent::KeyDto,
+    ) -> Result<agent::ConsentDto, String> {
+        match self
+            .call(AgentRequest::PublisherConsentFor { key: key.clone() })
+            .await?
+        {
+            AgentResponse::Consent { consent } if consent.key == *key => Ok(consent),
             _ => Err(STALE.into()),
         }
+    }
+    async fn check_consent(&self, expected: &agent::ConsentDto) -> Result<(), String> {
+        if self.publisher_consent_for(&expected.key).await? != *expected {
+            return Err(STALE.into());
+        }
+        Ok(())
     }
     async fn insert_verified(
         &self,
@@ -591,7 +595,7 @@ struct SetupInfo {
 struct IntroRecord {
     versions: [u64; 3],
     key: Key,
-    publisher_session: String,
+    consent: agent::ConsentDto,
     seed_id: [u8; 32],
     seed_udp: SocketAddr,
     seed_tcp: SocketAddr,
@@ -1672,10 +1676,7 @@ impl Coordinator {
         {
             return Err(FAILED.into());
         }
-        let publisher_session = self
-            .publisher
-            .publisher_consent_for(key_dto.clone())
-            .await?;
+        let consent = self.publisher.publisher_consent_for(&key_dto).await?;
         if !self.check_enabled(versions).await? {
             return Err(STALE.into());
         }
@@ -1692,20 +1693,14 @@ impl Coordinator {
         {
             return Err(FAILED.into());
         }
-        let _ = self
-            .publisher
-            .publisher_consent_for(key_dto.clone())
-            .await?;
+        self.publisher.check_consent(&consent).await?;
         if control(self, 1, 2, frame(offer), until).await? != candidate {
             return Err(FAILED.into());
         }
         self.receiver
             .receiver_check(grant, receiver.generation, session)
             .await?;
-        let _ = self
-            .publisher
-            .publisher_consent_for(key_dto.clone())
-            .await?;
+        self.publisher.check_consent(&consent).await?;
         if !self.check_enabled(versions).await? {
             return Err(STALE.into());
         }
@@ -1729,10 +1724,7 @@ impl Coordinator {
             until,
         )
         .await?;
-        let _ = self
-            .publisher
-            .publisher_consent_for(key_dto.clone())
-            .await?;
+        self.publisher.check_consent(&consent).await?;
         if !self.check_enabled(versions).await? {
             return Err(STALE.into());
         }
@@ -1740,11 +1732,7 @@ impl Coordinator {
         let challenge = Message::Challenge(nonce);
         if control(self, 2, 0, frame(challenge), until).await? != challenge
             || self.publisher.link(&setup.receiver_id).await?.is_none()
-            || self
-                .publisher
-                .publisher_consent_for(key_dto.clone())
-                .await
-                .is_err()
+            || self.publisher.check_consent(&consent).await.is_err()
             || !self.check_enabled(versions).await?
         {
             return Err(STALE.into());
@@ -1767,7 +1755,7 @@ impl Coordinator {
         self.receiver
             .receiver_check(grant, receiver.generation, session)
             .await?;
-        let _ = self.publisher.publisher_consent_for(key_dto).await?;
+        self.publisher.check_consent(&consent).await?;
         if !self.check_enabled(versions).await? {
             return Err(STALE.into());
         }
@@ -1776,7 +1764,7 @@ impl Coordinator {
             IntroRecord {
                 versions,
                 key,
-                publisher_session,
+                consent,
                 seed_id: setup.publisher_id,
                 seed_udp: setup.publisher_udp,
                 seed_tcp: setup.publisher_tcp,
@@ -1843,16 +1831,6 @@ impl Coordinator {
         {
             return false;
         }
-        let Ok(consent_session) = self
-            .publisher
-            .publisher_consent_for(agent::KeyDto::from_key(key))
-            .await
-        else {
-            return false;
-        };
-        if consent_session != intro.publisher_session {
-            return false;
-        }
         let Ok(Some(publisher_link)) = self.publisher.link(&setup.receiver_id).await else {
             return false;
         };
@@ -1876,6 +1854,7 @@ impl Coordinator {
             return false;
         };
         self.receiver.observed(&receiver_link).await.ok().flatten() == Some(setup.publisher_udp)
+            && self.publisher.check_consent(&intro.consent).await.is_ok()
     }
 }
 

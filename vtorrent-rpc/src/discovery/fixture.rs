@@ -55,44 +55,31 @@ fn multi_agent_publisher_consent_checks_revocation_and_key() {
         hash: [3; 20],
         size: 1024,
     };
-    let dto = agent::KeyDto::from_key(key);
-    assert!(!agent_publisher_consents_active(
-        &state,
-        std::slice::from_ref(&dto),
-        &["seed".into()],
-        1
-    )
-    .unwrap());
     let token = CancellationToken::new();
+    let consent = Consent::new(key, token.clone());
+    let dto = agent::ConsentDto {
+        key: agent::KeyDto::from_key(key),
+        session_id: "seed".into(),
+        activation: consent.activation,
+    };
+    let live = |dto| agent_publisher_consents_active(&state, &[dto]).unwrap();
+    assert!(!live(dto.clone()));
     state
         .discovery
         .local()
         .consent
-        .insert("seed".into(), (key, token.clone()));
-    assert!(agent_publisher_consents_active(
-        &state,
-        std::slice::from_ref(&dto),
-        &["seed".into()],
-        1
-    )
-    .unwrap());
-    assert!(!agent_publisher_consents_active(
-        &state,
-        std::slice::from_ref(&dto),
-        &["other".into()],
-        1
-    )
-    .unwrap());
-    let other = Key { tx: [9; 32], ..key };
-    assert!(!agent_publisher_consents_active(
-        &state,
-        &[agent::KeyDto::from_key(other)],
-        &["seed".into()],
-        1
-    )
-    .unwrap());
+        .insert("seed".into(), consent);
+    assert!(live(dto.clone()));
+    assert!(!live(agent::ConsentDto {
+        session_id: "other".into(),
+        ..dto.clone()
+    }));
+    assert!(!live(agent::ConsentDto {
+        key: agent::KeyDto::from_key(Key { tx: [9; 32], ..key }),
+        ..dto.clone()
+    }));
     token.cancel();
-    assert!(!agent_publisher_consents_active(&state, &[dto], &["seed".into()], 1).unwrap());
+    assert!(!live(dto));
 }
 
 #[tokio::test]
@@ -795,15 +782,12 @@ impl Network {
                 continue;
             };
             let l = self.states[0].discovery.local();
-            let Some((k, token)) = l.consent.get(&row.session_id) else {
+            let Some(consent) = l.consent.get(&row.session_id).filter(|c| c.active(key)) else {
                 continue;
             };
-            if *k != key || token.is_cancelled() {
-                continue;
-            }
             if fits(&mut capacity, record.raw.len()) {
                 records.push(record);
-                tokens.push(token.clone())
+                tokens.push(consent.stop.clone())
             }
         }
         if records.is_empty() {
@@ -947,13 +931,13 @@ impl Network {
                 return Err(FAILED.into());
             }
             let (row, _, _) = seed_record(&self.states[0], key).await.ok_or(STALE)?;
-            let (_, consent) = self.states[0]
+            let consent = self.states[0]
                 .discovery
                 .local()
                 .consent
                 .get(&row.session_id)
-                .cloned()
-                .filter(|(k, t)| *k == key && !t.is_cancelled())
+                .filter(|c| c.active(key))
+                .map(|c| c.stop.clone())
                 .ok_or(STALE)?;
             if !self.enabled(versions) {
                 return Err(STALE.into());
@@ -1069,6 +1053,16 @@ pub async fn agent_receive_frame(
     receive(state, inbox, expected, bytes).await
 }
 
+fn active_consent(state: &AppState, key: Key, session_id: String) -> Option<agent::ConsentDto> {
+    let local = state.discovery.local();
+    let consent = local.consent.get(&session_id).filter(|c| c.active(key))?;
+    Some(agent::ConsentDto {
+        key: agent::KeyDto::from_key(key),
+        session_id,
+        activation: consent.activation,
+    })
+}
+
 pub async fn agent_publisher_records(
     state: &AppState,
     capacity: usize,
@@ -1083,18 +1077,13 @@ pub async fn agent_publisher_records(
         let Some((row, record, _)) = seed_record(state, key).await else {
             continue;
         };
-        let local = state.discovery.local();
-        let Some((k, token)) = local.consent.get(&row.session_id) else {
+        let Some(consent) = active_consent(state, key, row.session_id) else {
             continue;
         };
-        if *k != key || token.is_cancelled() {
-            continue;
-        }
         if fits(&mut capacity, record.raw.len()) {
             records.push(agent::RecordEntry {
                 record: agent::RecordDto::from_record(&record),
-                key: agent::KeyDto::from_key(key),
-                session_id: row.session_id,
+                consent,
             });
         }
     }
@@ -1103,40 +1092,28 @@ pub async fn agent_publisher_records(
 
 pub fn agent_publisher_consents_active(
     state: &AppState,
-    keys: &[agent::KeyDto],
-    session_ids: &[String],
-    _now: u64,
+    consents: &[agent::ConsentDto],
 ) -> Result<bool, String> {
-    if keys.len() != session_ids.len() {
-        return Ok(false);
-    }
     let local = state.discovery.local();
-    for (key, session_id) in keys.iter().zip(session_ids) {
-        let key = key.to_key()?;
-        let Some((k, token)) = local.consent.get(session_id) else {
+    for expected in consents {
+        let key = expected.key.to_key()?;
+        let Some(consent) = local.consent.get(&expected.session_id) else {
             return Ok(false);
         };
-        if *k != key || token.is_cancelled() {
+        if !consent.active(key) || consent.activation != expected.activation {
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(!consents.is_empty())
 }
 
 pub async fn agent_publisher_consent_for(
     state: &AppState,
     key: agent::KeyDto,
-) -> Result<String, String> {
+) -> Result<agent::ConsentDto, String> {
     let key = key.to_key()?;
     let (row, _, _) = seed_record(state, key).await.ok_or(STALE)?;
-    let local = state.discovery.local();
-    let Some((k, token)) = local.consent.get(&row.session_id) else {
-        return Err(STALE.into());
-    };
-    if *k != key || token.is_cancelled() {
-        return Err(STALE.into());
-    }
-    Ok(row.session_id)
+    active_consent(state, key, row.session_id).ok_or_else(|| STALE.into())
 }
 
 pub async fn agent_insert_verified(

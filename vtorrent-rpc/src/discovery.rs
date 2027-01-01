@@ -149,11 +149,33 @@ use protocol::*;
 use std::{collections::HashMap, sync::Weak};
 use tokio_util::sync::CancellationToken;
 
+struct Consent {
+    key: Key,
+    stop: CancellationToken,
+    #[cfg(target_os = "linux")]
+    activation: [u8; 16],
+}
+
+impl Consent {
+    fn new(key: Key, stop: CancellationToken) -> Self {
+        Self {
+            key,
+            stop,
+            #[cfg(target_os = "linux")]
+            activation: rand::random(),
+        }
+    }
+
+    fn active(&self, key: Key) -> bool {
+        self.key == key && !self.stop.is_cancelled()
+    }
+}
+
 #[derive(Default)]
 struct Local {
     fixture: Weak<fixture::Handle>,
     settings: Settings,
-    consent: HashMap<String, (Key, CancellationToken)>,
+    consent: HashMap<String, Consent>,
     queue: HashMap<String, (Option<Grant>, CancellationToken)>,
     generation: u64,
     cache: Cache,
@@ -181,8 +203,8 @@ impl Local {
         for (_, (_, stop)) in self.queue.drain() {
             stop.cancel()
         }
-        for (_, (_, stop)) in self.consent.drain() {
-            stop.cancel()
+        for (_, consent) in self.consent.drain() {
+            consent.stop.cancel()
         }
     }
 }
@@ -248,11 +270,11 @@ impl Service {
     fn reconcile(&self, keys: &[Key]) {
         let mut l = self.local();
         l.cache.reconcile(keys, true);
-        l.consent.retain(|_, (key, stop)| {
-            if keys.contains(key) {
-                return !stop.is_cancelled();
+        l.consent.retain(|_, consent| {
+            if keys.contains(&consent.key) {
+                return !consent.stop.is_cancelled();
             }
-            stop.cancel();
+            consent.stop.cancel();
             false
         });
         l.queue.retain(|_, (grant, stop)| {
@@ -346,8 +368,8 @@ pub async fn execute(state: &Arc<AppState>, action: Action) -> Result<Status, St
                 }
             }
             if !settings.share {
-                for (_, (_, stop)) in l.consent.drain() {
-                    stop.cancel()
+                for (_, consent) in l.consent.drain() {
+                    consent.stop.cancel()
                 }
             }
             if settings != l.settings {
@@ -377,11 +399,11 @@ pub async fn execute(state: &Arc<AppState>, action: Action) -> Result<Status, St
                 {
                     return Err(STALE.into());
                 }
-                if let Some((_, old)) = l.consent.insert(session_id, (key, token)) {
-                    old.cancel()
+                if let Some(old) = l.consent.insert(session_id, Consent::new(key, token)) {
+                    old.stop.cancel()
                 }
-            } else if let Some((_, old)) = service.local().consent.remove(&session_id) {
-                old.cancel()
+            } else if let Some(old) = service.local().consent.remove(&session_id) {
+                old.stop.cancel()
             }
         }
         other => torrent::discovery_action(state, other).await?,
@@ -496,7 +518,7 @@ mod tests {
         let token = CancellationToken::new();
         l.consent.insert(
             "old".into(),
-            (
+            Consent::new(
                 Key {
                     tx: [1; 32],
                     block: [2; 32],

@@ -12,7 +12,7 @@ pub enum Role {
     Receiver,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeyDto {
     pub block: String,
@@ -122,8 +122,15 @@ impl RecordDto {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordEntry {
     pub record: RecordDto,
+    pub consent: ConsentDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConsentDto {
     pub key: KeyDto,
     pub session_id: String,
+    pub activation: [u8; 16],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -280,9 +287,7 @@ pub enum Request {
         now: u64,
     },
     PublisherConsentsActive {
-        keys: Vec<KeyDto>,
-        session_ids: Vec<String>,
-        now: u64,
+        consents: Vec<ConsentDto>,
     },
     PublisherConsentFor {
         key: KeyDto,
@@ -346,8 +351,8 @@ pub enum Response {
     Count {
         value: usize,
     },
-    Session {
-        session_id: String,
+    Consent {
+        consent: ConsentDto,
     },
     Error {
         error: String,

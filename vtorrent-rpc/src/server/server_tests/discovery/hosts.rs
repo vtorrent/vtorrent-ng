@@ -13,6 +13,51 @@ async fn fallback() {
     journey(true).await;
 }
 
+async fn renewed_consent_cannot_revalidate_an_old_round(seed: &Arc<AppState>) {
+    use crate::discovery::{
+        agent_publisher_consent_for, agent_publisher_consents_active, agent_publisher_records,
+    };
+
+    let records = agent_publisher_records(seed, 65536, 1).await.unwrap();
+    assert_eq!(records.len(), 2);
+    let old = &records[0];
+    let other = &records[1];
+    let live = |entry: &crate::discovery::agent::RecordEntry| {
+        agent_publisher_consents_active(seed, std::slice::from_ref(&entry.consent)).unwrap()
+    };
+    let row = execute(seed, Action::Status)
+        .await
+        .unwrap()
+        .seeds
+        .into_iter()
+        .find(|row| row.session_id == old.consent.session_id)
+        .unwrap();
+    assert!(live(old) && live(other));
+    let initial = agent_publisher_consent_for(seed, old.consent.key.clone())
+        .await
+        .unwrap();
+    assert_eq!(initial, old.consent);
+    for enabled in [false, true] {
+        execute(
+            seed,
+            Action::Consent {
+                session_id: row.session_id.clone(),
+                listing: row.listing.clone(),
+                enabled,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(live(other));
+        assert!(!live(old), "a withdrawn approval became active again");
+    }
+    let renewed = agent_publisher_consent_for(seed, old.consent.key.clone())
+        .await
+        .unwrap();
+    assert_ne!(initial, renewed);
+    assert!(agent_publisher_consents_active(seed, &[renewed]).unwrap());
+}
+
 async fn journey(fallback: bool) {
     vtorrent_torrent::dht::set_dht_enabled(false);
     let dir = tempfile::tempdir().unwrap();
@@ -111,6 +156,7 @@ async fn journey(fallback: bool) {
         .await
         .unwrap();
     }
+    renewed_consent_cannot_revalidate_an_old_round(&seed).await;
     lab.round().await.unwrap();
     let st = execute(&down, Action::Status).await.unwrap();
     assert_eq!(st.verified.len(), 2);
