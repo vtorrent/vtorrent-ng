@@ -53,7 +53,7 @@ pub struct Enrollment {
     pub topology: Topology,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerMetrics {
     pub links: Vec<String>,
@@ -70,27 +70,6 @@ pub struct PeerMetrics {
     pub direct_link_observed: bool,
     pub pending_introductions: usize,
     pub confirmed_introductions: usize,
-}
-
-impl Default for PeerMetrics {
-    fn default() -> Self {
-        Self {
-            links: Vec::new(),
-            round: 0,
-            round_done: false,
-            round_cancelled: false,
-            metadata_sent: 0,
-            metadata_received: 0,
-            metadata_forwarded: 0,
-            introduction_attempts: 0,
-            introductions: 0,
-            dial_checks: 0,
-            consent_denials: 0,
-            direct_link_observed: false,
-            pending_introductions: 0,
-            confirmed_introductions: 0,
-        }
-    }
 }
 
 fn current_uid() -> Result<u32, String> {
