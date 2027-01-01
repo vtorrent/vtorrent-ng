@@ -18,6 +18,20 @@ pub(crate) struct Grant {
     until: u64,
     generation: u128,
 }
+impl Grant {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn parts(self) -> (Key, u64, u128) {
+        (self.key, self.until, self.generation)
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn from_parts(key: Key, until: u64, generation: u128) -> Self {
+        Self {
+            key,
+            until,
+            generation,
+        }
+    }
+}
 impl Cache {
     #[cfg(test)]
     pub fn len(&self) -> usize {
@@ -36,7 +50,7 @@ impl Cache {
         }
         entries.push(Grant {
             key,
-            until: now + 600,
+            until: now.saturating_add(600),
             generation,
         });
     }

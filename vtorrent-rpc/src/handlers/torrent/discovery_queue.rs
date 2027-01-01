@@ -56,6 +56,11 @@ impl DiscoverySessions {
         matches!(self.origins().get(id), Some(Phase::Paused))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn active(&self, id: &str) -> bool {
+        matches!(self.origins().get(id), Some(Phase::Running { .. }))
+    }
+
     pub(super) fn restore(&self, id: &str) {
         self.origins().insert(id.into(), Phase::Paused);
     }
@@ -128,13 +133,16 @@ async fn discovery_status_tracks_only_the_live_introduction() {
         .unwrap();
     let sessions = &state.discovery_sessions;
     sessions.origins().insert(id.clone(), Phase::Waiting);
+    assert!(!sessions.active(&id));
     let _run = sessions.begin(&id).unwrap().unwrap();
+    assert!(sessions.active(&id));
     assert_eq!(discovery_sessions(&state).await[0].status, "queued");
     let active = sessions.introducing(&id).unwrap();
     assert_eq!(discovery_sessions(&state).await[0].status, "Finding a seed");
     drop(active);
     assert_eq!(discovery_sessions(&state).await[0].status, "queued");
     sessions.restore(&id);
+    assert!(!sessions.active(&id));
     assert!(sessions.introducing(&id).is_err());
 }
 

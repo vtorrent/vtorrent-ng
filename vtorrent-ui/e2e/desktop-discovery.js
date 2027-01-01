@@ -198,3 +198,14 @@ export async function waitTrackerReview() {
     return !!input && document.body.textContent.includes('Add without tracker')
   }), { timeout: 30000, timeoutMsg: 'tracker review did not open' })
 }
+
+export async function waitProofRelease(timeout = 60000) {
+  const path = process.env.VTORRENT_E2E_PROOF_RELEASE
+  if (!path) return
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (fs.existsSync(path)) return
+    await sleep(100)
+  }
+  throw new Error('multi-process proof release did not arrive')
+}

@@ -18,6 +18,8 @@ Exercise the packaged Linux desktop application through its real UI for the opt-
 - Two independent installed app processes talking over production discovery.
 - Public networking, NAT, deployment, installed macOS or Windows acceptance, release tags or soak operation.
 
+A later fixture-only proof (`docs/superpowers/specs/2026-12-31-multiprocess-discovery-design.md`) supersedes the single-role limitation for packaged Linux processes while keeping the experiment isolated and non-production.
+
 ## Approaches
 
 1. **Attach the existing in-process fixture to the live Tauri state (selected).** This keeps the production discovery path, real UI and packaged binary while reusing the proven fixture coordinator. The limitation is one installed role at a time with synthetic peers.

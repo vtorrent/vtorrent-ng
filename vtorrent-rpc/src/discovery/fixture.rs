@@ -1,12 +1,16 @@
+use super::agent;
 use super::batches::wire::{fits, TAG};
 use super::*;
 use crate::services::TorrentSeeder;
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    net::{TcpListener, UdpSocket},
+    io::BufReader,
+    net::{TcpListener, UdpSocket, UnixStream},
     sync::Mutex as AsyncMutex,
     task::JoinHandle,
     time::{sleep, timeout},
@@ -40,6 +44,98 @@ async fn control_deadline_excludes_admission_wait() {
         work
     );
     assert!(result.is_ok());
+}
+
+#[test]
+fn multi_agent_publisher_consent_checks_revocation_and_key() {
+    let state = AppState::new();
+    let key = Key {
+        block: [1; 32],
+        tx: [2; 32],
+        hash: [3; 20],
+        size: 1024,
+    };
+    let dto = agent::KeyDto::from_key(key);
+    assert!(!agent_publisher_consents_active(
+        &state,
+        std::slice::from_ref(&dto),
+        &["seed".into()],
+        1
+    )
+    .unwrap());
+    let token = CancellationToken::new();
+    state
+        .discovery
+        .local()
+        .consent
+        .insert("seed".into(), (key, token.clone()));
+    assert!(agent_publisher_consents_active(
+        &state,
+        std::slice::from_ref(&dto),
+        &["seed".into()],
+        1
+    )
+    .unwrap());
+    assert!(!agent_publisher_consents_active(
+        &state,
+        std::slice::from_ref(&dto),
+        &["other".into()],
+        1
+    )
+    .unwrap());
+    let other = Key { tx: [9; 32], ..key };
+    assert!(!agent_publisher_consents_active(
+        &state,
+        &[agent::KeyDto::from_key(other)],
+        &["seed".into()],
+        1
+    )
+    .unwrap());
+    token.cancel();
+    assert!(!agent_publisher_consents_active(&state, &[dto], &["seed".into()], 1).unwrap());
+}
+
+#[tokio::test]
+async fn multi_agent_verified_insert_requires_find_and_generation() {
+    let state = AppState::new();
+    assert!(agent_insert_verified(&state, &[], 100, 1).await.is_err());
+    state.discovery.local().settings.find = true;
+    assert_eq!(agent_insert_verified(&state, &[], 100, 0).await.unwrap(), 0);
+    state.discovery.local().generation = 1;
+    assert!(agent_insert_verified(&state, &[], 100, 0).await.is_err());
+}
+
+#[tokio::test]
+async fn multi_agent_receiver_check_requires_active_matching_session() {
+    let state = AppState::new();
+    let key = Key {
+        block: [1; 32],
+        tx: [2; 32],
+        hash: [3; 20],
+        size: 16384,
+    };
+    let grant = agent::GrantDto::from_grant(Grant::from_parts(key, 100, 1));
+    assert!(
+        agent_receiver_check(&state, grant.clone(), 0, "missing", 50)
+            .await
+            .is_err()
+    );
+    let (meta, _raw) = vtorrent_torrent::metainfo::Metainfo::fixture_single_file(
+        "fixture.bin",
+        &[7; 16384],
+        16384,
+    )
+    .unwrap();
+    let session = vtorrent_torrent::session::TorrentSession::new(meta, String::new());
+    let id = state
+        .torrent_sessions
+        .write()
+        .await
+        .add_session(session)
+        .unwrap();
+    assert!(agent_receiver_check(&state, grant, 0, &id, 50)
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -103,7 +199,7 @@ async fn while_consented<T>(
     tokio::select! {biased; _=consent.cancelled()=>Err(STALE.into()),result=work=>result}
 }
 
-async fn receive(
+pub(super) async fn receive(
     state: &AppState,
     inbox: &mut Inbox,
     expected: Route,
@@ -165,8 +261,312 @@ pub(super) struct Network {
     pub stop: CancellationToken,
     listener: tokio::task::AbortHandle,
 }
+pub type RemoteRole = agent::Role;
+
+pub(super) enum Handle {
+    Local(Arc<Network>),
+    Remote(Arc<RemoteFixture>),
+}
+
+impl Handle {
+    pub fn live(&self) -> bool {
+        match self {
+            Self::Local(network) => network.live(),
+            Self::Remote(remote) => remote.live(),
+        }
+    }
+    pub fn publisher(&self, service: &Service) -> bool {
+        match self {
+            Self::Local(network) => network.publisher(service),
+            Self::Remote(remote) => remote.role == agent::Role::Publisher,
+        }
+    }
+    pub fn receiver(&self, service: &Service) -> bool {
+        match self {
+            Self::Local(network) => network.receiver(service),
+            Self::Remote(remote) => remote.role == agent::Role::Receiver,
+        }
+    }
+    pub fn receiver_state(&self, state: &AppState) -> bool {
+        match self {
+            Self::Local(network) => Arc::ptr_eq(&state.discovery, &network.states[2].discovery),
+            Self::Remote(remote) => remote.role == agent::Role::Receiver,
+        }
+    }
+    pub fn now(&self) -> u64 {
+        match self {
+            Self::Local(network) => network.now(),
+            Self::Remote(remote) => remote.now(),
+        }
+    }
+    pub fn stop_token(&self) -> CancellationToken {
+        match self {
+            Self::Local(network) => network.stop.clone(),
+            Self::Remote(remote) => remote.stop.clone(),
+        }
+    }
+    pub async fn introduce(
+        &self,
+        state: &AppState,
+        session: &str,
+        grant: Grant,
+        stop: CancellationToken,
+    ) -> Result<DiscoveryPeer, String> {
+        match self {
+            Self::Local(network) => network.introduce(session, grant, stop).await,
+            Self::Remote(remote) => remote.introduce(state, session, grant, stop).await,
+        }
+    }
+}
+
+pub struct RemoteFixture {
+    role: agent::Role,
+    live: AtomicBool,
+    stop: CancellationToken,
+    socket: PathBuf,
+    transport: Option<Transport>,
+}
+
+impl RemoteFixture {
+    pub fn live(&self) -> bool {
+        self.live.load(Ordering::Acquire) && !self.stop.is_cancelled()
+    }
+    pub fn now(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    }
+    async fn coordinator_call(
+        &self,
+        request: &agent::CoordinatorRequest,
+        timeout_duration: Duration,
+    ) -> Result<agent::CoordinatorReply, String> {
+        timeout(timeout_duration, async {
+            let stream = UnixStream::connect(&self.socket)
+                .await
+                .map_err(|_| FAILED.to_string())?;
+            let (read, mut write) = stream.into_split();
+            let mut reader = BufReader::new(read);
+            agent::write_json_line(&mut write, request).await?;
+            agent::read_json_line::<_, agent::CoordinatorReply>(&mut reader).await
+        })
+        .await
+        .map_err(|_| "Introduction timed out".to_string())?
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn eligible(
+        &self,
+        state: &AppState,
+        session: &str,
+        grant: Grant,
+        key: Key,
+        seed_id: [u8; 32],
+        seed_udp_addr: SocketAddr,
+        seed_tcp_addr: SocketAddr,
+        direct: Route,
+        transport: &Transport,
+    ) -> bool {
+        if !self.live() || transport.observed(direct) != Some(seed_udp_addr) {
+            return false;
+        }
+        {
+            let local = state.discovery.local();
+            if !local.settings.find || local.suspended || !local.cache.valid(grant, self.now()) {
+                return false;
+            }
+        }
+        if !state.is_wallet_unlocked().await || !canonical(state).await.contains(&key) {
+            return false;
+        }
+        if crate::handlers::wallet::require_vtr_holding(state, "Downloading a torrent")
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        {
+            let sessions = state.torrent_sessions.read().await;
+            if !sessions.get_session(session).is_ok_and(|s| {
+                s.metainfo.info_hash == key.hash
+                    && !s.metainfo.is_private
+                    && s.metainfo.all_trackers().is_empty()
+            }) {
+                return false;
+            }
+        }
+        let request = agent::CoordinatorRequest::Eligibility {
+            role: self.role,
+            session: session.to_owned(),
+            grant: agent::GrantDto::from_grant(grant),
+            key: agent::KeyDto::from_key(key),
+            seed_id: hex::encode(seed_id),
+            seed_udp_addr: seed_udp_addr.to_string(),
+            seed_tcp_addr: seed_tcp_addr.to_string(),
+        };
+        matches!(
+            self.coordinator_call(&request, Duration::from_secs(3))
+                .await,
+            Ok(agent::CoordinatorReply::Eligible { allowed: true })
+        )
+    }
+    async fn introduce(
+        self: &Arc<Self>,
+        state: &AppState,
+        session: &str,
+        grant: Grant,
+        stop: CancellationToken,
+    ) -> Result<DiscoveryPeer, String> {
+        if self.role != agent::Role::Receiver {
+            return Err(OFF.into());
+        }
+        let _introduction = state.discovery_sessions.introducing(session)?;
+        let request = agent::CoordinatorRequest::Introduce {
+            role: self.role,
+            session: session.to_owned(),
+            grant: agent::GrantDto::from_grant(grant),
+        };
+        let reply = self
+            .coordinator_call(&request, Duration::from_secs(15))
+            .await?;
+        if stop.is_cancelled() {
+            return Err(STALE.into());
+        }
+        let (seed_id, seed_udp_addr, seed_tcp_addr, hash) = match reply {
+            agent::CoordinatorReply::Introduction {
+                seed_id,
+                seed_udp_addr,
+                seed_tcp_addr,
+                hash,
+            } => (
+                agent::parse_identity(&seed_id)?,
+                agent::parse_addr(&seed_udp_addr)?,
+                agent::parse_addr(&seed_tcp_addr)?,
+                hash,
+            ),
+            agent::CoordinatorReply::Error { error } => return Err(error),
+            _ => return Err(FAILED.into()),
+        };
+        let mut hash_bytes = [0u8; 20];
+        hex::decode_to_slice(&hash, &mut hash_bytes).map_err(|_| FAILED.to_string())?;
+        if hash_bytes != grant.key.hash {
+            return Err(FAILED.into());
+        }
+        let transport = self.transport.clone().ok_or(OFF)?;
+        let direct = transport.link(seed_id).ok_or(FAILED)?;
+        if transport.observed(direct) != Some(seed_udp_addr) {
+            return Err(FAILED.into());
+        }
+        let live_state = state.clone();
+        let remote = self.clone();
+        let session_owned = session.to_owned();
+        let allowed = Arc::new(AtomicBool::new(false));
+        let endpoint = seed_tcp_addr;
+        let key = grant.key;
+        let stop_for_dial = stop.clone();
+        let transport_for_dial = transport.clone();
+        let state_for_dial = live_state.clone();
+        let remote_for_dial = remote.clone();
+        let allowed_for_dial = allowed.clone();
+        let peer = DiscoveryPeer::new(
+            session.to_owned(),
+            key.hash,
+            endpoint,
+            stop,
+            move |addr| {
+                if !remote_for_dial.live()
+                    || addr != endpoint
+                    || stop_for_dial.is_cancelled()
+                    || !allowed_for_dial.load(Ordering::Acquire)
+                    || transport_for_dial.observed(direct) != Some(seed_udp_addr)
+                {
+                    return false;
+                }
+                let local = state_for_dial.discovery.local();
+                local.settings.find
+                    && !local.suspended
+                    && local.cache.valid(grant, remote_for_dial.now())
+            },
+            move |raw| key.valid_info(raw),
+        )
+        .with_eligibility(move || {
+            let remote = remote.clone();
+            let state = live_state.clone();
+            let transport = transport.clone();
+            let allowed = allowed.clone();
+            let session = session_owned.clone();
+            async move {
+                let ok = remote
+                    .eligible(
+                        &state,
+                        &session,
+                        grant,
+                        key,
+                        seed_id,
+                        seed_udp_addr,
+                        endpoint,
+                        direct,
+                        &transport,
+                    )
+                    .await;
+                allowed.store(ok, Ordering::Release);
+                ok
+            }
+        });
+        Ok(peer)
+    }
+}
+
+pub struct RemoteAttachment {
+    handle: Arc<Handle>,
+    stop: CancellationToken,
+    state: AppState,
+}
+
+impl RemoteAttachment {
+    pub fn attach(
+        state: &AppState,
+        role: agent::Role,
+        socket: PathBuf,
+        transport: Option<Transport>,
+        stop: CancellationToken,
+    ) -> Result<Self, String> {
+        if role == agent::Role::Receiver && transport.is_none() {
+            return Err(OFF.into());
+        }
+        let remote = Arc::new(RemoteFixture {
+            role,
+            live: AtomicBool::new(true),
+            stop: stop.clone(),
+            socket,
+            transport,
+        });
+        let handle = Arc::new(Handle::Remote(remote));
+        state.discovery.local().attach(Arc::downgrade(&handle));
+        Ok(Self {
+            handle,
+            stop,
+            state: state.clone(),
+        })
+    }
+    pub fn live(&self) -> bool {
+        self.handle.live()
+    }
+    pub fn close(&self) {
+        if let Handle::Remote(remote) = self.handle.as_ref() {
+            remote.live.store(false, Ordering::Release);
+            self.stop.cancel();
+        }
+        self.state
+            .discovery
+            .local()
+            .attach(std::sync::Weak::<Handle>::new());
+    }
+}
+
 pub struct Fixture {
     inner: Arc<Network>,
+    _handle: Arc<Handle>,
     seeder: Option<TorrentSeeder>,
     worker: JoinHandle<()>,
 }
@@ -239,8 +639,9 @@ impl Fixture {
             stop: CancellationToken::new(),
             listener: seeder.listener_handle(),
         });
+        let handle = Arc::new(Handle::Local(inner.clone()));
         for s in &inner.states {
-            s.discovery.local().attach(Arc::downgrade(&inner));
+            s.discovery.local().attach(Arc::downgrade(&handle));
             crate::handlers::torrent_catalog::reconcile_discovery_catalog(s).await;
         }
         let runtime = inner.clone();
@@ -259,6 +660,7 @@ impl Fixture {
         });
         Ok(Self {
             inner,
+            _handle: handle,
             seeder: Some(seeder),
             worker,
         })
@@ -302,7 +704,7 @@ fn rate(state: &AppState, inbound: bool, settings: Settings) -> u64 {
         cap.min(limit)
     }
 }
-fn charge(s: &AppState, inbound: bool, batch: bool, n: usize) -> Result<(), String> {
+pub(super) fn charge(s: &AppState, inbound: bool, batch: bool, n: usize) -> Result<(), String> {
     let mut l = s.discovery.local();
     let i = inbound as usize;
     let r = rate(s, inbound, l.settings);
@@ -645,4 +1047,173 @@ impl Network {
         })
         .await
     }
+}
+
+pub async fn agent_send_frame(
+    state: &AppState,
+    transport: &Transport,
+    link: Route,
+    bytes: &[u8],
+    batch: bool,
+) -> Result<(), String> {
+    charge(state, false, batch, bytes.len())?;
+    transport.send(link, bytes).await.map_err(|_| FAILED.into())
+}
+
+pub async fn agent_receive_frame(
+    state: &AppState,
+    inbox: &mut Inbox,
+    expected: Route,
+    bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    receive(state, inbox, expected, bytes).await
+}
+
+pub async fn agent_publisher_records(
+    state: &AppState,
+    capacity: usize,
+    _now: u64,
+) -> Result<Vec<agent::RecordEntry>, String> {
+    let mut capacity = capacity;
+    let mut records = Vec::new();
+    for key in canonical(state).await {
+        if records.len() == 16 {
+            break;
+        }
+        let Some((row, record, _)) = seed_record(state, key).await else {
+            continue;
+        };
+        let local = state.discovery.local();
+        let Some((k, token)) = local.consent.get(&row.session_id) else {
+            continue;
+        };
+        if *k != key || token.is_cancelled() {
+            continue;
+        }
+        if fits(&mut capacity, record.raw.len()) {
+            records.push(agent::RecordEntry {
+                record: agent::RecordDto::from_record(&record),
+                key: agent::KeyDto::from_key(key),
+                session_id: row.session_id,
+            });
+        }
+    }
+    Ok(records)
+}
+
+pub fn agent_publisher_consents_active(
+    state: &AppState,
+    keys: &[agent::KeyDto],
+    session_ids: &[String],
+    _now: u64,
+) -> Result<bool, String> {
+    if keys.len() != session_ids.len() {
+        return Ok(false);
+    }
+    let local = state.discovery.local();
+    for (key, session_id) in keys.iter().zip(session_ids) {
+        let key = key.to_key()?;
+        let Some((k, token)) = local.consent.get(session_id) else {
+            return Ok(false);
+        };
+        if *k != key || token.is_cancelled() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub async fn agent_publisher_consent_for(
+    state: &AppState,
+    key: agent::KeyDto,
+) -> Result<String, String> {
+    let key = key.to_key()?;
+    let (row, _, _) = seed_record(state, key).await.ok_or(STALE)?;
+    let local = state.discovery.local();
+    let Some((k, token)) = local.consent.get(&row.session_id) else {
+        return Err(STALE.into());
+    };
+    if *k != key || token.is_cancelled() {
+        return Err(STALE.into());
+    }
+    Ok(row.session_id)
+}
+
+pub async fn agent_insert_verified(
+    state: &AppState,
+    records: &[agent::RecordDto],
+    now: u64,
+    expected_generation: u64,
+) -> Result<usize, String> {
+    let records: Vec<Record> = records
+        .iter()
+        .map(agent::RecordDto::to_record)
+        .collect::<Result<_, _>>()?;
+    let keys = canonical(state).await;
+    let local = state.discovery.local();
+    if local.generation != expected_generation || local.suspended || !local.settings.find {
+        return Err(STALE.into());
+    }
+    let mut count = 0;
+    for key in keys {
+        if records.iter().any(|record| key.matches(record)) {
+            local.cache.insert(key, now);
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub async fn agent_receiver_check(
+    state: &AppState,
+    grant: agent::GrantDto,
+    expected_generation: u64,
+    session: &str,
+    now: u64,
+) -> Result<(), String> {
+    let grant = grant.to_grant()?;
+    if !state.discovery_sessions.active(session) {
+        return Err(STALE.into());
+    }
+    {
+        let sessions = state.torrent_sessions.read().await;
+        if !sessions.get_session(session).is_ok_and(|row| {
+            row.metainfo.info_hash == grant.key.hash
+                && !row.metainfo.is_private
+                && row.metainfo.all_trackers().is_empty()
+        }) {
+            return Err(STALE.into());
+        }
+    }
+    if !state.is_wallet_unlocked().await || !canonical(state).await.contains(&grant.key) {
+        return Err(STALE.into());
+    }
+    crate::handlers::wallet::require_vtr_holding(state, "Downloading a torrent").await?;
+    let local = state.discovery.local();
+    if local.generation != expected_generation
+        || local.suspended
+        || !local.settings.find
+        || !local.cache.valid(grant, now)
+    {
+        return Err(STALE.into());
+    }
+    Ok(())
+}
+
+pub fn agent_receiver_cache_valid(
+    state: &AppState,
+    grant: agent::GrantDto,
+    now: u64,
+) -> Result<bool, String> {
+    let grant = grant.to_grant()?;
+    Ok(state.discovery.local().cache.valid(grant, now))
+}
+
+pub async fn agent_canonical_has(state: &AppState, key: agent::KeyDto) -> Result<bool, String> {
+    let key = key.to_key()?;
+    Ok(canonical(state).await.contains(&key))
+}
+
+pub fn agent_expire_cache(state: &AppState) {
+    state.discovery.local().cache.reconcile(&[], true);
 }

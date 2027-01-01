@@ -94,21 +94,25 @@ pub struct Status {
     pub last_failure: Option<&'static str>,
 }
 
+#[cfg(target_os = "linux")]
+pub mod agent;
 pub(crate) mod batches;
+#[cfg(target_os = "linux")]
+pub mod coordinator;
 #[cfg(target_os = "linux")]
 mod fixture;
 #[cfg(not(target_os = "linux"))]
 mod fixture {
     use super::*;
-    pub(super) struct Network {
-        pub states: [Arc<AppState>; 3],
-        pub stop: CancellationToken,
-    }
-    impl Network {
+    pub(super) struct Handle;
+    impl Handle {
         pub fn live(&self) -> bool {
             false
         }
         pub fn receiver(&self, _: &Service) -> bool {
+            false
+        }
+        pub fn receiver_state(&self, _: &AppState) -> bool {
             false
         }
         pub fn publisher(&self, _: &Service) -> bool {
@@ -117,8 +121,12 @@ mod fixture {
         pub fn now(&self) -> u64 {
             0
         }
+        pub fn stop_token(&self) -> CancellationToken {
+            CancellationToken::new()
+        }
         pub async fn introduce(
             &self,
+            _: &AppState,
             _: &str,
             _: Grant,
             _: CancellationToken,
@@ -131,14 +139,19 @@ pub(crate) mod protocol;
 use crate::handlers::torrent;
 use batches::*;
 #[cfg(target_os = "linux")]
-pub use fixture::Fixture;
+pub use fixture::{
+    agent_canonical_has, agent_expire_cache, agent_insert_verified, agent_publisher_consent_for,
+    agent_publisher_consents_active, agent_publisher_records, agent_receive_frame,
+    agent_receiver_cache_valid, agent_receiver_check, agent_send_frame, Fixture, RemoteAttachment,
+    RemoteRole,
+};
 use protocol::*;
 use std::{collections::HashMap, sync::Weak};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 struct Local {
-    fixture: Weak<fixture::Network>,
+    fixture: Weak<fixture::Handle>,
     settings: Settings,
     consent: HashMap<String, (Key, CancellationToken)>,
     queue: HashMap<String, (Option<Grant>, CancellationToken)>,
@@ -151,7 +164,7 @@ struct Local {
     suspended: bool,
 }
 impl Local {
-    fn attach(&mut self, fixture: Weak<fixture::Network>) {
+    fn attach(&mut self, fixture: Weak<fixture::Handle>) {
         self.clear();
         *self = Self {
             fixture,
@@ -181,17 +194,20 @@ impl Service {
     fn local(&self) -> std::sync::MutexGuard<'_, Local> {
         self.0.lock().unwrap()
     }
-    fn network(&self) -> Result<Arc<fixture::Network>, String> {
+    fn network(&self) -> Result<Arc<fixture::Handle>, String> {
         self.local()
             .fixture
             .upgrade()
             .filter(|f| f.live())
             .ok_or_else(|| OFF.into())
     }
+    pub fn generation(&self) -> u64 {
+        self.local().generation
+    }
     pub async fn shutdown(&self) {
         let mut l = self.local();
         if let Some(f) = l.fixture.upgrade() {
-            f.stop.cancel()
+            f.stop_token().cancel()
         }
         l.clear();
         *l = Local::default();
@@ -208,7 +224,7 @@ impl Service {
         l.suspended = true;
         l.last_failure = Some("catalog lag");
     }
-    pub(crate) fn suspended(&self) -> bool {
+    pub fn suspended(&self) -> bool {
         self.local().suspended
     }
     pub(crate) fn reconciled(&self) {
@@ -282,7 +298,7 @@ impl Service {
             .filter(|g| g.key == *key)
             .ok_or(STALE)?;
         l.queue
-            .insert(id.into(), (Some(grant), f.stop.child_token()));
+            .insert(id.into(), (Some(grant), f.stop_token().child_token()));
         Ok(())
     }
     pub(crate) async fn lookup(
@@ -292,13 +308,13 @@ impl Service {
     ) -> Result<vtorrent_torrent::engine::DiscoveryPeer, String> {
         let f = self.network()?;
         let (grant, stop) = self.local().begin(id).ok_or(STALE)?;
-        if !f.receiver(self) || !Arc::ptr_eq(&state.discovery, &f.states[2].discovery) {
+        if !f.receiver(self) || !f.receiver_state(state) {
             return Err(OFF.into());
         }
         let result = tokio::select! {
             biased;
             _=stop.cancelled()=>Err(STALE.into()),
-            result=f.introduce(id,grant,stop.clone())=>result,
+            result=f.introduce(state,id,grant,stop.clone())=>result,
         };
         if result.is_err() {
             self.local().last_failure = Some("introduction failed");

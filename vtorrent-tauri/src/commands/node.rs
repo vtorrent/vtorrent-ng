@@ -482,7 +482,7 @@ pub(crate) async fn start_node_with_app<R: tauri::Runtime + 'static>(
         prepare_testnet_data_dir(&config.data_dir, chain_epoch.as_deref())?;
     }
     #[cfg(all(feature = "e2e-discovery-fixture", target_os = "linux"))]
-    crate::discovery_fixture::adjust_node_config(&mut config, fixture.is_some());
+    crate::discovery_fixture::adjust_node_config(&mut config, fixture.as_ref());
     // Keep the torrent engine's DHT fallback consistent with the node profile.
     vtorrent_torrent::dht::set_dht_enabled(!config.isolated && config.use_dht);
     // The saved desktop choice wins; the environment variable is the fallback

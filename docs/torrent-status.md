@@ -513,12 +513,38 @@ claim more than the shipped code.
   from an isolated partial copy with payload bytes served by the fixture seed,
   1/8/32 KiB/s discovery settings capped by lower finite torrent limits, one-slot
   queueing across wallet lock and restart, and hard-kill recovery to the same
-  paused Discover session, preserved partial file and no automatic overlay retry. Synthetic peers are in-process;
-  this does not yet prove two independent installed app processes or public
-  networking. Ordinary builds never enable the fixture. The
+  paused Discover session, preserved partial file and no automatic overlay retry.
+  Ordinary builds never enable the fixture. The
   [acceptance design](superpowers/specs/2026-12-31-installed-discovery-acceptance-design.md)
   and [resilience design](superpowers/specs/2026-12-31-desktop-discovery-resilience-design.md)
   describe the boundaries.
+- **Multi-process isolated discovery proof**:
+  `scripts/desktop-discovery-multiprocess.sh` builds the packaged Linux desktop
+  app and a separate `discovery-lab` coordinator binary, then runs two packaged
+  desktop processes with independent HOME/XDG profiles, wallets, nodes, chains,
+  catalogs, torrent queues and WebDriver drivers alongside the coordinator in a
+  loopback-only namespace. Each app owns its overlay UDP socket, agent Unix
+  socket and (publisher) fixture seeder; the coordinator owns the middle overlay
+  node, mirrors accepted blocks to both app chains, and serves bounded
+  introduction and eligibility checks against fresh app snapshots. The journey
+  proves authenticated UDP metadata batches across the relay, cross-process
+  introduction control frames and direct UDP challenge confirmation, direct TCP
+  transfer from the publisher app to the receiver app, exact bytes and
+  reseeding, and the 24,414-base-unit incentive settlement with matching ledger
+  total, with positive publisher, middle and receiver edge byte counters and
+  actual completed hop accounting. It also verifies distinct PIDs, executable
+  paths, HOME/XDG profiles, wallets, download directories, node IDs and UDP
+  endpoints for all three processes and that their command lines identify the
+  packaged app and coordinator. A second packaged pair proves that per-seed
+  withdrawal in the publisher app cancels a pending pre-grant cross-process
+  metadata round while the receiver process fails closed without verified
+  evidence or a session; it does not exercise revocation of an already-granted
+  in-flight transfer. This is an
+  injected fixture topology inside a private namespace, not production peer
+  negotiation, NAT reachability, public testnet discovery or installed-client
+  acceptance on other operating systems. The
+  [multi-process design](superpowers/specs/2026-12-31-multiprocess-discovery-design.md)
+  describes the boundaries.
 - **Public metadata experiment**: `scripts/test-torrent-discovery.sh --batches`
   runs the [batch design](superpowers/specs/2026-12-31-public-metadata-batches-design.md)
   in an isolated Linux namespace. A consenting seed sends two public `info`

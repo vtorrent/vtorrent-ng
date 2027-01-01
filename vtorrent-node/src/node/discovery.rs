@@ -21,11 +21,24 @@ pub type Identity = [u8; 32];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Link(pub Identity, pub ConnectionId);
 
+impl Link {
+    #[cfg(feature = "discovery-lab")]
+    pub fn generation_raw(self) -> u64 {
+        self.1.raw()
+    }
+    #[cfg(feature = "discovery-lab")]
+    pub fn from_parts(peer: Identity, generation: u64) -> Self {
+        Self(peer, ConnectionId::from_raw(generation))
+    }
+}
+
 pub type Inbox = mpsc::Receiver<(Link, Vec<u8>)>;
 pub type Status = watch::Receiver<Option<Transport>>;
 
+#[derive(Clone)]
 struct Peer {
-    remote: Weak<State>,
+    remote: Option<Weak<State>>,
+    addr: SocketAddr,
     generation: Option<ConnectionId>,
 }
 
@@ -70,42 +83,85 @@ impl Transport {
             ensure!(!remote.0.stopped.load(Ordering::Acquire), "fixture stopped");
             if let Some(peer) = peers.get(&remote.id()) {
                 ensure!(
-                    peer.remote.ptr_eq(&Arc::downgrade(&remote.0)),
+                    peer.addr == remote.local_addr()
+                        && peer
+                            .remote
+                            .as_ref()
+                            .is_some_and(|p| p.ptr_eq(&Arc::downgrade(&remote.0))),
                     "identity already enrolled"
                 );
             }
         }
         for (peers, remote) in [(&mut a, second), (&mut b, first)] {
             peers.entry(remote.id()).or_insert_with(|| Peer {
-                remote: Arc::downgrade(&remote.0),
+                remote: Some(Arc::downgrade(&remote.0)),
+                addr: remote.local_addr(),
                 generation: None,
             });
         }
         Ok(())
     }
 
-    fn peer(&self, id: Identity) -> Option<Self> {
-        let remote = self.0.peers.lock().unwrap().get(&id)?.remote.upgrade()?;
-        (!self.0.stopped.load(Ordering::Acquire) && !remote.stopped.load(Ordering::Acquire))
-            .then_some(Self(remote))
+    /// Allow an explicit remote fixture peer from another process.
+    pub fn enroll_remote(&self, id: Identity, addr: SocketAddr) -> Result<()> {
+        ensure!(
+            self.id() != id && self.local_addr() != addr,
+            "duplicate fixture"
+        );
+        ensure!(!self.0.stopped.load(Ordering::Acquire), "fixture stopped");
+        let mut peers = self.0.peers.lock().unwrap();
+        if let Some(peer) = peers.get(&id) {
+            ensure!(peer.addr == addr, "identity already enrolled");
+            return Ok(());
+        }
+        peers.insert(
+            id,
+            Peer {
+                remote: None,
+                addr,
+                generation: None,
+            },
+        );
+        Ok(())
     }
 
-    fn authenticated(&self, other: &Self) -> Option<ConnectionId> {
-        let key = hex::encode(other.id());
+    fn authenticated(&self, id: Identity, addr: SocketAddr) -> Option<ConnectionId> {
+        let key = hex::encode(id);
         let generation = self.0.overlay.current_connection(&key)?;
-        (self.0.overlay.observed_for_test(&key, generation)? == other.local_addr())
-            .then_some(generation)
+        (self.0.overlay.observed_for_test(&key, generation)? == addr).then_some(generation)
     }
 
     pub async fn connect(&self, id: Identity, addr: SocketAddr) -> Result<Link> {
-        let remote = self.peer(id).context("unenrolled fixture")?;
-        ensure!(
-            remote
-                .peer(self.id())
-                .is_some_and(|p| Arc::ptr_eq(&p.0, &self.0))
-                && remote.local_addr() == addr,
-            "unexpected fixture endpoint"
-        );
+        let peer = self
+            .0
+            .peers
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .context("unenrolled fixture")?;
+        ensure!(peer.addr == addr, "unexpected fixture endpoint");
+        let remote = match peer.remote.as_ref() {
+            Some(remote) => {
+                let remote = remote.upgrade().context("fixture stopped")?;
+                ensure!(
+                    remote
+                        .peers
+                        .lock()
+                        .unwrap()
+                        .get(&self.id())
+                        .is_some_and(|p| {
+                            p.addr == self.local_addr()
+                                && p.remote
+                                    .as_ref()
+                                    .is_some_and(|weak| weak.ptr_eq(&Arc::downgrade(&self.0)))
+                        }),
+                    "unexpected fixture endpoint"
+                );
+                Some(Transport(remote))
+            }
+            None => None,
+        };
         ensure!(self.link(id).is_none(), "already connected");
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -115,20 +171,30 @@ impl Transport {
         )
         .await??;
         let local = self
-            .authenticated(&remote)
+            .authenticated(id, addr)
             .context("missing local generation")?;
-        let reverse = remote
-            .authenticated(self)
-            .context("missing remote generation")?;
-        for (transport, key, generation) in [(self, id, local), (&remote, self.id(), reverse)] {
-            transport
+        let reverse = match &remote {
+            Some(remote) => remote
+                .authenticated(self.id(), self.local_addr())
+                .context("missing remote generation")?,
+            None => ConnectionId::fresh(),
+        };
+        self.0
+            .peers
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .context("fixture stopped")?
+            .generation = Some(local);
+        if let Some(remote) = remote {
+            remote
                 .0
                 .peers
                 .lock()
                 .unwrap()
-                .get_mut(&key)
+                .get_mut(&self.id())
                 .context("fixture stopped")?
-                .generation = Some(generation);
+                .generation = Some(reverse);
         }
         Ok(Link(id, local))
     }
@@ -139,14 +205,46 @@ impl Transport {
         self.observed(link).map(|_| link)
     }
 
+    pub(super) fn connected(&self, node_id: &str, generation: ConnectionId) {
+        let mut id = [0u8; 32];
+        if !self.0.stopped.load(Ordering::Acquire) && hex::decode_to_slice(node_id, &mut id).is_ok()
+        {
+            if let Some(peer) = self.0.peers.lock().unwrap().get_mut(&id) {
+                peer.generation = Some(generation);
+            }
+        }
+    }
+
+    pub(super) fn disconnected(&self, node_id: &str, generation: ConnectionId) {
+        let mut id = [0u8; 32];
+        if hex::decode_to_slice(node_id, &mut id).is_ok() {
+            if let Some(peer) = self.0.peers.lock().unwrap().get_mut(&id) {
+                if peer.generation == Some(generation) {
+                    peer.generation = None;
+                }
+            }
+        }
+    }
+
     pub fn observed(&self, link: Link) -> Option<SocketAddr> {
-        let remote = self.peer(link.0)?;
-        let pinned = self.0.peers.lock().unwrap().get(&link.0)?.generation?;
-        let reverse = remote.0.peers.lock().unwrap().get(&self.id())?.generation?;
-        (pinned == link.1
-            && self.authenticated(&remote)? == pinned
-            && remote.authenticated(self)? == reverse)
-            .then_some(remote.local_addr())
+        let peer = self.0.peers.lock().unwrap().get(&link.0).cloned()?;
+        if self.0.stopped.load(Ordering::Acquire) || peer.generation != Some(link.1) {
+            return None;
+        }
+        if self.authenticated(link.0, peer.addr)? != link.1 {
+            return None;
+        }
+        if let Some(remote) = peer.remote.as_ref() {
+            let remote = Transport(remote.upgrade()?);
+            if remote.0.stopped.load(Ordering::Acquire) {
+                return None;
+            }
+            let reverse = remote.0.peers.lock().unwrap().get(&self.id())?.generation?;
+            if remote.authenticated(self.id(), self.local_addr())? != reverse {
+                return None;
+            }
+        }
+        Some(peer.addr)
     }
 
     pub async fn send(&self, link: Link, payload: &[u8]) -> Result<()> {
@@ -198,6 +296,18 @@ impl Route {
             }
         }
         true
+    }
+
+    pub(super) fn connected(&self, from: &str, generation: ConnectionId) {
+        if let Some(transport) = self.status.borrow().as_ref() {
+            transport.connected(from, generation);
+        }
+    }
+
+    pub(super) fn disconnected(&self, from: &str, generation: ConnectionId) {
+        if let Some(transport) = self.status.borrow().as_ref() {
+            transport.disconnected(from, generation);
+        }
     }
 
     pub(super) fn shutdown(&self) {

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     net::Ipv4Addr,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU16, AtomicU64, Ordering},
@@ -16,7 +16,8 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    net::TcpListener,
+    io::BufReader,
+    net::{TcpListener, UdpSocket, UnixListener},
     sync::Mutex,
     task::JoinHandle,
     time::{sleep, timeout},
@@ -29,20 +30,33 @@ use vtorrent_node::{
     consensus::{compute_stake_modifier, COIN},
     genesis::GENESIS_BITS,
     mempool::Mempool,
+    node::{
+        discovery::{Inbox, Transport},
+        Node as FixtureNode, NodeConfig as FixtureNodeConfig,
+    },
 };
 use vtorrent_rpc::{
-    discovery::{execute, Action, Fixture, Listing, Settings},
+    discovery::{
+        agent, agent_canonical_has, agent_expire_cache, agent_insert_verified,
+        agent_publisher_consent_for, agent_publisher_consents_active, agent_publisher_records,
+        agent_receive_frame, agent_receiver_cache_valid, agent_receiver_check, agent_send_frame,
+        execute, Action, Fixture, Listing, RemoteAttachment, RemoteRole, Settings,
+    },
     handlers::{
         torrent::run_torrent_queue_supervisor,
-        torrent_catalog::{announce_catalog_with_wif, index_catalog_block, CatalogSelection},
+        torrent_catalog::{
+            announce_catalog_with_wif, index_catalog_block, reconcile_discovery_catalog,
+            CatalogSelection,
+        },
     },
+    services::TorrentSeeder,
     state::AppState as RpcState,
 };
 use vtorrent_store::BlockStore;
 use vtorrent_torrent::{
     engine_disk::adopt_existing_torrent,
     metainfo::Metainfo,
-    seed::SeederRegistry,
+    seed::{SeederConfig, SeederRegistry},
     session::{SessionState, TorrentSession},
 };
 
@@ -92,9 +106,18 @@ pub(crate) struct Config {
     max_active_downloads: Option<usize>,
     #[serde(default)]
     crash_after_bytes: Option<u64>,
+    #[serde(default)]
+    multi: Option<MultiConfig>,
     status: PathBuf,
     #[serde(skip)]
     root: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MultiConfig {
+    agent_socket: PathBuf,
+    coordinator_socket: PathBuf,
 }
 
 impl Config {
@@ -288,17 +311,50 @@ pub(crate) fn requested() -> Result<Option<Config>, String> {
     if config.crash_after_bytes.is_some_and(|bytes| bytes == 0) {
         return Err("fixture crashAfterBytes must be positive".into());
     }
+    if let Some(multi) = &config.multi {
+        for socket in [&multi.agent_socket, &multi.coordinator_socket] {
+            if !socket.is_absolute() || socket.file_name().is_none() {
+                return Err("fixture socket paths must be absolute".into());
+            }
+            let dir = socket
+                .parent()
+                .ok_or_else(|| "fixture socket has no directory".to_string())?;
+            let meta = std::fs::symlink_metadata(dir)
+                .map_err(|_| "fixture socket directory is unavailable")?;
+            let uid = unsafe { libc::geteuid() };
+            if meta.file_type().is_symlink()
+                || !meta.is_dir()
+                || meta.uid() != uid
+                || meta.mode() & 0o077 != 0
+            {
+                return Err("fixture socket directory must be owner-only".into());
+            }
+        }
+        if multi.agent_socket == multi.coordinator_socket
+            || multi.agent_socket == config.status
+            || multi.coordinator_socket == config.status
+        {
+            return Err("fixture sockets must be distinct".into());
+        }
+    }
     validate_namespace()?;
     config.root = parent.to_path_buf();
     Ok(Some(config))
 }
 
-pub(crate) fn adjust_node_config(config: &mut vtorrent_node::node::NodeConfig, fixture: bool) {
-    if fixture {
+pub(crate) fn adjust_node_config(
+    config: &mut vtorrent_node::node::NodeConfig,
+    fixture: Option<&Config>,
+) {
+    if let Some(fixture) = fixture {
         config.isolated = true;
         config.bootstrap_enabled = false;
         config.use_dht = false;
         config.extra_seeds.clear();
+        if fixture.multi.is_some() {
+            config.listen_addr = "127.0.0.1:0".into();
+            config.overlay_port = 0;
+        }
     }
 }
 
@@ -507,6 +563,17 @@ async fn mine(
     reward_script: &[u8],
     reward: u64,
 ) -> Result<(u32, Block), String> {
+    mine_with(state, store, index, reward_script, reward, true).await
+}
+
+async fn mine_with(
+    state: &RpcState,
+    store: &BlockStore,
+    index: &[Arc<RpcState>],
+    reward_script: &[u8],
+    reward: u64,
+    include_mempool: bool,
+) -> Result<(u32, Block), String> {
     let height = {
         let chain = state.chain.lock().await;
         chain.best_height() + 1
@@ -523,8 +590,13 @@ async fn mine(
             .ok_or_else(|| "fixture parent header missing".to_string())?
             .stake_modifier;
         let coinbase = coinbase(height, reward_script, reward);
+        let transactions = if include_mempool {
+            mempool.get_transactions()
+        } else {
+            Vec::new()
+        };
         let selected = chain
-            .select_block_transactions(&coinbase, mempool.get_transactions(), height, timestamp)
+            .select_block_transactions(&coinbase, transactions, height, timestamp)
             .map_err(|e| format!("fixture block selection failed: {e}"))?;
         let included: Vec<[u8; 32]> = selected.iter().map(Transaction::txid).collect();
         let spent: Vec<([u8; 32], u32)> = selected
@@ -700,6 +772,9 @@ async fn run(
         phase: "starting".into(),
         ..Default::default()
     };
+    if cfg.multi.is_some() {
+        return run_multi(cfg, live, store, data_dir, stop).await;
+    }
     match cfg.role {
         Role::Receiver => run_receiver(cfg, live, store, data_dir, stop, &mut status).await,
         Role::Publisher => run_publisher(cfg, live, store, data_dir, stop, &mut status).await,
@@ -1502,6 +1577,647 @@ async fn run_publisher(
     .await;
     lab.shutdown().await;
     outcome
+}
+
+struct MultiAgent {
+    live: Arc<RpcState>,
+    store: Arc<BlockStore>,
+    data_dir: PathBuf,
+    role: RemoteRole,
+    transport: Transport,
+    inbox: Mutex<Inbox>,
+    seeder: Mutex<Option<TorrentSeeder>>,
+    attachment: RemoteAttachment,
+    listing: Mutex<Option<agent::PublisherListingDto>>,
+}
+
+fn fixture_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn bind_multi_agent_socket(path: &Path) -> Result<UnixListener, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => {
+            std::fs::remove_file(path).map_err(|error| format!("fixture stale socket: {error}"))?;
+        }
+        Ok(_) => return Err("fixture agent socket path is occupied".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("fixture agent socket check: {error}")),
+    }
+    let listener =
+        UnixListener::bind(path).map_err(|error| format!("fixture agent socket bind: {error}"))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("fixture agent socket mode: {error}"))?;
+    Ok(listener)
+}
+
+async fn run_multi(
+    cfg: &Config,
+    live: Arc<RpcState>,
+    store: Arc<BlockStore>,
+    data_dir: &Path,
+    stop: &CancellationToken,
+) -> Result<(), String> {
+    vtorrent_torrent::dht::set_dht_enabled(false);
+    vtorrent_torrent::tracker::set_allow_private_tracker_targets(false);
+    let multi = cfg
+        .multi
+        .as_ref()
+        .ok_or_else(|| "fixture multi configuration missing".to_string())?;
+    let role = match cfg.role {
+        Role::Publisher => RemoteRole::Publisher,
+        Role::Receiver => RemoteRole::Receiver,
+    };
+    let listener = bind_multi_agent_socket(&multi.agent_socket)?;
+    let mut fixture_node = match FixtureNode::new(FixtureNodeConfig {
+        testnet: true,
+        isolated: true,
+        bootstrap_enabled: false,
+        use_dht: false,
+        ..Default::default()
+    }) {
+        Ok(node) => node,
+        Err(error) => {
+            let _ = std::fs::remove_file(&multi.agent_socket);
+            return Err(error.to_string());
+        }
+    };
+    let (inbox, status) = fixture_node.enable_discovery();
+    let socket = match UdpSocket::bind((IP, 0)).await {
+        Ok(socket) => socket,
+        Err(error) => {
+            let _ = std::fs::remove_file(&multi.agent_socket);
+            fixture_node.stop_discovery_fixture().await;
+            return Err(format!("fixture overlay bind: {error}"));
+        }
+    };
+    if let Err(error) = fixture_node
+        .start_discovery_fixture(socket, cfg.root.join("agent-fixture.key"))
+        .await
+    {
+        let _ = std::fs::remove_file(&multi.agent_socket);
+        fixture_node.stop_discovery_fixture().await;
+        return Err(error.to_string());
+    }
+    let Some(transport) = status.borrow().clone() else {
+        let _ = std::fs::remove_file(&multi.agent_socket);
+        fixture_node.stop_discovery_fixture().await;
+        return Err("fixture overlay transport missing".into());
+    };
+    let mut seeder = None;
+    if role == RemoteRole::Publisher {
+        let registry = Arc::new(SeederRegistry::new());
+        *live.torrent_seeder.write().await = Some(registry.clone());
+        live.torrent_limits.set_rates(0, cfg.slow_upload_bps);
+        let listener = match TcpListener::bind((IP, 0)).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                let _ = std::fs::remove_file(&multi.agent_socket);
+                fixture_node.stop_discovery_fixture().await;
+                return Err(format!("fixture seeder bind: {error}"));
+            }
+        };
+        let tcp = match listener.local_addr() {
+            Ok(tcp) => tcp,
+            Err(error) => {
+                let _ = std::fs::remove_file(&multi.agent_socket);
+                fixture_node.stop_discovery_fixture().await;
+                return Err(format!("fixture seeder address: {error}"));
+            }
+        };
+        match TorrentSeeder::start(
+            &live,
+            listener,
+            registry,
+            SeederConfig {
+                listen_addr: tcp,
+                advertised_port: None,
+                max_connections: 8,
+            },
+            false,
+        ) {
+            Ok(started) => seeder = Some(started),
+            Err(error) => {
+                let _ = std::fs::remove_file(&multi.agent_socket);
+                fixture_node.stop_discovery_fixture().await;
+                return Err(format!("fixture seeder start: {error}"));
+            }
+        }
+    }
+    let attachment = match RemoteAttachment::attach(
+        &live,
+        role,
+        multi.coordinator_socket.clone(),
+        (role == RemoteRole::Receiver).then_some(transport.clone()),
+        stop.clone(),
+    ) {
+        Ok(attachment) => attachment,
+        Err(error) => {
+            if let Some(seeder) = seeder {
+                seeder.stop(&live).await;
+            }
+            let _ = std::fs::remove_file(&multi.agent_socket);
+            fixture_node.stop_discovery_fixture().await;
+            return Err(error);
+        }
+    };
+    reconcile_discovery_catalog(&live).await;
+    let state = Arc::new(MultiAgent {
+        live,
+        store,
+        data_dir: data_dir.to_path_buf(),
+        role,
+        transport,
+        inbox: Mutex::new(inbox),
+        seeder: Mutex::new(seeder),
+        attachment,
+        listing: Mutex::new(None),
+    });
+    let accept_stop = stop.clone();
+    let accept_state = state.clone();
+    let mut accept = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = accept_stop.cancelled() => break,
+                Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+                result = listener.accept() => {
+                    let Ok((stream, _)) = result else { break };
+                    let state = accept_state.clone();
+                    connections.spawn(async move {
+                        handle_agent_connection(stream, state).await;
+                    });
+                }
+            }
+        }
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
+    });
+    let outcome = tokio::select! {
+        _ = stop.cancelled() => Ok(()),
+        result = &mut accept => match result {
+            Ok(()) if !stop.is_cancelled() => Err("fixture agent listener stopped".to_string()),
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        },
+    };
+    if !accept.is_finished() {
+        accept.abort();
+    }
+    let _ = accept.await;
+    let _ = std::fs::remove_file(&multi.agent_socket);
+    state.attachment.close();
+    if let Some(seeder) = state.seeder.lock().await.take() {
+        seeder.stop(&state.live).await;
+    }
+    fixture_node.stop_discovery_fixture().await;
+    outcome
+}
+
+async fn handle_agent_connection(stream: tokio::net::UnixStream, state: Arc<MultiAgent>) {
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    let Ok(request) = agent::read_json_line::<_, agent::Request>(&mut reader).await else {
+        return;
+    };
+    let reply = match handle_agent_request(&state, request).await {
+        Ok(response) => response,
+        Err(error) => agent::Response::Error { error },
+    };
+    let _ = agent::write_json_line(&mut write, &reply).await;
+}
+
+async fn handle_agent_request(
+    state: &Arc<MultiAgent>,
+    request: agent::Request,
+) -> Result<agent::Response, String> {
+    match request {
+        agent::Request::Snapshot { file_name } => {
+            if file_name.as_deref().is_some_and(|name| name != FILES[0]) {
+                return Err("fixture file name is invalid".into());
+            }
+            Ok(agent::Response::Snapshot {
+                snapshot: Box::new(multi_snapshot(state, file_name).await?),
+            })
+        }
+        agent::Request::Mine {
+            reward_address,
+            amount,
+            include_mempool,
+        } => {
+            if amount == 0 || amount > 1_000 * COIN {
+                return Err("fixture reward amount is invalid".into());
+            }
+            let reward_script = script(&reward_address)?;
+            let rows = [state.live.clone()];
+            let (height, block) = mine_with(
+                &state.live,
+                &state.store,
+                &rows,
+                &reward_script,
+                amount,
+                include_mempool,
+            )
+            .await?;
+            Ok(agent::Response::Block {
+                block: agent::encode_block(&block)?,
+                height,
+                hash: hex::encode(block.hash()),
+            })
+        }
+        agent::Request::AcceptBlock { block } => {
+            let block = agent::decode_block(&block)?;
+            accept_block(&state.live, &state.store, &block).await?;
+            Ok(agent::Response::Ok)
+        }
+        agent::Request::PreparePublisherTorrent { name, size } => {
+            if state.role != RemoteRole::Publisher {
+                return Err("only the publisher prepares a fixture listing".into());
+            }
+            if name != FILES[0]
+                || !(PIECE..=4 * 1024 * 1024).contains(&size)
+                || !size.is_multiple_of(PIECE)
+            {
+                return Err("fixture torrent parameters are invalid".into());
+            }
+            let data = payload(0, size);
+            let dir = state.live.download_dir.read().await.clone();
+            let (session_id, meta, _raw) = prepare_torrent(&state.live, &dir, &name, &data).await?;
+            let listing = agent::PublisherListingDto {
+                name,
+                info_hash: meta.info_hash_hex(),
+                size: meta.total_size,
+                expected_sha256: sha256_hex(&data),
+                session_id,
+            };
+            *state.listing.lock().await = Some(listing.clone());
+            Ok(agent::Response::Listing { listing })
+        }
+        agent::Request::Enroll { peer_id, addr } => {
+            let id = agent::parse_identity(&peer_id)?;
+            let addr = agent::parse_addr(&addr)?;
+            state
+                .transport
+                .enroll_remote(id, addr)
+                .map_err(|error| error.to_string())?;
+            Ok(agent::Response::Ok)
+        }
+        agent::Request::Connect { peer_id, addr } => {
+            let id = agent::parse_identity(&peer_id)?;
+            let addr = agent::parse_addr(&addr)?;
+            let link = match state.transport.link(id) {
+                Some(link) => {
+                    if state.transport.observed(link) != Some(addr) {
+                        return Err("fixture peer endpoint changed".into());
+                    }
+                    link
+                }
+                None => state
+                    .transport
+                    .connect(id, addr)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
+            Ok(agent::Response::Link {
+                link: Some(agent::LinkDto::from_link(link)),
+            })
+        }
+        agent::Request::Link { peer_id } => {
+            let id = agent::parse_identity(&peer_id)?;
+            Ok(agent::Response::Link {
+                link: state.transport.link(id).map(agent::LinkDto::from_link),
+            })
+        }
+        agent::Request::Observed { link } => {
+            let link = link.to_link()?;
+            Ok(agent::Response::Addr {
+                addr: state.transport.observed(link).map(|addr| addr.to_string()),
+            })
+        }
+        agent::Request::SendFrame { link, bytes, batch } => {
+            let link = link.to_link()?;
+            let bytes = hex::decode(&bytes).map_err(|_| "invalid fixture frame".to_string())?;
+            agent_send_frame(&state.live, &state.transport, link, &bytes, batch).await?;
+            Ok(agent::Response::Ok)
+        }
+        agent::Request::ReceiveFrame {
+            link,
+            expected,
+            batch: _,
+            timeout_ms,
+        } => {
+            let link = link.to_link()?;
+            let expected =
+                hex::decode(&expected).map_err(|_| "invalid fixture frame".to_string())?;
+            let mut inbox = state.inbox.lock().await;
+            timeout(
+                Duration::from_millis(timeout_ms.clamp(1, 15_000)),
+                agent_receive_frame(&state.live, &mut inbox, link, &expected),
+            )
+            .await
+            .map_err(|_| "Discovery exchange failed".to_string())??;
+            Ok(agent::Response::Ok)
+        }
+        agent::Request::PublisherRecords { capacity, now: _ } => {
+            if state.role != RemoteRole::Publisher {
+                return Err("fixture role cannot produce publisher records".into());
+            }
+            Ok(agent::Response::Records {
+                records: agent_publisher_records(&state.live, capacity, fixture_now()).await?,
+            })
+        }
+        agent::Request::PublisherConsentsActive {
+            keys,
+            session_ids,
+            now: _,
+        } => {
+            if state.role != RemoteRole::Publisher {
+                return Err("fixture role cannot check publisher consent".into());
+            }
+            Ok(agent::Response::Bool {
+                value: agent_publisher_consents_active(
+                    &state.live,
+                    &keys,
+                    &session_ids,
+                    fixture_now(),
+                )?,
+            })
+        }
+        agent::Request::PublisherConsentFor { key } => {
+            if state.role != RemoteRole::Publisher {
+                return Err("fixture role cannot check publisher consent".into());
+            }
+            Ok(agent::Response::Session {
+                session_id: agent_publisher_consent_for(&state.live, key).await?,
+            })
+        }
+        agent::Request::InsertVerified {
+            records,
+            now: _,
+            expected_generation,
+        } => {
+            if state.role != RemoteRole::Receiver {
+                return Err("fixture role cannot insert receiver evidence".into());
+            }
+            Ok(agent::Response::Count {
+                value: agent_insert_verified(
+                    &state.live,
+                    &records,
+                    fixture_now(),
+                    expected_generation,
+                )
+                .await?,
+            })
+        }
+        agent::Request::ReceiverCheck {
+            grant,
+            expected_generation,
+            session,
+            now: _,
+        } => {
+            if state.role != RemoteRole::Receiver {
+                return Err("fixture role cannot check receiver eligibility".into());
+            }
+            agent_receiver_check(
+                &state.live,
+                grant,
+                expected_generation,
+                &session,
+                fixture_now(),
+            )
+            .await?;
+            Ok(agent::Response::Ok)
+        }
+        agent::Request::ReceiverCacheValid { grant, now: _ } => {
+            if state.role != RemoteRole::Receiver {
+                return Err("fixture role cannot check receiver cache".into());
+            }
+            Ok(agent::Response::Bool {
+                value: agent_receiver_cache_valid(&state.live, grant, fixture_now())?,
+            })
+        }
+        agent::Request::RetrySettlement { info_hash } => {
+            if state.role != RemoteRole::Receiver {
+                return Err("fixture role cannot request receiver settlement".into());
+            }
+            let mut hash = [0u8; 20];
+            hex::decode_to_slice(&info_hash, &mut hash)
+                .map_err(|_| "invalid fixture info hash".to_string())?;
+            state
+                .live
+                .incentive_retry_requests
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(hash);
+            Ok(agent::Response::Ok)
+        }
+        agent::Request::CanonicalHas { key } => Ok(agent::Response::Bool {
+            value: agent_canonical_has(&state.live, key).await?,
+        }),
+        agent::Request::ExpireCache => {
+            agent_expire_cache(&state.live);
+            Ok(agent::Response::Ok)
+        }
+    }
+}
+
+async fn multi_snapshot(
+    state: &Arc<MultiAgent>,
+    file_name: Option<String>,
+) -> Result<agent::Snapshot, String> {
+    let status = execute(&state.live, Action::Status)
+        .await
+        .map_err(|error| error.to_string())?;
+    let settings = status.settings;
+    let (effective_download_rate, effective_upload_rate) = effective_rates(&state.live, &settings);
+    let wallet_address = state.live.wallet_change_address.read().await.clone();
+    let wallet_unlocked = state.live.is_wallet_unlocked().await;
+    let (chain_height, best_hash) = {
+        let chain = state.live.chain.lock().await;
+        (
+            chain.best_height(),
+            chain.best_hash().map(hex::encode).unwrap_or_default(),
+        )
+    };
+    let mempool = {
+        let mempool = state.live.mempool.lock().await;
+        mempool
+            .get_transactions()
+            .into_iter()
+            .map(|tx| agent::MempoolTxDto {
+                txid: hex::encode(tx.txid()),
+                outputs: tx
+                    .outputs
+                    .iter()
+                    .map(|output| agent::OutputDto {
+                        script: hex::encode(&output.script_pubkey),
+                        value: output.value,
+                    })
+                    .collect(),
+            })
+            .collect()
+    };
+    let rows = {
+        let sessions = state.live.torrent_sessions.read().await;
+        sessions
+            .list_sessions()
+            .into_iter()
+            .map(|session| {
+                (
+                    session.id.clone(),
+                    session.metainfo.info_hash,
+                    session.metainfo.name.clone(),
+                    session.metainfo.total_size,
+                    session.metainfo.piece_count,
+                    session.metainfo.pieces.clone(),
+                    format!("{:?}", session.state).to_lowercase(),
+                    session.bytes_downloaded,
+                    session.bytes_uploaded,
+                    session.error.clone(),
+                    session
+                        .incentive_accounts
+                        .iter()
+                        .map(|(address, account)| agent::IncentiveAccountDto {
+                            address: address.clone(),
+                            last_confirmed_payment: account.last_confirmed_payment.map(hex::encode),
+                            total_paid_satoshis: account.total_paid_satoshis,
+                            unpaid_satoshis: account.unpaid_satoshis,
+                            pending_payment: account.pending_payment.is_some(),
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let registry = state.live.torrent_seeder.read().await.clone();
+    let mut sessions = Vec::new();
+    for row in rows {
+        let seeding = if let Some(registry) = &registry {
+            registry
+                .is_registered_seed(&row.0, &row.1, &row.2, row.3, row.4, &row.5)
+                .await
+        } else {
+            false
+        };
+        sessions.push(agent::SessionDto {
+            id: row.0,
+            info_hash: hex::encode(row.1),
+            state: row.6,
+            bytes_downloaded: row.7,
+            bytes_uploaded: row.8,
+            error: row.9,
+            seeding,
+            incentive_accounts: row.10,
+        });
+    }
+    let download_dir = state.live.download_dir.read().await.display().to_string();
+    let download_file_bytes = file_name
+        .as_ref()
+        .and_then(|name| std::fs::metadata(Path::new(&download_dir).join(name)).ok())
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    let ledger_emitted_total = vtorrent_rpc::incentive::ledger::IncentiveLedger::load(
+        &state.data_dir.join("incentive-ledger.json"),
+    )
+    .map(|ledger| ledger.emitted_total)
+    .unwrap_or(0);
+    let tcp_addr = if state.role == RemoteRole::Publisher {
+        let port = state
+            .live
+            .torrent_announce_port
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (port != 0).then(|| format!("{IP}:{port}"))
+    } else {
+        None
+    };
+    Ok(agent::Snapshot {
+        role: state.role,
+        pid: std::process::id(),
+        wallet_address,
+        wallet_unlocked,
+        node_id: hex::encode(state.transport.id()),
+        udp_addr: state.transport.local_addr().to_string(),
+        tcp_addr,
+        chain_height,
+        best_hash,
+        mempool,
+        available: status.available,
+        settings,
+        generation: state.live.discovery.generation(),
+        suspended: state.live.discovery.suspended(),
+        verified: status.verified,
+        seeds: status.seeds.into_iter().map(agent::SeedDto::from).collect(),
+        sessions,
+        sent: status.sent,
+        received: status.received,
+        drops: status.drops,
+        last_failure: status.last_failure.map(str::to_owned),
+        effective_download_rate,
+        effective_upload_rate,
+        download_dir,
+        download_file_bytes,
+        inbound_seeding: registry.is_some(),
+        ledger_emitted_total,
+        listing: state.listing.lock().await.clone(),
+        error: None,
+    })
+}
+
+async fn accept_block(state: &RpcState, store: &BlockStore, block: &Block) -> Result<(), String> {
+    let hash = block.hash();
+    let (height, added, removed, claimed) = {
+        let mut chain = state.chain.lock().await;
+        let prev = chain
+            .best_hash()
+            .ok_or_else(|| "fixture chain has no tip".to_string())?;
+        if prev != block.header.prev_block_hash {
+            return Err("unexpected fixture block parent".into());
+        }
+        let acceptance = chain
+            .add_block(block.clone())
+            .map_err(|error| format!("fixture block rejected: {error}"))?;
+        let BlockAcceptance::MainChain {
+            height,
+            utxos_added,
+            utxos_removed,
+            claimed_addresses,
+        } = acceptance
+        else {
+            return Err("fixture block did not extend the main chain".into());
+        };
+        let mut mempool = state.mempool.lock().await;
+        let included: Vec<[u8; 32]> = block.transactions.iter().map(Transaction::txid).collect();
+        let spent: Vec<([u8; 32], u32)> = block
+            .transactions
+            .iter()
+            .filter(|tx| !tx.is_coinbase())
+            .flat_map(|tx| {
+                tx.inputs
+                    .iter()
+                    .map(|input| (input.prev_txid, input.prev_vout))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        mempool.observe_block(block, false, &included);
+        mempool.handle_confirmed_block(&included, &spent);
+        (height, utxos_added, utxos_removed, claimed_addresses)
+    };
+    store
+        .append_block(block, height, &added, &removed, &claimed)
+        .map_err(|error| format!("fixture block store append failed: {error}"))?;
+    index_catalog_block(
+        state,
+        height,
+        &hash,
+        block.header.timestamp,
+        &block.transactions,
+    )
+    .await;
+    Ok(())
 }
 
 #[cfg(test)]

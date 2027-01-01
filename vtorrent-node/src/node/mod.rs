@@ -107,17 +107,24 @@ async fn dispatch_overlay_event(
     >,
 ) -> bool {
     #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
-    if let (
-        Some(route),
-        OverlayEvent::DataReceived {
-            from_node_id,
-            connection,
-            payload,
-        },
-    ) = (discovery, &event)
-    {
-        if route.dispatch(from_node_id, *connection, payload) {
-            return true;
+    if let Some(route) = discovery {
+        match &event {
+            OverlayEvent::DataReceived {
+                from_node_id,
+                connection,
+                payload,
+            } => {
+                if route.dispatch(from_node_id, *connection, payload) {
+                    return true;
+                }
+            }
+            OverlayEvent::PeerConnected(endpoint, connection) => {
+                route.connected(&endpoint.node_id, *connection);
+            }
+            OverlayEvent::PeerDisconnected(node_id, connection) => {
+                route.disconnected(node_id, *connection);
+            }
+            _ => {}
         }
     }
     let ingress = match event {

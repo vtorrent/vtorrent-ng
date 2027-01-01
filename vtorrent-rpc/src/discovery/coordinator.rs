@@ -1,0 +1,2114 @@
+use super::agent::{self, Request as AgentRequest, Response as AgentResponse};
+use super::batches::wire::{frames, Receiver, Record};
+use super::fixture;
+use super::protocol::Link as ProtocolLink;
+use super::*;
+use crate::handlers::torrent_catalog::index_catalog_block;
+use crate::state::AppState;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    net::{Ipv4Addr, SocketAddr},
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::BufReader,
+    net::{UdpSocket, UnixListener, UnixStream},
+    sync::Mutex as AsyncMutex,
+    time::{sleep, timeout, Instant},
+};
+use tokio_util::sync::CancellationToken;
+use vtorrent_node::{
+    block::Block,
+    chain::BlockAcceptance,
+    consensus::COIN,
+    node::{
+        discovery::{Inbox, Link as Route, Transport},
+        Node, NodeConfig,
+    },
+};
+
+const IP: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 9);
+const WINDOW: Duration = Duration::from_secs(5);
+const PIECE: usize = 16_384;
+const DEFAULT_SIZE: usize = 512 * 1024;
+const FUNDED: u64 = 150 * COIN;
+const RECEIVER_FUNDING: u64 = 100 * COIN;
+const FILE_NAME: &str = "desktop-discovery-one.bin";
+const FAILED: &str = "Discovery exchange failed";
+const OFF: &str = "Discovery unavailable";
+const STALE: &str = "Discovery authorization expired";
+const MIDDLE_SETTINGS: Settings = Settings {
+    find: false,
+    help: true,
+    share: false,
+    kib: 8,
+};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Scenario {
+    #[default]
+    Default,
+    Withdraw,
+}
+
+fn default_size() -> usize {
+    DEFAULT_SIZE
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CoordinatorConfig {
+    publisher_socket: PathBuf,
+    receiver_socket: PathBuf,
+    coordinator_socket: PathBuf,
+    status: PathBuf,
+    #[serde(default = "default_size")]
+    size: usize,
+    #[serde(default)]
+    scenario: Scenario,
+}
+
+fn isolated_network(devices: &str, routes: &str) -> bool {
+    devices
+        .lines()
+        .skip(2)
+        .map(|line| line.split(':').next().unwrap_or_default().trim())
+        .eq(["lo"])
+        && !routes
+            .lines()
+            .skip(1)
+            .any(|line| line.split_whitespace().nth(7) == Some("00000000"))
+}
+
+fn validate_namespace() -> Result<(), String> {
+    let devices =
+        std::fs::read_to_string("/proc/net/dev").map_err(|_| "fixture namespace check failed")?;
+    let routes =
+        std::fs::read_to_string("/proc/net/route").map_err(|_| "fixture route check failed")?;
+    if !isolated_network(&devices, &routes) {
+        return Err("fixture requires a loopback-only network namespace".into());
+    }
+    Ok(())
+}
+
+fn current_uid() -> Result<u32, String> {
+    std::fs::metadata("/proc/self/status")
+        .map(|meta| meta.uid())
+        .map_err(|_| "could not determine fixture owner".to_string())
+}
+
+fn validate_private_dir(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "fixture directory is unavailable")?;
+    if meta.file_type().is_symlink()
+        || !meta.is_dir()
+        || meta.uid() != current_uid()?
+        || meta.mode() & 0o077 != 0
+    {
+        return Err("fixture directory must be owner-only".into());
+    }
+    Ok(())
+}
+
+fn validate_fixture_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err("fixture path must be absolute".into());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "fixture path has no directory".to_string())?;
+    validate_private_dir(parent)
+}
+
+fn validate_config_path(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "fixture file is unavailable")?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 8192 {
+        return Err("fixture config must be a small regular file".into());
+    }
+    if meta.uid() != current_uid()? || meta.mode() & 0o077 != 0 {
+        return Err("fixture requires an owner-only private file".into());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "fixture config has no directory".to_string())?;
+    validate_private_dir(parent)?;
+    Ok(())
+}
+
+fn validate_config_paths(config: &CoordinatorConfig) -> Result<(), String> {
+    if config.publisher_socket == config.receiver_socket
+        || config.coordinator_socket == config.publisher_socket
+        || config.coordinator_socket == config.receiver_socket
+        || config.status == config.coordinator_socket
+        || config.status == config.publisher_socket
+        || config.status == config.receiver_socket
+    {
+        return Err("fixture paths must be distinct".into());
+    }
+    Ok(())
+}
+
+fn load_config(path: &Path) -> Result<(CoordinatorConfig, PathBuf), String> {
+    validate_config_path(path)?;
+    let config: CoordinatorConfig =
+        serde_json::from_slice(&std::fs::read(path).map_err(|_| "cannot read fixture config")?)
+            .map_err(|_| "invalid fixture config JSON".to_string())?;
+    for socket in [
+        &config.publisher_socket,
+        &config.receiver_socket,
+        &config.coordinator_socket,
+    ] {
+        validate_fixture_path(socket)?;
+    }
+    validate_fixture_path(&config.status)?;
+    validate_config_paths(&config)?;
+    if config.size < PIECE || config.size > 4 * 1024 * 1024 || !config.size.is_multiple_of(PIECE) {
+        return Err("fixture size must be a bounded multiple of the fixture piece length".into());
+    }
+    validate_namespace()?;
+    let root = path
+        .parent()
+        .ok_or_else(|| "fixture config has no directory".to_string())?
+        .to_path_buf();
+    Ok((config, root))
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn parse_identity(value: &str) -> Result<[u8; 32], String> {
+    agent::parse_identity(value)
+}
+
+fn parse_hash(value: &str) -> Result<[u8; 20], String> {
+    let mut hash = [0u8; 20];
+    hex::decode_to_slice(value, &mut hash).map_err(|_| "invalid fixture info hash".to_string())?;
+    Ok(hash)
+}
+
+fn write_json_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension(format!("tmp-{}", process::id()));
+    std::fs::write(&tmp, bytes).map_err(|error| error.to_string())?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| error.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|error| error.to_string())
+}
+
+fn remove_stale_socket(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(path)
+            .map_err(|error| format!("could not remove stale fixture socket: {error}")),
+        Ok(_) => Err("fixture socket path is occupied".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not inspect fixture socket: {error}")),
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListingSummary {
+    name: String,
+    info_hash: String,
+    txid: String,
+    block_hash: String,
+    block_height: u64,
+    size: u64,
+    expected_sha256: String,
+    session_id: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionSummary {
+    id: String,
+    info_hash: String,
+    state: String,
+    bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MultiStatus {
+    phase: String,
+    error: Option<String>,
+    scenario: String,
+    listings: Vec<ListingSummary>,
+    app_download_dir: String,
+    publisher_download_dir: String,
+    expected_file: Option<String>,
+    expected_sha256: Option<String>,
+    seed_session_id: Option<String>,
+    receiver_session_id: Option<String>,
+    receiver_state: Option<String>,
+    receiver_bytes: u64,
+    session_count: usize,
+    receiver_seeding: bool,
+    receiver_exact: bool,
+    inbound_seeding: bool,
+    publisher_inbound_seeding: bool,
+    round_done: bool,
+    round_cancelled: bool,
+    verified_txids: Vec<String>,
+    shared_seeds: usize,
+    settlement_txid: Option<String>,
+    settlement_confirmed: bool,
+    ledger_emitted_total: u64,
+    expected_charge: u64,
+    chain_height: u64,
+    receiver_chain_height: u64,
+    publisher_chain_height: u64,
+    download_file_bytes: u64,
+    restored_file_bytes: u64,
+    sessions: Vec<SessionSummary>,
+    settings_kib: u8,
+    publisher_settings_kib: u8,
+    receiver_settings_kib: u8,
+    publisher_settings_share: bool,
+    receiver_settings_find: bool,
+    effective_download_rate: u64,
+    effective_upload_rate: u64,
+    sent: u64,
+    received: u64,
+    publisher_sent: u64,
+    publisher_received: u64,
+    middle_sent: u64,
+    middle_received: u64,
+    middle_drops: u64,
+    withdrawal_verified: bool,
+    publisher_pid: u32,
+    receiver_pid: u32,
+    coordinator_pid: u32,
+    publisher_node_id: String,
+    receiver_node_id: String,
+    coordinator_node_id: String,
+    publisher_udp_addr: Option<String>,
+    receiver_udp_addr: Option<String>,
+    coordinator_udp_addr: Option<String>,
+    publisher_tcp_addr: Option<String>,
+    metadata_round_completed: bool,
+    metadata_hops: u8,
+    introduction_confirmed: bool,
+    direct_link_observed: bool,
+    seed_uploaded_bytes: u64,
+    receiver_wallet_address: Option<String>,
+    publisher_wallet_address: Option<String>,
+    last_failure: Option<String>,
+}
+
+#[derive(Clone)]
+struct AgentClient {
+    socket: PathBuf,
+}
+
+impl AgentClient {
+    async fn raw_call(&self, request: AgentRequest) -> Result<AgentResponse, String> {
+        let wait = match &request {
+            AgentRequest::ReceiveFrame { timeout_ms, .. } => {
+                Duration::from_millis(*timeout_ms) + Duration::from_secs(2)
+            }
+            _ => Duration::from_secs(8),
+        };
+        timeout(wait, async {
+            let stream = UnixStream::connect(&self.socket)
+                .await
+                .map_err(|_| OFF.to_string())?;
+            let (read, mut write) = stream.into_split();
+            let mut reader = BufReader::new(read);
+            agent::write_json_line(&mut write, &request).await?;
+            let reply: AgentResponse = agent::read_json_line(&mut reader).await?;
+            match reply {
+                AgentResponse::Error { error } => Err(error),
+                other => Ok(other),
+            }
+        })
+        .await
+        .map_err(|_| FAILED.to_string())?
+    }
+    async fn call(&self, request: AgentRequest) -> Result<AgentResponse, String> {
+        self.raw_call(request).await
+    }
+    async fn snapshot(&self, file_name: Option<String>) -> Result<agent::Snapshot, String> {
+        match self.call(AgentRequest::Snapshot { file_name }).await? {
+            AgentResponse::Snapshot { snapshot } => Ok(*snapshot),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn enroll(&self, peer_id: &[u8; 32], addr: SocketAddr) -> Result<(), String> {
+        match self
+            .call(AgentRequest::Enroll {
+                peer_id: hex::encode(peer_id),
+                addr: addr.to_string(),
+            })
+            .await?
+        {
+            AgentResponse::Ok => Ok(()),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn connect(&self, peer_id: &[u8; 32], addr: SocketAddr) -> Result<Route, String> {
+        match self
+            .call(AgentRequest::Connect {
+                peer_id: hex::encode(peer_id),
+                addr: addr.to_string(),
+            })
+            .await?
+        {
+            AgentResponse::Link { link: Some(link) } => link.to_link(),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn link(&self, peer_id: &[u8; 32]) -> Result<Option<agent::LinkDto>, String> {
+        match self
+            .call(AgentRequest::Link {
+                peer_id: hex::encode(peer_id),
+            })
+            .await?
+        {
+            AgentResponse::Link { link } => Ok(link),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn observed(&self, link: &Route) -> Result<Option<SocketAddr>, String> {
+        match self
+            .call(AgentRequest::Observed {
+                link: agent::LinkDto::from_link(*link),
+            })
+            .await?
+        {
+            AgentResponse::Addr { addr } => addr.map(|value| agent::parse_addr(&value)).transpose(),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn send_frame(&self, link: &Route, bytes: &[u8], batch: bool) -> Result<(), String> {
+        match self
+            .call(AgentRequest::SendFrame {
+                link: agent::LinkDto::from_link(*link),
+                bytes: hex::encode(bytes),
+                batch,
+            })
+            .await?
+        {
+            AgentResponse::Ok => Ok(()),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn receive_frame(
+        &self,
+        link: &Route,
+        bytes: &[u8],
+        batch: bool,
+    ) -> Result<Vec<u8>, String> {
+        match self
+            .call(AgentRequest::ReceiveFrame {
+                link: agent::LinkDto::from_link(*link),
+                expected: hex::encode(bytes),
+                batch,
+                timeout_ms: u64::try_from(WINDOW.as_millis()).unwrap_or(5000),
+            })
+            .await?
+        {
+            AgentResponse::Ok => Ok(bytes.to_vec()),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn mine(
+        &self,
+        reward_address: &str,
+        amount: u64,
+        include_mempool: bool,
+    ) -> Result<String, String> {
+        match self
+            .call(AgentRequest::Mine {
+                reward_address: reward_address.to_owned(),
+                amount,
+                include_mempool,
+            })
+            .await?
+        {
+            AgentResponse::Block { block, .. } => Ok(block),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn accept_block(&self, block: &str) -> Result<(), String> {
+        match self
+            .call(AgentRequest::AcceptBlock {
+                block: block.to_owned(),
+            })
+            .await?
+        {
+            AgentResponse::Ok => Ok(()),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn prepare_listing(
+        &self,
+        name: &str,
+        size: usize,
+    ) -> Result<agent::PublisherListingDto, String> {
+        match self
+            .call(AgentRequest::PreparePublisherTorrent {
+                name: name.to_owned(),
+                size,
+            })
+            .await?
+        {
+            AgentResponse::Listing { listing } => Ok(listing),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn publisher_records(&self, capacity: usize) -> Result<Vec<agent::RecordEntry>, String> {
+        match self
+            .call(AgentRequest::PublisherRecords {
+                capacity,
+                now: now_secs(),
+            })
+            .await?
+        {
+            AgentResponse::Records { records } => Ok(records),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn publisher_consents_active(
+        &self,
+        entries: &[agent::RecordEntry],
+    ) -> Result<bool, String> {
+        let keys = entries.iter().map(|entry| entry.key.clone()).collect();
+        let session_ids = entries
+            .iter()
+            .map(|entry| entry.session_id.clone())
+            .collect();
+        match self
+            .call(AgentRequest::PublisherConsentsActive {
+                keys,
+                session_ids,
+                now: now_secs(),
+            })
+            .await?
+        {
+            AgentResponse::Bool { value } => Ok(value),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn publisher_consent_for(&self, key: agent::KeyDto) -> Result<String, String> {
+        match self.call(AgentRequest::PublisherConsentFor { key }).await? {
+            AgentResponse::Session { session_id } => Ok(session_id),
+            _ => Err(STALE.into()),
+        }
+    }
+    async fn insert_verified(
+        &self,
+        records: &[agent::RecordDto],
+        expected_generation: u64,
+    ) -> Result<usize, String> {
+        match self
+            .call(AgentRequest::InsertVerified {
+                records: records.to_vec(),
+                now: now_secs(),
+                expected_generation,
+            })
+            .await?
+        {
+            AgentResponse::Count { value } => Ok(value),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn receiver_check(
+        &self,
+        grant: Grant,
+        expected_generation: u64,
+        session: &str,
+    ) -> Result<(), String> {
+        match self
+            .call(AgentRequest::ReceiverCheck {
+                grant: agent::GrantDto::from_grant(grant),
+                expected_generation,
+                session: session.to_owned(),
+                now: now_secs(),
+            })
+            .await?
+        {
+            AgentResponse::Ok => Ok(()),
+            _ => Err(STALE.into()),
+        }
+    }
+    async fn canonical_has(&self, key: Key) -> Result<bool, String> {
+        match self
+            .call(AgentRequest::CanonicalHas {
+                key: agent::KeyDto::from_key(key),
+            })
+            .await?
+        {
+            AgentResponse::Bool { value } => Ok(value),
+            _ => Err(FAILED.into()),
+        }
+    }
+    async fn retry_settlement(&self, info_hash: &str) -> Result<(), String> {
+        match self
+            .call(AgentRequest::RetrySettlement {
+                info_hash: info_hash.to_owned(),
+            })
+            .await?
+        {
+            AgentResponse::Ok => Ok(()),
+            _ => Err(FAILED.into()),
+        }
+    }
+}
+
+struct Middle {
+    state: AppState,
+    transport: Transport,
+    inbox: AsyncMutex<Inbox>,
+    node: AsyncMutex<Node>,
+}
+
+struct SetupInfo {
+    publisher_id: [u8; 32],
+    publisher_udp: SocketAddr,
+    receiver_id: [u8; 32],
+    receiver_udp: SocketAddr,
+    publisher_tcp: SocketAddr,
+    publisher_address: String,
+    receiver_address: String,
+    listing: agent::PublisherListingDto,
+    expected_charge: u64,
+}
+
+struct IntroRecord {
+    versions: [u64; 3],
+    key: Key,
+    publisher_session: String,
+    seed_id: [u8; 32],
+    seed_udp: SocketAddr,
+    seed_tcp: SocketAddr,
+    receiver_udp: SocketAddr,
+}
+
+#[derive(Default)]
+struct Progress {
+    announced: bool,
+    round_attempted: bool,
+    round_done: bool,
+    round_cancelled: bool,
+    metadata_hops: u8,
+    settlement_requested: bool,
+    settlement_txid: Option<[u8; 32]>,
+    settlement_blocks: u32,
+    settlement_pending_since: Option<Instant>,
+    settlement_confirmed: bool,
+}
+
+struct Inner {
+    budgets: [Budget; 3],
+    intros: HashMap<String, IntroRecord>,
+    target_key: Option<Key>,
+    progress: Progress,
+    round: u64,
+    last_round_minute: Option<u64>,
+    intros_completed: u64,
+    direct_link_observed: bool,
+    start: Instant,
+}
+
+struct Coordinator {
+    cfg: CoordinatorConfig,
+    publisher: AgentClient,
+    receiver: AgentClient,
+    middle: Middle,
+    middle_id: [u8; 32],
+    middle_udp: SocketAddr,
+    setup: std::sync::Mutex<Option<Arc<SetupInfo>>>,
+    inner: AsyncMutex<Inner>,
+    stop: CancellationToken,
+}
+
+impl Middle {
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn enabled(&self, expected: u64) -> bool {
+        self.state.discovery.local().settings.help && self.generation() == expected
+    }
+}
+
+impl Coordinator {
+    fn setup(&self) -> Option<Arc<SetupInfo>> {
+        self.setup.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn middle_rate(&self) -> u64 {
+        u64::from(MIDDLE_SETTINGS.kib) * 1024
+    }
+    async fn snapshot_pair(
+        &self,
+        file_name: Option<String>,
+    ) -> Result<(agent::Snapshot, agent::Snapshot), String> {
+        let publisher = self.publisher.snapshot(file_name.clone()).await?;
+        let receiver = self.receiver.snapshot(file_name).await?;
+        Ok((publisher, receiver))
+    }
+    async fn enabled(
+        &self,
+        publisher: &agent::Snapshot,
+        receiver: &agent::Snapshot,
+        versions: [u64; 3],
+    ) -> bool {
+        !self.stop.is_cancelled()
+            && self.middle.enabled(versions[1])
+            && publisher.role == agent::Role::Publisher
+            && receiver.role == agent::Role::Receiver
+            && publisher.wallet_unlocked
+            && receiver.wallet_unlocked
+            && publisher.generation == versions[0]
+            && publisher.settings.share
+            && !publisher.suspended
+            && receiver.generation == versions[2]
+            && receiver.settings.find
+            && !receiver.suspended
+    }
+    async fn apply_middle_block_async(&self, block: &Block) -> Result<u32, String> {
+        let hash = block.hash();
+        let height = {
+            let mut chain = self.middle.state.chain.lock().await;
+            let Some(prev) = chain.best_hash() else {
+                return Err("fixture chain has no tip".into());
+            };
+            if prev != block.header.prev_block_hash {
+                return Err("unexpected fixture block parent".into());
+            }
+            match chain
+                .add_block(block.clone())
+                .map_err(|error| error.to_string())?
+            {
+                BlockAcceptance::MainChain { height, .. } => height,
+                _ => return Err("fixture block did not extend the main chain".into()),
+            }
+        };
+        index_catalog_block(
+            &self.middle.state,
+            height,
+            &hash,
+            block.header.timestamp,
+            &block.transactions,
+        )
+        .await;
+        Ok(height)
+    }
+    async fn mine_on(
+        &self,
+        role: agent::Role,
+        reward_address: &str,
+        amount: u64,
+        include_mempool: bool,
+    ) -> Result<(), String> {
+        let client = match role {
+            agent::Role::Publisher => &self.publisher,
+            agent::Role::Receiver => &self.receiver,
+        };
+        let block_hex = client.mine(reward_address, amount, include_mempool).await?;
+        let other = match role {
+            agent::Role::Publisher => &self.receiver,
+            agent::Role::Receiver => &self.publisher,
+        };
+        other.accept_block(&block_hex).await?;
+        let block = agent::decode_block(&block_hex)?;
+        self.apply_middle_block_async(&block).await?;
+        Ok(())
+    }
+    async fn middle_link(&self, peer: &[u8; 32]) -> Option<Route> {
+        self.middle.transport.link(*peer)
+    }
+    async fn wait_middle_link(&self, peer: &[u8; 32], deadline: Instant) -> Result<Route, String> {
+        loop {
+            if let Some(link) = self.middle_link(peer).await {
+                return Ok(link);
+            }
+            if Instant::now() >= deadline {
+                return Err(FAILED.into());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+    async fn wait_agent_link(
+        &self,
+        client: &AgentClient,
+        peer: &[u8; 32],
+        expected: SocketAddr,
+        deadline: Instant,
+    ) -> Result<Route, String> {
+        loop {
+            if let Some(link) = client.link(peer).await? {
+                let route = link.to_link()?;
+                if client.observed(&route).await? == Some(expected) {
+                    return Ok(route);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(FAILED.into());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+    async fn packet_pub_middle(
+        &self,
+        bytes: &[u8],
+        batch: bool,
+    ) -> Result<(Route, Vec<u8>), String> {
+        let setup = self.setup().ok_or(FAILED)?;
+        let outbound = self
+            .publisher
+            .link(&self.middle_id)
+            .await?
+            .ok_or(FAILED)?
+            .to_link()?;
+        let inbound = self
+            .middle
+            .transport
+            .link(setup.publisher_id)
+            .ok_or(FAILED)?;
+        self.publisher.send_frame(&outbound, bytes, batch).await?;
+        let mut inbox = self.middle.inbox.lock().await;
+        let data = fixture::receive(&self.middle.state, &mut inbox, inbound, bytes).await?;
+        if self.middle.transport.observed(inbound).is_none() {
+            return Err(FAILED.into());
+        }
+        Ok((inbound, data))
+    }
+    async fn packet_middle_pub(
+        &self,
+        bytes: &[u8],
+        batch: bool,
+    ) -> Result<(Route, Vec<u8>), String> {
+        let setup = self.setup().ok_or(FAILED)?;
+        let outbound = self
+            .middle
+            .transport
+            .link(setup.publisher_id)
+            .ok_or(FAILED)?;
+        fixture::charge(&self.middle.state, false, batch, bytes.len())?;
+        self.middle
+            .transport
+            .send(outbound, bytes)
+            .await
+            .map_err(|_| FAILED.to_string())?;
+        let inbound = self
+            .publisher
+            .link(&self.middle_id)
+            .await?
+            .ok_or(FAILED)?
+            .to_link()?;
+        let data = self.publisher.receive_frame(&inbound, bytes, batch).await?;
+        if self.publisher.observed(&inbound).await?.is_none() {
+            return Err(FAILED.into());
+        }
+        Ok((inbound, data))
+    }
+    async fn packet_middle_recv(
+        &self,
+        bytes: &[u8],
+        batch: bool,
+    ) -> Result<(Route, Vec<u8>), String> {
+        let setup = self.setup().ok_or(FAILED)?;
+        let outbound = self
+            .middle
+            .transport
+            .link(setup.receiver_id)
+            .ok_or(FAILED)?;
+        fixture::charge(&self.middle.state, false, batch, bytes.len())?;
+        self.middle
+            .transport
+            .send(outbound, bytes)
+            .await
+            .map_err(|_| FAILED.to_string())?;
+        let inbound = self
+            .receiver
+            .link(&self.middle_id)
+            .await?
+            .ok_or(FAILED)?
+            .to_link()?;
+        let data = self.receiver.receive_frame(&inbound, bytes, batch).await?;
+        if self.receiver.observed(&inbound).await?.is_none() {
+            return Err(FAILED.into());
+        }
+        Ok((inbound, data))
+    }
+    async fn packet_recv_middle(
+        &self,
+        bytes: &[u8],
+        batch: bool,
+    ) -> Result<(Route, Vec<u8>), String> {
+        let setup = self.setup().ok_or(FAILED)?;
+        let outbound = self
+            .receiver
+            .link(&self.middle_id)
+            .await?
+            .ok_or(FAILED)?
+            .to_link()?;
+        let inbound = self
+            .middle
+            .transport
+            .link(setup.receiver_id)
+            .ok_or(FAILED)?;
+        self.receiver.send_frame(&outbound, bytes, batch).await?;
+        let mut inbox = self.middle.inbox.lock().await;
+        let data = fixture::receive(&self.middle.state, &mut inbox, inbound, bytes).await?;
+        if self.middle.transport.observed(inbound).is_none() {
+            return Err(FAILED.into());
+        }
+        Ok((inbound, data))
+    }
+    async fn packet_pub_recv(&self, bytes: &[u8], batch: bool) -> Result<(Route, Vec<u8>), String> {
+        let setup = self.setup().ok_or(FAILED)?;
+        let publisher_id = setup.publisher_id;
+        let receiver_id = setup.receiver_id;
+        let outbound = self
+            .publisher
+            .link(&receiver_id)
+            .await?
+            .ok_or(FAILED)?
+            .to_link()?;
+        let inbound = self
+            .receiver
+            .link(&publisher_id)
+            .await?
+            .ok_or(FAILED)?
+            .to_link()?;
+        self.publisher.send_frame(&outbound, bytes, batch).await?;
+        let data = self.receiver.receive_frame(&inbound, bytes, batch).await?;
+        if self.receiver.observed(&inbound).await?.is_none() {
+            return Err(FAILED.into());
+        }
+        Ok((inbound, data))
+    }
+    async fn packet_recv_pub(&self, bytes: &[u8], batch: bool) -> Result<(Route, Vec<u8>), String> {
+        let setup = self.setup().ok_or(FAILED)?;
+        let publisher_id = setup.publisher_id;
+        let receiver_id = setup.receiver_id;
+        let outbound = self
+            .receiver
+            .link(&publisher_id)
+            .await?
+            .ok_or(FAILED)?
+            .to_link()?;
+        let inbound = self
+            .publisher
+            .link(&receiver_id)
+            .await?
+            .ok_or(FAILED)?
+            .to_link()?;
+        self.receiver.send_frame(&outbound, bytes, batch).await?;
+        let data = self.publisher.receive_frame(&inbound, bytes, batch).await?;
+        if self.publisher.observed(&inbound).await?.is_none() {
+            return Err(FAILED.into());
+        }
+        Ok((inbound, data))
+    }
+}
+
+fn write_status(cfg: &CoordinatorConfig, status: &MultiStatus) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(status).map_err(|error| error.to_string())?;
+    write_json_file(&cfg.status, &bytes)
+}
+
+fn write_round_marker(cfg: &CoordinatorConfig) -> Result<(), String> {
+    let path = cfg.status.with_extension("round-active");
+    std::fs::write(&path, b"ready").map_err(|error| error.to_string())?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| error.to_string())
+}
+
+fn refresh_status(
+    status: &mut MultiStatus,
+    coord: &Coordinator,
+    inner: &Inner,
+    publisher: &agent::Snapshot,
+    receiver: &agent::Snapshot,
+    setup: &SetupInfo,
+) -> Result<(), String> {
+    status.publisher_pid = publisher.pid;
+    status.receiver_pid = receiver.pid;
+    status.coordinator_pid = process::id();
+    status.publisher_node_id = publisher.node_id.clone();
+    status.receiver_node_id = receiver.node_id.clone();
+    status.coordinator_node_id = hex::encode(coord.middle_id);
+    status.publisher_udp_addr = Some(publisher.udp_addr.clone());
+    status.receiver_udp_addr = Some(receiver.udp_addr.clone());
+    status.coordinator_udp_addr = Some(coord.middle_udp.to_string());
+    status.publisher_tcp_addr = publisher.tcp_addr.clone();
+    status.publisher_wallet_address = publisher.wallet_address.clone();
+    status.receiver_wallet_address = receiver.wallet_address.clone();
+    status.publisher_settings_kib = publisher.settings.kib;
+    status.receiver_settings_kib = receiver.settings.kib;
+    status.settings_kib = receiver.settings.kib;
+    status.publisher_settings_share = publisher.settings.share;
+    status.receiver_settings_find = receiver.settings.find;
+    status.effective_download_rate = receiver.effective_download_rate;
+    status.effective_upload_rate = receiver.effective_upload_rate;
+    status.sent = receiver.sent;
+    status.received = receiver.received;
+    status.publisher_sent = publisher.sent;
+    status.publisher_received = publisher.received;
+    {
+        let local = coord.middle.state.discovery.local();
+        status.middle_sent = local.bytes[0];
+        status.middle_received = local.bytes[1];
+        status.middle_drops = local.drops;
+    }
+    status.last_failure = receiver.last_failure.clone();
+    status.publisher_chain_height = publisher.chain_height as u64;
+    status.receiver_chain_height = receiver.chain_height as u64;
+    status.chain_height = receiver.chain_height as u64;
+    status.inbound_seeding = receiver.inbound_seeding;
+    status.publisher_inbound_seeding = publisher.inbound_seeding;
+    status.shared_seeds = publisher
+        .seeds
+        .iter()
+        .filter(|seed| seed.enabled && seed.listing.info_hash == setup.listing.info_hash)
+        .count();
+    status.verified_txids = receiver
+        .verified
+        .iter()
+        .map(|listing| listing.txid.clone())
+        .filter(|txid| !txid.is_empty())
+        .collect();
+    status.sessions = receiver
+        .sessions
+        .iter()
+        .map(|session| SessionSummary {
+            id: session.id.clone(),
+            info_hash: session.info_hash.clone(),
+            state: session.state.clone(),
+            bytes: session.bytes_downloaded,
+        })
+        .collect();
+    status.session_count = status.sessions.len();
+    let matching = receiver
+        .sessions
+        .iter()
+        .find(|session| session.info_hash == setup.listing.info_hash);
+    if let Some(session) = matching {
+        status.receiver_session_id = Some(session.id.clone());
+        status.receiver_state = Some(session.state.clone());
+        status.receiver_bytes = session.bytes_downloaded;
+        status.receiver_seeding = session.seeding;
+    } else {
+        status.receiver_session_id = None;
+        status.receiver_state = None;
+        status.receiver_bytes = 0;
+        status.receiver_seeding = false;
+    }
+    if let Some(seed) = publisher
+        .seeds
+        .iter()
+        .find(|seed| seed.listing.info_hash == setup.listing.info_hash)
+    {
+        if let Some(listing) = status.listings.first_mut() {
+            if !seed.listing.txid.is_empty() {
+                listing.txid = seed.listing.txid.clone();
+                listing.block_hash = seed.listing.block_hash.clone();
+                listing.block_height = publisher.chain_height as u64;
+            }
+        }
+    }
+    status.app_download_dir = receiver.download_dir.clone();
+    status.publisher_download_dir = publisher.download_dir.clone();
+    let path = Path::new(&receiver.download_dir).join(&setup.listing.name);
+    status.download_file_bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    status.restored_file_bytes = status.download_file_bytes;
+    if !status.receiver_exact && status.download_file_bytes == setup.listing.size {
+        if let Ok(bytes) = std::fs::read(&path) {
+            status.receiver_exact = bytes.len() as u64 == setup.listing.size
+                && sha256_hex(&bytes) == setup.listing.expected_sha256;
+        }
+    }
+    status.ledger_emitted_total = receiver.ledger_emitted_total;
+    status.seed_uploaded_bytes = publisher
+        .sessions
+        .iter()
+        .find(|session| session.info_hash == setup.listing.info_hash)
+        .map(|session| session.bytes_uploaded)
+        .unwrap_or(0);
+    status.round_done = inner.progress.round_done;
+    status.round_cancelled = inner.progress.round_cancelled;
+    status.metadata_round_completed = inner.progress.round_done && !inner.progress.round_cancelled;
+    status.metadata_hops = if inner.progress.round_done && !inner.progress.round_cancelled {
+        2
+    } else {
+        0
+    };
+    status.introduction_confirmed = inner.intros_completed > 0;
+    status.direct_link_observed = inner.direct_link_observed;
+    if let Some(txid) = inner.progress.settlement_txid {
+        status.settlement_txid = Some(hex::encode(txid));
+    }
+    status.settlement_confirmed = inner.progress.settlement_confirmed;
+    Ok(())
+}
+
+async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Result<(), String> {
+    status.phase = "starting".into();
+    write_status(&coord.cfg, status)?;
+    let (publisher, receiver) = loop {
+        if coord.stop.is_cancelled() {
+            return Err("fixture stopped".into());
+        }
+        let publisher = coord.publisher.snapshot(None).await;
+        let receiver = coord.receiver.snapshot(None).await;
+        if let (Ok(publisher), Ok(receiver)) = (publisher, receiver) {
+            status.publisher_pid = publisher.pid;
+            status.receiver_pid = receiver.pid;
+            status.publisher_node_id = publisher.node_id.clone();
+            status.receiver_node_id = receiver.node_id.clone();
+            status.publisher_udp_addr = Some(publisher.udp_addr.clone());
+            status.receiver_udp_addr = Some(receiver.udp_addr.clone());
+            status.publisher_tcp_addr = publisher.tcp_addr.clone();
+            status.coordinator_node_id = hex::encode(coord.middle_id);
+            status.coordinator_udp_addr = Some(coord.middle_udp.to_string());
+            write_status(&coord.cfg, status)?;
+            if publisher.wallet_unlocked
+                && receiver.wallet_unlocked
+                && publisher.wallet_address.is_some()
+                && receiver.wallet_address.is_some()
+            {
+                break (publisher, receiver);
+            }
+        }
+        sleep(Duration::from_millis(150)).await;
+    };
+    let publisher_id = parse_identity(&publisher.node_id)?;
+    let publisher_udp = agent::parse_addr(&publisher.udp_addr)?;
+    let receiver_id = parse_identity(&receiver.node_id)?;
+    let receiver_udp = agent::parse_addr(&receiver.udp_addr)?;
+    let publisher_address = publisher
+        .wallet_address
+        .clone()
+        .ok_or_else(|| "publisher wallet address missing".to_string())?;
+    let receiver_address = receiver
+        .wallet_address
+        .clone()
+        .ok_or_else(|| "receiver wallet address missing".to_string())?;
+    if publisher.role != agent::Role::Publisher
+        || receiver.role != agent::Role::Receiver
+        || publisher_id == receiver_id
+        || publisher_udp == receiver_udp
+        || publisher.pid == receiver.pid
+    {
+        return Err("publisher and receiver fixture processes are not independent".into());
+    }
+    coord
+        .middle
+        .transport
+        .enroll_remote(publisher_id, publisher_udp)
+        .map_err(|error| error.to_string())?;
+    coord
+        .middle
+        .transport
+        .enroll_remote(receiver_id, receiver_udp)
+        .map_err(|error| error.to_string())?;
+    coord
+        .publisher
+        .enroll(&coord.middle_id, coord.middle_udp)
+        .await?;
+    coord.publisher.enroll(&receiver_id, receiver_udp).await?;
+    coord
+        .receiver
+        .enroll(&coord.middle_id, coord.middle_udp)
+        .await?;
+    coord.receiver.enroll(&publisher_id, publisher_udp).await?;
+    coord
+        .publisher
+        .connect(&coord.middle_id, coord.middle_udp)
+        .await?;
+    coord
+        .receiver
+        .connect(&coord.middle_id, coord.middle_udp)
+        .await?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    coord.wait_middle_link(&publisher_id, deadline).await?;
+    coord.wait_middle_link(&receiver_id, deadline).await?;
+    coord
+        .mine_on(agent::Role::Publisher, &publisher_address, FUNDED, false)
+        .await?;
+    coord
+        .mine_on(
+            agent::Role::Publisher,
+            &receiver_address,
+            RECEIVER_FUNDING,
+            false,
+        )
+        .await?;
+    let listing = coord
+        .publisher
+        .prepare_listing(FILE_NAME, coord.cfg.size)
+        .await?;
+    let publisher_snapshot = coord.publisher.snapshot(Some(FILE_NAME.into())).await?;
+    let publisher_tcp = agent::parse_addr(
+        publisher_snapshot
+            .tcp_addr
+            .as_ref()
+            .ok_or_else(|| "publisher seeder address unavailable".to_string())?,
+    )?;
+    if publisher_tcp.ip() != IP || publisher_tcp.port() == 0 {
+        return Err("publisher seeder must bind the fixture namespace address".into());
+    }
+    let expected_charge =
+        vtorrent_torrent::incentive::calculate_owed_for_bytes(coord.cfg.size as u64);
+    let setup = Arc::new(SetupInfo {
+        publisher_id,
+        publisher_udp,
+        receiver_id,
+        receiver_udp,
+        publisher_tcp,
+        publisher_address,
+        receiver_address,
+        listing: listing.clone(),
+        expected_charge,
+    });
+    *coord.setup.lock().unwrap_or_else(|e| e.into_inner()) = Some(setup.clone());
+    status.phase = "ready".into();
+    status.scenario = format!("{:?}", coord.cfg.scenario).to_lowercase();
+    status.expected_file = Some(listing.name.clone());
+    status.expected_sha256 = Some(listing.expected_sha256.clone());
+    status.seed_session_id = Some(listing.session_id.clone());
+    status.expected_charge = expected_charge;
+    status.listings = vec![ListingSummary {
+        name: listing.name.clone(),
+        info_hash: listing.info_hash.clone(),
+        txid: String::new(),
+        block_hash: String::new(),
+        block_height: publisher_snapshot.chain_height as u64,
+        size: listing.size,
+        expected_sha256: listing.expected_sha256.clone(),
+        session_id: listing.session_id.clone(),
+    }];
+    status.publisher_chain_height = publisher_snapshot.chain_height as u64;
+    status.chain_height = publisher_snapshot.chain_height as u64;
+    write_status(&coord.cfg, status)?;
+    Ok(())
+}
+
+async fn round_enabled(
+    coord: &Coordinator,
+    versions: [u64; 3],
+    entries: &[agent::RecordEntry],
+) -> Result<bool, String> {
+    let (publisher, receiver) = coord.snapshot_pair(Some(FILE_NAME.to_string())).await?;
+    if !coord.enabled(&publisher, &receiver, versions).await {
+        return Ok(false);
+    }
+    coord.publisher.publisher_consents_active(entries).await
+}
+
+async fn run_metadata_round(
+    coord: &Coordinator,
+    inner: &mut Inner,
+    setup: &SetupInfo,
+    status: &mut MultiStatus,
+) -> Result<u8, String> {
+    let (publisher, receiver) = coord.snapshot_pair(Some(FILE_NAME.to_string())).await?;
+    let versions = [
+        publisher.generation,
+        coord.middle.generation(),
+        receiver.generation,
+    ];
+    if !coord.enabled(&publisher, &receiver, versions).await {
+        return Ok(0);
+    }
+    let minute = inner.start.elapsed().as_secs() / 60;
+    if inner.last_round_minute == Some(minute) {
+        return Ok(0);
+    }
+    inner.last_round_minute = Some(minute);
+    inner.round += 1;
+    let round = inner.round;
+    let publisher_rate = publisher.effective_upload_rate;
+    let middle_rate = coord.middle_rate();
+    let receiver_rate = receiver.effective_download_rate;
+    let mut capacity = usize::MAX;
+    capacity = capacity.min((publisher_rate as usize).saturating_mul(3));
+    capacity = capacity.min((middle_rate as usize).saturating_mul(3));
+    capacity = capacity.min((receiver_rate as usize).saturating_mul(3));
+    let entries = coord.publisher.publisher_records(capacity).await?;
+    if entries.is_empty() {
+        return Err(FAILED.into());
+    }
+    let mut records: Vec<Record> = entries
+        .iter()
+        .map(|entry| entry.record.to_record())
+        .collect::<Result<_, _>>()?;
+    write_round_marker(&coord.cfg)?;
+    let mut hops = 0u8;
+    for hop in 0..2 {
+        if records.is_empty() {
+            return Err(FAILED.into());
+        }
+        let dest_link = if hop == 0 {
+            coord
+                .middle
+                .transport
+                .link(setup.publisher_id)
+                .ok_or(FAILED)?
+        } else {
+            coord
+                .receiver
+                .link(&coord.middle_id)
+                .await?
+                .ok_or(FAILED)?
+                .to_link()?
+        };
+        let mut receiver_frames = Receiver::new(
+            ProtocolLink(dest_link.0, dest_link.1),
+            round,
+            Instant::now(),
+        );
+        let packets = frames(round, &records);
+        if packets.is_empty() {
+            return Err(FAILED.into());
+        }
+        timeout(WINDOW, async {
+            for packet in packets {
+                let (source_rate, dest_rate) = if hop == 0 {
+                    (publisher_rate, middle_rate)
+                } else {
+                    (middle_rate, receiver_rate)
+                };
+                let rate = source_rate.min(dest_rate).max(1);
+                sleep(Duration::from_secs_f64(
+                    packet.len() as f64 * 4.0 / (3.0 * rate as f64),
+                ))
+                .await;
+                if !round_enabled(coord, versions, &entries).await? {
+                    return Err(STALE.to_string());
+                }
+                let (link, data) = if hop == 0 {
+                    coord.packet_pub_middle(&packet, true).await?
+                } else {
+                    coord.packet_middle_recv(&packet, true).await?
+                };
+                receiver_frames.push(ProtocolLink(link.0, link.1), Instant::now(), &data);
+            }
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|_| FAILED.to_string())??;
+        if !receiver_frames.done() {
+            return Err(FAILED.into());
+        }
+        let finished = receiver_frames.finish();
+        if hop == 0 {
+            let middle_keys = canonical(&coord.middle.state).await;
+            records = finished
+                .into_iter()
+                .filter(|record| middle_keys.iter().any(|key| key.matches(record)))
+                .collect();
+            if records.is_empty() {
+                return Err(FAILED.into());
+            }
+        } else {
+            if !round_enabled(coord, versions, &entries).await? {
+                return Err(STALE.into());
+            }
+            let dto = finished
+                .iter()
+                .map(agent::RecordDto::from_record)
+                .collect::<Vec<_>>();
+            if coord.receiver.insert_verified(&dto, versions[2]).await? == 0 {
+                return Err(STALE.into());
+            }
+        }
+        hops += 1;
+    }
+    let _ = status;
+    Ok(hops)
+}
+
+async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<(), String> {
+    match setup_and_ready(coord, status).await {
+        Ok(()) => {}
+        Err(_) if coord.stop.is_cancelled() => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let setup = coord.setup().ok_or(OFF)?;
+    loop {
+        if coord.stop.is_cancelled() {
+            return Ok(());
+        }
+        let mut inner = coord.inner.lock().await;
+        let (publisher, receiver) = match coord.snapshot_pair(Some(FILE_NAME.to_string())).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                if inner.progress.settlement_confirmed
+                    || (coord.cfg.scenario == Scenario::Withdraw && status.withdrawal_verified)
+                {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+        };
+        refresh_status(status, coord, &inner, &publisher, &receiver, &setup)?;
+        if !publisher.mempool.is_empty() {
+            coord
+                .mine_on(agent::Role::Publisher, &setup.publisher_address, COIN, true)
+                .await?;
+            write_status(&coord.cfg, status)?;
+            drop(inner);
+            tokio::select! {
+                _ = coord.stop.cancelled() => return Ok(()),
+                _ = sleep(Duration::from_millis(150)) => {}
+            }
+            continue;
+        }
+        if !inner.progress.announced {
+            if let Some(seed) = publisher
+                .seeds
+                .iter()
+                .find(|seed| seed.listing.info_hash == setup.listing.info_hash)
+            {
+                if !seed.listing.txid.is_empty() {
+                    let key = Key {
+                        block: parse_identity(&seed.listing.block_hash)?,
+                        tx: parse_identity(&seed.listing.txid)?,
+                        hash: parse_hash(&seed.listing.info_hash)?,
+                        size: setup.listing.size,
+                    };
+                    inner.target_key = Some(key);
+                    inner.progress.announced = true;
+                    if let Some(listing) = status.listings.first_mut() {
+                        listing.txid = seed.listing.txid.clone();
+                        listing.block_hash = seed.listing.block_hash.clone();
+                        listing.block_height = publisher.chain_height as u64;
+                    }
+                }
+            }
+        }
+        if inner.progress.announced && !inner.progress.round_attempted {
+            let shared = publisher
+                .seeds
+                .iter()
+                .filter(|seed| seed.enabled && seed.listing.info_hash == setup.listing.info_hash)
+                .count();
+            if publisher.settings.share
+                && shared > 0
+                && receiver.settings.find
+                && receiver.inbound_seeding
+            {
+                inner.progress.round_attempted = true;
+                let result = run_metadata_round(coord, &mut inner, &setup, status).await;
+                let _ = std::fs::remove_file(coord.cfg.status.with_extension("round-active"));
+                match result {
+                    Ok(hops) => {
+                        inner.progress.round_done = true;
+                        inner.progress.metadata_hops = hops;
+                        status.round_done = true;
+                        status.metadata_round_completed = hops == 2;
+                        status.metadata_hops = hops;
+                    }
+                    Err(error) if error == STALE && coord.cfg.scenario == Scenario::Withdraw => {
+                        inner.progress.round_cancelled = true;
+                        inner.progress.round_done = true;
+                        inner.progress.metadata_hops = 0;
+                        status.round_done = true;
+                        status.round_cancelled = true;
+                        status.metadata_hops = 0;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if coord.cfg.scenario == Scenario::Withdraw
+            && status.round_cancelled
+            && !status.withdrawal_verified
+            && status.shared_seeds == 0
+        {
+            let receiver_has_session = receiver
+                .sessions
+                .iter()
+                .any(|session| session.info_hash == setup.listing.info_hash);
+            if !receiver.verified.is_empty() || receiver_has_session {
+                return Err("fixture withdrawal left evidence or a session".into());
+            }
+            status.withdrawal_verified = true;
+            status.phase = "withdrawn".into();
+        }
+        if inner.progress.round_done
+            && !inner.progress.round_cancelled
+            && !inner.progress.settlement_confirmed
+        {
+            let matching = receiver
+                .sessions
+                .iter()
+                .find(|session| session.info_hash == setup.listing.info_hash);
+            let ready = status.receiver_exact && matching.is_some_and(|session| session.seeding);
+            if ready {
+                if !inner.progress.settlement_requested {
+                    coord
+                        .receiver
+                        .retry_settlement(&setup.listing.info_hash)
+                        .await?;
+                    inner.progress.settlement_requested = true;
+                }
+                if inner.progress.settlement_txid.is_none() && inner.progress.settlement_blocks == 0
+                {
+                    let publisher_script = vtorrent_wallet::tx_builder::output_script_for_address(
+                        &setup.publisher_address,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    let publisher_script = hex::encode(publisher_script);
+                    let mut found = None;
+                    for tx in &receiver.mempool {
+                        let paid: u64 = tx
+                            .outputs
+                            .iter()
+                            .filter(|output| output.script == publisher_script)
+                            .map(|output| output.value)
+                            .sum();
+                        if paid == setup.expected_charge && paid > 0 {
+                            found = Some(tx.txid.clone());
+                            break;
+                        }
+                    }
+                    if let Some(txid) = found {
+                        let parsed = parse_identity(&txid)?;
+                        coord
+                            .mine_on(agent::Role::Receiver, &setup.receiver_address, COIN, true)
+                            .await?;
+                        inner.progress.settlement_txid = Some(parsed);
+                        inner.progress.settlement_blocks = 1;
+                        status.settlement_txid = Some(txid);
+                    }
+                } else if inner.progress.settlement_txid.is_some()
+                    && inner.progress.settlement_blocks < 5
+                {
+                    coord
+                        .mine_on(agent::Role::Receiver, &setup.receiver_address, COIN, false)
+                        .await?;
+                    inner.progress.settlement_blocks += 1;
+                } else if inner.progress.settlement_blocks == 5
+                    && inner.progress.settlement_pending_since.is_none()
+                {
+                    inner.progress.settlement_pending_since = Some(Instant::now());
+                } else if inner.progress.settlement_blocks == 5
+                    && inner
+                        .progress
+                        .settlement_pending_since
+                        .is_some_and(|since| since.elapsed() >= Duration::from_secs(6))
+                {
+                    coord
+                        .mine_on(agent::Role::Receiver, &setup.receiver_address, COIN, false)
+                        .await?;
+                    inner.progress.settlement_blocks += 1;
+                }
+                if let (Some(txid), Some(session)) = (inner.progress.settlement_txid, matching) {
+                    let expected_txid = hex::encode(txid);
+                    if let Some(account) = session
+                        .incentive_accounts
+                        .iter()
+                        .find(|account| account.address == setup.publisher_address)
+                    {
+                        if account.last_confirmed_payment.as_deref() == Some(&expected_txid) {
+                            if account.total_paid_satoshis != setup.expected_charge
+                                || account.unpaid_satoshis != 0
+                                || account.pending_payment
+                            {
+                                return Err(format!(
+                                    "fixture settlement account mismatch: paid={} unpaid={} pending={}",
+                                    account.total_paid_satoshis,
+                                    account.unpaid_satoshis,
+                                    account.pending_payment
+                                ));
+                            }
+                            inner.progress.settlement_confirmed = true;
+                            status.settlement_confirmed = true;
+                            status.settlement_txid = Some(expected_txid);
+                            status.ledger_emitted_total = receiver.ledger_emitted_total;
+                        }
+                    }
+                }
+            }
+        }
+        if inner.progress.settlement_confirmed {
+            status.phase = "complete".into();
+        } else if coord.cfg.scenario == Scenario::Withdraw && status.withdrawal_verified {
+            status.phase = "withdrawn".into();
+        } else if status.receiver_session_id.is_some() {
+            status.phase = "active".into();
+        } else if status.shared_seeds > 0 {
+            status.phase = "sharing".into();
+        } else if status.phase != "ready" {
+            status.phase = "ready".into();
+        }
+        write_status(&coord.cfg, status)?;
+        drop(inner);
+        tokio::select! {
+            _ = coord.stop.cancelled() => return Ok(()),
+            _ = sleep(Duration::from_millis(150)) => {}
+        }
+    }
+}
+
+async fn monitor(coord: Arc<Coordinator>) -> Result<(), String> {
+    let mut status = MultiStatus {
+        scenario: format!("{:?}", coord.cfg.scenario).to_lowercase(),
+        coordinator_pid: process::id(),
+        ..Default::default()
+    };
+    let result = monitor_inner(&coord, &mut status).await;
+    if let Err(error) = &result {
+        if !coord.stop.is_cancelled() {
+            status.phase = "error".into();
+            status.error = Some(error.clone());
+            let _ = write_status(&coord.cfg, &status);
+        }
+    }
+    result
+}
+
+async fn control(
+    coord: &Coordinator,
+    from: usize,
+    to: usize,
+    frame: Frame,
+    until: Instant,
+) -> Result<Message, String> {
+    let bytes = frame.encode();
+    let (link, data) = match (from, to) {
+        (2, 1) => coord.packet_recv_middle(&bytes, false).await?,
+        (1, 0) => coord.packet_middle_pub(&bytes, false).await?,
+        (0, 1) => coord.packet_pub_middle(&bytes, false).await?,
+        (1, 2) => coord.packet_middle_recv(&bytes, false).await?,
+        (2, 0) => coord.packet_recv_pub(&bytes, false).await?,
+        (0, 2) => coord.packet_pub_recv(&bytes, false).await?,
+        _ => return Err(FAILED.into()),
+    };
+    let pending = Pending {
+        link: ProtocolLink(link.0, link.1),
+        request: frame.request,
+        until,
+    };
+    let reply = Frame::decode(&data).ok_or(FAILED)?;
+    if !pending.matches(Instant::now(), ProtocolLink(link.0, link.1), reply) {
+        return Err(FAILED.into());
+    }
+    Ok(reply.message)
+}
+
+impl Coordinator {
+    async fn check_enabled(&self, versions: [u64; 3]) -> Result<bool, String> {
+        let (publisher, receiver) = self.snapshot_pair(Some(FILE_NAME.to_string())).await?;
+        Ok(self.enabled(&publisher, &receiver, versions).await)
+    }
+    async fn introduce_locked(
+        &self,
+        inner: &mut Inner,
+        role: agent::Role,
+        session: &str,
+        grant: Grant,
+    ) -> Result<agent::CoordinatorReply, String> {
+        if role != agent::Role::Receiver || self.stop.is_cancelled() {
+            return Err(OFF.into());
+        }
+        let setup = self.setup().ok_or(OFF)?;
+        let key = grant.key;
+        if setup.listing.info_hash != hex::encode(key.hash) || setup.listing.size != key.size {
+            return Err(STALE.into());
+        }
+        let (publisher, receiver) = self.snapshot_pair(Some(FILE_NAME.to_string())).await?;
+        let versions = [
+            publisher.generation,
+            self.middle.generation(),
+            receiver.generation,
+        ];
+        if !self.enabled(&publisher, &receiver, versions).await {
+            return Err(STALE.into());
+        }
+        self.receiver
+            .receiver_check(grant, receiver.generation, session)
+            .await?;
+        let until = Instant::now() + WINDOW;
+        let key_dto = agent::KeyDto::from_key(key);
+        let request = Request {
+            listing: key.tx,
+            nonce: rand::random(),
+        };
+        let frame = |message| Frame { request, message };
+        if !inner.budgets[2].admit(Instant::now(), self.middle_id, request) {
+            return Err(FAILED.into());
+        }
+        if control(self, 2, 1, frame(Message::Request), until).await? != Message::Request {
+            return Err(FAILED.into());
+        }
+        if !inner.budgets[1].admit(Instant::now(), setup.receiver_id, request)
+            || !canonical(&self.middle.state).await.contains(&key)
+            || !self.check_enabled(versions).await?
+        {
+            return Err(FAILED.into());
+        }
+        let forward = frame(Message::Forward(setup.receiver_id));
+        let Message::Forward(requester) = control(self, 1, 0, forward, until).await? else {
+            return Err(FAILED.into());
+        };
+        if requester != setup.receiver_id
+            || !inner.budgets[0].admit(Instant::now(), self.middle_id, request)
+            || !self.publisher.canonical_has(key).await?
+        {
+            return Err(FAILED.into());
+        }
+        let publisher_session = self
+            .publisher
+            .publisher_consent_for(key_dto.clone())
+            .await?;
+        if !self.check_enabled(versions).await? {
+            return Err(STALE.into());
+        }
+        let candidate = Message::Candidate(setup.publisher_id, setup.publisher_udp);
+        let offer = control(self, 0, 1, frame(candidate), until).await?;
+        if offer != candidate
+            || self
+                .middle
+                .transport
+                .link(setup.publisher_id)
+                .and_then(|link| self.middle.transport.observed(link))
+                != Some(setup.publisher_udp)
+            || !self.check_enabled(versions).await?
+        {
+            return Err(FAILED.into());
+        }
+        let _ = self
+            .publisher
+            .publisher_consent_for(key_dto.clone())
+            .await?;
+        if control(self, 1, 2, frame(offer), until).await? != candidate {
+            return Err(FAILED.into());
+        }
+        self.receiver
+            .receiver_check(grant, receiver.generation, session)
+            .await?;
+        let _ = self
+            .publisher
+            .publisher_consent_for(key_dto.clone())
+            .await?;
+        if !self.check_enabled(versions).await? {
+            return Err(STALE.into());
+        }
+        let existing = self.receiver.link(&setup.publisher_id).await?;
+        if existing.is_none() {
+            self.receiver
+                .connect(&setup.publisher_id, setup.publisher_udp)
+                .await?;
+        }
+        self.wait_agent_link(
+            &self.receiver,
+            &setup.publisher_id,
+            setup.publisher_udp,
+            until,
+        )
+        .await?;
+        self.wait_agent_link(
+            &self.publisher,
+            &setup.receiver_id,
+            setup.receiver_udp,
+            until,
+        )
+        .await?;
+        let _ = self
+            .publisher
+            .publisher_consent_for(key_dto.clone())
+            .await?;
+        if !self.check_enabled(versions).await? {
+            return Err(STALE.into());
+        }
+        let nonce = rand::random();
+        let challenge = Message::Challenge(nonce);
+        if control(self, 2, 0, frame(challenge), until).await? != challenge
+            || self.publisher.link(&setup.receiver_id).await?.is_none()
+            || self
+                .publisher
+                .publisher_consent_for(key_dto.clone())
+                .await
+                .is_err()
+            || !self.check_enabled(versions).await?
+        {
+            return Err(STALE.into());
+        }
+        let confirm = Message::Confirm(nonce, setup.publisher_tcp.port());
+        if control(self, 0, 2, frame(confirm), until).await? != confirm
+            || setup.publisher_tcp.ip() != setup.publisher_udp.ip()
+        {
+            return Err(FAILED.into());
+        }
+        let receiver_link = self
+            .receiver
+            .link(&setup.publisher_id)
+            .await?
+            .ok_or(FAILED)?
+            .to_link()?;
+        if self.receiver.observed(&receiver_link).await? != Some(setup.publisher_udp) {
+            return Err(FAILED.into());
+        }
+        self.receiver
+            .receiver_check(grant, receiver.generation, session)
+            .await?;
+        let _ = self.publisher.publisher_consent_for(key_dto).await?;
+        if !self.check_enabled(versions).await? {
+            return Err(STALE.into());
+        }
+        inner.intros.insert(
+            session.to_owned(),
+            IntroRecord {
+                versions,
+                key,
+                publisher_session,
+                seed_id: setup.publisher_id,
+                seed_udp: setup.publisher_udp,
+                seed_tcp: setup.publisher_tcp,
+                receiver_udp: setup.receiver_udp,
+            },
+        );
+        inner.intros_completed += 1;
+        inner.direct_link_observed = true;
+        Ok(agent::CoordinatorReply::Introduction {
+            seed_id: hex::encode(setup.publisher_id),
+            seed_udp_addr: setup.publisher_udp.to_string(),
+            seed_tcp_addr: setup.publisher_tcp.to_string(),
+            hash: hex::encode(key.hash),
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn eligibility_locked(
+        &self,
+        inner: &mut Inner,
+        role: agent::Role,
+        session: &str,
+        grant: Grant,
+        key: Key,
+        seed_id: [u8; 32],
+        seed_udp: SocketAddr,
+        seed_tcp: SocketAddr,
+    ) -> bool {
+        if role != agent::Role::Receiver || self.stop.is_cancelled() {
+            return false;
+        }
+        let Some(setup) = self.setup() else {
+            return false;
+        };
+        let Some(intro) = inner.intros.get(session) else {
+            return false;
+        };
+        if intro.key != key
+            || grant.key != key
+            || intro.seed_id != seed_id
+            || intro.seed_udp != seed_udp
+            || intro.seed_tcp != seed_tcp
+            || seed_id != setup.publisher_id
+            || seed_udp != setup.publisher_udp
+            || seed_tcp != setup.publisher_tcp
+            || setup.listing.info_hash != hex::encode(key.hash)
+            || setup.listing.size != key.size
+            || intro.receiver_udp != setup.receiver_udp
+        {
+            return false;
+        }
+        let versions = intro.versions;
+        let Ok((publisher, receiver)) = self.snapshot_pair(Some(FILE_NAME.to_string())).await
+        else {
+            return false;
+        };
+        if !self.enabled(&publisher, &receiver, versions).await {
+            return false;
+        }
+        if self
+            .receiver
+            .receiver_check(grant, receiver.generation, session)
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        let Ok(consent_session) = self
+            .publisher
+            .publisher_consent_for(agent::KeyDto::from_key(key))
+            .await
+        else {
+            return false;
+        };
+        if consent_session != intro.publisher_session {
+            return false;
+        }
+        let Ok(Some(publisher_link)) = self.publisher.link(&setup.receiver_id).await else {
+            return false;
+        };
+        let Ok(publisher_link) = publisher_link.to_link() else {
+            return false;
+        };
+        if self
+            .publisher
+            .observed(&publisher_link)
+            .await
+            .ok()
+            .flatten()
+            != Some(setup.receiver_udp)
+        {
+            return false;
+        }
+        let Ok(Some(receiver_link)) = self.receiver.link(&setup.publisher_id).await else {
+            return false;
+        };
+        let Ok(receiver_link) = receiver_link.to_link() else {
+            return false;
+        };
+        self.receiver.observed(&receiver_link).await.ok().flatten() == Some(setup.publisher_udp)
+    }
+}
+
+async fn handle_coordinator_request(
+    coord: &Coordinator,
+    request: agent::CoordinatorRequest,
+) -> agent::CoordinatorReply {
+    match request {
+        agent::CoordinatorRequest::Introduce {
+            role,
+            session,
+            grant,
+        } => {
+            let Ok(grant) = grant.to_grant() else {
+                return agent::CoordinatorReply::Error {
+                    error: FAILED.into(),
+                };
+            };
+            let mut inner = coord.inner.lock().await;
+            match coord
+                .introduce_locked(&mut inner, role, &session, grant)
+                .await
+            {
+                Ok(reply) => reply,
+                Err(error) => agent::CoordinatorReply::Error { error },
+            }
+        }
+        agent::CoordinatorRequest::Eligibility {
+            role,
+            session,
+            grant,
+            key,
+            seed_id,
+            seed_udp_addr,
+            seed_tcp_addr,
+        } => {
+            let Ok(grant) = grant.to_grant() else {
+                return agent::CoordinatorReply::Eligible { allowed: false };
+            };
+            let Ok(key) = key.to_key() else {
+                return agent::CoordinatorReply::Eligible { allowed: false };
+            };
+            let (Ok(seed_id), Ok(seed_udp), Ok(seed_tcp)) = (
+                parse_identity(&seed_id),
+                agent::parse_addr(&seed_udp_addr),
+                agent::parse_addr(&seed_tcp_addr),
+            ) else {
+                return agent::CoordinatorReply::Eligible { allowed: false };
+            };
+            let mut inner = coord.inner.lock().await;
+            let allowed = coord
+                .eligibility_locked(
+                    &mut inner, role, &session, grant, key, seed_id, seed_udp, seed_tcp,
+                )
+                .await;
+            agent::CoordinatorReply::Eligible { allowed }
+        }
+    }
+}
+
+async fn serve_rpc(listener: UnixListener, coord: Arc<Coordinator>) {
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        let accepted = tokio::select! {
+            biased;
+            _ = coord.stop.cancelled() => break,
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+            result = listener.accept() => result,
+        };
+        let Ok((stream, _)) = accepted else {
+            break;
+        };
+        let coord = coord.clone();
+        connections.spawn(async move {
+            let (read, mut write) = stream.into_split();
+            let mut reader = BufReader::new(read);
+            let Ok(request) =
+                agent::read_json_line::<_, agent::CoordinatorRequest>(&mut reader).await
+            else {
+                return;
+            };
+            let reply = handle_coordinator_request(&coord, request).await;
+            let _ = agent::write_json_line(&mut write, &reply).await;
+        });
+    }
+    connections.abort_all();
+    while connections.join_next().await.is_some() {}
+}
+
+pub async fn run(config_path: &Path) -> Result<(), String> {
+    let (cfg, root) = load_config(config_path)?;
+    vtorrent_torrent::dht::set_dht_enabled(false);
+    vtorrent_torrent::tracker::set_allow_private_tracker_targets(false);
+    let mut node = Node::new(NodeConfig {
+        testnet: true,
+        isolated: true,
+        bootstrap_enabled: false,
+        use_dht: false,
+        ..Default::default()
+    })
+    .map_err(|error| error.to_string())?;
+    let (inbox, status) = node.enable_discovery();
+    let socket = UdpSocket::bind((IP, 0))
+        .await
+        .map_err(|error| format!("fixture middle bind: {error}"))?;
+    node.start_discovery_fixture(socket, root.join("middle-fixture.key"))
+        .await
+        .map_err(|error| error.to_string())?;
+    let transport = status.borrow().clone().ok_or(OFF)?;
+    let middle_id = transport.id();
+    let middle_udp = transport.local_addr();
+    let mut middle_state = AppState::new();
+    middle_state.public_testnet = true;
+    middle_state.chain = Arc::new(AsyncMutex::new(
+        vtorrent_node::chain::Chain::new_regtest_fast().map_err(|error| error.to_string())?,
+    ));
+    middle_state.discovery.local().settings = MIDDLE_SETTINGS;
+    remove_stale_socket(&cfg.coordinator_socket)?;
+    let listener = UnixListener::bind(&cfg.coordinator_socket)
+        .map_err(|error| format!("coordinator socket bind: {error}"))?;
+    std::fs::set_permissions(
+        &cfg.coordinator_socket,
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .map_err(|error| error.to_string())?;
+    let stop = CancellationToken::new();
+    let coord = Arc::new(Coordinator {
+        publisher: AgentClient {
+            socket: cfg.publisher_socket.clone(),
+        },
+        receiver: AgentClient {
+            socket: cfg.receiver_socket.clone(),
+        },
+        cfg: cfg.clone(),
+        middle: Middle {
+            state: middle_state,
+            transport,
+            inbox: AsyncMutex::new(inbox),
+            node: AsyncMutex::new(node),
+        },
+        middle_id,
+        middle_udp,
+        setup: std::sync::Mutex::new(None),
+        inner: AsyncMutex::new(Inner {
+            budgets: std::array::from_fn(|_| Budget::default()),
+            intros: HashMap::new(),
+            target_key: None,
+            progress: Progress::default(),
+            round: 0,
+            last_round_minute: None,
+            intros_completed: 0,
+            direct_link_observed: false,
+            start: Instant::now(),
+        }),
+        stop: stop.clone(),
+    });
+    let server = tokio::spawn(serve_rpc(listener, coord.clone()));
+    let signal_stop = stop.clone();
+    tokio::spawn(async move {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        let mut interrupt =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+        tokio::select! {
+            _ = async {
+                if let Some(signal) = terminate.as_mut() {
+                    signal.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+            _ = async {
+                if let Some(signal) = interrupt.as_mut() {
+                    signal.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+            _ = signal_stop.cancelled() => {}
+        }
+        signal_stop.cancel();
+    });
+    let result = monitor(coord.clone()).await;
+    coord.stop.cancel();
+    server.abort();
+    let _ = server.await;
+    let _ = std::fs::remove_file(&cfg.coordinator_socket);
+    coord
+        .middle
+        .node
+        .lock()
+        .await
+        .stop_discovery_fixture()
+        .await;
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinator_requires_loopback_only_namespace() {
+        let devices = "Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n    lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
+        let routes = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n";
+        assert!(isolated_network(devices, routes));
+        assert!(!isolated_network(
+            devices,
+            "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\neth0 00000000 0101A8C0 0003 0 0 0 00000000 0 0 0\n"
+        ));
+        assert!(!isolated_network(
+            &format!("{devices}  eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"),
+            routes
+        ));
+    }
+
+    #[test]
+    fn coordinator_config_rejects_colliding_fixture_paths() {
+        let base = CoordinatorConfig {
+            publisher_socket: PathBuf::from("/tmp/a/p.sock"),
+            receiver_socket: PathBuf::from("/tmp/a/r.sock"),
+            coordinator_socket: PathBuf::from("/tmp/a/c.sock"),
+            status: PathBuf::from("/tmp/a/status.json"),
+            size: DEFAULT_SIZE,
+            scenario: Scenario::Default,
+        };
+        assert!(validate_config_paths(&base).is_ok());
+        for status in ["/tmp/a/p.sock", "/tmp/a/r.sock", "/tmp/a/c.sock"] {
+            let mut config = base.clone();
+            config.status = PathBuf::from(status);
+            assert!(validate_config_paths(&config).is_err());
+        }
+    }
+
+    #[test]
+    fn coordinator_config_defaults_stay_inside_fixture_bounds() {
+        assert_eq!(default_size(), 512 * 1024);
+        assert_eq!(Scenario::default(), Scenario::Default);
+        let settings = MIDDLE_SETTINGS;
+        assert!(settings.help && !settings.share && !settings.find);
+    }
+}
