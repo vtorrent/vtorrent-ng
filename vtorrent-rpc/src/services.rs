@@ -22,7 +22,7 @@ pub struct TorrentSeeder {
 
 impl TorrentSeeder {
     #[cfg(feature = "discovery-lab")]
-    pub(crate) fn listener_handle(&self) -> tokio::task::AbortHandle {
+    pub fn listener_handle(&self) -> tokio::task::AbortHandle {
         self.tasks[0].abort_handle()
     }
 

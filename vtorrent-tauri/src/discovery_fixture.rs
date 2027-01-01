@@ -1804,6 +1804,7 @@ async fn run_multi(
     };
     let mut seeder = None;
     let mut tcp_addr = None;
+    let mut listener_handle = None;
     if role == agent::Role::Publisher {
         let registry = Arc::new(SeederRegistry::new());
         let listener = match TcpListener::bind((IP, 0)).await {
@@ -1834,6 +1835,7 @@ async fn run_multi(
             false,
         ) {
             Ok(started) => {
+                listener_handle = Some(started.listener_handle());
                 *live.torrent_seeder.write().await = Some(registry);
                 live.torrent_limits.set_rates(0, cfg.slow_upload_bps);
                 seeder = Some(started);
@@ -1871,6 +1873,9 @@ async fn run_multi(
             return Err(error);
         }
     };
+    if let Some(handle) = listener_handle {
+        attachment.watch_listener(handle);
+    }
     reconcile_discovery_catalog(&live).await;
     let state = Arc::new(MultiAgent {
         live,

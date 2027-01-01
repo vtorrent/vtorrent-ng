@@ -133,9 +133,11 @@ pub(super) async fn handle_inbox(
     bytes: Vec<u8>,
     now: Instant,
 ) {
-    if runtime.transport.observed(route).is_none()
-        || fixture::charge(&runtime.state, true, false, bytes.len()).is_err()
-    {
+    if fixture::charge(&runtime.state, true, false, bytes.len()).is_err() {
+        return;
+    }
+    if runtime.transport.observed(route).is_none() {
+        runtime.note_drop("stale frame");
         return;
     }
     let Some(frame) = Frame::decode(&bytes) else {
@@ -221,6 +223,30 @@ async fn send_guarded(
         }
     })
     .await
+}
+
+async fn send_before(
+    runtime: &PeerRuntime,
+    route: Route,
+    frame: Frame,
+    stop: &CancellationToken,
+    guard: Guard,
+    until: Instant,
+) -> Result<(), String> {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Err(STALE.into()),
+        _ = sleep_until(until) => Err("Introduction timed out".into()),
+        result = send_guarded(runtime, route, frame, stop, guard) => result,
+    }
+}
+
+async fn publisher_ready(runtime: &PeerRuntime, key: Key) -> Result<ConsentDto, String> {
+    let (consent, _stop) = fixture::publisher_approval(&runtime.state, key).await?;
+    if !runtime.listener_live() || !canonical(&runtime.state).await.contains(&key) {
+        return Err(STALE.into());
+    }
+    Ok(consent)
 }
 
 async fn wait_reply(
@@ -361,6 +387,13 @@ async fn relay_forward(
         return;
     }
     let request = frame.request;
+    if !canonical(&runtime.state)
+        .await
+        .iter()
+        .any(|key| key.tx == request.listing)
+    {
+        return;
+    }
     let key = (LinkKey::new(target), request);
     let (tx, rx) = oneshot::channel();
     {
@@ -374,7 +407,7 @@ async fn relay_forward(
         request,
         message: Message::Forward(requester.0),
     };
-    if send_guarded(&runtime, target, forward, &stop, Guard::Help)
+    if send_before(&runtime, target, forward, &stop, Guard::Help, until)
         .await
         .is_err()
     {
@@ -393,7 +426,7 @@ async fn relay_forward(
     {
         return;
     }
-    let _ = send_guarded(
+    let _ = send_before(
         &runtime,
         requester,
         Frame {
@@ -402,6 +435,7 @@ async fn relay_forward(
         },
         &stop,
         Guard::Help,
+        until,
     )
     .await;
 }
@@ -438,7 +472,7 @@ async fn handle_forward(
             return;
         }
     }
-    let Ok((consent, _stop)) = fixture::publisher_approval(&runtime.state, key).await else {
+    let Ok(consent) = publisher_ready(runtime, key).await else {
         runtime.update_metrics(|metrics| metrics.consent_denials += 1);
         return;
     };
@@ -455,8 +489,8 @@ async fn handle_forward(
     {
         return;
     }
-    match fixture::publisher_approval(&runtime.state, key).await {
-        Ok((current, _)) if current == consent => {}
+    match publisher_ready(runtime, key).await {
+        Ok(current) if current == consent => {}
         _ => {
             runtime.update_metrics(|metrics| metrics.consent_denials += 1);
             return;
@@ -487,12 +521,13 @@ async fn handle_forward(
         request: frame.request,
         message: Message::Candidate(own, runtime.transport.local_addr()),
     };
-    if send_guarded(
+    if send_before(
         runtime,
         route,
         candidate,
         &runtime.stop,
         Guard::Publisher(consent),
+        until,
     )
     .await
     .is_err()
@@ -535,8 +570,8 @@ async fn handle_challenge(
     let Some(tcp) = runtime.tcp_addr else {
         return;
     };
-    match fixture::publisher_approval(&runtime.state, pending.key).await {
-        Ok((current, _)) if current == pending.consent => {}
+    match publisher_ready(runtime, pending.key).await {
+        Ok(current) if current == pending.consent && Instant::now() < pending.deadline => {}
         _ => {
             runtime.update_metrics(|metrics| metrics.consent_denials += 1);
             return;
@@ -545,17 +580,20 @@ async fn handle_challenge(
     if tcp.ip() != runtime.transport.local_addr().ip() || tcp.port() == 0 {
         return;
     }
+    let confirmed_now = Instant::now();
     let confirmed = ConfirmedIntro {
         direct: route,
         consent: pending.consent.clone(),
         key: pending.key,
         challenge: nonce,
         port: tcp.port(),
-        expires: now + runtime.timing.confirmed,
+        expires: confirmed_now + runtime.timing.confirmed,
     };
     {
         let mut state = runtime.intro.lock().unwrap();
-        state.seed_confirmed.retain(|_, intro| now < intro.expires);
+        state
+            .seed_confirmed
+            .retain(|_, intro| confirmed_now < intro.expires);
         if state.seed_confirmed.len() >= 128 {
             if let Some(key) = state.seed_confirmed.keys().next().copied() {
                 state.seed_confirmed.remove(&key);
@@ -569,12 +607,13 @@ async fn handle_challenge(
         request: frame.request,
         message: Message::Confirm(nonce, tcp.port()),
     };
-    if send_guarded(
+    if send_before(
         runtime,
         route,
         confirm,
         &runtime.stop,
         Guard::Publisher(pending.consent),
+        pending.deadline,
     )
     .await
     .is_err()
@@ -619,13 +658,17 @@ async fn handle_recheck(runtime: &Arc<PeerRuntime>, route: Route, frame: Frame, 
     let Some(tcp) = runtime.tcp_addr else {
         return;
     };
-    match fixture::publisher_approval(&runtime.state, confirmed.key).await {
-        Ok((current, _)) if current == confirmed.consent => {}
+    match publisher_ready(runtime, confirmed.key).await {
+        Ok(current) if current == confirmed.consent && Instant::now() < confirmed.expires => {}
         _ => {
             runtime.update_metrics(|metrics| metrics.consent_denials += 1);
             runtime.intro.lock().unwrap().seed_confirmed.remove(&key);
             return;
         }
+    }
+    if Instant::now() >= confirmed.expires {
+        runtime.intro.lock().unwrap().seed_confirmed.remove(&key);
+        return;
     }
     if tcp.port() != confirmed.port {
         runtime.intro.lock().unwrap().seed_confirmed.remove(&key);
@@ -635,12 +678,13 @@ async fn handle_recheck(runtime: &Arc<PeerRuntime>, route: Route, frame: Frame, 
         request: frame.request,
         message: Message::Allow(confirmed.challenge, confirmed.port),
     };
-    if send_guarded(
+    if send_before(
         runtime,
         route,
         allow,
         &runtime.stop,
         Guard::Publisher(confirmed.consent),
+        confirmed.expires,
     )
     .await
     .is_err()
@@ -691,7 +735,7 @@ impl PeerRuntime {
             intro.candidate_wait.insert(key, tx);
         }
         self.update_metrics(|metrics| metrics.introduction_attempts += 1);
-        if send_guarded(
+        if send_before(
             self,
             via,
             Frame {
@@ -700,6 +744,7 @@ impl PeerRuntime {
             },
             &stop,
             Guard::Find,
+            until,
         )
         .await
         .is_err()
@@ -737,6 +782,9 @@ impl PeerRuntime {
             return Err("Introduction timed out".into());
         }
         receiver_check(self, state, session, grant).await?;
+        if Instant::now() >= until {
+            return Err("Introduction timed out".into());
+        }
         let mut opened = false;
         if self.transport.link(seed_id).is_none() {
             let connect = self.transport.connect(seed_id, seed_udp);
@@ -796,7 +844,7 @@ impl PeerRuntime {
             }
             intro.confirm_wait.insert(key, tx);
         }
-        if send_guarded(
+        if send_before(
             self,
             direct,
             Frame {
@@ -805,6 +853,7 @@ impl PeerRuntime {
             },
             &stop,
             Guard::Find,
+            until,
         )
         .await
         .is_err()
@@ -832,6 +881,9 @@ impl PeerRuntime {
             return Err(FAILED.into());
         }
         receiver_check(self, state, session, grant).await?;
+        if Instant::now() >= until {
+            return Err("Introduction timed out".into());
+        }
         self.update_metrics(|metrics| {
             metrics.introductions += 1;
             metrics.direct_link_observed = true;
@@ -920,7 +972,8 @@ impl PeerRuntime {
                     }
                     intro.allow_wait.insert(key, tx);
                 }
-                if send_guarded(
+                let recheck_until = Instant::now() + runtime.timing.recheck;
+                if send_before(
                     &runtime,
                     direct,
                     Frame {
@@ -929,6 +982,7 @@ impl PeerRuntime {
                     },
                     &stop,
                     Guard::Find,
+                    recheck_until,
                 )
                 .await
                 .is_err()
@@ -936,15 +990,8 @@ impl PeerRuntime {
                     runtime.intro.lock().unwrap().allow_wait.remove(&key);
                     return false;
                 }
-                let reply = await_reply(
-                    &runtime,
-                    ReplyKind::Allow,
-                    key,
-                    rx,
-                    Instant::now() + runtime.timing.recheck,
-                    &stop,
-                )
-                .await;
+                let reply =
+                    await_reply(&runtime, ReplyKind::Allow, key, rx, recheck_until, &stop).await;
                 matches!(
                     reply,
                     Ok(frame)

@@ -8,7 +8,9 @@ use super::super::{
 pub(super) const TAG: &[u8; 4] = b"BMT1";
 use super::runtime::{fixture_barrier, PeerRuntime, PeerTiming};
 use std::collections::VecDeque;
+use std::future::{poll_fn, Future};
 use std::sync::Arc;
+use std::task::Poll;
 use tokio::task::JoinSet;
 use tokio::time::{Duration, Instant};
 
@@ -16,6 +18,7 @@ struct ActiveRound {
     round: u64,
     target: vtorrent_node::node::discovery::Link,
     packets: VecDeque<Vec<u8>>,
+    records: Vec<Record>,
     consents: Vec<agent::ConsentDto>,
     next_at: Instant,
     started: Instant,
@@ -101,60 +104,50 @@ pub(super) fn next_deadline(
 }
 
 pub(super) async fn poll(runtime: &Arc<PeerRuntime>, state: &mut MetadataState, now: Instant) {
-    if let Some(active) = state.active.as_mut() {
+    if let Some(mut active) = state.active.take() {
         if now < active.next_at {
+            state.active = Some(active);
             return;
         }
         let settings = runtime.state.discovery.local().settings;
         let good = settings.share
             && !runtime.state.discovery.suspended()
             && runtime.state.discovery.generation() == active.generation
+            && runtime.listener_live()
             && fixture::agent_publisher_consents_active(&runtime.state, &active.consents)
                 .unwrap_or(false);
         if !good {
-            let round = active.round;
-            state.active = None;
-            runtime.update_metrics(|metrics| {
-                metrics.round = round;
-                metrics.round_done = true;
-                metrics.round_cancelled = true;
-            });
+            finish_round(runtime, active.round, true);
             return;
         }
         let Some(packet) = active.packets.pop_front() else {
-            let round = active.round;
-            state.active = None;
-            runtime.update_metrics(|metrics| {
-                metrics.round = round;
-                metrics.round_done = true;
-                metrics.round_cancelled = false;
-            });
+            finish_round(runtime, active.round, false);
             return;
         };
-        let len = packet.len();
-        if fixture::charge(&runtime.state, false, true, len).is_err() {
-            let round = active.round;
-            state.active = None;
-            runtime.update_metrics(|metrics| {
-                metrics.round = round;
-                metrics.round_done = true;
-                metrics.round_cancelled = true;
-            });
+        let slot = packet.get(13).copied().unwrap_or(0) as usize;
+        let keys = super::super::batches::cache::canonical(&runtime.state).await;
+        if runtime.stop.is_cancelled()
+            || !active
+                .records
+                .get(slot)
+                .is_some_and(|record| keys.iter().any(|key| key.matches(record)))
+        {
+            finish_round(runtime, active.round, true);
             return;
         }
-        if runtime
-            .transport
-            .send(active.target, &packet)
+        let len = packet.len();
+        if fixture::charge(&runtime.state, false, true, len).is_err()
+            || send_publisher(
+                runtime,
+                active.target,
+                &packet,
+                &active.consents,
+                active.generation,
+            )
             .await
             .is_err()
         {
-            let round = active.round;
-            state.active = None;
-            runtime.update_metrics(|metrics| {
-                metrics.round = round;
-                metrics.round_done = true;
-                metrics.round_cancelled = true;
-            });
+            finish_round(runtime, active.round, true);
             return;
         }
         let rate = fixture::rate(&runtime.state, false, settings).max(1) as f64;
@@ -170,8 +163,8 @@ pub(super) async fn poll(runtime: &Arc<PeerRuntime>, state: &mut MetadataState, 
                 metrics.round_cancelled = false;
             }
         });
-        if empty {
-            state.active = None;
+        if !empty {
+            state.active = Some(active);
         }
         return;
     }
@@ -212,6 +205,7 @@ pub(super) async fn poll(runtime: &Arc<PeerRuntime>, state: &mut MetadataState, 
         round,
         target,
         packets: packets.into_iter().collect(),
+        records,
         consents,
         next_at: started,
         started,
@@ -230,6 +224,7 @@ pub(super) async fn poll(runtime: &Arc<PeerRuntime>, state: &mut MetadataState, 
         share
             && !suspended
             && current == generation
+            && runtime.listener_live()
             && fixture::agent_publisher_consents_active(&runtime.state, &active.consents)
                 .unwrap_or(false)
     };
@@ -248,13 +243,73 @@ pub(super) async fn poll(runtime: &Arc<PeerRuntime>, state: &mut MetadataState, 
             state.active = Some(active);
         }
         Ok(false) | Err(_) => {
-            runtime.update_metrics(|metrics| {
-                metrics.round = round;
-                metrics.round_done = true;
-                metrics.round_cancelled = true;
-            });
+            finish_round(runtime, round, true);
         }
     }
+}
+
+fn finish_round(runtime: &PeerRuntime, round: u64, cancelled: bool) {
+    runtime.update_metrics(|metrics| {
+        metrics.round = round;
+        metrics.round_done = true;
+        metrics.round_cancelled = cancelled;
+    });
+}
+
+async fn send_publisher(
+    runtime: &PeerRuntime,
+    target: vtorrent_node::node::discovery::Link,
+    packet: &[u8],
+    consents: &[agent::ConsentDto],
+    generation: u64,
+) -> Result<(), String> {
+    let mut send = std::pin::pin!(runtime.transport.send(target, packet));
+    poll_fn(|cx| {
+        if runtime.stop.is_cancelled() || runtime.transport.observed(target).is_none() {
+            return Poll::Ready(Err("stale".into()));
+        }
+        let local = runtime.state.discovery.local();
+        let allowed = local.settings.share
+            && !local.suspended
+            && local.generation == generation
+            && runtime.listener_live()
+            && consents
+                .iter()
+                .all(|consent| fixture::approval_active(&local, consent));
+        if !allowed {
+            return Poll::Ready(Err("stale".into()));
+        }
+        match send.as_mut().poll(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
+            Poll::Ready(Err(_)) => Poll::Ready(Err("send".into())),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+
+async fn send_forward(
+    runtime: &PeerRuntime,
+    target: vtorrent_node::node::discovery::Link,
+    packet: &[u8],
+    generation: u64,
+) -> Result<(), String> {
+    let mut send = std::pin::pin!(runtime.transport.send(target, packet));
+    poll_fn(|cx| {
+        if runtime.stop.is_cancelled() || runtime.transport.observed(target).is_none() {
+            return Poll::Ready(Err("stale".into()));
+        }
+        let local = runtime.state.discovery.local();
+        if !local.settings.help || local.suspended || local.generation != generation {
+            return Poll::Ready(Err("stale".into()));
+        }
+        match send.as_mut().poll(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
+            Poll::Ready(Err(_)) => Poll::Ready(Err("send".into())),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
 }
 
 pub(super) async fn handle_inbox(
@@ -268,11 +323,10 @@ pub(super) async fn handle_inbox(
     if !bytes.starts_with(TAG) {
         return;
     }
-    if runtime.transport.observed(route).is_none()
-        || bytes.len() < 12
-        || bytes.len() > 1200
-        || fixture::charge(&runtime.state, true, true, bytes.len()).is_err()
-    {
+    if fixture::charge(&runtime.state, true, true, bytes.len()).is_err() {
+        return;
+    }
+    if runtime.transport.observed(route).is_none() || bytes.len() < 12 || bytes.len() > 1200 {
         runtime.note_drop("stale frame");
         return;
     }
@@ -397,43 +451,62 @@ async fn forward_round(
     if packets.is_empty() {
         return;
     }
-    for packet in packets {
-        if runtime.stop.is_cancelled() {
-            return;
-        }
-        let (settings, suspended, current_generation) = {
-            let local = runtime.state.discovery.local();
-            (local.settings, local.suspended, local.generation)
-        };
-        if !settings.help
-            || suspended
-            || current_generation != generation
-            || runtime.transport.observed(target).is_none()
-        {
-            return;
-        }
-        let len = packet.len();
-        if fixture::charge(&runtime.state, false, true, len).is_err()
-            || runtime.transport.send(target, &packet).await.is_err()
-        {
-            return;
-        }
-        runtime.update_metrics(|metrics| {
-            metrics.metadata_forwarded += len as u64;
-            metrics.round = round;
-        });
-        let rate = fixture::rate(&runtime.state, false, settings).max(1) as f64;
-        let delay = Duration::from_secs_f64(len as f64 * 4.0 / (3.0 * rate));
-        tokio::select! {
-            _ = runtime.stop.cancelled() => return,
-            _ = tokio::time::sleep(delay) => {}
+    let mut packets = packets.into_iter();
+    for record in &records {
+        for _ in 0..record.raw.len().div_ceil(1024) {
+            let Some(packet) = packets.next() else {
+                return;
+            };
+            if runtime.stop.is_cancelled() {
+                return;
+            }
+            let keys = super::super::batches::cache::canonical(&runtime.state).await;
+            if !keys.iter().any(|key| key.matches(record)) {
+                return;
+            }
+            let (settings, suspended, current_generation) = {
+                let local = runtime.state.discovery.local();
+                (local.settings, local.suspended, local.generation)
+            };
+            if !settings.help
+                || suspended
+                || current_generation != generation
+                || runtime.transport.observed(target).is_none()
+            {
+                return;
+            }
+            let len = packet.len();
+            if fixture::charge(&runtime.state, false, true, len).is_err()
+                || send_forward(&runtime, target, &packet, generation)
+                    .await
+                    .is_err()
+            {
+                return;
+            }
+            runtime.update_metrics(|metrics| {
+                metrics.metadata_forwarded += len as u64;
+                metrics.round = round;
+            });
+            let rate = fixture::rate(&runtime.state, false, settings).max(1) as f64;
+            let delay = Duration::from_secs_f64(len as f64 * 4.0 / (3.0 * rate));
+            let deadline = Instant::now() + delay;
+            while Instant::now() < deadline {
+                let (help, suspended, current_generation) = {
+                    let local = runtime.state.discovery.local();
+                    (local.settings.help, local.suspended, local.generation)
+                };
+                if !help || suspended || current_generation != generation {
+                    return;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                tokio::select! {
+                    _ = runtime.stop.cancelled() => return,
+                    _ = tokio::time::sleep(remaining.min(Duration::from_millis(10))) => {}
+                }
+            }
         }
     }
-    runtime.update_metrics(|metrics| {
-        metrics.round = round;
-        metrics.round_done = true;
-        metrics.round_cancelled = false;
-    });
+    finish_round(&runtime, round, false);
 }
 
 #[cfg(test)]

@@ -210,7 +210,7 @@ impl Enrollment {
                 }
             }
         }
-        let known = |value: &String| ids.contains(&parse_id(value).unwrap());
+        let known = |value: &String| parse_id(value).is_ok_and(|id| ids.contains(&id));
         let mut initial = HashSet::new();
         for link in &self.topology.initial_links {
             if !known(link) || !initial.insert(parse_id(link)?) {
@@ -336,6 +336,13 @@ mod tests {
         local_addr.peers[0].udp_addr = local_udp();
         local_addr.peers[0].tcp_addr = None;
         assert!(local_addr.validate(&id(0), local_udp()).is_err());
+
+        let mut malformed_topology = valid();
+        malformed_topology.topology.initial_links = vec!["zz".into()];
+        assert!(malformed_topology.validate(&id(0), local_udp()).is_err());
+        malformed_topology.topology.initial_links.clear();
+        malformed_topology.topology.metadata_target = Some("zz".into());
+        assert!(malformed_topology.validate(&id(0), local_udp()).is_err());
     }
 
     fn private_dir() -> tempfile::TempDir {

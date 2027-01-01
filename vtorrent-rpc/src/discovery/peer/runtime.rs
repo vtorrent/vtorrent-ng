@@ -53,6 +53,7 @@ pub struct PeerRuntime {
     pub(super) intro: Mutex<super::introduction::IntroState>,
     pub(super) admit: tokio::sync::Mutex<()>,
     pub(super) tcp_addr: Option<SocketAddr>,
+    pub(super) listener: Mutex<Option<tokio::task::AbortHandle>>,
     start: Instant,
     live: AtomicBool,
 }
@@ -78,6 +79,10 @@ impl Drop for PeerAttachment {
 }
 
 impl PeerAttachment {
+    pub fn watch_listener(&self, handle: tokio::task::AbortHandle) {
+        *self.runtime.listener.lock().unwrap() = Some(handle);
+    }
+
     pub async fn close(&self) {
         self.stop.cancel();
         self.runtime.live.store(false, Ordering::Release);
@@ -186,6 +191,7 @@ impl PeerRuntime {
             intro: Mutex::new(super::introduction::IntroState::default()),
             admit: tokio::sync::Mutex::new(()),
             tcp_addr,
+            listener: Mutex::new(None),
             start: Instant::now(),
             live: AtomicBool::new(true),
         });
@@ -229,6 +235,17 @@ impl PeerRuntime {
 
     pub fn owns(&self, state: &AppState) -> bool {
         Arc::ptr_eq(&self.state.discovery, &state.discovery)
+    }
+
+    pub(super) fn listener_live(&self) -> bool {
+        if self.tcp_addr.is_none() {
+            return false;
+        }
+        self.listener
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|handle| !handle.is_finished())
     }
 
     pub fn metrics(&self) -> PeerMetrics {
