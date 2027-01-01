@@ -238,6 +238,8 @@ class Stage:
         scenario = self.phase
         if self.previous:
             scenario = {'recover': self.previous['listing']}
+        elif self.phase == 'interrupt':
+            scenario = {'interrupt': self.fault}
         write_json(config, dict(scenario=scenario, size=SIZE, status=str(self.status),
                                **{k+'Socket': str(v) for k, v in self.sockets.items()}))
         self.launch('coordinator', [COORD, config])
@@ -341,6 +343,7 @@ class Stage:
         assert ready['publisherSettingsShare'] and ready['receiverSettingsFind']
         assert ready['inboundSeeding'] and ready['publisherInboundSeeding']
         assert min(ready[k] for k in ['publisherSent', 'middleReceived', 'middleSent', 'received']) > 0
+        self.published_bytes = ready['publisherSent']
         pub, rec = [self.snapshot(role) for role in ROLES]
         assert pub['chainHeight'] == rec['chainHeight'] == 3
         assert pub['bestHash'] == rec['bestHash'] == listing['blockHash']
@@ -367,12 +370,17 @@ class Stage:
 
     def consent(self, traffic):
         self.proof['denials'] = []
+        self.proof['metadataBytes'] = self.published_bytes
         for attempt, (point, checks, syns) in enumerate([
+                ('forward', 0, 0), ('dispatch', 0, 0),
                 ('candidate', 0, 0), ('confirmed', 1, 0), ('fallback', 3, 1), ('payload', 6, 3)], 1):
             self.marker(point+'.release')
             paused = self.observe(point, lambda s: s['introductionAttempts'] == attempt
-                                  and s['receiverState'] == 'paused')
-            assert paused['consentDenials'] == attempt and paused['introductions'] == attempt-1
+                                  and (s['receiverState'] == 'paused' or s['dialChecks'] > checks))
+            assert paused['receiverState'] == 'paused', f'{point}: renewed approval allowed a dial'
+            if point in ('forward', 'dispatch'):
+                assert paused['publisherSent'] == self.published_bytes, f'{point}: stale candidate sent'
+            assert paused['consentDenials'] == attempt and paused['introductions'] == max(0, attempt-3)
             assert paused['dialChecks'] == checks
             assert paused['sharedSeeds'] == int(point != 'confirmed')
             assert self.proof.setdefault('session', paused['receiverSessionId']) == paused['receiverSessionId']
@@ -383,9 +391,16 @@ class Stage:
             assert shared['receiverState'] == 'paused' and shared['sessionCount'] == 1
             assert shared['introductionAttempts'] == attempt and shared['dialChecks'] == checks
             assert shared['receiverBytes'] == shared['seedUploadedBytes'] == shared['downloadFileBytes'] == 0
+            publisher_sent = self.snapshot('publisher')['sent']
+            assert publisher_sent == shared['publisherSent']
+            if point in ('forward', 'dispatch'):
+                assert publisher_sent == self.published_bytes, f'{point}: stale candidate sent'
+            else:
+                assert publisher_sent > self.published_bytes
             check_unpaid(self.snapshot('receiver'))
             traffic.verify(syns, self.port)
-            self.proof['denials'].append(dict(point=point, syns=syns, dialChecks=checks, attempt=attempt))
+            self.proof['denials'].append(dict(point=point, syns=syns, dialChecks=checks,
+                                              attempt=attempt, publisherSent=publisher_sent))
             print(f'  {point}: paused, TCP attempts {syns}, no charge')
             self.release(point+'.retry')
         self.marker('withdrawn-in-flight')
@@ -401,10 +416,11 @@ class Stage:
         try:
             self.identity(role, pid)
             signal.pidfd_send_signal(fd, signal.SIGKILL)
+            if not select.select([fd], [], [], 10)[0]:
+                raise TimeoutError('crashed process exit')
         finally:
             os.close(fd)
         self.killed = role
-        wait_for('crashed process exit', lambda: not Path(f'/proc/{pid}/exe').exists(), 10)
         if role == 'coordinator':
             assert self.processes[role].wait(timeout=5) == -signal.SIGKILL
 
@@ -419,6 +435,10 @@ class Stage:
         self.proof['partial'] = check_partial(self.download)
         check_unpaid(self.snapshot('receiver'))
         self.proof['session'] = active['receiverSessionId']
+        target = 'receiver' if self.fault == 'lock' else self.fault
+        barrier = f'{self.fault}-{self.pids[target]}'
+        if self.fault != 'coordinator':
+            self.marker(barrier+'.waiting')
         if self.fault != 'lock':
             self.crash(self.fault)
         self.release('interrupted')
@@ -427,6 +447,12 @@ class Stage:
             self.marker('locked')
             self.identity('receiver', self.pids['receiver'])
             assert not self.sockets['receiver'].exists()
+        if self.fault != 'coordinator':
+            self.release(barrier+'.release')
+            stopped = self.observe('confirmed interruption', lambda s: s['phase'] == 'interrupted', 10)
+            assert stopped['interrupted'] == self.fault and stopped[target+'Pid'] == self.pids[target]
+        self.proof['faultPid'] = self.pids[target]
+        if self.fault == 'lock':
             self.release('unlock')
             self.marker('unlocked')
             rec = self.snapshot('receiver')
@@ -463,7 +489,7 @@ class Stage:
         assert done['receiverExact'] and done['receiverSeeding'] and done['sessionCount'] == 1
         assert done['directLinkObserved'] and done['introductionConfirmed']
         assert done['introductions'] == (1 if self.previous else 4)
-        assert done['introductionAttempts'] == (1 if self.previous else 5)
+        assert done['introductionAttempts'] == (1 if self.previous else 7)
         assert done['dialChecks'] == (2 if self.previous else 10)
         assert done['paymentCount'] == 1 and done['settlementConfirmations'] == 6
         assert (self.download / NAME).read_bytes() == (self.seed / NAME).read_bytes() == EXPECTED

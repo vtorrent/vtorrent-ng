@@ -11,7 +11,7 @@ const role = process.env.VTORRENT_E2E_ROLE
 const fault = process.env.VTORRENT_E2E_FAULT
 const recovering = process.env.VTORRENT_E2E_STAGE === 'recover'
 const withdrawing = fault === 'consent'
-const points = ['candidate', 'confirmed', 'fallback', 'payload']
+const points = ['forward', 'dispatch', 'candidate', 'confirmed', 'fallback', 'payload']
 const file = name => path.join(path.dirname(statusPath), name)
 const signal = name => fs.writeFileSync(file(name), '', { flag: 'wx', mode: 0o600 })
 const wait = (name, ms = 60000) => waitForFile(file(name), ms)

@@ -3,9 +3,11 @@ use super::batches::wire::{fits, TAG};
 use super::*;
 use crate::services::TorrentSeeder;
 use std::{
+    future::{poll_fn, Future},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    task::Poll,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -95,6 +97,154 @@ fn multi_agent_publisher_consent_checks_revocation_and_key() {
     }));
     token.cancel();
     assert!(!live(dto));
+}
+
+#[cfg(test)]
+fn approved_seeds() -> (AppState, Vec<agent::ConsentDto>, Vec<Record>) {
+    let state = AppState::new();
+    let mut approvals = Vec::new();
+    let mut records = Vec::new();
+    for n in [1, 2] {
+        let key = Key {
+            block: [n; 32],
+            tx: [n + 1; 32],
+            hash: [n; 20],
+            size: 4096,
+        };
+        let consent = Consent::new(key, CancellationToken::new());
+        let session_id = format!("seed-{n}");
+        approvals.push(agent::ConsentDto {
+            key: agent::KeyDto::from_key(key),
+            session_id: session_id.clone(),
+            activation: consent.activation,
+        });
+        records.push(Record {
+            block: key.block,
+            tx: key.tx,
+            raw: vec![n; 5],
+        });
+        state.discovery.local().consent.insert(session_id, consent);
+    }
+    state.discovery.local().settings.share = true;
+    (state, approvals, records)
+}
+
+#[tokio::test]
+async fn publisher_dispatch_requires_the_frame_and_all_live_approvals() {
+    let (state, approvals, records) = approved_seeds();
+    let packet = |message| {
+        Frame {
+            request: Request {
+                listing: records[0].tx,
+                nonce: [1; 16],
+            },
+            message,
+        }
+        .encode()
+    };
+    let candidate = packet(Message::Candidate([3; 32], (IP, 1234).into()));
+    let confirm = packet(Message::Confirm([4; 16], 1234));
+    let request = packet(Message::Request);
+    let batch = frames(1, &records);
+    let mut stale = approvals.clone();
+    stale[1].activation[0] ^= 1;
+    for (bytes, expected) in [
+        (&candidate, &approvals[..0]),
+        (&candidate, &approvals[1..]),
+        (&confirm, &approvals[1..]),
+        (&confirm, &approvals[..]),
+        (&request, &approvals[..1]),
+        (&batch[0], &stale[..]),
+        (&batch[1], &approvals[..1]),
+        (&batch[0], &[approvals[1].clone(), approvals[0].clone()][..]),
+    ] {
+        assert!(
+            dispatch(&state, agent::Role::Publisher, bytes, expected, async {
+                Ok(())
+            })
+            .await
+            .is_err(),
+            "sent an unauthorized frame"
+        );
+    }
+    for bytes in [&candidate, &confirm, &batch[0]] {
+        assert!(
+            dispatch(&state, agent::Role::Receiver, bytes, &[], async { Ok(()) })
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        dispatch(&state, agent::Role::Receiver, &request, &approvals, async {
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(state.discovery.local().bytes[0], 0);
+    for bytes in [&candidate, &confirm] {
+        dispatch(
+            &state,
+            agent::Role::Publisher,
+            bytes,
+            &approvals[..1],
+            async { Ok(()) },
+        )
+        .await
+        .unwrap();
+    }
+    dispatch(&state, agent::Role::Receiver, &request, &[], async {
+        Ok(())
+    })
+    .await
+    .unwrap();
+    dispatch(
+        &state,
+        agent::Role::Publisher,
+        &batch[1],
+        &approvals,
+        async { Ok(()) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        state.discovery.local().bytes[0],
+        (candidate.len() + confirm.len() + request.len() + batch[1].len()) as u64
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn withdrawal_wakes_an_already_pending_batch_send() {
+    let (state, approvals, records) = approved_seeds();
+    let batch = frames(1, &records);
+    let started = tokio::sync::Notify::new();
+    let send = dispatch(
+        &state,
+        agent::Role::Publisher,
+        &batch[0],
+        &approvals,
+        async {
+            started.notify_one();
+            std::future::pending().await
+        },
+    );
+    let start = Instant::now();
+    let (result, ()) = timeout(Duration::from_secs(1), async {
+        tokio::join!(send, async {
+            started.notified().await;
+            let mut l = state.discovery.local();
+            let old = l.consent.remove("seed-2").unwrap();
+            old.stop.cancel();
+            l.consent.insert(
+                "seed-2".into(),
+                Consent::new(old.key, CancellationToken::new()),
+            );
+        })
+    })
+    .await
+    .expect("send stayed pending after withdrawal");
+    assert_eq!(result, Err(STALE.into()));
+    assert_eq!(start.elapsed(), Duration::ZERO);
 }
 
 #[tokio::test]
@@ -715,7 +865,16 @@ fn rate(state: &AppState, inbound: bool, settings: Settings) -> u64 {
     }
 }
 pub(super) fn charge(s: &AppState, inbound: bool, batch: bool, n: usize) -> Result<(), String> {
-    let mut l = s.discovery.local();
+    charge_locked(s, &mut s.discovery.local(), inbound, batch, n)
+}
+
+fn charge_locked(
+    s: &AppState,
+    l: &mut Local,
+    inbound: bool,
+    batch: bool,
+    n: usize,
+) -> Result<(), String> {
     let i = inbound as usize;
     let r = rate(s, inbound, l.settings);
     if !l.rates[i].take(Instant::now(), r, batch, n as u64) {
@@ -759,14 +918,31 @@ impl Network {
         from: usize,
         to: usize,
         bytes: &[u8],
-        batch: bool,
+        approvals: &[agent::ConsentDto],
     ) -> Result<(Link, Vec<u8>), String> {
         let source = &m.peers[from].io;
         let dest = &m.peers[to].io;
         let outbound = source.link(dest.id()).ok_or(FAILED)?;
         let inbound = dest.link(source.id()).ok_or(FAILED)?;
-        charge(&self.states[from], false, batch, bytes.len())?;
-        source.send(outbound, bytes).await.map_err(|_| FAILED)?;
+        if from == 0 {
+            agent_send_frame(
+                &self.states[0],
+                agent::Role::Publisher,
+                source,
+                outbound,
+                bytes,
+                approvals,
+            )
+            .await?;
+        } else {
+            charge(
+                &self.states[from],
+                false,
+                bytes.starts_with(TAG),
+                bytes.len(),
+            )?;
+            source.send(outbound, bytes).await.map_err(|_| FAILED)?;
+        }
         let data = receive(&self.states[to], &mut m.peers[to].inbox, inbound, bytes).await?;
         if m.peers[to].io.observed(inbound).is_none() {
             return Err(FAILED.into());
@@ -795,24 +971,11 @@ impl Network {
                 capacity = capacity.min(rate(s, inbound, settings) as usize * 3);
             }
         }
-        let mut records = vec![];
-        let mut tokens = vec![];
-        for key in canonical(&self.states[0]).await {
-            if records.len() == 16 {
-                break;
-            }
-            let Some((row, record, _)) = seed_record(&self.states[0], key).await else {
-                continue;
-            };
-            let l = self.states[0].discovery.local();
-            let Some(consent) = l.consent.get(&row.session_id).filter(|c| c.active(key)) else {
-                continue;
-            };
-            if fits(&mut capacity, record.raw.len()) {
-                records.push(record);
-                tokens.push(consent.stop.clone())
-            }
-        }
+        let (mut records, approvals): (Vec<_>, Vec<_>) =
+            approved_records(&self.states[0], capacity)
+                .await
+                .into_iter()
+                .unzip();
         if records.is_empty() {
             return Ok(());
         }
@@ -840,11 +1003,12 @@ impl Network {
                         p.len() as f64 * 4.0 / (3.0 * r as f64),
                     ))
                     .await;
-                    if !self.enabled(versions) || tokens.iter().any(CancellationToken::is_cancelled)
+                    if !self.enabled(versions)
+                        || !agent_publisher_consents_active(&self.states[0], &approvals)?
                     {
                         return Err(STALE.to_owned());
                     }
-                    let (link, data) = self.packet(&mut m, i, i + 1, &p, true).await?;
+                    let (link, data) = self.packet(&mut m, i, i + 1, &p, &approvals).await?;
                     rx.push(link, Instant::now(), &data);
                 }
                 Ok(())
@@ -861,6 +1025,9 @@ impl Network {
                 .filter(|record| keys.iter().any(|k| k.matches(record)))
                 .collect();
             if i == 1 && self.enabled(versions) {
+                if !agent_publisher_consents_active(&self.states[0], &approvals)? {
+                    return Err(STALE.into());
+                }
                 let l = self.states[2].discovery.local();
                 if l.generation != versions[2] {
                     return Err(STALE.into());
@@ -882,6 +1049,7 @@ impl Network {
         to: usize,
         frame: Frame,
         until: Instant,
+        approval: &agent::ConsentDto,
     ) -> Result<Message, String> {
         let Route(id, g) = m.peers[to].io.link(m.peers[from].io.id()).ok_or(FAILED)?;
         let pending = Pending {
@@ -889,7 +1057,9 @@ impl Network {
             request: frame.request,
             until,
         };
-        let (link, data) = self.packet(m, from, to, &frame.encode(), false).await?;
+        let (link, data) = self
+            .packet(m, from, to, &frame.encode(), std::slice::from_ref(approval))
+            .await?;
         let reply = Frame::decode(&data).ok_or(FAILED)?;
         if !pending.matches(Instant::now(), link, reply) {
             return Err(FAILED.into());
@@ -915,9 +1085,10 @@ impl Network {
     ) -> Result<DiscoveryPeer, String> {
         admitted(&self.mesh, |mut m, until| async move {
             let versions = self.generations();
+            let key = grant.key;
+            let (approval, consent) = publisher_approval(&self.states[0], key).await?;
             self.check(grant, versions).await?;
             let [seed, relay, down] = m.peers.each_ref().map(|p| p.io.clone());
-            let key = grant.key;
             let request = Request {
                 listing: key.tx,
                 nonce: rand::random(),
@@ -927,46 +1098,47 @@ impl Network {
                 return Err(FAILED.into());
             }
             let _introduction = self.states[2].discovery_sessions.introducing(session)?;
-            if self
-                .control(&mut m, 2, 1, frame(Message::Request), until)
-                .await?
-                != Message::Request
-            {
-                return Err(FAILED.into());
-            }
-            if !m.peers[1].budget.admit(Instant::now(), down.id(), request)
-                || !canonical(&self.states[1]).await.contains(&key)
-                || !self.enabled(versions)
-            {
-                return Err(FAILED.into());
-            }
-            let Message::Forward(requester) = self
-                .control(&mut m, 1, 0, frame(Message::Forward(down.id())), until)
-                .await?
-            else {
-                return Err(FAILED.into());
-            };
-            if requester != down.id()
-                || !m.peers[0].budget.admit(Instant::now(), relay.id(), request)
-                || !canonical(&self.states[0]).await.contains(&key)
-            {
-                return Err(FAILED.into());
-            }
-            let (row, _, _) = seed_record(&self.states[0], key).await.ok_or(STALE)?;
-            let consent = self.states[0]
-                .discovery
-                .local()
-                .consent
-                .get(&row.session_id)
-                .filter(|c| c.active(key))
-                .map(|c| c.stop.clone())
-                .ok_or(STALE)?;
-            if !self.enabled(versions) {
-                return Err(STALE.into());
-            }
             let direct = while_consented(&consent, async {
+                if self
+                    .control(&mut m, 2, 1, frame(Message::Request), until, &approval)
+                    .await?
+                    != Message::Request
+                {
+                    return Err(FAILED.into());
+                }
+                if !m.peers[1].budget.admit(Instant::now(), down.id(), request)
+                    || !canonical(&self.states[1]).await.contains(&key)
+                    || consent.is_cancelled()
+                    || !self.enabled(versions)
+                {
+                    return Err(FAILED.into());
+                }
+                let Message::Forward(requester) = self
+                    .control(
+                        &mut m,
+                        1,
+                        0,
+                        frame(Message::Forward(down.id())),
+                        until,
+                        &approval,
+                    )
+                    .await?
+                else {
+                    return Err(FAILED.into());
+                };
+                if requester != down.id()
+                    || !m.peers[0].budget.admit(Instant::now(), relay.id(), request)
+                    || !canonical(&self.states[0]).await.contains(&key)
+                {
+                    return Err(FAILED.into());
+                }
+                if consent.is_cancelled() || !self.enabled(versions) {
+                    return Err(STALE.into());
+                }
                 let candidate = Message::Candidate(seed.id(), seed.local_addr());
-                let offer = self.control(&mut m, 0, 1, frame(candidate), until).await?;
+                let offer = self
+                    .control(&mut m, 0, 1, frame(candidate), until, &approval)
+                    .await?;
                 if offer != candidate
                     || relay.observed(relay.link(seed.id()).ok_or(FAILED)?)
                         != Some(seed.local_addr())
@@ -975,7 +1147,11 @@ impl Network {
                 {
                     return Err(FAILED.into());
                 }
-                if self.control(&mut m, 1, 2, frame(offer), until).await? != candidate {
+                if self
+                    .control(&mut m, 1, 2, frame(offer), until, &approval)
+                    .await?
+                    != candidate
+                {
                     return Err(FAILED.into());
                 }
                 self.check(grant, versions).await?;
@@ -994,25 +1170,31 @@ impl Network {
                 }
                 let nonce = rand::random();
                 let challenge = Message::Challenge(nonce);
-                if self.control(&mut m, 2, 0, frame(challenge), until).await? != challenge
+                if self
+                    .control(&mut m, 2, 0, frame(challenge), until, &approval)
+                    .await?
+                    != challenge
                     || seed.link(requester).is_none()
                     || !seed_record(&self.states[0], key)
                         .await
-                        .is_some_and(|(s, _, _)| s.enabled)
+                        .is_some_and(|(s, _, _)| s.enabled && s.session_id == approval.session_id)
                     || consent.is_cancelled()
                     || !self.enabled(versions)
                 {
                     return Err(STALE.into());
                 }
                 let confirm = Message::Confirm(nonce, self.tcp.port());
-                if self.control(&mut m, 0, 2, frame(confirm), until).await? != confirm
+                if self
+                    .control(&mut m, 0, 2, frame(confirm), until, &approval)
+                    .await?
+                    != confirm
                     || down.observed(direct) != Some(seed.local_addr())
                     || self.tcp.ip() != seed.local_addr().ip()
                 {
                     return Err(FAILED.into());
                 }
                 self.check(grant, versions).await?;
-                if Instant::now() >= until {
+                if consent.is_cancelled() || Instant::now() >= until {
                     return Err(FAILED.into());
                 }
                 Ok(direct)
@@ -1060,13 +1242,83 @@ impl Network {
 
 pub async fn agent_send_frame(
     state: &AppState,
+    role: agent::Role,
     transport: &Transport,
     link: Route,
     bytes: &[u8],
-    batch: bool,
+    consents: &[agent::ConsentDto],
 ) -> Result<(), String> {
-    charge(state, false, batch, bytes.len())?;
-    transport.send(link, bytes).await.map_err(|_| FAILED.into())
+    dispatch(state, role, bytes, consents, async {
+        transport.send(link, bytes).await.map_err(|_| FAILED.into())
+    })
+    .await
+}
+
+async fn dispatch(
+    state: &AppState,
+    role: agent::Role,
+    bytes: &[u8],
+    consents: &[agent::ConsentDto],
+    send: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    if role == agent::Role::Receiver {
+        if !consents.is_empty()
+            || !matches!(
+                Frame::decode(bytes).map(|f| f.message),
+                Some(Message::Request | Message::Challenge(_))
+            )
+        {
+            return Err(STALE.into());
+        }
+        charge(state, false, false, bytes.len())?;
+        return send.await;
+    }
+    if !(1..=16).contains(&consents.len()) {
+        return Err(STALE.into());
+    }
+    let keys = consents
+        .iter()
+        .map(|c| c.key.to_key())
+        .collect::<Result<Vec<_>, _>>()?;
+    let batch = bytes.starts_with(TAG);
+    let bound = if batch {
+        batches::wire::matches_slot(bytes, &keys)
+    } else {
+        keys.len() == 1
+            && Frame::decode(bytes).is_some_and(|f| {
+                f.request.listing == keys[0].tx
+                    && matches!(f.message, Message::Candidate(..) | Message::Confirm(..))
+            })
+    };
+    if !bound {
+        return Err(STALE.into());
+    }
+    let mut revoked = {
+        let mut local = state.discovery.local();
+        if !local.settings.share || local.suspended {
+            return Err(STALE.into());
+        }
+        let mut revoked = Vec::with_capacity(keys.len());
+        for (expected, key) in consents.iter().zip(keys) {
+            let approval = active_approval(&local, expected, key).ok_or(STALE)?;
+            revoked.push(Box::pin(approval.stop.clone().cancelled_owned()));
+        }
+        charge_locked(state, &mut local, false, batch, bytes.len())?;
+        revoked
+    };
+    let mut send = std::pin::pin!(send);
+    poll_fn(|cx| {
+        // Serialize each nonblocking UDP poll with withdrawal, never the wait for writability.
+        let _local = state.discovery.local();
+        if revoked
+            .iter_mut()
+            .any(|stop| stop.as_mut().poll(cx).is_ready())
+        {
+            return Poll::Ready(Err(STALE.into()));
+        }
+        send.as_mut().poll(cx)
+    })
+    .await
 }
 
 pub async fn agent_receive_frame(
@@ -1078,14 +1330,32 @@ pub async fn agent_receive_frame(
     receive(state, inbox, expected, bytes).await
 }
 
-fn active_consent(state: &AppState, key: Key, session_id: String) -> Option<agent::ConsentDto> {
+fn capture_approval(state: &AppState, key: Key) -> Option<(agent::ConsentDto, CancellationToken)> {
     let local = state.discovery.local();
-    let consent = local.consent.get(&session_id).filter(|c| c.active(key))?;
-    Some(agent::ConsentDto {
-        key: agent::KeyDto::from_key(key),
-        session_id,
-        activation: consent.activation,
-    })
+    if !local.settings.share || local.suspended {
+        return None;
+    }
+    let (session_id, consent) = local.consent.iter().find(|(_, c)| c.active(key))?;
+    Some((
+        agent::ConsentDto {
+            key: agent::KeyDto::from_key(key),
+            session_id: session_id.clone(),
+            activation: consent.activation,
+        },
+        consent.stop.clone(),
+    ))
+}
+
+async fn publisher_approval(
+    state: &AppState,
+    key: Key,
+) -> Result<(agent::ConsentDto, CancellationToken), String> {
+    let (expected, stop) = capture_approval(state, key).ok_or(STALE)?;
+    let (row, _, _) = seed_record(state, key).await.ok_or(STALE)?;
+    if !row.enabled || row.session_id != expected.session_id || stop.is_cancelled() {
+        return Err(STALE.into());
+    }
+    Ok((expected, stop))
 }
 
 pub async fn agent_publisher_records(
@@ -1093,26 +1363,50 @@ pub async fn agent_publisher_records(
     capacity: usize,
     _now: u64,
 ) -> Result<Vec<agent::RecordEntry>, String> {
-    let mut capacity = capacity;
+    Ok(approved_records(state, capacity)
+        .await
+        .into_iter()
+        .map(|(record, consent)| agent::RecordEntry {
+            record: agent::RecordDto::from_record(&record),
+            consent,
+        })
+        .collect())
+}
+
+async fn approved_records(
+    state: &AppState,
+    mut capacity: usize,
+) -> Vec<(Record, agent::ConsentDto)> {
     let mut records = Vec::new();
     for key in canonical(state).await {
         if records.len() == 16 {
             break;
         }
+        let Some((consent, stop)) = capture_approval(state, key) else {
+            continue;
+        };
         let Some((row, record, _)) = seed_record(state, key).await else {
             continue;
         };
-        let Some(consent) = active_consent(state, key, row.session_id) else {
-            continue;
-        };
-        if fits(&mut capacity, record.raw.len()) {
-            records.push(agent::RecordEntry {
-                record: agent::RecordDto::from_record(&record),
-                consent,
-            });
+        if row.session_id == consent.session_id
+            && !stop.is_cancelled()
+            && fits(&mut capacity, record.raw.len())
+        {
+            records.push((record, consent));
         }
     }
-    Ok(records)
+    records
+}
+
+fn active_approval<'a>(
+    local: &'a Local,
+    expected: &agent::ConsentDto,
+    key: Key,
+) -> Option<&'a Consent> {
+    local
+        .consent
+        .get(&expected.session_id)
+        .filter(|c| c.active(key) && c.activation == expected.activation)
 }
 
 pub fn agent_publisher_consents_active(
@@ -1121,11 +1415,7 @@ pub fn agent_publisher_consents_active(
 ) -> Result<bool, String> {
     let local = state.discovery.local();
     for expected in consents {
-        let key = expected.key.to_key()?;
-        let Some(consent) = local.consent.get(&expected.session_id) else {
-            return Ok(false);
-        };
-        if !consent.active(key) || consent.activation != expected.activation {
+        if active_approval(&local, expected, expected.key.to_key()?).is_none() {
             return Ok(false);
         }
     }
@@ -1136,9 +1426,7 @@ pub async fn agent_publisher_consent_for(
     state: &AppState,
     key: agent::KeyDto,
 ) -> Result<agent::ConsentDto, String> {
-    let key = key.to_key()?;
-    let (row, _, _) = seed_record(state, key).await.ok_or(STALE)?;
-    active_consent(state, key, row.session_id).ok_or_else(|| STALE.into())
+    Ok(publisher_approval(state, key.to_key()?).await?.0)
 }
 
 pub async fn agent_insert_verified(

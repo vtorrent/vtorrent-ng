@@ -1924,10 +1924,22 @@ async fn handle_agent_request(
                 addr: state.transport.observed(link).map(|addr| addr.to_string()),
             })
         }
-        agent::Request::SendFrame { link, bytes, batch } => {
+        agent::Request::SendFrame {
+            link,
+            bytes,
+            consents,
+        } => {
             let link = link.to_link()?;
             let bytes = hex::decode(&bytes).map_err(|_| "invalid fixture frame".to_string())?;
-            agent_send_frame(&state.live, &state.transport, link, &bytes, batch).await?;
+            agent_send_frame(
+                &state.live,
+                state.role,
+                &state.transport,
+                link,
+                &bytes,
+                &consents,
+            )
+            .await?;
             Ok(agent::Response::Ok)
         }
         agent::Request::ReceiveFrame {

@@ -57,7 +57,7 @@ pub enum Scenario {
     Default,
     Withdraw,
     Consent,
-    Interrupt,
+    Interrupt(Fault),
     Recover(Listing),
 }
 
@@ -67,10 +67,19 @@ impl Scenario {
             Self::Default => "default",
             Self::Withdraw => "withdraw",
             Self::Consent => "consent",
-            Self::Interrupt => "interrupt",
+            Self::Interrupt(_) => "interrupt",
             Self::Recover(_) => "recover",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Fault {
+    Publisher,
+    Receiver,
+    Lock,
+    Coordinator,
 }
 
 fn default_size() -> usize {
@@ -261,6 +270,7 @@ struct MultiStatus {
     phase: String,
     error: Option<String>,
     scenario: String,
+    interrupted: Option<Fault>,
     listings: Vec<ListingSummary>,
     app_download_dir: String,
     publisher_download_dir: String,
@@ -416,12 +426,17 @@ impl AgentClient {
             _ => Err(FAILED.into()),
         }
     }
-    async fn send_frame(&self, link: &Route, bytes: &[u8], batch: bool) -> Result<(), String> {
+    async fn send_frame(
+        &self,
+        link: &Route,
+        bytes: &[u8],
+        consents: &[agent::ConsentDto],
+    ) -> Result<(), String> {
         match self
             .call(AgentRequest::SendFrame {
                 link: agent::LinkDto::from_link(*link),
                 bytes: hex::encode(bytes),
-                batch,
+                consents: consents.to_vec(),
             })
             .await?
         {
@@ -525,11 +540,12 @@ impl AgentClient {
     }
     async fn publisher_consents_active(
         &self,
-        entries: &[agent::RecordEntry],
+        consents: &[agent::ConsentDto],
     ) -> Result<bool, String> {
-        let consents = entries.iter().map(|entry| entry.consent.clone()).collect();
         match self
-            .call(AgentRequest::PublisherConsentsActive { consents })
+            .call(AgentRequest::PublisherConsentsActive {
+                consents: consents.to_vec(),
+            })
             .await?
         {
             AgentResponse::Bool { value } => Ok(value),
@@ -666,6 +682,15 @@ struct Progress {
     settlement_blocks: u32,
     settlement_pending_since: Option<Instant>,
     settlement_confirmed: bool,
+}
+
+impl Progress {
+    fn consent_result<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
+        if matches!(&result, Err(error) if error == STALE) {
+            self.consent_denials += 1;
+        }
+        result
+    }
 }
 
 struct Inner {
@@ -821,7 +846,7 @@ impl Coordinator {
     async fn packet_pub_middle(
         &self,
         bytes: &[u8],
-        batch: bool,
+        consents: &[agent::ConsentDto],
     ) -> Result<(Route, Vec<u8>), String> {
         let setup = self.setup().ok_or(FAILED)?;
         let outbound = self
@@ -835,7 +860,9 @@ impl Coordinator {
             .transport
             .link(setup.publisher_id)
             .ok_or(FAILED)?;
-        self.publisher.send_frame(&outbound, bytes, batch).await?;
+        self.publisher
+            .send_frame(&outbound, bytes, consents)
+            .await?;
         let mut inbox = self.middle.inbox.lock().await;
         let data = fixture::receive(&self.middle.state, &mut inbox, inbound, bytes).await?;
         if self.middle.transport.observed(inbound).is_none() {
@@ -901,11 +928,7 @@ impl Coordinator {
         }
         Ok((inbound, data))
     }
-    async fn packet_recv_middle(
-        &self,
-        bytes: &[u8],
-        batch: bool,
-    ) -> Result<(Route, Vec<u8>), String> {
+    async fn packet_recv_middle(&self, bytes: &[u8]) -> Result<(Route, Vec<u8>), String> {
         let setup = self.setup().ok_or(FAILED)?;
         let outbound = self
             .receiver
@@ -918,7 +941,7 @@ impl Coordinator {
             .transport
             .link(setup.receiver_id)
             .ok_or(FAILED)?;
-        self.receiver.send_frame(&outbound, bytes, batch).await?;
+        self.receiver.send_frame(&outbound, bytes, &[]).await?;
         let mut inbox = self.middle.inbox.lock().await;
         let data = fixture::receive(&self.middle.state, &mut inbox, inbound, bytes).await?;
         if self.middle.transport.observed(inbound).is_none() {
@@ -926,7 +949,11 @@ impl Coordinator {
         }
         Ok((inbound, data))
     }
-    async fn packet_pub_recv(&self, bytes: &[u8], batch: bool) -> Result<(Route, Vec<u8>), String> {
+    async fn packet_pub_recv(
+        &self,
+        bytes: &[u8],
+        consent: &agent::ConsentDto,
+    ) -> Result<(Route, Vec<u8>), String> {
         let setup = self.setup().ok_or(FAILED)?;
         let publisher_id = setup.publisher_id;
         let receiver_id = setup.receiver_id;
@@ -942,8 +969,10 @@ impl Coordinator {
             .await?
             .ok_or(FAILED)?
             .to_link()?;
-        self.publisher.send_frame(&outbound, bytes, batch).await?;
-        let data = self.receiver.receive_frame(&inbound, bytes, batch).await?;
+        self.publisher
+            .send_frame(&outbound, bytes, std::slice::from_ref(consent))
+            .await?;
+        let data = self.receiver.receive_frame(&inbound, bytes, false).await?;
         if self.receiver.observed(&inbound).await?.is_none() {
             return Err(FAILED.into());
         }
@@ -965,7 +994,7 @@ impl Coordinator {
             .await?
             .ok_or(FAILED)?
             .to_link()?;
-        self.receiver.send_frame(&outbound, bytes, batch).await?;
+        self.receiver.send_frame(&outbound, bytes, &[]).await?;
         let data = self.publisher.receive_frame(&inbound, bytes, batch).await?;
         if self.publisher.observed(&inbound).await?.is_none() {
             return Err(FAILED.into());
@@ -1135,7 +1164,7 @@ fn verify_recovery(
         .ok_or(STALE.into())
 }
 
-async fn consent_wait(
+async fn wait_for_release(
     dir: &Path,
     name: &str,
     until: Instant,
@@ -1155,7 +1184,7 @@ async fn consent_wait(
             _ = sleep(Duration::from_millis(20)) => {}
         }
     }
-    Err("fixture consent wait timed out or stopped".into())
+    Err("fixture wait timed out or stopped".into())
 }
 
 fn verify_payment(
@@ -1424,13 +1453,13 @@ async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Resul
 async fn round_enabled(
     coord: &Coordinator,
     versions: [u64; 3],
-    entries: &[agent::RecordEntry],
+    consents: &[agent::ConsentDto],
 ) -> Result<bool, String> {
     let (publisher, receiver) = coord.snapshot_pair(Some(FILE_NAME.to_string())).await?;
     if !coord.enabled(&publisher, &receiver, versions).await {
         return Ok(false);
     }
-    coord.publisher.publisher_consents_active(entries).await
+    coord.publisher.publisher_consents_active(consents).await
 }
 
 async fn run_metadata_round(
@@ -1470,6 +1499,7 @@ async fn run_metadata_round(
         .iter()
         .map(|entry| entry.record.to_record())
         .collect::<Result<_, _>>()?;
+    let consents: Vec<_> = entries.into_iter().map(|entry| entry.consent).collect();
     write_round_marker(&coord.cfg)?;
     let mut hops = 0u8;
     for hop in 0..2 {
@@ -1511,11 +1541,11 @@ async fn run_metadata_round(
                     packet.len() as f64 * 4.0 / (3.0 * rate as f64),
                 ))
                 .await;
-                if !round_enabled(coord, versions, &entries).await? {
+                if !round_enabled(coord, versions, &consents).await? {
                     return Err(STALE.to_string());
                 }
                 let (link, data) = if hop == 0 {
-                    coord.packet_pub_middle(&packet, true).await?
+                    coord.packet_pub_middle(&packet, &consents).await?
                 } else {
                     coord.packet_middle_recv(&packet, true).await?
                 };
@@ -1539,7 +1569,7 @@ async fn run_metadata_round(
                 return Err(FAILED.into());
             }
         } else {
-            if !round_enabled(coord, versions, &entries).await? {
+            if !round_enabled(coord, versions, &consents).await? {
                 return Err(STALE.into());
             }
             let dto = finished
@@ -1554,6 +1584,63 @@ async fn run_metadata_round(
     }
     let _ = status;
     Ok(hops)
+}
+
+impl MultiStatus {
+    fn snapshot_failed(&self, scenario: &Scenario, error: String) -> Result<(), String> {
+        if self.settlement_confirmed
+            || (*scenario == Scenario::Withdraw && self.withdrawal_verified)
+        {
+            return Ok(());
+        }
+        Err(error)
+    }
+
+    async fn confirm_interruption(
+        &mut self,
+        cfg: &CoordinatorConfig,
+        fault: Fault,
+        stop: &CancellationToken,
+    ) -> Result<(), String> {
+        let (kind, pid, socket) = match fault {
+            Fault::Publisher => ("publisher", self.publisher_pid, &cfg.publisher_socket),
+            Fault::Receiver => ("receiver", self.receiver_pid, &cfg.receiver_socket),
+            Fault::Lock => ("lock", self.receiver_pid, &cfg.receiver_socket),
+            Fault::Coordinator => return Err(FAILED.into()),
+        };
+        if pid <= 1
+            || self.ledger_emitted_total != 0
+            || self.settlement_txid.is_some()
+            || self.payment_count != 0
+        {
+            return Err("unexpected interruption state".into());
+        }
+        let name = format!("{kind}-{pid}");
+        wait_for_release(
+            cfg.status.parent().ok_or(FAILED)?,
+            &name,
+            Instant::now() + Duration::from_secs(20),
+            stop,
+        )
+        .await?;
+        let running = Path::new(&format!("/proc/{pid}/exe"))
+            .try_exists()
+            .map_err(|_| FAILED)?;
+        if running != (fault == Fault::Lock) {
+            return Err("unexpected process state after interruption".into());
+        }
+        match timeout(WINDOW, UnixStream::connect(socket)).await {
+            Ok(Err(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) => {}
+            _ => return Err("expected fixture agent to be offline".into()),
+        }
+        self.interrupted = Some(fault);
+        self.phase = "interrupted".into();
+        Ok(())
+    }
 }
 
 async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<(), String> {
@@ -1571,21 +1658,7 @@ async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<
         let (publisher, receiver) = match coord.snapshot_pair(Some(FILE_NAME.to_string())).await {
             Ok(pair) => pair,
             Err(error) => {
-                if coord.cfg.scenario == Scenario::Interrupt
-                    && status.receiver_bytes == PIECE as u64
-                    && status.seed_uploaded_bytes == PIECE as u64
-                    && status.ledger_emitted_total == 0
-                    && status.settlement_txid.is_none()
-                {
-                    status.phase = "interrupted".into();
-                    return write_status(&coord.cfg, status);
-                }
-                if inner.progress.settlement_confirmed
-                    || (coord.cfg.scenario == Scenario::Withdraw && status.withdrawal_verified)
-                {
-                    return Ok(());
-                }
-                return Err(error);
+                return status.snapshot_failed(&coord.cfg.scenario, error);
             }
         };
         refresh_status(status, coord, &inner, &publisher, &receiver, &setup)?;
@@ -1795,6 +1868,17 @@ async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<
         }
         write_status(&coord.cfg, status)?;
         drop(inner);
+        if let Scenario::Interrupt(fault) = coord.cfg.scenario {
+            if fault != Fault::Coordinator
+                && status.receiver_bytes == PIECE as u64
+                && status.seed_uploaded_bytes == PIECE as u64
+            {
+                status
+                    .confirm_interruption(&coord.cfg, fault, &coord.stop)
+                    .await?;
+                return write_status(&coord.cfg, status);
+            }
+        }
         tokio::select! {
             _ = coord.stop.cancelled() => return Ok(()),
             _ = sleep(Duration::from_millis(150)) => {}
@@ -1825,15 +1909,20 @@ async fn control(
     to: usize,
     frame: Frame,
     until: Instant,
+    consent: &agent::ConsentDto,
 ) -> Result<Message, String> {
     let bytes = frame.encode();
     let (link, data) = match (from, to) {
-        (2, 1) => coord.packet_recv_middle(&bytes, false).await?,
+        (2, 1) => coord.packet_recv_middle(&bytes).await?,
         (1, 0) => coord.packet_middle_pub(&bytes, false).await?,
-        (0, 1) => coord.packet_pub_middle(&bytes, false).await?,
+        (0, 1) => {
+            coord
+                .packet_pub_middle(&bytes, std::slice::from_ref(consent))
+                .await?
+        }
         (1, 2) => coord.packet_middle_recv(&bytes, false).await?,
         (2, 0) => coord.packet_recv_pub(&bytes, false).await?,
-        (0, 2) => coord.packet_pub_recv(&bytes, false).await?,
+        (0, 2) => coord.packet_pub_recv(&bytes, consent).await?,
         _ => return Err(FAILED.into()),
     };
     let pending = Pending {
@@ -1850,7 +1939,7 @@ async fn control(
 
 impl Coordinator {
     async fn wait_for_consent_action(&self, point: &str, until: Instant) -> Result<(), String> {
-        consent_wait(
+        wait_for_release(
             self.cfg.status.parent().ok_or(FAILED)?,
             point,
             until,
@@ -1884,6 +1973,10 @@ impl Coordinator {
         {
             return Err(STALE.into());
         }
+        let consent = self
+            .publisher
+            .publisher_consent_for(&agent::KeyDto::from_key(key))
+            .await?;
         let (publisher, receiver) = self.snapshot_pair(Some(FILE_NAME.to_string())).await?;
         let versions = [
             publisher.generation,
@@ -1896,26 +1989,34 @@ impl Coordinator {
         self.receiver
             .receiver_check(grant, receiver.generation, session)
             .await?;
-        let key_dto = agent::KeyDto::from_key(key);
         let request = Request {
             listing: key.tx,
             nonce: rand::random(),
         };
-        let frame = |message| Frame { request, message };
+        let exchange = |from, to, message| {
+            control(self, from, to, Frame { request, message }, until, &consent)
+        };
         if !inner.budgets[2].admit(Instant::now(), self.middle_id, request) {
             return Err(FAILED.into());
         }
-        if control(self, 2, 1, frame(Message::Request), until).await? != Message::Request {
+        if exchange(2, 1, Message::Request).await? != Message::Request {
             return Err(FAILED.into());
         }
+        if self.cfg.scenario == Scenario::Consent && inner.progress.introduction_attempts == 1 {
+            self.wait_for_consent_action("forward", until).await?;
+        }
+        inner
+            .progress
+            .consent_result(self.publisher.check_consent(&consent).await)?;
         if !inner.budgets[1].admit(Instant::now(), setup.receiver_id, request)
             || !canonical(&self.middle.state).await.contains(&key)
             || !self.check_enabled(versions).await?
         {
             return Err(FAILED.into());
         }
-        let forward = frame(Message::Forward(setup.receiver_id));
-        let Message::Forward(requester) = control(self, 1, 0, forward, until).await? else {
+        let Message::Forward(requester) =
+            exchange(1, 0, Message::Forward(setup.receiver_id)).await?
+        else {
             return Err(FAILED.into());
         };
         if requester != setup.receiver_id
@@ -1924,12 +2025,17 @@ impl Coordinator {
         {
             return Err(FAILED.into());
         }
-        let consent = self.publisher.publisher_consent_for(&key_dto).await?;
+        self.publisher.check_consent(&consent).await?;
         if !self.check_enabled(versions).await? {
             return Err(STALE.into());
         }
         let candidate = Message::Candidate(setup.publisher_id, setup.publisher_udp);
-        let offer = control(self, 0, 1, frame(candidate), until).await?;
+        if self.cfg.scenario == Scenario::Consent && inner.progress.introduction_attempts == 2 {
+            self.wait_for_consent_action("dispatch", until).await?;
+        }
+        let offer = inner
+            .progress
+            .consent_result(exchange(0, 1, candidate).await)?;
         if offer != candidate
             || self
                 .middle
@@ -1942,21 +2048,18 @@ impl Coordinator {
             return Err(FAILED.into());
         }
         self.publisher.check_consent(&consent).await?;
-        if control(self, 1, 2, frame(offer), until).await? != candidate {
+        if exchange(1, 2, offer).await? != candidate {
             return Err(FAILED.into());
         }
-        if self.cfg.scenario == Scenario::Consent && inner.progress.introduction_attempts == 1 {
+        if self.cfg.scenario == Scenario::Consent && inner.progress.introduction_attempts == 3 {
             self.wait_for_consent_action("candidate", until).await?;
         }
         self.receiver
             .receiver_check(grant, receiver.generation, session)
             .await?;
-        if let Err(error) = self.publisher.check_consent(&consent).await {
-            if error == STALE {
-                inner.progress.consent_denials += 1;
-            }
-            return Err(error);
-        }
+        inner
+            .progress
+            .consent_result(self.publisher.check_consent(&consent).await)?;
         if !self.check_enabled(versions).await? {
             return Err(STALE.into());
         }
@@ -1986,7 +2089,7 @@ impl Coordinator {
         }
         let nonce = rand::random();
         let challenge = Message::Challenge(nonce);
-        if control(self, 2, 0, frame(challenge), until).await? != challenge
+        if exchange(2, 0, challenge).await? != challenge
             || self.publisher.link(&setup.receiver_id).await?.is_none()
             || self.publisher.check_consent(&consent).await.is_err()
             || !self.check_enabled(versions).await?
@@ -1994,7 +2097,10 @@ impl Coordinator {
             return Err(STALE.into());
         }
         let confirm = Message::Confirm(nonce, setup.publisher_tcp.port());
-        if control(self, 0, 2, frame(confirm), until).await? != confirm
+        if inner
+            .progress
+            .consent_result(exchange(0, 2, confirm).await)?
+            != confirm
             || setup.publisher_tcp.ip() != setup.publisher_udp.ip()
         {
             return Err(FAILED.into());
@@ -2011,8 +2117,11 @@ impl Coordinator {
         self.receiver
             .receiver_check(grant, receiver.generation, session)
             .await?;
+        if !self.check_enabled(versions).await? {
+            return Err(STALE.into());
+        }
         self.publisher.check_consent(&consent).await?;
-        if !self.check_enabled(versions).await? || Instant::now() >= until {
+        if Instant::now() >= until {
             return Err(STALE.into());
         }
         inner.intros.insert(
@@ -2079,9 +2188,9 @@ impl Coordinator {
         inner.progress.dial_checks += 1;
         if self.cfg.scenario == Scenario::Consent {
             let point = match (inner.progress.introduction_attempts, intro.checks) {
-                (2, 1) => Some("confirmed"),
-                (3, 2) => Some("fallback"),
-                (4, 3) => Some("payload"),
+                (4, 1) => Some("confirmed"),
+                (5, 2) => Some("fallback"),
+                (6, 3) => Some("payload"),
                 _ => None,
             };
             if let Some(point) = point {
@@ -2136,15 +2245,10 @@ impl Coordinator {
         {
             return false;
         }
-        match self.publisher.check_consent(&intro.consent).await {
-            Ok(()) => true,
-            Err(error) => {
-                if error == STALE {
-                    inner.progress.consent_denials += 1;
-                }
-                false
-            }
-        }
+        inner
+            .progress
+            .consent_result(self.publisher.check_consent(&intro.consent).await)
+            .is_ok()
     }
 }
 
@@ -2413,6 +2517,92 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_errors_after_one_piece_do_not_prove_an_interruption() {
+        let status = MultiStatus {
+            phase: "active".into(),
+            receiver_bytes: 16384,
+            seed_uploaded_bytes: 16384,
+            ..Default::default()
+        };
+        let failure = "could not read the fixture incentive ledger".to_string();
+        assert_eq!(
+            status.snapshot_failed(&Scenario::Interrupt(Fault::Publisher), failure.clone()),
+            Err(failure)
+        );
+        assert_eq!(status.phase, "active");
+    }
+
+    #[test]
+    fn interruption_requires_a_specific_fault() {
+        assert!(
+            serde_json::from_str::<Scenario>(r#""interrupt""#).is_err(),
+            "accepted an unspecified fault"
+        );
+        assert!(serde_json::from_str::<Scenario>(r#"{"interrupt":"unknown"}"#).is_err());
+        for fault in ["publisher", "receiver", "lock", "coordinator"] {
+            let scenario: Scenario =
+                serde_json::from_value(serde_json::json!({"interrupt":fault})).unwrap();
+            assert_eq!(scenario.name(), "interrupt");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fault_marker_requires_the_matching_process_and_agent_loss() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let parent = std::fs::File::open(dir.path()).unwrap();
+        let socket = PathBuf::from(format!(
+            "/proc/self/fd/{}/receiver.sock",
+            parent.as_raw_fd()
+        ));
+        let cfg = CoordinatorConfig {
+            publisher_socket: dir.path().join("p.sock"),
+            receiver_socket: socket.clone(),
+            coordinator_socket: dir.path().join("c.sock"),
+            status: dir.path().join("status.json"),
+            size: DEFAULT_SIZE,
+            scenario: Scenario::Interrupt(Fault::Lock),
+        };
+        let pid = process::id();
+        let stop = CancellationToken::new();
+        let mut status = MultiStatus {
+            phase: "active".into(),
+            receiver_pid: pid,
+            receiver_bytes: 16384,
+            seed_uploaded_bytes: 16384,
+            ..Default::default()
+        };
+        let release = dir.path().join(format!("lock-{pid}.release"));
+        let waiting = release.with_extension("waiting");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (result, ()) = tokio::join!(biased; status.confirm_interruption(&cfg, Fault::Lock, &stop), async {
+            std::fs::write(&release, []).unwrap();
+        });
+        assert!(
+            result.is_err(),
+            "accepted a lock with a live receiver agent"
+        );
+        assert!(status.interrupted.is_none());
+        drop(listener);
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_file(&release).unwrap();
+        std::fs::remove_file(&waiting).unwrap();
+        std::fs::write(dir.path().join(format!("receiver-{pid}.release")), []).unwrap();
+        std::fs::write(dir.path().join(format!("lock-{}.release", pid + 1)), []).unwrap();
+        assert!(status
+            .confirm_interruption(&cfg, Fault::Lock, &stop)
+            .await
+            .is_err());
+        assert!(status.interrupted.is_none());
+        std::fs::remove_file(&waiting).unwrap();
+        let (result, ()) = tokio::join!(biased; status.confirm_interruption(&cfg, Fault::Lock, &stop), async {
+            std::fs::write(&release, []).unwrap();
+        });
+        result.unwrap();
+        assert_eq!(status.interrupted, Some(Fault::Lock));
+    }
+
+    #[test]
     fn coordinator_config_rejects_colliding_fixture_paths() {
         let base = CoordinatorConfig {
             publisher_socket: PathBuf::from("/tmp/a/p.sock"),
@@ -2521,7 +2711,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
         let wait = |name| {
-            consent_wait(
+            wait_for_release(
                 dir.path(),
                 name,
                 Instant::now() + Duration::from_millis(40),
@@ -2532,7 +2722,7 @@ mod tests {
         std::fs::write(dir.path().join("stale.release"), []).unwrap();
         assert!(wait("stale").await.is_err());
         let (result, ()) = tokio::join!(
-            consent_wait(dir.path(), "current", Instant::now() + WINDOW, &stop),
+            wait_for_release(dir.path(), "current", Instant::now() + WINDOW, &stop),
             async {
                 assert!(dir.path().join("current.waiting").exists());
                 std::fs::write(dir.path().join("current.release"), []).unwrap();

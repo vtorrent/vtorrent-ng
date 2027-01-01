@@ -13,6 +13,16 @@ pub(crate) const MAX_BYTES: usize = 256 * 1024;
 pub(crate) const TAG: &[u8; 4] = b"BMT1";
 const HEADER: usize = 4 + 8 + 2 + 32 + 32 + 4 + 1;
 
+#[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+pub(crate) fn matches_slot(packet: &[u8], keys: &[super::Key]) -> bool {
+    (HEADER + 1..=HEADER + CHUNK).contains(&packet.len())
+        && packet.starts_with(TAG)
+        && packet[12] as usize == keys.len()
+        && keys
+            .get(packet[13] as usize)
+            .is_some_and(|key| packet[14..46] == key.block && packet[46..78] == key.tx)
+}
+
 #[cfg(feature = "discovery-lab")]
 pub(crate) fn fits(budget: &mut usize, len: usize) -> bool {
     if !(1..=65536).contains(&len) {

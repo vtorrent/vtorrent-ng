@@ -547,16 +547,21 @@ claim more than the shipped code.
   `receiver`, `lock`, or `coordinator`. The launcher uses a private PID
   namespace and counts TCP SYNs to the seed on the isolated loopback interface.
   It also checks the files and incentive ledger.
-  The `consent` case withdraws sharing after the candidate reply, after direct
+  The `consent` case withdraws sharing before forwarding, just before the
+  publisher sends its candidate, after the candidate reply, after direct
   confirmation, before plaintext fallback, and between metadata and payload
-  connections. Each attempt pauses. Sharing the same seed again leaves the
-  old approval invalid. **Try again** starts a new introduction. Withdrawal
+  connections. The first two attempts leave the publisher's byte counter at
+  the metadata total. All six attempts pause. Sharing the same seed again
+  leaves the old approval invalid. **Try again** starts a new introduction. Withdrawal
   during an established payload connection permits that connection to finish.
   The full 524,288 bytes cost 24,414 base units.
 
   Each interruption occurs after one verified 16,384-byte piece, before a
   signed receipt. The launcher kills the publisher, receiver, or coordinator
   in separate cases. The `lock` case locks and reopens the receiver wallet.
+  For a desktop interruption the coordinator checks the requested fault, the
+  process ID and whether the affected agent socket has closed. A failed
+  snapshot during transfer fails the run.
   With the coordinator down, the receiver cancels the transfer and checks that
   a retry fails without another connection. Recovery reopens the same profiles
   and replays the original three blocks into a fresh middle node. The publisher
@@ -566,8 +571,13 @@ claim more than the shipped code.
   Even when a hard kill leaves only a magnet and no resume checkpoint, the
   receiver verifies the owned piece after fetching the metadata over BEP-9.
   The publisher serves 507,904 more bytes. The proof checks reseeding, one
-  payment of 23,651 base units, six confirmations, and two separate settlement
-  retries that leave the ledger unchanged.
+  payment of 23,651 base units, and six confirmations.
+
+  After each completed transfer, the launcher requests settlement twice more.
+  It waits for the retry queue to empty between requests, checks the account
+  and mempools through the next worker interval, then checks the ledger and
+  payment intents after shutdown. The worker has no per-request completion
+  signal.
 
   To exercise the connection counter, child cleanup, partial file, and payment
   checks without launching the desktops, run

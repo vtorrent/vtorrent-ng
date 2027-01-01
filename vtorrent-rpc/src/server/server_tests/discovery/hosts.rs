@@ -37,6 +37,15 @@ async fn renewed_consent_cannot_revalidate_an_old_round(seed: &Arc<AppState>) {
         .await
         .unwrap();
     assert_eq!(initial, old.consent);
+    let registry = seed.torrent_seeder.write().await;
+    let lookup = agent_publisher_consent_for(seed, old.consent.key.clone());
+    tokio::pin!(lookup);
+    tokio::select! {
+        biased;
+        _ = &mut lookup => panic!("lookup skipped the live seed check"),
+        _ = tokio::task::yield_now() => {}
+    }
+    drop(registry);
     for enabled in [false, true] {
         execute(
             seed,
@@ -51,11 +60,80 @@ async fn renewed_consent_cannot_revalidate_an_old_round(seed: &Arc<AppState>) {
         assert!(live(other));
         assert!(!live(old), "a withdrawn approval became active again");
     }
+    assert!(
+        lookup.await.is_err(),
+        "pending seed check acquired the replacement approval"
+    );
     let renewed = agent_publisher_consent_for(seed, old.consent.key.clone())
         .await
         .unwrap();
     assert_ne!(initial, renewed);
     assert!(agent_publisher_consents_active(seed, &[renewed]).unwrap());
+}
+
+async fn withdraw_during_forward<T>(
+    seed: &Arc<AppState>,
+    down: &Arc<AppState>,
+    middle: &Arc<AppState>,
+    contention: T,
+) {
+    let chain = middle.chain.lock().await;
+    drop(contention);
+    let pending = loop {
+        let status = execute(down, Action::Status).await.unwrap();
+        if status.sent > 0 {
+            break status
+                .sessions
+                .into_iter()
+                .find(|s| s.status == "Finding a seed")
+                .unwrap();
+        }
+        tokio::task::yield_now().await;
+    };
+    let row = execute(seed, Action::Status)
+        .await
+        .unwrap()
+        .seeds
+        .into_iter()
+        .find(|s| s.listing.info_hash == pending.info_hash)
+        .unwrap();
+    for enabled in [false, true] {
+        execute(
+            seed,
+            Action::Consent {
+                session_id: row.session_id.clone(),
+                listing: row.listing.clone(),
+                enabled,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    drop(chain);
+    loop {
+        let sessions = down.torrent_sessions.read().await;
+        let session = sessions.get_session(&pending.session_id).unwrap();
+        if session.state != SessionState::Queued {
+            assert_eq!(
+                session.state,
+                SessionState::Paused,
+                "pending lookup used the new approval"
+            );
+            assert_eq!(session.bytes_downloaded, 0);
+            break;
+        }
+        drop(sessions);
+        tokio::task::yield_now().await;
+    }
+    execute(
+        down,
+        Action::Retry {
+            session_id: pending.session_id,
+            listing: row.listing,
+        },
+    )
+    .await
+    .unwrap();
 }
 
 async fn journey(fallback: bool) {
@@ -234,8 +312,15 @@ async fn journey(fallback: bool) {
         .unwrap();
         assert_eq!(retried.sessions.len(), 2);
         assert_eq!(retried.sent, 0);
+        timeout(
+            Duration::from_secs(4),
+            withdraw_during_forward(&seed, &down, &middle, contention),
+        )
+        .await
+        .unwrap();
+    } else {
+        drop(contention);
     }
-    drop(contention);
     let mut tracker = if fallback {
         Some(tracker(port).await)
     } else {

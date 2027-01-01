@@ -305,7 +305,7 @@ pub enum Request {
     SendFrame {
         link: LinkDto,
         bytes: String,
-        batch: bool,
+        consents: Vec<ConsentDto>,
     },
     ReceiveFrame {
         link: LinkDto,
@@ -528,6 +528,22 @@ mod tests {
         assert!(link_dto.to_link().is_err());
         assert!(parse_addr("not-an-address").is_err());
         assert!(parse_identity("zz").is_err());
+    }
+
+    #[test]
+    fn sending_a_frame_requires_an_explicit_approval_list() {
+        let mut request = serde_json::json!({
+            "op":"sendFrame", "link":{"peer":"01".repeat(32),"generation":1},
+            "bytes":"4c414231", "batch":false
+        });
+        assert!(
+            serde_json::from_value::<Request>(request.clone()).is_err(),
+            "accepted an unbound send"
+        );
+        request.as_object_mut().unwrap().remove("batch");
+        assert!(serde_json::from_value::<Request>(request.clone()).is_err());
+        request["consents"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<Request>(request).is_ok());
     }
 
     #[test]

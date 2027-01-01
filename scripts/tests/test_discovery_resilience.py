@@ -4,11 +4,14 @@ import json
 import os
 from pathlib import Path
 import runpy
+import select
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -28,6 +31,7 @@ class Controls(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         cls.folder = Path(temp.name)
         env = {f'VTORRENT_E2E_{key}': temp.name for key in ('APP', 'COORDINATOR', 'STATE', 'SOCKDIR')}
+        env['VTORRENT_E2E_APP'] = sys.executable
         with patch.dict(os.environ, env, VTORRENT_E2E_ROOT=str(ROOT)):
             cls.fixture = SimpleNamespace(**runpy.run_path(str(ROOT / 'scripts/discovery_resilience.py')))
         subprocess.run(['ip', 'link', 'set', 'lo', 'up'], check=True)
@@ -51,6 +55,47 @@ Path(sys.argv[1]).write_text(str(child))
         self.assertTrue(exe.exists())
         stage.cleanup()
         self.assertFalse(exe.exists(), 'driver exited, but its child survived cleanup')
+
+    def test_crash_waits_for_exit_even_after_proc_exe_is_gone(self):
+        stage = self.fixture.Stage('receiver')
+        home = stage.homes['receiver']
+        env = dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home / '.local/share'),
+                   VTORRENT_E2E_DISCOVERY_FIXTURE=str(stage.folder / 'receiver/config.json'))
+        ready = stage.folder / 'ready'
+        stage.launch('receiver-driver', [sys.executable, '-I', '-c', '''
+import mmap, signal, socket, sys
+from pathlib import Path
+s = socket.socket(socket.AF_UNIX)
+s.bind(chr(0) + 'fixture-exit')
+s.listen()
+# Linux detaches /proc/PID/exe before freeing mappings and closing files.
+pages = [mmap.mmap(-1, 4096) for _ in range(4096)]
+Path(sys.argv[1]).touch()
+signal.pause()
+''', str(ready)], env)
+        child = stage.processes['receiver-driver']
+        fd = os.pidfd_open(child.pid)
+        send = signal.pidfd_send_signal
+
+        def kill_then_yield(pidfd, sig):
+            send(pidfd, sig)
+            exe = Path(f'/proc/{child.pid}/exe')
+            deadline = time.monotonic() + 2
+            while exe.exists() and time.monotonic() < deadline:
+                pass
+
+        try:
+            stage.wait('receiver listener', ready.exists, 5)
+            stage.identity('receiver', child.pid)
+            with patch.object(signal, 'pidfd_send_signal', kill_then_yield):
+                stage.crash('receiver')
+            self.assertTrue(select.select([fd], [], [], 0)[0], 'reported a crash before process exit')
+            with socket.socket(socket.AF_UNIX) as probe, self.assertRaises(ConnectionRefusedError):
+                probe.connect('\0fixture-exit')
+            self.assertEqual(child.wait(timeout=3), -signal.SIGKILL)
+        finally:
+            os.close(fd)
+            stage.cleanup()
 
     def test_launcher_cleanup_ignores_inherited_withdrawal_pids(self):
         script = (ROOT / 'scripts/desktop-discovery-multiprocess.sh').read_text()
