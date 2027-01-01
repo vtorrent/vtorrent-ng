@@ -686,6 +686,11 @@ async fn register_existing_seed(
 ) -> Result<(String, Metainfo, Vec<u8>), String> {
     let (meta, raw) =
         Metainfo::fixture_single_file(name, data, PIECE as u64).map_err(|e| e.to_string())?;
+    let file = std::fs::symlink_metadata(dir.join(name))
+        .map_err(|e| format!("fixture publisher file: {e}"))?;
+    if !file.is_file() || file.len() != meta.total_size {
+        return Err("expected a regular publisher file of the declared size".into());
+    }
     adopt_existing_torrent(&meta, dir)
         .await
         .map_err(|e| format!("fixture adoption failed: {e}"))?;

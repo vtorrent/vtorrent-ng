@@ -207,17 +207,27 @@ class Stage:
             self.processes[name] = subprocess.Popen(command, start_new_session=True,
                 cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
 
-    def wait(self, label, predicate, seconds=60):
+    def read_status(self, label):
+        status = read_json(self.status)
+        for role, pid in self.pids.items():
+            assert status.get(role+'Pid') == pid, f'{role} PID changed during {label}'
+        if status.get('error'):
+            raise RuntimeError(f'coordinator failed during {label}')
+        return status
+
+    def _wait(self, label, predicate, seconds):
         def checked():
             for name, child in self.processes.items():
                 if child.poll() is not None:
                     if self.killed and name in ('coordinator', self.killed + '-driver'):
                         continue
                     raise RuntimeError(f'{name} exited early ({child.returncode}) during {label}')
-            if self.status.exists() and read_json(self.status).get('error'):
-                raise RuntimeError(f'coordinator failed during {label}')
-            return predicate()
+            status = self.read_status(label) if self.pids or self.status.exists() else None
+            return predicate(status)
         return wait_for(label, checked, seconds)
+
+    def wait(self, label, predicate, seconds=60):
+        return self._wait(label, lambda _: predicate(), seconds)
 
     def marker(self, name):
         self.wait(name, (self.folder / name).is_file)
@@ -226,12 +236,10 @@ class Stage:
         (self.folder / name).touch(mode=0o600, exist_ok=False)
 
     def observe(self, label, predicate, seconds=60):
-        def current():
-            if self.status.exists():
-                value = read_json(self.status)
-                if predicate(value):
-                    return value
-        return self.wait(label, current, seconds)
+        def current(status):
+            if status is not None and predicate(status):
+                return status
+        return self._wait(label, current, seconds)
 
     def start(self):
         config = self.folder / 'config.json'
@@ -334,7 +342,7 @@ class Stage:
         self.release('opt-in')
         self.marker('publisher-ready')
         self.marker('receiver-ready')
-        ready = read_json(self.status)
+        ready = self.read_status('metadata round')
         listing, = ready['listings']
         assert listing['infoHash'] == INFO_HASH and listing['expectedSha256'] == SHA256
         assert ready['metadataRoundCompleted'] and ready['metadataHops'] == 2
@@ -404,7 +412,7 @@ class Stage:
             print(f'  {point}: paused, TCP attempts {syns}, no charge')
             self.release(point+'.retry')
         self.marker('withdrawn-in-flight')
-        active = read_json(self.status)
+        active = self.read_status('withdrawal during transfer')
         assert 0 < active['receiverBytes'] < SIZE and active['sharedSeeds'] == 0
         assert active['receiverSessionId'] == self.proof['session']
         traffic.verify(7, self.port)
@@ -542,6 +550,7 @@ class Stage:
             assert (self.folder / (role+'-finished')).exists()
         if self.killed != 'coordinator':
             assert self.processes['coordinator'].wait(timeout=15) == 0
+        self.read_status('shutdown')
         for role, path in self.sockets.items():
             if role == self.killed and path.is_socket():
                 path.unlink()
