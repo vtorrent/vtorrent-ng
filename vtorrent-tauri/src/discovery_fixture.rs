@@ -414,7 +414,7 @@ fn load_config_inner(path: &Path, check_namespace: bool) -> Result<Config, Strin
             distinct.push(dir);
         }
         for (i, a) in distinct.iter().enumerate() {
-            if distinct[i + 1..].iter().any(|b| *b == *a) {
+            if distinct[i + 1..].contains(a) {
                 return Err("fixture paths must be distinct".into());
             }
         }
