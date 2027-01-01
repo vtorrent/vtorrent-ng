@@ -52,6 +52,31 @@ Path(sys.argv[1]).write_text(str(child))
         stage.cleanup()
         self.assertFalse(exe.exists(), 'driver exited, but its child survived cleanup')
 
+    def test_launcher_cleanup_ignores_inherited_withdrawal_pids(self):
+        script = (ROOT / 'scripts/desktop-discovery-multiprocess.sh').read_text()
+        start = script.index('DRIVER_PIDS=()')
+        trap = script[start:script.index('trap cleanup_inner EXIT', start)]
+        for variable in ('W_PUB_PID', 'W_REC_PID'):
+            with self.subTest(variable=variable):
+                child = subprocess.Popen([sys.executable, '-I', '-c', '''
+import signal
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+print('ready', flush=True)
+input()
+print('signalled' if signal.SIGTERM in signal.sigpending() else 'untouched')
+'''], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                try:
+                    self.assertEqual(child.stdout.readline(), 'ready\n')
+                    env = {'PATH': os.environ['PATH'], 'SOCK_DIR': '', 'OPENBOX_PID': '',
+                           'XVFB_PID': '', variable: str(child.pid)}
+                    subprocess.run(['bash', '-euc', trap + 'trap cleanup_inner EXIT'],
+                                   env=env, check=True, timeout=5)
+                    result, _ = child.communicate('\n', timeout=3)
+                    self.assertEqual(result, 'untouched\n')
+                finally:
+                    child.kill()
+                    child.wait()
+
     def test_tcp_observer_counts_only_the_seed_connections(self):
         with self.fixture.Connections() as traffic, socket.socket() as server, socket.socket() as local:
             local.bind(('127.0.0.1', 0))

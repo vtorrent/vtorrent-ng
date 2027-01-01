@@ -175,6 +175,8 @@ DRIVER_PIDS=()
 COORD_PID=""
 PUB_SPEC_PID=""
 REC_SPEC_PID=""
+W_PUB_PID=""
+W_REC_PID=""
 stop_group() {
     local pid="$1"
     if [[ -z "$pid" ]]; then
