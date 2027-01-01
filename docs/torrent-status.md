@@ -525,7 +525,8 @@ claim more than the shipped code.
   catalogs, torrent queues and WebDriver drivers alongside the coordinator in a
   loopback-only namespace. Each app owns its overlay UDP socket, agent Unix
   socket and (publisher) fixture seeder; the coordinator owns the middle overlay
-  node, mirrors accepted blocks to both app chains, and serves bounded
+  node, mines fixture blocks through one app agent for acceptance by the other
+  app and its middle chain, and serves bounded
   introduction and eligibility checks against fresh app snapshots. The journey
   proves authenticated UDP metadata batches across the relay, cross-process
   introduction control frames and direct UDP challenge confirmation, direct TCP

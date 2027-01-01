@@ -8,6 +8,18 @@ umask 077
 export PATH="$HOME/.install-action/bin:$PATH"
 export TMPDIR="$PWD/target/test-tmp" TMP="$PWD/target/test-tmp" TEMP="$PWD/target/test-tmp"
 export CARGO_NET_OFFLINE=true CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4 NO_COLOR=1
+KEEP_STATE="${KEEP_STATE:-0}"
+state=""
+socket_dir=""
+cleanup_outer() {
+    if [[ -n "$socket_dir" ]]; then
+        rm -rf "$socket_dir"
+    fi
+    if [[ "$KEEP_STATE" != "1" && -n "$state" ]]; then
+        rm -rf "$state"
+    fi
+}
+trap cleanup_outer EXIT
 mkdir -p "$TMPDIR"
 state=$(mktemp -d "$TMPDIR/desktop-multiprocess.XXXXXXXX")
 if [[ ! -d /tmp/opencode ]]; then
@@ -15,14 +27,6 @@ if [[ ! -d /tmp/opencode ]]; then
 fi
 socket_dir=$(mktemp -d /tmp/opencode/vt-mp.XXXXXXXX)
 chmod 700 "$socket_dir"
-KEEP_STATE="${KEEP_STATE:-0}"
-cleanup_outer() {
-    rm -rf "$socket_dir"
-    if [[ "$KEEP_STATE" != "1" ]]; then
-        rm -rf "$state"
-    fi
-}
-trap cleanup_outer EXIT
 # shellcheck source=scripts/ensure-release-lock.sh
 source "$ROOT/scripts/ensure-release-lock.sh"
 if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
@@ -154,6 +158,11 @@ for _ in $(seq 1 50); do
     fi
     sleep 0.1
 done
+if [[ ! -S "/tmp/.X11-unix/X$DISPLAY_NUM" ]]; then
+    echo "error: Xvfb display socket did not appear" >&2
+    cat "$STATE/xvfb.log" >&2 || true
+    exit 1
+fi
 openbox --sm-disable >"$STATE/openbox.log" 2>&1 &
 OPENBOX_PID=$!
 sleep 0.5
@@ -338,15 +347,24 @@ start_driver() {
 
 show_failure() {
     local label="$1"
+    local coord_log="$STATE/coordinator.log"
+    local homes=("$publisher_home" "$receiver_home")
+    if [[ "${spec_prefix:-}" == "withdraw-" ]]; then
+        coord_log="$STATE/withdraw-coordinator.log"
+        homes=("${wp_home:-}" "${wr_home:-}")
+    fi
     echo "---- $label coordinator log ----" >&2
-    tail -80 "$STATE/coordinator.log" >&2 || true
+    tail -80 "$coord_log" >&2 || true
     echo "---- $label coordinator status ----" >&2
     cat "$coord_status" >&2 || true
     echo "---- publisher driver log ----" >&2
     tail -40 "$STATE/${spec_prefix:-}publisher-driver.log" >&2 || true
     echo "---- receiver driver log ----" >&2
     tail -40 "$STATE/${spec_prefix:-}receiver-driver.log" >&2 || true
-    for home in "$publisher_home" "$receiver_home"; do
+    for home in "${homes[@]}"; do
+        if [[ -z "$home" ]]; then
+            continue
+        fi
         local app_log
         app_log="$(ls -t "$home/.local/share/io.vtorrent.client"/vtorrent.log* 2>/dev/null | head -1 || true)"
         if [[ -n "$app_log" && -f "$app_log" ]]; then
@@ -440,6 +458,9 @@ coord_exe = os.path.realpath(f"/proc/{status['coordinatorPid']}/exe")
 assert publisher_exe == os.path.realpath(app), (publisher_exe, app)
 assert receiver_exe == os.path.realpath(app), (receiver_exe, app)
 assert coord_exe == os.path.realpath(coord), (coord_exe, coord)
+assert app in open(f"/proc/{status['publisherPid']}/cmdline", 'rb').read().decode(errors='replace')
+assert app in open(f"/proc/{status['receiverPid']}/cmdline", 'rb').read().decode(errors='replace')
+assert coord in open(f"/proc/{status['coordinatorPid']}/cmdline", 'rb').read().decode(errors='replace')
 def env_of(pid):
     data = open(f'/proc/{pid}/environ', 'rb').read().split(b'\0')
     out = {}
@@ -608,6 +629,9 @@ for pid in pids:
 assert os.path.realpath(f"/proc/{status['publisherPid']}/exe") == os.path.realpath(app)
 assert os.path.realpath(f"/proc/{status['receiverPid']}/exe") == os.path.realpath(app)
 assert os.path.realpath(f"/proc/{status['coordinatorPid']}/exe") == os.path.realpath(coord)
+assert app in open(f"/proc/{status['publisherPid']}/cmdline", 'rb').read().decode(errors='replace')
+assert app in open(f"/proc/{status['receiverPid']}/cmdline", 'rb').read().decode(errors='replace')
+assert coord in open(f"/proc/{status['coordinatorPid']}/cmdline", 'rb').read().decode(errors='replace')
 def env_of(pid):
     out = {}
     for entry in open(f'/proc/{pid}/environ', 'rb').read().split(b'\0'):
@@ -620,6 +644,8 @@ rec_env = env_of(status['receiverPid'])
 assert pub_env.get('HOME') and rec_env.get('HOME')
 assert pub_env['HOME'] != rec_env['HOME']
 assert pub_env['HOME'].startswith(state) and rec_env['HOME'].startswith(state)
+assert pub_env.get('XDG_DATA_HOME') and rec_env.get('XDG_DATA_HOME')
+assert pub_env['XDG_DATA_HOME'] != rec_env['XDG_DATA_HOME']
 print('withdrawal proof:', status['phase'], 'publisher kib', status['publisherSettingsKib'])
 PYW
         then

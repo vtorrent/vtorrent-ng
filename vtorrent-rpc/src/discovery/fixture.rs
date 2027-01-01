@@ -405,7 +405,7 @@ impl RemoteFixture {
             seed_tcp_addr: seed_tcp_addr.to_string(),
         };
         matches!(
-            self.coordinator_call(&request, Duration::from_secs(3))
+            self.coordinator_call(&request, Duration::from_secs(15))
                 .await,
             Ok(agent::CoordinatorReply::Eligible { allowed: true })
         )

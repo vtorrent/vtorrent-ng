@@ -930,6 +930,14 @@ fn write_round_marker(cfg: &CoordinatorConfig) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+fn metadata_status(progress: &Progress) -> (bool, u8) {
+    if progress.round_done && !progress.round_cancelled {
+        (progress.metadata_hops == 2, progress.metadata_hops)
+    } else {
+        (false, 0)
+    }
+}
+
 fn refresh_status(
     status: &mut MultiStatus,
     coord: &Coordinator,
@@ -1043,12 +1051,7 @@ fn refresh_status(
         .unwrap_or(0);
     status.round_done = inner.progress.round_done;
     status.round_cancelled = inner.progress.round_cancelled;
-    status.metadata_round_completed = inner.progress.round_done && !inner.progress.round_cancelled;
-    status.metadata_hops = if inner.progress.round_done && !inner.progress.round_cancelled {
-        2
-    } else {
-        0
-    };
+    (status.metadata_round_completed, status.metadata_hops) = metadata_status(&inner.progress);
     status.introduction_confirmed = inner.intros_completed > 0;
     status.direct_link_observed = inner.direct_link_observed;
     if let Some(txid) = inner.progress.settlement_txid {
@@ -1409,6 +1412,9 @@ async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<
                 let result = run_metadata_round(coord, &mut inner, &setup, status).await;
                 let _ = std::fs::remove_file(coord.cfg.status.with_extension("round-active"));
                 match result {
+                    Ok(0) => {
+                        inner.progress.round_attempted = false;
+                    }
                     Ok(hops) => {
                         inner.progress.round_done = true;
                         inner.progress.metadata_hops = hops;
@@ -2026,7 +2032,7 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
         }),
         stop: stop.clone(),
     });
-    let server = tokio::spawn(serve_rpc(listener, coord.clone()));
+    let mut server = tokio::spawn(serve_rpc(listener, coord.clone()));
     let signal_stop = stop.clone();
     tokio::spawn(async move {
         let mut terminate =
@@ -2054,7 +2060,9 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
     });
     let result = monitor(coord.clone()).await;
     coord.stop.cancel();
-    server.abort();
+    if timeout(Duration::from_secs(2), &mut server).await.is_err() {
+        server.abort();
+    }
     let _ = server.await;
     let _ = std::fs::remove_file(&cfg.coordinator_socket);
     coord
@@ -2084,6 +2092,25 @@ mod tests {
             &format!("{devices}  eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"),
             routes
         ));
+    }
+
+    #[test]
+    fn metadata_status_requires_two_completed_hops() {
+        let mut progress = Progress {
+            round_done: true,
+            metadata_hops: 0,
+            ..Default::default()
+        };
+        assert_eq!(metadata_status(&progress), (false, 0));
+        progress.metadata_hops = 1;
+        assert_eq!(metadata_status(&progress), (false, 1));
+        progress.metadata_hops = 2;
+        assert_eq!(metadata_status(&progress), (true, 2));
+        progress.round_cancelled = true;
+        assert_eq!(metadata_status(&progress), (false, 0));
+        progress.round_cancelled = false;
+        progress.round_done = false;
+        assert_eq!(metadata_status(&progress), (false, 0));
     }
 
     #[test]

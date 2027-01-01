@@ -1609,8 +1609,10 @@ fn bind_multi_agent_socket(path: &Path) -> Result<UnixListener, String> {
     }
     let listener =
         UnixListener::bind(path).map_err(|error| format!("fixture agent socket bind: {error}"))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("fixture agent socket mode: {error}"))?;
+    if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(path);
+        return Err(format!("fixture agent socket mode: {error}"));
+    }
     Ok(listener)
 }
 
@@ -1670,8 +1672,6 @@ async fn run_multi(
     let mut seeder = None;
     if role == RemoteRole::Publisher {
         let registry = Arc::new(SeederRegistry::new());
-        *live.torrent_seeder.write().await = Some(registry.clone());
-        live.torrent_limits.set_rates(0, cfg.slow_upload_bps);
         let listener = match TcpListener::bind((IP, 0)).await {
             Ok(listener) => listener,
             Err(error) => {
@@ -1691,7 +1691,7 @@ async fn run_multi(
         match TorrentSeeder::start(
             &live,
             listener,
-            registry,
+            registry.clone(),
             SeederConfig {
                 listen_addr: tcp,
                 advertised_port: None,
@@ -1699,7 +1699,11 @@ async fn run_multi(
             },
             false,
         ) {
-            Ok(started) => seeder = Some(started),
+            Ok(started) => {
+                *live.torrent_seeder.write().await = Some(registry);
+                live.torrent_limits.set_rates(0, cfg.slow_upload_bps);
+                seeder = Some(started);
+            }
             Err(error) => {
                 let _ = std::fs::remove_file(&multi.agent_socket);
                 fixture_node.stop_discovery_fixture().await;
