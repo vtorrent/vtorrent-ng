@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::BufReader,
     net::{TcpListener, UdpSocket, UnixListener},
     sync::Mutex,
     task::JoinHandle,
@@ -31,16 +31,15 @@ use vtorrent_node::{
     genesis::GENESIS_BITS,
     mempool::Mempool,
     node::{
-        discovery::{Inbox, Transport},
+        discovery::Transport,
         Node as FixtureNode, NodeConfig as FixtureNodeConfig,
     },
 };
 use vtorrent_rpc::{
     discovery::{
-        agent, agent_canonical_has, agent_expire_cache, agent_insert_verified,
-        agent_publisher_consent_for, agent_publisher_consents_active, agent_publisher_records,
-        agent_receive_frame, agent_receiver_cache_valid, agent_receiver_check, agent_send_frame,
-        execute, Action, Fixture, Listing, RemoteAttachment, RemoteRole, Settings,
+        agent, agent_canonical_has, agent_expire_cache, agent_receiver_cache_valid, execute,
+        peer::{PeerAttachment, PeerBootstrap, PeerRuntime},
+        Action, Fixture, Listing, Settings,
     },
     handlers::{
         torrent::run_torrent_queue_supervisor,
@@ -74,6 +73,7 @@ const FILES: [&str; 2] = ["desktop-discovery-one.bin", "desktop-discovery-two.bi
 pub(crate) enum Role {
     Receiver,
     Publisher,
+    Neighbor,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -117,7 +117,42 @@ pub(crate) struct Config {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MultiConfig {
     agent_socket: PathBuf,
-    coordinator_socket: PathBuf,
+    identity_file: PathBuf,
+    enrollment_file: PathBuf,
+    barrier_dir: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct StatusWriter {
+    sequence: u64,
+    last_content: Option<String>,
+}
+
+impl StatusWriter {
+    fn prepare<T: Serialize>(&mut self, value: &T) -> Result<Option<Vec<u8>>, String> {
+        let mut value = serde_json::to_value(value).map_err(|error| error.to_string())?;
+        let content = {
+            let Some(object) = value.as_object_mut() else {
+                return Err("fixture status must be an object".into());
+            };
+            object.insert("sequence".into(), serde_json::Value::from(0));
+            value.to_string()
+        };
+        if self.last_content.as_deref() == Some(content.as_str()) {
+            return Ok(None);
+        }
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or_else(|| "fixture status sequence overflow".to_string())?;
+        let Some(object) = value.as_object_mut() else {
+            return Err("fixture status must be an object".into());
+        };
+        object.insert("sequence".into(), serde_json::Value::from(self.sequence));
+        let bytes = serde_json::to_vec_pretty(&value).map_err(|error| error.to_string())?;
+        self.last_content = Some(content);
+        Ok(Some(bytes))
+    }
 }
 
 impl Config {
@@ -300,13 +335,16 @@ pub(crate) fn requested() -> Result<Option<Config>, String> {
     if path.is_empty() {
         return Ok(None);
     }
-    let path = PathBuf::from(path);
+    load_config_inner(&PathBuf::from(path), true).map(Some)
+}
+
+fn load_config_inner(path: &Path, check_namespace: bool) -> Result<Config, String> {
     let meta =
-        std::fs::symlink_metadata(&path).map_err(|_| "fixture file is unavailable".to_string())?;
+        std::fs::symlink_metadata(path).map_err(|_| "fixture file is unavailable".to_string())?;
     if !meta.is_file() || meta.len() > 8192 {
         return Err("fixture config must be a small regular file".into());
     }
-    validate_owner_only(&path)?;
+    validate_owner_only(path)?;
     let parent = path
         .parent()
         .ok_or_else(|| "fixture config has no directory".to_string())?;
@@ -317,13 +355,18 @@ pub(crate) fn requested() -> Result<Option<Config>, String> {
         return Err("fixture config directory must be owner-only".into());
     }
     let mut config: Config =
-        serde_json::from_slice(&std::fs::read(&path).map_err(|_| "cannot read fixture config")?)
+        serde_json::from_slice(&std::fs::read(path).map_err(|_| "cannot read fixture config")?)
             .map_err(|_| "invalid fixture config JSON".to_string())?;
     if !config.status.is_absolute()
         || config.status.parent() != Some(parent)
         || config.status.file_name().is_none()
     {
         return Err("fixture status path must stay in the private fixture directory".into());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&config.status) {
+        if meta.file_type().is_symlink() {
+            return Err("fixture status must not be a symlink".into());
+        }
     }
     if !(1..=2).contains(&config.stage) {
         return Err("fixture stage must be one or two".into());
@@ -344,34 +387,73 @@ pub(crate) fn requested() -> Result<Option<Config>, String> {
         return Err("fixture crashAfterBytes must be positive".into());
     }
     if let Some(multi) = &config.multi {
-        for socket in [&multi.agent_socket, &multi.coordinator_socket] {
-            if !socket.is_absolute() || socket.file_name().is_none() {
-                return Err("fixture socket paths must be absolute".into());
+        for path in [
+            Some(&multi.agent_socket),
+            Some(&multi.identity_file),
+            Some(&multi.enrollment_file),
+            multi.barrier_dir.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !path.is_absolute() || path.parent() != Some(parent) || path.file_name().is_none() {
+                return Err(
+                    "fixture multi paths must stay in the private fixture directory".into(),
+                );
             }
-            let dir = socket
-                .parent()
-                .ok_or_else(|| "fixture socket has no directory".to_string())?;
-            let meta = std::fs::symlink_metadata(dir)
-                .map_err(|_| "fixture socket directory is unavailable")?;
-            let uid = unsafe { libc::geteuid() };
-            if meta.file_type().is_symlink()
-                || !meta.is_dir()
-                || meta.uid() != uid
-                || meta.mode() & 0o077 != 0
-            {
-                return Err("fixture socket directory must be owner-only".into());
+            if let Ok(meta) = std::fs::symlink_metadata(path) {
+                if meta.file_type().is_symlink() {
+                    return Err("fixture paths must not be symlinks".into());
+                }
             }
         }
-        if multi.agent_socket == multi.coordinator_socket
-            || multi.agent_socket == config.status
-            || multi.coordinator_socket == config.status
-        {
-            return Err("fixture sockets must be distinct".into());
+        let mut distinct = vec![
+            &config.status,
+            &multi.agent_socket,
+            &multi.identity_file,
+            &multi.enrollment_file,
+        ];
+        if let Some(dir) = &multi.barrier_dir {
+            distinct.push(dir);
+        }
+        for (i, a) in distinct.iter().enumerate() {
+            if distinct[i + 1..].iter().any(|b| *b == *a) {
+                return Err("fixture paths must be distinct".into());
+            }
+        }
+        if let Some(dir) = &multi.barrier_dir {
+            if let Ok(meta) = std::fs::symlink_metadata(dir) {
+                if !meta.is_dir()
+                    || meta.file_type().is_symlink()
+                    || meta.uid() != uid
+                    || meta.mode() & 0o077 != 0
+                {
+                    return Err("fixture barrier directory must be owner-only".into());
+                }
+            }
+        }
+        for file in [&multi.identity_file, &multi.enrollment_file] {
+            if let Ok(meta) = std::fs::symlink_metadata(file) {
+                if !meta.is_file()
+                    || meta.file_type().is_symlink()
+                    || meta.uid() != uid
+                    || meta.mode() & 0o077 != 0
+                {
+                    return Err("fixture enrollment paths must be owner-only regular files".into());
+                }
+            }
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&multi.agent_socket) {
+            if !meta.file_type().is_socket() {
+                return Err("fixture agent path must be a socket".into());
+            }
         }
     }
-    validate_namespace()?;
+    if check_namespace {
+        validate_namespace()?;
+    }
     config.root = parent.to_path_buf();
-    Ok(Some(config))
+    Ok(config)
 }
 
 pub(crate) fn adjust_node_config(
@@ -441,8 +523,7 @@ fn write_error(config: &Config, error: &str) {
     let _ = write_status(&config.status, &status);
 }
 
-fn write_status(path: &Path, status: &RunStatus) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(status).map_err(|e| e.to_string())?;
+fn write_status_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("status.tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("could not write fixture status: {e}"))?;
     #[cfg(unix)]
@@ -452,6 +533,11 @@ fn write_status(path: &Path, status: &RunStatus) -> Result<(), String> {
             .map_err(|e| format!("could not protect fixture status: {e}"))?;
     }
     std::fs::rename(&tmp, path).map_err(|e| format!("could not publish fixture status: {e}"))
+}
+
+fn write_status(path: &Path, status: &RunStatus) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(status).map_err(|e| e.to_string())?;
+    write_status_bytes(path, &bytes)
 }
 
 fn effective_rates(state: &RpcState, settings: &Settings) -> (u64, u64) {
@@ -824,6 +910,7 @@ async fn run(
     match cfg.role {
         Role::Receiver => run_receiver(cfg, live, store, data_dir, stop, &mut status).await,
         Role::Publisher => run_publisher(cfg, live, store, data_dir, stop, &mut status).await,
+        Role::Neighbor => Err("neighbor role requires a multi fixture".into()),
     }
 }
 
@@ -1637,20 +1724,13 @@ struct MultiAgent {
     live: Arc<RpcState>,
     store: Arc<BlockStore>,
     data_dir: PathBuf,
-    role: RemoteRole,
+    role: agent::Role,
     restore_seed: bool,
     transport: Transport,
-    inbox: Mutex<Inbox>,
     seeder: Mutex<Option<TorrentSeeder>>,
-    attachment: RemoteAttachment,
+    attachment: PeerAttachment,
     listing: Mutex<Option<agent::PublisherListingDto>>,
-}
-
-fn fixture_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    status: std::sync::Mutex<StatusWriter>,
 }
 
 fn bind_multi_agent_socket(path: &Path) -> Result<UnixListener, String> {
@@ -1685,8 +1765,9 @@ async fn run_multi(
         .as_ref()
         .ok_or_else(|| "fixture multi configuration missing".to_string())?;
     let role = match cfg.role {
-        Role::Publisher => RemoteRole::Publisher,
-        Role::Receiver => RemoteRole::Receiver,
+        Role::Publisher => agent::Role::Publisher,
+        Role::Receiver => agent::Role::Receiver,
+        Role::Neighbor => agent::Role::Neighbor,
     };
     let listener = bind_multi_agent_socket(&multi.agent_socket)?;
     let mut fixture_node = match FixtureNode::new(FixtureNodeConfig {
@@ -1725,7 +1806,8 @@ async fn run_multi(
         return Err("fixture overlay transport missing".into());
     };
     let mut seeder = None;
-    if role == RemoteRole::Publisher {
+    let mut tcp_addr = None;
+    if role == agent::Role::Publisher {
         let registry = Arc::new(SeederRegistry::new());
         let listener = match TcpListener::bind((IP, 0)).await {
             Ok(listener) => listener,
@@ -1758,6 +1840,7 @@ async fn run_multi(
                 *live.torrent_seeder.write().await = Some(registry);
                 live.torrent_limits.set_rates(0, cfg.slow_upload_bps);
                 seeder = Some(started);
+                tcp_addr = Some(tcp);
             }
             Err(error) => {
                 let _ = std::fs::remove_file(&multi.agent_socket);
@@ -1766,13 +1849,21 @@ async fn run_multi(
             }
         }
     }
-    let attachment = match RemoteAttachment::attach(
-        &live,
-        role,
-        multi.coordinator_socket.clone(),
-        (role == RemoteRole::Receiver).then_some(transport.clone()),
+    let bootstrap = PeerBootstrap {
+        identity_file: multi.identity_file.clone(),
+        enrollment_file: multi.enrollment_file.clone(),
+        barrier_dir: multi.barrier_dir.clone(),
+    };
+    let attachment = match PeerRuntime::start(
+        live.clone(),
+        transport.clone(),
+        inbox,
+        bootstrap,
+        tcp_addr,
         stop.clone(),
-    ) {
+    )
+    .await
+    {
         Ok(attachment) => attachment,
         Err(error) => {
             if let Some(seeder) = seeder {
@@ -1791,22 +1882,54 @@ async fn run_multi(
         role,
         restore_seed: cfg.stage == 2,
         transport,
-        inbox: Mutex::new(inbox),
         seeder: Mutex::new(seeder),
         attachment,
         listing: Mutex::new(None),
+        status: std::sync::Mutex::new(StatusWriter::default()),
+    });
+    let status_stop = stop.clone();
+    let task_stop = status_stop.clone();
+    let status_state = state.clone();
+    let status_path = cfg.status.clone();
+    let status_task = tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(Duration::from_millis(150));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = task_stop.cancelled() => break,
+                _ = ticks.tick() => {}
+            }
+            if let Err(error) = write_multi_status(&status_state, &status_path).await {
+                tracing::debug!("fixture status update failed: {error}");
+            }
+        }
     });
     let outcome = serve_agent(listener, stop, |stream| {
         handle_agent_connection(stream, state.clone())
     })
     .await;
+    status_stop.cancel();
+    let _ = status_task.await;
     let _ = std::fs::remove_file(&multi.agent_socket);
-    state.attachment.close();
+    state.attachment.close().await;
     if let Some(seeder) = state.seeder.lock().await.take() {
         seeder.stop(&state.live).await;
     }
     fixture_node.stop_discovery_fixture().await;
     outcome
+}
+
+async fn write_multi_status(state: &Arc<MultiAgent>, path: &Path) -> Result<(), String> {
+    let snapshot = build_multi_snapshot(state, Some(FILES[0].to_string())).await?;
+    let bytes = {
+        let mut writer = state.status.lock().unwrap_or_else(|e| e.into_inner());
+        writer.prepare(&snapshot)?
+    };
+    if let Some(bytes) = bytes {
+        write_status_bytes(path, &bytes)?;
+    }
+    Ok(())
 }
 
 async fn serve_agent<F: std::future::Future<Output = ()> + Send + 'static>(
@@ -1837,8 +1960,7 @@ async fn handle_agent_connection(stream: tokio::net::UnixStream, state: Arc<Mult
     let Ok(request) = agent::read_json_line::<_, agent::Request>(&mut reader).await else {
         return;
     };
-    // Each connection carries one request. EOF or extra input cancels a pending receive.
-    let reply = match handle_agent_request(&state, request, reader.fill_buf()).await {
+    let reply = match handle_agent_request(&state, request).await {
         Ok(response) => response,
         Err(error) => agent::Response::Error { error },
     };
@@ -1848,7 +1970,6 @@ async fn handle_agent_connection(stream: tokio::net::UnixStream, state: Arc<Mult
 async fn handle_agent_request(
     state: &Arc<MultiAgent>,
     request: agent::Request,
-    disconnected: impl std::future::Future,
 ) -> Result<agent::Response, String> {
     match request {
         agent::Request::Snapshot { file_name } => {
@@ -1891,7 +2012,7 @@ async fn handle_agent_request(
         }
         agent::Request::ReplayBlock { height } => {
             let chain = state.live.chain.lock().await;
-            if state.role != RemoteRole::Publisher || chain.best_height() != agent::LISTING_HEIGHT {
+            if state.role != agent::Role::Publisher || chain.best_height() != agent::LISTING_HEIGHT {
                 return Err("replay requires the original publisher tip".into());
             }
             let block = chain
@@ -1904,7 +2025,7 @@ async fn handle_agent_request(
             })
         }
         agent::Request::PreparePublisherTorrent { name, size } => {
-            if state.role != RemoteRole::Publisher {
+            if state.role != agent::Role::Publisher {
                 return Err("only the publisher prepares a fixture listing".into());
             }
             if name != FILES[0]
@@ -1930,156 +2051,20 @@ async fn handle_agent_request(
             *state.listing.lock().await = Some(listing.clone());
             Ok(agent::Response::Listing { listing })
         }
-        agent::Request::Enroll { peer_id, addr } => {
-            let id = agent::parse_identity(&peer_id)?;
-            let addr = agent::parse_addr(&addr)?;
-            state
-                .transport
-                .enroll_remote(id, addr)
-                .map_err(|error| error.to_string())?;
-            Ok(agent::Response::Ok)
-        }
-        agent::Request::Connect { peer_id, addr } => {
-            let id = agent::parse_identity(&peer_id)?;
-            let addr = agent::parse_addr(&addr)?;
-            let link = match state.transport.link(id) {
-                Some(link) => {
-                    if state.transport.observed(link) != Some(addr) {
-                        return Err("fixture peer endpoint changed".into());
-                    }
-                    link
-                }
-                None => state
-                    .transport
-                    .connect(id, addr)
-                    .await
-                    .map_err(|error| error.to_string())?,
-            };
-            Ok(agent::Response::Link {
-                link: Some(agent::LinkDto::from_link(link)),
-            })
-        }
-        agent::Request::Link { peer_id } => {
-            let id = agent::parse_identity(&peer_id)?;
-            Ok(agent::Response::Link {
-                link: state.transport.link(id).map(agent::LinkDto::from_link),
-            })
-        }
-        agent::Request::Observed { link } => {
-            let link = link.to_link()?;
-            Ok(agent::Response::Addr {
-                addr: state.transport.observed(link).map(|addr| addr.to_string()),
-            })
-        }
-        agent::Request::SendFrame {
-            link,
-            bytes,
-            consents,
-        } => {
-            let link = link.to_link()?;
-            let bytes = hex::decode(&bytes).map_err(|_| "invalid fixture frame".to_string())?;
-            agent_send_frame(
-                &state.live,
-                state.role,
-                &state.transport,
-                link,
-                &bytes,
-                &consents,
-            )
-            .await?;
-            Ok(agent::Response::Ok)
-        }
-        agent::Request::ReceiveFrame {
-            link,
-            expected,
-            batch: _,
-            timeout_ms,
-        } => {
-            let link = link.to_link()?;
-            let expected =
-                hex::decode(&expected).map_err(|_| "invalid fixture frame".to_string())?;
-            agent_receive_frame(
-                &state.live,
-                &state.inbox,
-                link,
-                &expected,
-                Duration::from_millis(timeout_ms.clamp(1, 15_000)),
-                disconnected,
-            )
-            .await?;
-            Ok(agent::Response::Ok)
-        }
-        agent::Request::PublisherRecords { capacity, now: _ } => {
-            if state.role != RemoteRole::Publisher {
-                return Err("fixture role cannot produce publisher records".into());
-            }
-            Ok(agent::Response::Records {
-                records: agent_publisher_records(&state.live, capacity, fixture_now()).await?,
-            })
-        }
-        agent::Request::PublisherConsentsActive { consents } => {
-            if state.role != RemoteRole::Publisher {
-                return Err("fixture role cannot check publisher consent".into());
-            }
-            Ok(agent::Response::Bool {
-                value: agent_publisher_consents_active(&state.live, &consents)?,
-            })
-        }
-        agent::Request::PublisherConsentFor { key } => {
-            if state.role != RemoteRole::Publisher {
-                return Err("fixture role cannot check publisher consent".into());
-            }
-            Ok(agent::Response::Consent {
-                consent: agent_publisher_consent_for(&state.live, key).await?,
-            })
-        }
-        agent::Request::InsertVerified {
-            records,
-            now: _,
-            expected_generation,
-        } => {
-            if state.role != RemoteRole::Receiver {
-                return Err("fixture role cannot insert receiver evidence".into());
-            }
-            Ok(agent::Response::Count {
-                value: agent_insert_verified(
-                    &state.live,
-                    &records,
-                    fixture_now(),
-                    expected_generation,
-                )
-                .await?,
-            })
-        }
-        agent::Request::ReceiverCheck {
-            grant,
-            expected_generation,
-            session,
-            now: _,
-        } => {
-            if state.role != RemoteRole::Receiver {
-                return Err("fixture role cannot check receiver eligibility".into());
-            }
-            agent_receiver_check(
-                &state.live,
-                grant,
-                expected_generation,
-                &session,
-                fixture_now(),
-            )
-            .await?;
-            Ok(agent::Response::Ok)
-        }
         agent::Request::ReceiverCacheValid { grant, now: _ } => {
-            if state.role != RemoteRole::Receiver {
+            if state.role != agent::Role::Receiver {
                 return Err("fixture role cannot check receiver cache".into());
             }
             Ok(agent::Response::Bool {
-                value: agent_receiver_cache_valid(&state.live, grant, fixture_now())?,
+                value: agent_receiver_cache_valid(
+                    &state.live,
+                    grant,
+                    state.live.discovery.now(),
+                )?,
             })
         }
         agent::Request::RetrySettlement { session } => {
-            if state.role != RemoteRole::Receiver {
+            if state.role != agent::Role::Receiver {
                 return Err("fixture role cannot request receiver settlement".into());
             }
             vtorrent_rpc::incentive_failures::request_incentive_retry(&state.live, &session)
@@ -2098,6 +2083,15 @@ async fn handle_agent_request(
 }
 
 async fn multi_snapshot(
+    state: &Arc<MultiAgent>,
+    file_name: Option<String>,
+) -> Result<agent::Snapshot, String> {
+    let mut snapshot = build_multi_snapshot(state, file_name).await?;
+    snapshot.sequence = state.status.lock().unwrap_or_else(|e| e.into_inner()).sequence;
+    Ok(snapshot)
+}
+
+async fn build_multi_snapshot(
     state: &Arc<MultiAgent>,
     file_name: Option<String>,
 ) -> Result<agent::Snapshot, String> {
@@ -2206,7 +2200,7 @@ async fn multi_snapshot(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .len();
-    let tcp_addr = if state.role == RemoteRole::Publisher {
+    let tcp_addr = if state.role == agent::Role::Publisher {
         let port = state
             .live
             .torrent_announce_port
@@ -2215,6 +2209,7 @@ async fn multi_snapshot(
     } else {
         None
     };
+    let metrics = state.live.discovery.peer_metrics().unwrap_or_default();
     Ok(agent::Snapshot {
         role: state.role,
         pid: std::process::id(),
@@ -2246,6 +2241,19 @@ async fn multi_snapshot(
         retry_queue,
         listing: state.listing.lock().await.clone(),
         error: None,
+        sequence: 0,
+        links: metrics.links,
+        round: metrics.round,
+        round_done: metrics.round_done,
+        round_cancelled: metrics.round_cancelled,
+        metadata_sent: metrics.metadata_sent,
+        metadata_received: metrics.metadata_received,
+        metadata_forwarded: metrics.metadata_forwarded,
+        introduction_attempts: metrics.introduction_attempts,
+        introductions: metrics.introductions,
+        dial_checks: metrics.dial_checks,
+        consent_denials: metrics.consent_denials,
+        direct_link_observed: metrics.direct_link_observed,
     })
 }
 
@@ -2471,5 +2479,226 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_eq!(a.len(), PIECE * 2);
+    }
+
+    fn private_root() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    fn write_owner_file(path: &Path, bytes: &[u8], mode: u32) {
+        std::fs::write(path, bytes).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn multi_json(root: &Path, coordinator: bool) -> serde_json::Value {
+        let mut multi = serde_json::json!({
+            "agentSocket": root.join("agent.sock"),
+            "identityFile": root.join("identity.json"),
+            "enrollmentFile": root.join("enrollment.json"),
+            "barrierDir": root.join("barrier"),
+        });
+        if coordinator {
+            multi["coordinatorSocket"] = serde_json::json!(root.join("coordinator.sock"));
+        }
+        serde_json::json!({
+            "role": "neighbor",
+            "stage": 1,
+            "size": DEFAULT_SIZE,
+            "slowUploadBps": 0,
+            "multi": multi,
+            "status": root.join("status.json"),
+        })
+    }
+
+    fn write_config(root: &Path, value: &serde_json::Value) -> PathBuf {
+        let path = root.join("config.json");
+        write_owner_file(&path, &serde_json::to_vec(value).unwrap(), 0o600);
+        path
+    }
+
+    #[test]
+    fn multi_config_rejects_coordinator_socket_and_unsafe_enrollment_paths() {
+        let root = private_root();
+        let barrier = root.path().join("barrier");
+        std::fs::create_dir(&barrier).unwrap();
+        std::fs::set_permissions(&barrier, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let valid = write_config(root.path(), &multi_json(root.path(), false));
+        let cfg = load_config_inner(&valid, false).unwrap();
+        assert_eq!(cfg.role, Role::Neighbor);
+        let multi = cfg.multi.unwrap();
+        assert_eq!(multi.identity_file, root.path().join("identity.json"));
+        assert_eq!(multi.enrollment_file, root.path().join("enrollment.json"));
+        assert_eq!(multi.barrier_dir, Some(barrier.clone()));
+
+        let coordinator = write_config(root.path(), &multi_json(root.path(), true));
+        assert!(load_config_inner(&coordinator, false).is_err());
+
+        let outside = serde_json::json!({
+            "role": "neighbor",
+            "stage": 1,
+            "size": DEFAULT_SIZE,
+            "multi": {
+                "agentSocket": root.path().join("agent.sock"),
+                "identityFile": "/tmp/outside-identity.json",
+                "enrollmentFile": root.path().join("enrollment.json"),
+            },
+            "status": root.path().join("status.json"),
+        });
+        let path = write_config(root.path(), &outside);
+        assert!(load_config_inner(&path, false).is_err());
+
+        for (name, target) in [
+            ("identity.json", "identity-target"),
+            ("enrollment.json", "enrollment-target"),
+        ] {
+            let target = root.path().join(target);
+            write_owner_file(&target, b"{}", 0o600);
+            let link = root.path().join(name);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let path = write_config(root.path(), &multi_json(root.path(), false));
+            assert!(load_config_inner(&path, false).is_err(), "accepted {name} symlink");
+            std::fs::remove_file(&link).unwrap();
+            std::fs::remove_file(&target).unwrap();
+        }
+
+        let status_target = root.path().join("status-target");
+        write_owner_file(&status_target, b"{}", 0o600);
+        std::os::unix::fs::symlink(&status_target, root.path().join("status.json")).unwrap();
+        let path = write_config(root.path(), &multi_json(root.path(), false));
+        assert!(load_config_inner(&path, false).is_err());
+        std::fs::remove_file(root.path().join("status.json")).unwrap();
+        std::fs::remove_file(&status_target).unwrap();
+
+        let barrier_target = root.path().join("barrier-target");
+        std::fs::create_dir(&barrier_target).unwrap();
+        std::fs::set_permissions(&barrier_target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir(&barrier).unwrap();
+        std::os::unix::fs::symlink(&barrier_target, &barrier).unwrap();
+        let path = write_config(root.path(), &multi_json(root.path(), false));
+        assert!(load_config_inner(&path, false).is_err());
+        std::fs::remove_file(&barrier).unwrap();
+        std::fs::remove_dir(&barrier_target).unwrap();
+
+        std::fs::create_dir(&barrier).unwrap();
+        std::fs::set_permissions(&barrier, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = write_config(root.path(), &multi_json(root.path(), false));
+        assert!(load_config_inner(&path, false).is_err());
+        std::fs::set_permissions(&barrier, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = write_config(root.path(), &multi_json(root.path(), false));
+        let enrollment = root.path().join("enrollment.json");
+        write_owner_file(&enrollment, b"{}", 0o644);
+        assert!(load_config_inner(&path, false).is_err());
+    }
+
+    #[test]
+    fn multi_agent_only_exposes_setup_and_observation() {
+        for op in [
+            "enroll",
+            "connect",
+            "link",
+            "observed",
+            "sendFrame",
+            "receiveFrame",
+            "publisherRecords",
+            "publisherConsentsActive",
+            "publisherConsentFor",
+            "insertVerified",
+            "receiverCheck",
+            "eligibility",
+            "introduce",
+        ] {
+            assert!(
+                serde_json::from_value::<agent::Request>(serde_json::json!({"op": op})).is_err(),
+                "accepted removed op {op}"
+            );
+        }
+        for request in [
+            serde_json::json!({"op":"snapshot","fileName":null}),
+            serde_json::json!({"op":"canonicalHas","key":{"block":"00".repeat(32),"tx":"00".repeat(32),"hash":"00".repeat(20),"size":1}}),
+            serde_json::json!({"op":"expireCache"}),
+            serde_json::json!({"op":"retrySettlement","session":"s"}),
+        ] {
+            serde_json::from_value::<agent::Request>(request).unwrap();
+        }
+    }
+
+    #[test]
+    fn peer_status_sequence_changes_only_when_content_changes() {
+        let mut writer = StatusWriter::default();
+        let first = serde_json::json!({"role":"neighbor","settings":{"find":false}});
+        let bytes = writer.prepare(&first).unwrap().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["sequence"], 1);
+        assert!(writer.prepare(&first).unwrap().is_none());
+        assert_eq!(writer.sequence, 1);
+        let changed = serde_json::json!({"role":"neighbor","settings":{"find":true}});
+        let bytes = writer.prepare(&changed).unwrap().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["sequence"], 2);
+        let dir = private_root();
+        let path = dir.path().join("status.json");
+        write_status_bytes(&path, &bytes).unwrap();
+        let terminal = std::fs::read(&path).unwrap();
+        assert!(writer.prepare(&changed).unwrap().is_none());
+        write_status_bytes(&path, &terminal).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), terminal);
+    }
+
+    #[tokio::test]
+    async fn runtime_attach_close_detaches_and_stops_overlay_and_agent() {
+        let dir = private_root();
+        let state = Arc::new(RpcState::new());
+        let mut node = FixtureNode::new(FixtureNodeConfig {
+            testnet: true,
+            isolated: true,
+            bootstrap_enabled: false,
+            use_dht: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let (inbox, status) = node.enable_discovery();
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        node.start_discovery_loopback_for_test(socket, dir.path().join("node.key"))
+            .await
+            .unwrap();
+        let transport = status.borrow().clone().unwrap();
+        let enrollment = serde_json::json!({
+            "peers": [],
+            "topology": {
+                "initialLinks": [],
+                "metadataTarget": null,
+                "metadataSource": null,
+                "forwardFrom": null,
+                "forwardTo": null,
+                "introduceVia": null,
+                "introduceFrom": null,
+                "introduceTo": null,
+            }
+        });
+        let enrollment_path = dir.path().join("enrollment.json");
+        write_owner_file(&enrollment_path, &serde_json::to_vec(&enrollment).unwrap(), 0o600);
+        let bootstrap = PeerBootstrap {
+            identity_file: dir.path().join("identity.json"),
+            enrollment_file: enrollment_path,
+            barrier_dir: None,
+        };
+        let attachment = PeerRuntime::start(
+            state.clone(),
+            transport,
+            inbox,
+            bootstrap,
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(state.discovery.peer_metrics().is_some());
+        assert!(state.discovery.peer_metrics().is_some());
+        attachment.close().await;
+        assert!(state.discovery.peer_metrics().is_none());
+        assert!(state.discovery.peer_metrics().is_none());
+        node.stop_discovery_fixture().await;
     }
 }

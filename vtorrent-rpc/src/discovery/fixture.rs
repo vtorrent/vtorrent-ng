@@ -5,14 +5,13 @@ use crate::services::TorrentSeeder;
 use std::{
     future::{poll_fn, Future},
     net::{Ipv4Addr, SocketAddr},
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    path::Path,
     task::Poll,
-    time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(test)]
+use tokio::{io::BufReader, net::UnixStream};
 use tokio::{
-    io::BufReader,
-    net::{TcpListener, UdpSocket, UnixStream},
+    net::{TcpListener, UdpSocket},
     sync::Mutex as AsyncMutex,
     task::JoinHandle,
     time::{sleep, timeout},
@@ -475,11 +474,8 @@ pub(super) struct Network {
     pub stop: CancellationToken,
     listener: tokio::task::AbortHandle,
 }
-pub type RemoteRole = agent::Role;
-
 pub(super) enum Handle {
     Local(Arc<Network>),
-    Remote(Arc<RemoteFixture>),
     Peer(Arc<super::peer::PeerRuntime>),
 }
 
@@ -487,49 +483,43 @@ impl Handle {
     pub fn live(&self) -> bool {
         match self {
             Self::Local(network) => network.live(),
-            Self::Remote(remote) => remote.live(),
             Self::Peer(peer) => peer.live(),
         }
     }
     pub fn publisher(&self, service: &Service) -> bool {
         match self {
             Self::Local(network) => network.publisher(service),
-            Self::Remote(remote) => remote.role == agent::Role::Publisher,
             Self::Peer(_) => true,
         }
     }
     pub fn receiver(&self, service: &Service) -> bool {
         match self {
             Self::Local(network) => network.receiver(service),
-            Self::Remote(remote) => remote.role == agent::Role::Receiver,
             Self::Peer(_) => true,
         }
     }
     pub fn receiver_state(&self, state: &AppState) -> bool {
         match self {
             Self::Local(network) => Arc::ptr_eq(&state.discovery, &network.states[2].discovery),
-            Self::Remote(remote) => remote.role == agent::Role::Receiver,
             Self::Peer(peer) => peer.owns(state),
         }
     }
     pub fn now(&self) -> u64 {
         match self {
             Self::Local(network) => network.now(),
-            Self::Remote(remote) => remote.now(),
             Self::Peer(peer) => peer.now(),
         }
     }
     pub fn stop_token(&self) -> CancellationToken {
         match self {
             Self::Local(network) => network.stop.clone(),
-            Self::Remote(remote) => remote.stop.clone(),
             Self::Peer(peer) => peer.stop_token(),
         }
     }
     pub fn metrics(&self) -> Option<super::peer::PeerMetrics> {
         match self {
             Self::Peer(peer) => Some(peer.metrics()),
-            Self::Local(_) | Self::Remote(_) => None,
+            Self::Local(_) => None,
         }
     }
     pub async fn introduce(
@@ -541,259 +531,8 @@ impl Handle {
     ) -> Result<DiscoveryPeer, String> {
         match self {
             Self::Local(network) => network.introduce(session, grant, stop).await,
-            Self::Remote(remote) => remote.introduce(state, session, grant, stop).await,
             Self::Peer(peer) => peer.introduce(state, session, grant, stop).await,
         }
-    }
-}
-
-pub struct RemoteFixture {
-    role: agent::Role,
-    live: AtomicBool,
-    stop: CancellationToken,
-    socket: PathBuf,
-    transport: Option<Transport>,
-}
-
-impl RemoteFixture {
-    pub fn live(&self) -> bool {
-        self.live.load(Ordering::Acquire) && !self.stop.is_cancelled()
-    }
-    pub fn now(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-    }
-    async fn coordinator_call(
-        &self,
-        request: &agent::CoordinatorRequest,
-        timeout_duration: Duration,
-    ) -> Result<agent::CoordinatorReply, String> {
-        timeout(timeout_duration, async {
-            let stream = UnixStream::connect(&self.socket)
-                .await
-                .map_err(|_| FAILED.to_string())?;
-            let (read, mut write) = stream.into_split();
-            let mut reader = BufReader::new(read);
-            agent::write_json_line(&mut write, request).await?;
-            agent::read_json_line::<_, agent::CoordinatorReply>(&mut reader).await
-        })
-        .await
-        .map_err(|_| "Introduction timed out".to_string())?
-    }
-    #[allow(clippy::too_many_arguments)]
-    async fn eligible(
-        &self,
-        state: &AppState,
-        session: &str,
-        introduction: [u8; 16],
-        grant: Grant,
-        key: Key,
-        seed_id: [u8; 32],
-        seed_udp_addr: SocketAddr,
-        seed_tcp_addr: SocketAddr,
-        direct: Route,
-        transport: &Transport,
-    ) -> bool {
-        if !self.live() || transport.observed(direct) != Some(seed_udp_addr) {
-            return false;
-        }
-        {
-            let local = state.discovery.local();
-            if !local.settings.find || local.suspended || !local.cache.valid(grant, self.now()) {
-                return false;
-            }
-        }
-        if !state.is_wallet_unlocked().await || !canonical(state).await.contains(&key) {
-            return false;
-        }
-        if crate::handlers::wallet::require_vtr_holding(state, "Downloading a torrent")
-            .await
-            .is_err()
-        {
-            return false;
-        }
-        {
-            let sessions = state.torrent_sessions.read().await;
-            if !sessions.get_session(session).is_ok_and(|s| {
-                s.metainfo.info_hash == key.hash
-                    && !s.metainfo.is_private
-                    && s.metainfo.all_trackers().is_empty()
-            }) {
-                return false;
-            }
-        }
-        let request = agent::CoordinatorRequest::Eligibility {
-            role: self.role,
-            session: session.to_owned(),
-            introduction,
-            grant: agent::GrantDto::from_grant(grant),
-            key: agent::KeyDto::from_key(key),
-            seed_id: hex::encode(seed_id),
-            seed_udp_addr: seed_udp_addr.to_string(),
-            seed_tcp_addr: seed_tcp_addr.to_string(),
-        };
-        matches!(
-            self.coordinator_call(&request, Duration::from_secs(15))
-                .await,
-            Ok(agent::CoordinatorReply::Eligible { allowed: true })
-        )
-    }
-    async fn introduce(
-        self: &Arc<Self>,
-        state: &AppState,
-        session: &str,
-        grant: Grant,
-        stop: CancellationToken,
-    ) -> Result<DiscoveryPeer, String> {
-        if self.role != agent::Role::Receiver {
-            return Err(OFF.into());
-        }
-        let _introduction = state.discovery_sessions.introducing(session)?;
-        let request = agent::CoordinatorRequest::Introduce {
-            role: self.role,
-            session: session.to_owned(),
-            grant: agent::GrantDto::from_grant(grant),
-        };
-        let reply = self
-            .coordinator_call(&request, Duration::from_secs(15))
-            .await?;
-        if stop.is_cancelled() {
-            return Err(STALE.into());
-        }
-        let (introduction, seed_id, seed_udp_addr, seed_tcp_addr, hash) = match reply {
-            agent::CoordinatorReply::Introduction {
-                introduction,
-                seed_id,
-                seed_udp_addr,
-                seed_tcp_addr,
-                hash,
-            } => (
-                introduction,
-                agent::parse_identity(&seed_id)?,
-                agent::parse_addr(&seed_udp_addr)?,
-                agent::parse_addr(&seed_tcp_addr)?,
-                hash,
-            ),
-            agent::CoordinatorReply::Error { error } => return Err(error),
-            _ => return Err(FAILED.into()),
-        };
-        let mut hash_bytes = [0u8; 20];
-        hex::decode_to_slice(&hash, &mut hash_bytes).map_err(|_| FAILED.to_string())?;
-        if hash_bytes != grant.key.hash {
-            return Err(FAILED.into());
-        }
-        let transport = self.transport.clone().ok_or(OFF)?;
-        let direct = transport.link(seed_id).ok_or(FAILED)?;
-        if transport.observed(direct) != Some(seed_udp_addr) {
-            return Err(FAILED.into());
-        }
-        let live_state = state.clone();
-        let remote = self.clone();
-        let session_owned = session.to_owned();
-        let allowed = Arc::new(AtomicBool::new(false));
-        let endpoint = seed_tcp_addr;
-        let key = grant.key;
-        let stop_for_dial = stop.clone();
-        let transport_for_dial = transport.clone();
-        let state_for_dial = live_state.clone();
-        let remote_for_dial = remote.clone();
-        let allowed_for_dial = allowed.clone();
-        let peer = DiscoveryPeer::new(
-            session.to_owned(),
-            key.hash,
-            endpoint,
-            stop,
-            move |addr| {
-                if !remote_for_dial.live()
-                    || addr != endpoint
-                    || stop_for_dial.is_cancelled()
-                    || !allowed_for_dial.load(Ordering::Acquire)
-                    || transport_for_dial.observed(direct) != Some(seed_udp_addr)
-                {
-                    return false;
-                }
-                let local = state_for_dial.discovery.local();
-                local.settings.find
-                    && !local.suspended
-                    && local.cache.valid(grant, remote_for_dial.now())
-            },
-            move |raw| key.valid_info(raw),
-        )
-        .with_eligibility(move || {
-            let remote = remote.clone();
-            let state = live_state.clone();
-            let transport = transport.clone();
-            let allowed = allowed.clone();
-            let session = session_owned.clone();
-            async move {
-                let ok = remote
-                    .eligible(
-                        &state,
-                        &session,
-                        introduction,
-                        grant,
-                        key,
-                        seed_id,
-                        seed_udp_addr,
-                        endpoint,
-                        direct,
-                        &transport,
-                    )
-                    .await;
-                allowed.store(ok, Ordering::Release);
-                ok
-            }
-        });
-        Ok(peer)
-    }
-}
-
-pub struct RemoteAttachment {
-    handle: Arc<Handle>,
-    stop: CancellationToken,
-    state: AppState,
-}
-
-impl RemoteAttachment {
-    pub fn attach(
-        state: &AppState,
-        role: agent::Role,
-        socket: PathBuf,
-        transport: Option<Transport>,
-        stop: CancellationToken,
-    ) -> Result<Self, String> {
-        if role == agent::Role::Receiver && transport.is_none() {
-            return Err(OFF.into());
-        }
-        let remote = Arc::new(RemoteFixture {
-            role,
-            live: AtomicBool::new(true),
-            stop: stop.clone(),
-            socket,
-            transport,
-        });
-        let handle = Arc::new(Handle::Remote(remote));
-        state.discovery.local().attach(Arc::downgrade(&handle));
-        Ok(Self {
-            handle,
-            stop,
-            state: state.clone(),
-        })
-    }
-    pub fn live(&self) -> bool {
-        self.handle.live()
-    }
-    pub fn close(&self) {
-        if let Handle::Remote(remote) = self.handle.as_ref() {
-            remote.live.store(false, Ordering::Release);
-            self.stop.cancel();
-        }
-        self.state
-            .discovery
-            .local()
-            .attach(std::sync::Weak::<Handle>::new());
     }
 }
 

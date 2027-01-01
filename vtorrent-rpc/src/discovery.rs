@@ -98,8 +98,6 @@ pub struct Status {
 pub mod agent;
 pub(crate) mod batches;
 #[cfg(target_os = "linux")]
-pub mod coordinator;
-#[cfg(target_os = "linux")]
 mod fixture;
 #[cfg(all(feature = "discovery-lab", target_os = "linux"))]
 pub mod peer;
@@ -144,8 +142,7 @@ use batches::*;
 pub use fixture::{
     agent_canonical_has, agent_expire_cache, agent_insert_verified, agent_publisher_consent_for,
     agent_publisher_consents_active, agent_publisher_records, agent_receive_frame,
-    agent_receiver_cache_valid, agent_receiver_check, agent_send_frame, Fixture, RemoteAttachment,
-    RemoteRole,
+    agent_receiver_cache_valid, agent_receiver_check, agent_send_frame, Fixture,
 };
 use protocol::*;
 use std::{collections::HashMap, sync::Weak};

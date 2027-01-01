@@ -64,7 +64,3 @@ vtorrent-overlay = { path = "../vtorrent-overlay", features = ["test-util"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.4", features = ["util"] }
 
-[[bin]]
-name = "vtorrent-discovery-coordinator"
-path = "src/bin/discovery-coordinator.rs"
-required-features = ["discovery-lab"]

@@ -19,7 +19,7 @@ pub(crate) struct Grant {
     generation: u128,
 }
 impl Grant {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn parts(self) -> (Key, u64, u128) {
         (self.key, self.until, self.generation)
     }

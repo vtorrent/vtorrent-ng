@@ -10,6 +10,7 @@ use vtorrent_node::node::discovery::Link;
 pub enum Role {
     Publisher,
     Receiver,
+    Neighbor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +56,7 @@ pub struct GrantDto {
 }
 
 impl GrantDto {
+    #[cfg(test)]
     pub(crate) fn from_grant(grant: Grant) -> Self {
         let (key, until, generation) = grant.parts();
         Self {
@@ -226,6 +228,19 @@ pub struct Snapshot {
     pub retry_queue: usize,
     pub listing: Option<PublisherListingDto>,
     pub error: Option<String>,
+    pub sequence: u64,
+    pub links: Vec<String>,
+    pub round: u64,
+    pub round_done: bool,
+    pub round_cancelled: bool,
+    pub metadata_sent: u64,
+    pub metadata_received: u64,
+    pub metadata_forwarded: u64,
+    pub introduction_attempts: u64,
+    pub introductions: u64,
+    pub dial_checks: u64,
+    pub consent_denials: u64,
+    pub direct_link_observed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -288,52 +303,6 @@ pub enum Request {
         name: String,
         size: usize,
     },
-    Enroll {
-        peer_id: String,
-        addr: String,
-    },
-    Connect {
-        peer_id: String,
-        addr: String,
-    },
-    Link {
-        peer_id: String,
-    },
-    Observed {
-        link: LinkDto,
-    },
-    SendFrame {
-        link: LinkDto,
-        bytes: String,
-        consents: Vec<ConsentDto>,
-    },
-    ReceiveFrame {
-        link: LinkDto,
-        expected: String,
-        batch: bool,
-        timeout_ms: u64,
-    },
-    PublisherRecords {
-        capacity: usize,
-        now: u64,
-    },
-    PublisherConsentsActive {
-        consents: Vec<ConsentDto>,
-    },
-    PublisherConsentFor {
-        key: KeyDto,
-    },
-    InsertVerified {
-        records: Vec<RecordDto>,
-        now: u64,
-        expected_generation: u64,
-    },
-    ReceiverCheck {
-        grant: GrantDto,
-        expected_generation: u64,
-        session: String,
-        now: u64,
-    },
     ReceiverCacheValid {
         grant: GrantDto,
         now: u64,
@@ -367,71 +336,8 @@ pub enum Response {
     Listing {
         listing: PublisherListingDto,
     },
-    Link {
-        link: Option<LinkDto>,
-    },
-    Addr {
-        addr: Option<String>,
-    },
-    Records {
-        records: Vec<RecordEntry>,
-    },
     Bool {
         value: bool,
-    },
-    Count {
-        value: usize,
-    },
-    Consent {
-        consent: ConsentDto,
-    },
-    Error {
-        error: String,
-    },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(
-    tag = "op",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum CoordinatorRequest {
-    Introduce {
-        role: Role,
-        session: String,
-        grant: GrantDto,
-    },
-    Eligibility {
-        role: Role,
-        session: String,
-        introduction: [u8; 16],
-        grant: GrantDto,
-        key: KeyDto,
-        seed_id: String,
-        seed_udp_addr: String,
-        seed_tcp_addr: String,
-    },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(
-    tag = "result",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum CoordinatorReply {
-    Introduction {
-        introduction: [u8; 16],
-        seed_id: String,
-        seed_udp_addr: String,
-        seed_tcp_addr: String,
-        hash: String,
-    },
-    Eligible {
-        allowed: bool,
     },
     Error {
         error: String,
@@ -531,23 +437,31 @@ mod tests {
     }
 
     #[test]
-    fn sending_a_frame_requires_an_explicit_approval_list() {
-        let mut request = serde_json::json!({
-            "op":"sendFrame", "link":{"peer":"01".repeat(32),"generation":1},
-            "bytes":"4c414231", "batch":false
-        });
-        assert!(
-            serde_json::from_value::<Request>(request.clone()).is_err(),
-            "accepted an unbound send"
-        );
-        request.as_object_mut().unwrap().remove("batch");
-        assert!(serde_json::from_value::<Request>(request.clone()).is_err());
-        request["consents"] = serde_json::json!([]);
-        assert!(serde_json::from_value::<Request>(request).is_ok());
+    fn removed_discovery_control_ops_are_rejected() {
+        for op in [
+            "enroll",
+            "connect",
+            "link",
+            "observed",
+            "sendFrame",
+            "receiveFrame",
+            "publisherRecords",
+            "publisherConsentsActive",
+            "publisherConsentFor",
+            "insertVerified",
+            "receiverCheck",
+            "eligibility",
+            "introduce",
+        ] {
+            assert!(
+                serde_json::from_value::<Request>(serde_json::json!({"op": op})).is_err(),
+                "accepted removed op {op}"
+            );
+        }
     }
 
     #[test]
-    fn fixture_and_coordinator_messages_round_trip() {
+    fn fixture_setup_and_observation_messages_round_trip() {
         let request = Request::ReceiverCacheValid {
             grant: GrantDto::from_grant(Grant::from_parts(key(), 100, 7)),
             now: 90,
@@ -564,29 +478,16 @@ mod tests {
         let decoded: Response =
             serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
         assert!(matches!(decoded, Response::Error { .. }));
-        let request = CoordinatorRequest::Eligibility {
-            role: Role::Receiver,
-            session: "session".into(),
-            introduction: [1; 16],
-            grant: GrantDto::from_grant(Grant::from_parts(key(), 100, 7)),
-            key: KeyDto::from_key(key()),
-            seed_id: "00".repeat(32),
-            seed_udp_addr: "9.9.9.9:1".into(),
-            seed_tcp_addr: "9.9.9.9:2".into(),
-        };
-        let decoded: CoordinatorRequest =
+        let request = Request::ExpireCache;
+        let decoded: Request =
             serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
-        assert!(matches!(decoded, CoordinatorRequest::Eligibility { .. }));
-        let reply = CoordinatorReply::Introduction {
-            introduction: [1; 16],
-            seed_id: "00".repeat(32),
-            seed_udp_addr: "9.9.9.9:1".into(),
-            seed_tcp_addr: "9.9.9.9:2".into(),
-            hash: "11".repeat(20),
+        assert!(matches!(decoded, Request::ExpireCache));
+        let request = Request::CanonicalHas {
+            key: KeyDto::from_key(key()),
         };
-        let decoded: CoordinatorReply =
-            serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
-        assert!(matches!(decoded, CoordinatorReply::Introduction { .. }));
+        let decoded: Request =
+            serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert!(matches!(decoded, Request::CanonicalHas { .. }));
     }
 
     #[test]
@@ -596,20 +497,6 @@ mod tests {
         let request = serde_json::json!({"op": "retrySettlement", "session": "download"});
         let retry = serde_json::from_value::<Request>(request.clone()).unwrap();
         assert_eq!(serde_json::to_value(retry).unwrap(), request);
-    }
-
-    #[test]
-    fn eligibility_requires_the_specific_introduction_even_when_the_grant_is_reused() {
-        let mut request = serde_json::json!({
-            "op": "eligibility", "role": "receiver", "session": "download",
-            "grant": GrantDto::from_grant(Grant::from_parts(key(), 100, 7)),
-            "key": KeyDto::from_key(key()), "seedId": "00".repeat(32),
-            "seedUdpAddr": "9.9.9.9:1", "seedTcpAddr": "9.9.9.9:2",
-        });
-        assert!(serde_json::from_value::<CoordinatorRequest>(request.clone()).is_err());
-        request["introduction"] = serde_json::to_value([1u8; 16]).unwrap();
-        let dial = serde_json::from_value::<CoordinatorRequest>(request.clone()).unwrap();
-        assert_eq!(serde_json::to_value(dial).unwrap(), request);
     }
 
     #[test]

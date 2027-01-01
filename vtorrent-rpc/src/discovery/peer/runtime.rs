@@ -57,13 +57,18 @@ pub struct PeerRuntime {
     live: AtomicBool,
 }
 
+#[derive(Default)]
+struct AttachmentTasks {
+    actor: Option<JoinHandle<()>>,
+    connector: Option<JoinHandle<()>>,
+}
+
 pub struct PeerAttachment {
     state: Arc<AppState>,
     runtime: Arc<PeerRuntime>,
     _handle: Arc<fixture::Handle>,
     stop: CancellationToken,
-    actor: Option<JoinHandle<()>>,
-    connector: Option<JoinHandle<()>>,
+    tasks: Mutex<AttachmentTasks>,
 }
 
 impl Drop for PeerAttachment {
@@ -73,16 +78,20 @@ impl Drop for PeerAttachment {
 }
 
 impl PeerAttachment {
-    pub async fn close(mut self) {
+    pub async fn close(&self) {
         self.stop.cancel();
         self.runtime.live.store(false, Ordering::Release);
-        if let Some(mut actor) = self.actor.take() {
+        let (actor, connector) = {
+            let mut tasks = self.tasks.lock().unwrap();
+            (tasks.actor.take(), tasks.connector.take())
+        };
+        if let Some(mut actor) = actor {
             if timeout(Duration::from_secs(5), &mut actor).await.is_err() {
                 actor.abort();
                 let _ = actor.await;
             }
         }
-        if let Some(mut connector) = self.connector.take() {
+        if let Some(mut connector) = connector {
             if timeout(Duration::from_secs(5), &mut connector).await.is_err() {
                 connector.abort();
                 let _ = connector.await;
@@ -196,8 +205,10 @@ impl PeerRuntime {
             runtime,
             _handle: handle,
             stop,
-            actor: Some(actor),
-            connector: Some(connector),
+            tasks: Mutex::new(AttachmentTasks {
+                actor: Some(actor),
+                connector: Some(connector),
+            }),
         })
     }
 
