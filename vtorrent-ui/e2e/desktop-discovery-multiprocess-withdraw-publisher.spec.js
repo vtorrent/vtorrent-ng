@@ -3,46 +3,44 @@ import {
   announceSeed,
   createTestnetWallet,
   enableDiscovery,
+  finishRole,
   navigate,
   readStatus,
-  roundReadyPath,
   setDiscoveryKib,
-  sleep,
-  waitForFile,
+  signalStage,
+  waitBarrier,
   waitProofRelease,
+  waitStage,
   waitStatus,
 } from './desktop-discovery.js'
 
-describe('vTorrent multi-process discovery withdrawal journey', () => {
-  it('cancels a pending cross-process metadata round when the publisher withdraws sharing', async () => {
+describe('vTorrent coordinator-free withdrawal publisher journey', () => {
+  it('cancels a pending metadata round when the publisher withdraws sharing', async () => {
     await createTestnetWallet()
-    await waitStatus(status => status.phase === 'ready' && status.listings?.[0]?.name,
-      90000, 'coordinator did not prepare the withdrawal listing')
-    const initial = readStatus()
-    const name = initial.listings[0].name
+    await waitStage('listing.ready', 90000)
+    await waitStatus(status => status.listing?.name, 30000, 'publisher listing is unavailable')
+    const name = readStatus().listing.name
     await announceSeed(name)
     await navigate('/torrents')
     await (await $('[data-testid="torrent-seeding-toggle"]')).waitForDisplayed({ timeout: 30000 })
     await setDiscoveryKib(1)
-    await waitStatus(status => status.publisherSettingsKib === 1, 30000,
-      'coordinator did not observe the 1 KiB/s setting')
+    await waitStatus(status => status.settings?.kib === 1, 30000,
+      'publisher did not apply the 1 KiB/s setting')
     await enableDiscovery('Share public seed availability')
     await browser.waitUntil(async () => (await $('button=Share this seed')).isDisplayed(),
       { timeout: 30000, timeoutMsg: 'per-seed sharing consent was not offered' })
     await $('button=Share this seed').click()
     await browser.waitUntil(async () => (await $('button=Stop sharing this seed')).isDisplayed(),
-      { timeout: 30000, timeoutMsg: 'per-seed sharing consent did not enable' })
-    await waitForFile(roundReadyPath, 30000)
+      { timeout: 30000, timeoutMsg: 'per-seed sharing consent was not enabled' })
+    await waitStatus(status => status.seeds?.some(seed => seed.enabled), 30000,
+      'publisher did not enable per-seed consent')
+    signalStage('publisher-ready')
+    await waitBarrier('publisher', 'withdraw-round.waiting', 60000)
     await $('button=Stop sharing this seed').click()
-    await waitStatus(status => status.withdrawalVerified && status.roundCancelled &&
-      status.phase === 'withdrawn', 30000, 'withdrawal did not cancel the pending round')
-    await sleep(500)
-    const done = readStatus()
-    if (done.sharedSeeds !== 0 || done.sessionCount !== 0 ||
-        done.verifiedTxids.length || done.roundDone !== true) {
-      throw new Error('withdrawal left sharing active, evidence, or a session')
-    }
-    console.log(`multi-process withdrawal cancelled pending round: ${done.phase}`)
-    await waitProofRelease()
+    await waitStatus(status => status.seeds?.every(seed => !seed.enabled), 30000,
+      'publisher sharing did not stop')
+    signalStage('withdraw-stopped')
+    await waitProofRelease(90000)
+    await finishRole()
   })
 })

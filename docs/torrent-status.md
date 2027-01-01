@@ -488,7 +488,7 @@ claim more than the shipped code.
   Run `scripts/test-torrent-discovery.sh --hosts` for concurrent trackerless
   transfers or `--fallback` for the separate local HTTP tracker case. Run
   `scripts/test-torrent-hosts.sh` for the daemon and desktop adapters.
-  The three nodes share an in-process fixture coordinator. Authenticated
+  The three nodes share the in-process regression fixture. Authenticated
   frames cross UDP sockets and file transfers use TCP on the namespace's
   loopback interface. These tests cover neither public negotiation nor NAT.
   The [design](superpowers/specs/2026-12-31-opt-in-torrent-discovery-design.md)
@@ -520,87 +520,77 @@ claim more than the shipped code.
   [acceptance design](superpowers/specs/2026-12-31-installed-discovery-acceptance-design.md)
   and [resilience design](superpowers/specs/2026-12-31-desktop-discovery-resilience-design.md)
   describe the boundaries.
-- **Multi-process isolated discovery proof**:
-  `scripts/desktop-discovery-multiprocess.sh` builds the packaged Linux desktop
-  app and a separate `discovery-lab` coordinator binary, then runs two packaged
-  desktop processes with independent HOME/XDG profiles, wallets, nodes, chains,
-  catalogs, torrent queues and WebDriver drivers alongside the coordinator in a
-  loopback-only namespace. Each app owns its overlay UDP socket, agent Unix
-  socket and (publisher) fixture seeder; the coordinator owns the middle overlay
-  node, mines fixture blocks through one app agent for acceptance by the other
-  app and its middle chain, and serves bounded
-  introduction and eligibility checks against fresh app snapshots. The journey
-  proves authenticated UDP metadata batches across the relay, cross-process
-  introduction control frames and direct UDP challenge confirmation, direct TCP
-  transfer from the publisher app to the receiver app, exact bytes and
-  reseeding, and the 24,414-base-unit incentive settlement with matching ledger
-  total, with positive publisher, middle and receiver edge byte counters and
-  actual completed hop accounting. It also verifies distinct PIDs, executable
-  paths, HOME/XDG profiles, wallets, download directories, node IDs and UDP
-  endpoints for all three processes and that their command lines identify the
-  packaged app and coordinator. A second packaged pair proves that per-seed
-  withdrawal in the publisher app cancels a pending pre-grant cross-process
-  metadata round while the receiver process fails closed without verified
-  evidence or a session. The
-  [multi-process design](superpowers/specs/2026-12-31-multiprocess-discovery-design.md)
-  describes the boundaries.
-- **Withdrawal and interrupted downloads**: `scripts/desktop-discovery-multiprocess.sh --resilience`
-  runs five cases. An optional final argument selects `consent`, `publisher`,
-  `receiver`, `lock`, or `coordinator`. The launcher uses a private PID
-  namespace and counts TCP SYNs to the seed on the isolated loopback interface.
-  It also checks the files and incentive ledger. The coordinator numbers each
-  status write. The launcher rejects older records, conflicting records with
-  the same number, and changes to the three process IDs after setup. It checks
-  the final outcome again at shutdown and records the last sequence number.
-  `restoredFileBytes` records the receiver's initial file length before opt-in.
-  `downloadFileBytes` tracks the file as it grows. The launcher checks that the
-  payload and ownership marker are regular files at their original paths
-  and that neither file has another hard link.
+- **Coordinator-free multi-desktop discovery proof**:
+  `scripts/desktop-discovery-multiprocess.sh` builds one packaged Linux
+  desktop `.deb` and runs three packaged desktop processes in a loopback-only
+  namespace: publisher, mutual neighbor and receiver. There is no coordinator
+  binary, socket or remote eligibility API. Each desktop has its own HOME/XDG
+  profile, wallet, node key, chain, catalog, torrent queue, UI, overlay UDP
+  socket, private agent socket and fixture discovery runtime. Peers are
+  mutually enrolled from owner-only fixture files and accept discovery frames
+  only on authenticated live overlay generations. A launcher-owned Python
+  driver performs fixture setup, block mining and sync, observation, settlement
+  retries and proof assertions; it never sends discovery frames, enrolls
+  peers, approves consent or inserts evidence. UI specs use their own app
+  status and driver markers, never a combined Rust status.
+
+  The default journey proves one-hop metadata distribution
+  publisher-to-neighbor-to-receiver, verified exact metadata, explicit
+  Discover Add, direct UDP challenge confirmation and per-dial rechecks,
+  direct TCP transfer, exact bytes, ownership markers without hard links,
+  reseeding, and one 24,414-base-unit settlement with six confirmations and
+  matching ledger. It also checks two further settlement retry requests, queue
+  drains, account and mempool stability through another worker interval,
+  persisted state after shutdown, per-app monotonic atomic Rust status
+  sequences with stable terminal content, three distinct PIDs, executable
+  paths, profiles, wallets, node IDs and UDP endpoints, and no coordinator
+  process or socket. The withdrawal stage proves that stopping sharing while
+  a metadata round is paused cancels the publisher round before any frame,
+  leaves no receiver evidence or session, opens tracker review on Add, and
+  produces no TCP attempt or payment.
+
+  `scripts/desktop-discovery-multiprocess.sh --resilience` runs six cases.
+  An optional argument selects `consent`, `publisher`, `receiver`, `lock`,
+  `neighbor`, or `neighbor-transfer`. The launcher uses a private PID
+  namespace and counts TCP SYNs to the publisher port through namespace-local
+  AF_PACKET observations, rejecting dropped observations or unexpected ports.
   The `consent` case withdraws sharing before forwarding, just before the
   publisher sends its candidate, after the candidate reply, after direct
-  confirmation, before plaintext fallback, and between metadata and payload
-  connections. The first two attempts leave the publisher's byte counter at
-  the metadata total. All six attempts pause. Sharing the same seed again
-  leaves the old approval invalid. **Try again** starts a new introduction. Withdrawal
-  during an established payload connection permits that connection to finish.
-  A desktop waiting for a discovery frame uses the remaining exchange time,
-  including time spent waiting for the inbox. It stops waiting if the
-  coordinator closes the request socket.
-  The full 524,288 bytes cost 24,414 base units.
+  confirmation, before fallback and before payload. The before-forwarding case
+  stays withdrawn until the lookup fails, then re-shares for the next explicit
+  retry. Later cases withdraw and re-share before release so the old activation
+  is denied. The cumulative dial-check and SYN checkpoints are 1/0, 3/1 and
+  6/3; withdrawal during an established payload connection permits that
+  connection to finish and settle once. The proof also covers the remote
+  withdrawal limit: the neighbor can forward a request under its own opt-in,
+  but the withdrawn publisher withholds candidate, confirmation and allow.
 
-  Each interruption occurs after one verified 16,384-byte piece, before a
-  signed receipt. The launcher kills the publisher, receiver, or coordinator
-  in separate cases. The `lock` case locks and reopens the receiver wallet.
-  For a desktop interruption the coordinator checks the requested fault, the
-  process ID and whether the affected agent socket has closed. A failed
-  snapshot during transfer fails the run.
-  If the coordinator dies, its last status describes the first verified piece.
-  The launcher checks the exit signal and queries both surviving desktops.
-  With the coordinator down, the receiver cancels the transfer and checks that
-  a retry fails without another connection. Recovery reopens the same profiles
-  and replays the original three blocks into a fresh middle node. The publisher
-  verifies its original file before registering the seed again. The receiver
-  restores one paused download. Both users must opt in again. The receiver
-  needs fresh verified metadata and an explicit retry before transfer resumes.
-  Even when a hard kill leaves only a magnet and no resume checkpoint, the
-  receiver verifies the owned piece after fetching the metadata over BEP-9.
-  The publisher serves 507,904 more bytes. The proof checks reseeding, one
-  payment of 23,651 base units, and six confirmations.
+  `publisher`, `receiver` and `lock` interrupt after one verified
+  16,384-byte piece before a signed receipt and recover by reopening the same
+  three profiles with fresh processes. Recovery checks matching three-block
+  tips, replays heights 1 to 3, verifies the original publisher file, restores
+  one paused Discover download, requires fresh opt-ins and explicit retry,
+  refetches metadata over BEP-9 and serves 507,904 more bytes for one payment
+  of 23,651 base units and six confirmations. A hard-killed receiver leaves
+  only a magnet and no sidecar before recovery. `neighbor` kills the neighbor
+  before Add, proves the lookup fails closed with no candidate or TCP attempt,
+  then recovers with fresh opt-ins and completes a fresh transfer for 24,414
+  base units. `neighbor-transfer` kills the neighbor after the first verified
+  piece during an established direct transfer and proves the direct transfer
+  finishes without interruption for one 24,414-base-unit payment.
 
-  After each completed transfer, the launcher requests settlement twice more.
-  It waits for the retry queue to empty between requests, checks the account
-  and mempools through the next worker interval, then checks the ledger and
-  payment intents after shutdown. The worker has no per-request completion
-  signal.
+  After each completed transfer, the driver requests settlement twice more,
+  waits for the retry queue to empty, checks account and mempool stability
+  through another worker interval, and verifies the ledger and payment intents
+  after shutdown. The worker has no per-request completion signal.
 
-  To check the connection counter, child cleanup, status order, partial file,
-  and payment state without launching the desktops, run
-  `unshare -Urnpf --mount-proc --kill-child python3 -I scripts/tests/test_discovery_resilience.py`.
-
-  These [recovery cases](superpowers/specs/2027-01-01-multiprocess-discovery-resilience-design.md)
-  use a trusted coordinator and private Unix sockets on Linux. They exclude
-  crashes during payment submission, production peer negotiation, NAT traversal,
-  public testnet discovery, and installed clients on other operating systems.
+  These [coordinator-free cases](superpowers/specs/2027-01-01-coordinator-free-discovery-design.md)
+  use explicit fixture enrollment and private Unix sockets on Linux. They
+  exclude crashes during payment submission, production peer negotiation, NAT
+  traversal, public testnet discovery, and installed clients on other
+  operating systems. The previous trusted-coordinator proof remains preserved
+  in the published `test/multiprocess-discovery-resilience` branch and its
+  sealed evidence.
 - **Public metadata experiment**: `scripts/test-torrent-discovery.sh --batches`
   runs the [batch design](superpowers/specs/2026-12-31-public-metadata-batches-design.md)
   in an isolated Linux namespace. A consenting seed sends two public `info`

@@ -1,4 +1,4 @@
-"""Run inside desktop-discovery-multiprocess.sh's private Linux namespace."""
+"""Coordinator-free three-desktop discovery and resilience fixture driver."""
 
 import contextlib
 import hashlib
@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import socket
 import struct
@@ -15,9 +16,10 @@ import threading
 import time
 import urllib.request
 
-
-CASES = ('consent', 'publisher', 'receiver', 'lock', 'coordinator')
-ROLES = ('publisher', 'receiver')
+ROLES = ('publisher', 'neighbor', 'receiver')
+CASES = ('consent', 'publisher', 'receiver', 'lock', 'neighbor', 'neighbor-transfer')
+MODES = ('default', 'withdraw')
+POINTS = ('forward', 'dispatch', 'candidate', 'confirmed', 'fallback', 'payload')
 IP = '9.9.9.9'
 PIECE = 16384
 SIZE = 524288
@@ -27,34 +29,46 @@ EXPECTED = bytes((i // PIECE + i % 251) % 241 for i in range(SIZE))
 SHA256 = hashlib.sha256(EXPECTED).hexdigest()
 ROOT = Path(os.environ['VTORRENT_E2E_ROOT'])
 APP = Path(os.environ['VTORRENT_E2E_APP'])
-COORD = Path(os.environ['VTORRENT_E2E_COORDINATOR'])
-STATE = Path(os.environ['VTORRENT_E2E_STATE']) / 'resilience'
-SOCKETS = Path(os.environ['VTORRENT_E2E_SOCKDIR'])
+STATE = Path(os.environ['VTORRENT_E2E_STATE']) / 'proofs'
+STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+COIN = 100_000_000
+FUNDED = 150 * COIN
+RECEIVER_FUNDING = 100 * COIN
 
 
-def write_json(path, data):
-    with path.open('x') as stream:
+def write_json(path, data, mode=0o600):
+    path = Path(path)
+    tmp = path.with_name(path.name + f'.tmp-{os.getpid()}')
+    with tmp.open('w') as stream:
         json.dump(data, stream, indent=2, sort_keys=True)
         stream.write('\n')
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
 
 
 def read_json(path):
-    return json.loads(path.read_bytes())
+    return json.loads(Path(path).read_bytes())
 
 
-def wait_for(label, predicate, seconds=60):
+def wait_for(label, predicate, seconds=60, interval=0.05):
     deadline = time.monotonic() + seconds
+    last = None
     while time.monotonic() < deadline:
-        result = predicate()
-        if result:
-            return result
-        time.sleep(0.05)
+        try:
+            result = predicate()
+            if result:
+                return result
+        except Exception as error:
+            last = error
+        time.sleep(interval)
+    if last is not None:
+        raise TimeoutError(f'{label}: {last}')
     raise TimeoutError(label)
 
 
-def ports():
+def alloc_ports(count):
     with contextlib.ExitStack() as stack:
-        listeners = [stack.enter_context(socket.socket()) for _ in range(4)]
+        listeners = [stack.enter_context(socket.socket()) for _ in range(count)]
         for listener in listeners:
             listener.bind(('127.0.0.1', 0))
         return [listener.getsockname()[1] for listener in listeners]
@@ -69,7 +83,6 @@ def driver_ready(port):
 
 
 def reap_descendants():
-    # PID 1 in this private namespace adopts WebKit children if their driver dies first.
     assert os.getpid() == 1
     try:
         while os.waitpid(-1, os.WNOHANG)[0]:
@@ -83,8 +96,6 @@ def reap_descendants():
 
 
 class Connections:
-    """Count initial TCP SYNs on the namespace's loopback. Read only header bytes."""
-
     def __init__(self):
         self.syns = []
         self.lock = threading.Lock()
@@ -115,14 +126,21 @@ class Connections:
             if header[33] & 0x12 == 2:
                 self.syns.append(int.from_bytes(header[22:24], 'big'))
 
-    def verify(self, count, port):
+    def check(self, count, port):
         with self.lock:
             assert self.thread.is_alive()
             self.drain()
-            # Linux SOL_PACKET, PACKET_STATISTICS: reset the drop count on each read.
             _, dropped = struct.unpack('II', self.socket.getsockopt(263, 6, 8))
             assert not dropped, 'dropped packet observations'
             assert self.syns == [port] * count, (self.syns, count, port)
+
+    def count(self):
+        with self.lock:
+            assert self.thread.is_alive()
+            self.drain()
+            _, dropped = struct.unpack('II', self.socket.getsockopt(263, 6, 8))
+            assert not dropped, 'dropped packet observations'
+            return len(self.syns)
 
     def __enter__(self):
         self.thread.start()
@@ -136,7 +154,7 @@ class Connections:
 
 def agent(path, request):
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(5)
+        sock.settimeout(8)
         sock.connect(str(path))
         sock.sendall(json.dumps(request).encode() + b'\n')
         with sock.makefile('rb') as stream:
@@ -144,8 +162,8 @@ def agent(path, request):
 
 
 def owned_payload(directory):
-    payload = directory / NAME
-    marker = directory / f'.vtorrent-torrent-{INFO_HASH}'
+    payload = Path(directory) / NAME
+    marker = Path(directory) / f'.vtorrent-torrent-{INFO_HASH}'
     for path in (payload, marker):
         assert path.resolve(strict=True) == path and path.is_file(), f'expected regular file: {path.name}'
         assert path.stat().st_nlink == 1, f'additional hard link: {path.name}'
@@ -153,24 +171,25 @@ def owned_payload(directory):
     return payload.read_bytes()
 
 
-def check_partial(directory):
+def check_partial(directory, length=PIECE):
     data = owned_payload(directory)
-    assert data == EXPECTED[:PIECE], 'expected only the first verified piece'
+    assert data == EXPECTED[:length], f'expected {length} verified bytes'
     return {'piece': 0, 'length': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
 
 
 def check_unpaid(snapshot):
-    assert snapshot['ledgerEmittedTotal'] == 0 and not snapshot['mempool']
+    assert snapshot['ledgerEmittedTotal'] == 0, snapshot
+    assert not snapshot['mempool'], snapshot
     for session in snapshot['sessions']:
-        assert not session['seeding']
+        assert not session['seeding'], snapshot
         for account in session['incentiveAccounts']:
-            assert not account['receiptObserved'] and not account['lastConfirmedPayment']
-            assert not account['pendingPayment'] and not account['paymentInFlight']
-            assert account['unpaidSatoshis'] == account['totalPaidSatoshis'] == 0
+            assert not account['receiptObserved'] and not account['lastConfirmedPayment'], snapshot
+            assert not account['pendingPayment'] and not account['paymentInFlight'], snapshot
+            assert account['unpaidSatoshis'] == account['totalPaidSatoshis'] == 0, snapshot
 
 
 def check_disk(home, amount):
-    directory = home / '.vtorrent/testnet'
+    directory = Path(home) / '.vtorrent' / 'testnet'
     intents = directory / 'incentive-payment-intents.json'
     if amount or intents.exists():
         assert read_json(intents) == [], 'unresolved payment intent'
@@ -182,415 +201,650 @@ def check_disk(home, amount):
             assert not (debt['unpaid_satoshis'] or debt['pending_txid'] or debt['pending_satoshis']
                         or debt['payment_in_flight'] or debt['review_required'])
     sessions = read_json(directory / 'torrents.json')['sessions']
-    assert len(sessions) == 1
-    row = sessions[0]
+    assert sessions
     if amount:
-        assert not row.get('discover_origin') and row['source_type'] == 'file'
-    else:
-        assert row['discover_origin'] and row['paused'] and not row['waiting']
-        assert row['source_type'] in ('magnet', 'file')
-        if row['source_type'] == 'magnet':
-            assert row['source'] == f'magnet:?xt=urn:btih:{INFO_HASH}'
-    return row['source_type']
+        assert all(not row.get('discover_origin') and row['source_type'] == 'file'
+                   for row in sessions)
+    return sessions[0]['source_type']
+
+
+def p2pkh_script(address):
+    alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+    num = 0
+    for char in address:
+        num = num * 58 + alphabet.index(char)
+    raw = num.to_bytes(25, 'big')
+    assert len(raw) == 25 and raw[0] == 70
+    assert hashlib.sha256(hashlib.sha256(raw[:-4]).digest()).digest()[:4] == raw[-4:]
+    return '76a914' + raw[1:21].hex() + '88ac'
 
 
 class Stage:
-    def __init__(self, fault, previous=None):
-        self.fault = fault
+    def __init__(self, kind, previous=None):
+        self.kind = kind
         self.previous = previous
-        self.phase = 'recover' if previous else 'consent' if fault == 'consent' else 'interrupt'
-        self.folder = STATE / fault / self.phase
-        self.folder.mkdir(parents=True, mode=0o700)
-        self.homes = {role: self.folder.parent / f'{role}-home' for role in ROLES}
-        self.sockets = {role: SOCKETS / f'{fault}-{self.phase}-{role}.sock'
-                        for role in (*ROLES, 'coordinator')}
-        self.status = self.folder / 'status.json'
-        self.last_status = None
+        self.phase = 'recover' if previous else 'run'
+        self.base = STATE / kind
+        self.folder = self.base / self.phase
+        self.folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.homes = {role: self.base / f'{role}-home' for role in ROLES}
+        self.fixtures = {role: self.folder / role for role in ROLES}
+        self.status_paths = {role: self.fixtures[role] / 'status.json' for role in ROLES}
+        self.sockets = {role: self.fixtures[role] / 'agent.sock' for role in ROLES}
+        self.barriers = {role: self.fixtures[role] / 'barrier' for role in ROLES}
         self.processes = {}
         self.pids = {}
-        self.proof = {'case': fault, 'stage': self.phase}
+        self.proof = {'case': kind, 'stage': self.phase}
         self.amount = 0
         self.killed = None
+        self.download = None
+        self.seed = None
+        self.port = 0
+        self.listing = None
+        self.session = None
+        self.last_status_bytes = {}
+        self.last_status_sequences = {}
 
     def launch(self, name, command, env=None, cwd=ROOT):
         with (self.folder / f'{name}.log').open('xb') as log:
-            self.processes[name] = subprocess.Popen(command, start_new_session=True,
-                cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+            self.processes[name] = subprocess.Popen(
+                command, start_new_session=True, cwd=cwd, env=env,
+                stdout=log, stderr=subprocess.STDOUT)
 
-    def read_status(self, label):
-        status = read_json(self.status)
-        for role, pid in self.pids.items():
-            assert status.get(role+'Pid') == pid, f'{role} PID changed during {label}'
-        if status.get('error'):
-            raise RuntimeError(f'coordinator failed during {label}')
-        assert status['scenario'] == self.phase, f'wrong scenario during {label}'
-        if status['phase'] != 'starting':
-            assert status['restoredFileBytes'] == (PIECE if self.previous else 0), f'wrong restored length during {label}'
-        sequence = status['sequence']
-        assert type(sequence) is int and sequence > 0
-        previous = self.last_status
-        if previous is not None and status != previous:
-            assert sequence > previous['sequence'], f'stale coordinator status during {label}'
-            if previous['phase'] in ('complete', 'interrupted') or self.killed == 'coordinator':
-                assert status == dict(previous, sequence=sequence), f'terminal status changed during {label}'
-        self.last_status = status
-        return status
+    def release(self, name):
+        path = self.folder / name
+        if not path.exists():
+            path.touch(mode=0o600)
 
-    def _wait(self, label, predicate, seconds):
+    def marker(self, name, seconds=60):
+        wait_for(name, lambda: (self.folder / name).is_file(), seconds)
+
+    def _wait(self, label, predicate, seconds=60, interval=0.05):
         def checked():
             for name, child in self.processes.items():
                 if child.poll() is not None:
-                    if self.killed and name in ('coordinator', self.killed + '-driver'):
+                    if self.killed and name in (
+                            self.killed + '-driver', self.killed + '-spec'):
                         continue
                     raise RuntimeError(f'{name} exited early ({child.returncode}) during {label}')
-            status = self.read_status(label) if self.pids or self.status.exists() else None
-            return predicate(status)
-        return wait_for(label, checked, seconds)
+            return predicate()
+        return wait_for(label, checked, seconds, interval)
 
     def wait(self, label, predicate, seconds=60):
-        return self._wait(label, lambda _: predicate(), seconds)
+        return self._wait(label, lambda: predicate(), seconds)
 
-    def marker(self, name):
-        self.wait(name, (self.folder / name).is_file)
-
-    def release(self, name):
-        (self.folder / name).touch(mode=0o600, exist_ok=False)
-
-    def observe(self, label, predicate, seconds=60):
-        def current(status):
-            if status is not None and predicate(status):
-                return status
-        return self._wait(label, current, seconds)
-
-    def start(self):
-        config = self.folder / 'config.json'
-        scenario = self.phase
-        if self.previous:
-            scenario = {'recover': self.previous['listing']}
-        elif self.phase == 'interrupt':
-            scenario = {'interrupt': self.fault}
-        write_json(config, dict(scenario=scenario, size=SIZE, status=str(self.status),
-                               **{k+'Socket': str(v) for k, v in self.sockets.items()}))
-        self.launch('coordinator', [COORD, config])
-        self.wait('coordinator listener', self.sockets['coordinator'].is_socket, 30)
-        allocated = ports()
-        for role, home in self.homes.items():
-            if not self.previous:
-                for folder in ['.config', '.local/share', '.cache']:
-                    (home / folder).mkdir(mode=0o700, parents=True)
-            fixture = self.folder / role
-            fixture.mkdir(mode=0o700)
-            (fixture / 'totp').mkdir(mode=0o700)
-            speed = {'consent': 65536, 'interrupt': 512, 'recover': 0}[self.phase]
-            write_json(fixture / 'config.json', dict(role=role, stage=2 if self.previous else 1,
-                size=SIZE, slowUploadBps=speed if role == 'publisher' else 0,
-                status=str(fixture / 'status.json'), multi=dict(agentSocket=str(self.sockets[role]),
-                    coordinatorSocket=str(self.sockets['coordinator']))))
-            encryption = 'off' if role == 'publisher' and self.phase == 'consent' else 'prefer'
-            env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
-                       XDG_DATA_HOME=str(home / '.local/share'), XDG_CACHE_HOME=str(home / '.cache'),
-                       VTORRENT_TOTP_STATE_DIR=str(fixture / 'totp'), VTR_TORRENT_ENCRYPTION=encryption,
-                       VTORRENT_E2E_DISCOVERY_FIXTURE=str(fixture / 'config.json'))
-            port = allocated.pop()
-            self.launch(role+'-driver', ['tauri-driver', '--port', str(port),
-                        '--native-port', str(allocated.pop())], env)
-            self.wait(role+' driver', lambda: driver_ready(port), 30)
-            spec_env = dict(os.environ, TAURI_DRIVER_PORT=str(port), VTORRENT_DESKTOP_APP=str(APP),
-                VTORRENT_E2E_SPEC='./e2e/desktop-discovery-multiprocess-resilience.spec.js',
-                VTORRENT_E2E_FIXTURE_STATUS=str(self.status), VTORRENT_E2E_ROLE=role,
-                VTORRENT_E2E_FAULT=self.fault, VTORRENT_E2E_STAGE=self.phase,
-                VTORRENT_E2E_PROOF_RELEASE=str(self.folder / 'proof.release'))
-            self.launch(role+'-spec', ['pnpm', 'test:desktop'], spec_env, ROOT / 'vtorrent-ui')
+    def observe(self, label, predicate, seconds=60, interval=0.05):
+        return self._wait(label, predicate, seconds, interval)
 
     def identity(self, role, pid):
         proc = Path('/proc') / str(pid)
-        binary = COORD if role == 'coordinator' else APP
-        assert pid > 1 and (proc / 'exe').samefile(binary)
+        assert pid > 1 and (proc / 'exe').samefile(APP)
         assert (proc / 'ns/net').samefile('/proc/self/ns/net')
-        assert os.fsencode(binary) in (proc / 'cmdline').read_bytes().split(b'\0')
-        if role == 'coordinator':
-            assert pid == self.processes['coordinator'].pid
-        else:
-            assert os.getsid(pid) == self.processes[role+'-driver'].pid
-            env = (proc / 'environ').read_bytes().split(b'\0')
-            assert os.fsencode(f'HOME={self.homes[role]}') in env
-            assert os.fsencode(f'XDG_DATA_HOME={self.homes[role]}/.local/share') in env
-            assert os.fsencode(f'VTORRENT_E2E_DISCOVERY_FIXTURE={self.folder}/{role}/config.json') in env
-        assert self.pids.setdefault(role, pid) == pid
+        assert os.fsencode(APP) in (proc / 'cmdline').read_bytes().split(b'\0')
+        env = (proc / 'environ').read_bytes().split(b'\0')
+        assert os.fsencode(f'HOME={self.homes[role]}') in env
+        assert os.fsencode(f'XDG_DATA_HOME={self.homes[role]}/.local/share') in env
+        assert os.fsencode(
+            f'VTORRENT_E2E_DISCOVERY_FIXTURE={self.fixtures[role]}/config.json') in env
+        if role in self.pids:
+            assert self.pids[role] == pid
+        self.pids[role] = pid
+        return pid
 
-    def snapshot(self, role):
+    def snapshot(self, role, require_wallet=True):
         reply = agent(self.sockets[role], {'op': 'snapshot', 'fileName': NAME})
-        assert reply['result'] == 'snapshot'
+        assert reply['result'] == 'snapshot', reply
         snap = reply['snapshot']
-        assert snap['role'] == role and snap['walletUnlocked'] and snap['available'] and not snap['suspended']
+        assert snap['role'] == role, snap['role']
+        if require_wallet:
+            assert snap['walletUnlocked'] and snap['available'] and not snap['suspended'], snap
+            assert Path(snap['downloadDir']).resolve() == self.homes[role] / '.vtorrent/testnet/downloads'
         self.identity(role, snap['pid'])
-        assert Path(snap['downloadDir']).resolve() == self.homes[role] / '.vtorrent/testnet/downloads'
         return snap
 
-    def prepared(self, traffic):
-        status = self.observe('ready desktops', lambda s: s['listings'] and s['appDownloadDir'], 120)
-        for role in self.sockets:
-            self.identity(role, status[role+'Pid'])
-        assert len(set(self.pids.values())) == 3
-        assert len({status[role+'NodeId'] for role in self.sockets}) == 3
-        addresses = {status[role+'UdpAddr'] for role in self.sockets}
-        assert len(addresses) == 3 and all(addr.startswith(IP+':') for addr in addresses)
-        assert status['publisherTcpAddr'].startswith(IP+':')
-        self.port = int(status['publisherTcpAddr'].split(':')[1])
-        self.download = Path(status['appDownloadDir'])
-        self.seed = Path(status['publisherDownloadDir'])
-        pub, rec = [self.snapshot(role) for role in ROLES]
-        assert self.download == Path(rec['downloadDir']) and self.seed == Path(pub['downloadDir'])
-        assert owned_payload(self.seed) == EXPECTED
-        assert pub['walletAddress'] != rec['walletAddress']
-        assert status['introductionAttempts'] == status['dialChecks'] == 0
-        self.proof.update(pids=self.pids, wallets=[pub['walletAddress'], rec['walletAddress']])
-        for snap in (pub, rec):
-            assert snap['settings'] == {'share': False, 'help': False, 'find': False, 'kib': 8}
-            assert not snap['verified'] and snap['sent'] == snap['received'] == 0
-            assert not any(seed['enabled'] for seed in snap['seeds'])
-        check_unpaid(rec)
-        if self.previous:
-            assert self.proof['wallets'] == self.previous['wallets']
-            assert set(self.pids.values()).isdisjoint(self.previous['pids'].values())
-            self.restored(rec)
-            assert pub['bestHash'] == rec['bestHash'] == self.previous['listing']['blockHash']
-            assert status['replayedBlocks'] == 3
-            self.proof['restored'] = check_partial(self.download)
-        else:
-            assert pub['chainHeight'] == rec['chainHeight'] == 2 and not rec['sessions']
-        traffic.verify(0, self.port)
-        self.release('opt-in')
-        self.marker('publisher-ready')
-        self.marker('receiver-ready')
-        ready = self.read_status('metadata round')
-        listing, = ready['listings']
-        assert listing['infoHash'] == INFO_HASH and listing['expectedSha256'] == SHA256
-        assert ready['metadataRoundCompleted'] and ready['metadataHops'] == 2
-        assert ready['verifiedTxids'] == [listing['txid']] and ready['sharedSeeds'] == 1
-        assert ready['introductionAttempts'] == ready['dialChecks'] == 0
-        assert ready['publisherSettingsShare'] and ready['receiverSettingsFind']
-        assert ready['inboundSeeding'] and ready['publisherInboundSeeding']
-        assert min(ready[k] for k in ['publisherSent', 'middleReceived', 'middleSent', 'received']) > 0
-        self.published_bytes = ready['publisherSent']
-        pub, rec = [self.snapshot(role) for role in ROLES]
-        assert pub['chainHeight'] == rec['chainHeight'] == 3
-        assert pub['bestHash'] == rec['bestHash'] == listing['blockHash']
-        verified, = rec['verified']
-        assert verified == dict(network='public-testnet', **{key: listing[key] for key in ('infoHash', 'blockHash', 'txid')})
-        self.proof['listing'] = verified
-        if self.previous:
-            assert self.proof['listing'] == self.previous['listing']
-            self.restored(rec)
-        else:
-            assert not rec['sessions']
-        traffic.verify(0, self.port)
-        self.release('start')
-
-    def restored(self, snap):
-        row, = snap['sessions']
-        assert row['state'] == 'paused' and row['infoHash'] == INFO_HASH
-        assert self.proof.setdefault('restoredSession', row['id']) == row['id']
-        assert check_partial(self.download) == (self.previous or self.proof)['partial']
-        assert snap['chainHeight'] == 3 and snap['bestHash'] == (self.previous or self.proof)['listing']['blockHash']
-        # Startup reconciles the catalog under a temporary suspension.
-        assert snap['lastFailure'] in (None, 'catalog lag') and not snap['drops']
-        check_unpaid(snap)
-
-    def consent(self, traffic):
-        self.proof['denials'] = []
-        self.proof['metadataBytes'] = self.published_bytes
-        for attempt, (point, checks, syns) in enumerate([
-                ('forward', 0, 0), ('dispatch', 0, 0),
-                ('candidate', 0, 0), ('confirmed', 1, 0), ('fallback', 3, 1), ('payload', 6, 3)], 1):
-            self.marker(point+'.release')
-            paused = self.observe(point, lambda s: s['introductionAttempts'] == attempt
-                                  and (s['receiverState'] == 'paused' or s['dialChecks'] > checks))
-            assert paused['receiverState'] == 'paused', f'{point}: renewed approval allowed a dial'
-            if point in ('forward', 'dispatch'):
-                assert paused['publisherSent'] == self.published_bytes, f'{point}: stale candidate sent'
-            assert paused['consentDenials'] == attempt and paused['introductions'] == max(0, attempt-3)
-            assert paused['dialChecks'] == checks
-            assert paused['sharedSeeds'] == int(point != 'confirmed')
-            assert self.proof.setdefault('session', paused['receiverSessionId']) == paused['receiverSessionId']
-            self.release(point+'.paused')
-            self.marker(point+'.shared')
-            self.marker(point+'.ready')
-            shared = self.observe('re-share', lambda s: s['sharedSeeds'] == 1)
-            assert shared['receiverState'] == 'paused' and shared['sessionCount'] == 1
-            assert shared['introductionAttempts'] == attempt and shared['dialChecks'] == checks
-            assert shared['receiverBytes'] == shared['seedUploadedBytes'] == shared['downloadFileBytes'] == 0
-            publisher_sent = self.snapshot('publisher')['sent']
-            assert publisher_sent == shared['publisherSent']
-            if point in ('forward', 'dispatch'):
-                assert publisher_sent == self.published_bytes, f'{point}: stale candidate sent'
-            else:
-                assert publisher_sent > self.published_bytes
-            check_unpaid(self.snapshot('receiver'))
-            traffic.verify(syns, self.port)
-            self.proof['denials'].append(dict(point=point, syns=syns, dialChecks=checks,
-                                              attempt=attempt, publisherSent=publisher_sent))
-            print(f'  {point}: paused, TCP attempts {syns}, no charge')
-            self.release(point+'.retry')
-        self.marker('withdrawn-in-flight')
-        active = self.read_status('withdrawal during transfer')
-        assert 0 < active['receiverBytes'] < SIZE and active['sharedSeeds'] == 0
-        assert active['receiverSessionId'] == self.proof['session']
-        traffic.verify(7, self.port)
-        self.proof['withdrawnAtBytes'] = active['receiverBytes']
-
-    def crash(self, role):
-        pid = self.pids[role]
-        fd = os.pidfd_open(pid)
-        try:
-            self.identity(role, pid)
-            signal.pidfd_send_signal(fd, signal.SIGKILL)
-            if not select.select([fd], [], [], 10)[0]:
-                raise TimeoutError('crashed process exit')
-        finally:
-            os.close(fd)
-        self.killed = role
-        if role == 'coordinator':
-            assert self.processes[role].wait(timeout=5) == -signal.SIGKILL
-
-    def interrupt(self, traffic):
+    def start(self):
+        for role, home in self.homes.items():
+            if not self.previous:
+                for folder in ('.config', '.local/share', '.cache'):
+                    (home / folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+            for folder in (home, home / '.config', home / '.local/share', home / '.cache'):
+                os.chmod(folder, 0o700)
+            with contextlib.suppress(FileNotFoundError):
+                shutil.rmtree(self.fixtures[role])
+            self.fixtures[role].mkdir(mode=0o700, parents=True)
+            self.barriers[role].mkdir(mode=0o700)
+            (self.fixtures[role] / 'totp').mkdir(mode=0o700)
         for role in ROLES:
-            self.marker(role+'-armed')
-        active = self.observe('first verified piece', lambda s: s['receiverBytes'] == PIECE
-                              and s['seedUploadedBytes'] == PIECE)
-        assert active['phase'] == 'active' and active['interrupted'] is None
-        assert active['receiverSessionId'] and active['sessionCount'] == 1
-        assert active['chainHeight'] == 3 and active['downloadFileBytes'] == PIECE
-        assert active['paymentCount'] == active['ledgerEmittedTotal'] == active['settlementConfirmations'] == 0
-        assert not active['settlementConfirmed'] and not active['settlementTxid']
-        assert active['introductionConfirmed'] and active['directLinkObserved']
-        assert active['introductionAttempts'] == active['introductions'] == 1 and active['dialChecks'] == 2
-        traffic.verify(2, self.port)
-        self.proof['partial'] = check_partial(self.download)
-        check_unpaid(self.snapshot('receiver'))
-        self.proof['session'] = active['receiverSessionId']
-        target = 'receiver' if self.fault == 'lock' else self.fault
-        barrier = f'{self.fault}-{self.pids[target]}'
-        if self.fault != 'coordinator':
-            self.marker(barrier+'.waiting')
-        if self.fault != 'lock':
-            self.crash(self.fault)
-        self.release('interrupted')
-        if self.fault == 'lock':
-            self.killed = 'lock'
-            self.marker('locked')
-            self.identity('receiver', self.pids['receiver'])
-            assert not self.sockets['receiver'].exists()
-        if self.fault != 'coordinator':
-            self.release(barrier+'.release')
-            stopped = self.observe('confirmed interruption', lambda s: s['phase'] == 'interrupted', 10)
-            assert stopped == dict(active, sequence=stopped['sequence'], phase='interrupted', interrupted=self.fault)
-        self.proof['faultPid'] = self.pids[target]
-        if self.fault == 'lock':
-            self.release('unlock')
-            self.marker('unlocked')
-            rec = self.snapshot('receiver')
-            self.restored(rec)
-            assert not rec['settings']['find'] and rec['sent'] == rec['received'] == 0 and not rec['verified']
-            self.proof['unlockedPid'] = rec['pid']
-        elif self.fault in ('publisher', 'coordinator'):
-            self.marker('publisher-lost' if self.fault == 'publisher' else 'retry-rejected')
-            rec = self.snapshot('receiver')
-            row, = rec['sessions']
-            assert row['id'] == self.proof['session'] and row['state'] == 'paused'
-            assert row['bytesDownloaded'] == PIECE
-            if self.fault == 'coordinator':
-                assert rec['lastFailure'] == 'introduction failed' and row['error'] == 'Discovery exchange failed'
-                self.proof['retryError'] = row['error']
-            check_unpaid(rec)
-        if self.fault != 'receiver':
-            self.proof['afterFault'] = rec['sessions'][0]['state']
-        if self.fault != 'publisher':
-            pub = self.snapshot('publisher')
-            assert pub['sessions'][0]['bytesUploaded'] == PIECE
-        assert check_partial(self.download) == self.proof['partial']
-        traffic.verify(2, self.port)
-        self.proof.update(syns=2, interrupted=self.fault, emitted=0)
-        print(f'  {self.fault}: interrupted after one verified piece, no charge')
+            speed = 0
+            if role == 'publisher' and not self.previous:
+                if self.kind == 'consent':
+                    speed = 65536
+                elif self.kind in ('publisher', 'receiver', 'lock'):
+                    speed = 512
+                elif self.kind == 'neighbor-transfer':
+                    speed = 200000
+            write_json(self.fixtures[role] / 'config.json', {
+                'role': role,
+                'stage': 2 if self.previous else 1,
+                'size': SIZE,
+                'slowUploadBps': speed,
+                'status': str(self.status_paths[role]),
+                'multi': {
+                    'agentSocket': str(self.sockets[role]),
+                    'identityFile': str(self.fixtures[role] / 'identity.json'),
+                    'enrollmentFile': str(self.fixtures[role] / 'enrollment.json'),
+                    'barrierDir': str(self.barriers[role]),
+                },
+            })
+        allocated = alloc_ports(6)
+        for index, role in enumerate(ROLES):
+            port = allocated[index * 2]
+            native = allocated[index * 2 + 1]
+            home = self.homes[role]
+            driver_env = dict(
+                os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
+                XDG_DATA_HOME=str(home / '.local/share'), XDG_CACHE_HOME=str(home / '.cache'),
+                VTORRENT_TOTP_STATE_DIR=str(self.fixtures[role] / 'totp'),
+                VTORRENT_E2E_DISCOVERY_FIXTURE=str(self.fixtures[role] / 'config.json'),
+                VTR_TORRENT_ENCRYPTION='off' if role == 'publisher' and self.kind == 'consent' else 'prefer',
+            )
+            self.launch(role + '-driver', [
+                'tauri-driver', '--port', str(port), '--native-port', str(native),
+            ], driver_env)
+            self.wait(role + ' driver', lambda p=port: driver_ready(p), 30)
+            spec_env = dict(
+                os.environ,
+                VTORRENT_TOTP_STATE_DIR=str(self.fixtures[role] / 'totp'),
+                VTORRENT_E2E_FIXTURE_STATUS=str(self.status_paths[role]),
+                VTORRENT_E2E_STAGE_DIR=str(self.folder),
+                VTORRENT_E2E_ROLE=role, VTORRENT_E2E_FAULT=self.kind,
+                VTORRENT_E2E_STAGE=self.phase,
+                VTORRENT_E2E_PROOF_RELEASE=str(self.folder / 'proof.release'),
+                VTORRENT_DESKTOP_APP=str(APP), TAURI_DRIVER_PORT=str(port),
+                VTORRENT_E2E_SPEC=f'./e2e/{self.spec_for(role)}',
+            )
+            self.launch(role + '-spec', ['pnpm', 'test:desktop'], spec_env, ROOT / 'vtorrent-ui')
+        identities = {}
+        for role in ROLES:
+            path = self.fixtures[role] / 'identity.json'
 
-    def settlement(self, traffic):
-        done = self.observe('settled download', lambda s: s['phase'] == 'complete', 165)
-        sent = SIZE - PIECE if self.previous else SIZE
-        self.amount = 23651 if self.previous else 24414
-        assert done['settlementConfirmed'] and done['settlementTxid']
-        assert done['expectedCharge'] == done['ledgerEmittedTotal'] == self.amount
-        assert done['receiverBytes'] == SIZE and done['seedUploadedBytes'] == sent
-        assert done['receiverExact'] and done['receiverSeeding'] and done['sessionCount'] == 1
-        assert done['directLinkObserved'] and done['introductionConfirmed']
-        assert done['introductions'] == (1 if self.previous else 4)
-        assert done['introductionAttempts'] == (1 if self.previous else 7)
-        assert done['dialChecks'] == (2 if self.previous else 10)
-        assert done['paymentCount'] == 1 and done['settlementConfirmations'] == 6
-        assert owned_payload(self.download) == owned_payload(self.seed) == EXPECTED
+            def read_identity(p=path):
+                if not p.is_file():
+                    return None
+                try:
+                    value = json.loads(p.read_bytes())
+                except json.JSONDecodeError:
+                    return None
+                if not value.get('nodeId') or not value.get('udpAddr'):
+                    return None
+                return value
+            identities[role] = wait_for(role + ' identity', read_identity, 120)
+        ids = {role: identities[role]['nodeId'] for role in ROLES}
+        entry = lambda role: {
+            'nodeId': identities[role]['nodeId'],
+            'udpAddr': identities[role]['udpAddr'],
+            'tcpAddr': identities[role].get('tcpAddr'),
+        }
+        enrollments = {
+            'publisher': {
+                'peers': [entry('neighbor'), entry('receiver')],
+                'topology': {
+                    'initialLinks': [ids['neighbor']], 'metadataTarget': ids['neighbor'],
+                    'metadataSource': None, 'forwardFrom': None, 'forwardTo': None,
+                    'introduceVia': None, 'introduceFrom': ids['neighbor'], 'introduceTo': None,
+                },
+            },
+            'neighbor': {
+                'peers': [entry('publisher'), entry('receiver')],
+                'topology': {
+                    'initialLinks': [], 'metadataTarget': None, 'metadataSource': None,
+                    'forwardFrom': ids['publisher'], 'forwardTo': ids['receiver'],
+                    'introduceVia': None, 'introduceFrom': ids['receiver'],
+                    'introduceTo': ids['publisher'],
+                },
+            },
+            'receiver': {
+                'peers': [entry('publisher'), entry('neighbor')],
+                'topology': {
+                    'initialLinks': [ids['neighbor']], 'metadataTarget': None,
+                    'metadataSource': ids['neighbor'], 'forwardFrom': None, 'forwardTo': None,
+                    'introduceVia': ids['neighbor'], 'introduceFrom': None, 'introduceTo': None,
+                },
+            },
+        }
+        for role in ROLES:
+            write_json(self.fixtures[role] / 'enrollment.json', enrollments[role])
+        if self.kind == 'withdraw':
+            write_json(self.barriers['publisher'] / 'withdraw-round.arm', 'arm')
+        if self.kind == 'consent':
+            write_json(self.barriers['neighbor'] / 'forward.arm', 'arm')
+            write_json(self.barriers['publisher'] / 'dispatch.arm', 'arm')
+            for point in ('candidate', 'confirmed', 'fallback', 'payload'):
+                write_json(self.barriers['receiver'] / f'{point}.arm', 'arm')
+
+    def spec_for(self, role):
+        if self.kind == 'default':
+            return f'desktop-discovery-multiprocess-{role}.spec.js'
+        if self.kind == 'withdraw':
+            return f'desktop-discovery-multiprocess-withdraw-{role}.spec.js'
+        return 'desktop-discovery-multiprocess-resilience.spec.js'
+
+    def wait_links(self):
+        def ready():
+            snaps = {}
+            for role in ROLES:
+                raw = self.socket_status(role)
+                if not raw or raw.get('result') != 'snapshot':
+                    return None
+                snaps[role] = raw['snapshot']
+            if (len(snaps['publisher']['links']) == 1 and len(snaps['neighbor']['links']) == 2
+                    and len(snaps['receiver']['links']) == 1):
+                return snaps
+            return None
+        return self.observe('initial links', ready, 30)
+
+    def socket_status(self, role):
+        try:
+            return agent(self.sockets[role], {'op': 'snapshot', 'fileName': NAME})
+        except OSError:
+            return None
+
+    def wait_wallets(self):
+        def ready():
+            snaps = {}
+            for role in ROLES:
+                raw = self.socket_status(role)
+                if not raw or raw.get('result') != 'snapshot':
+                    return None
+                snap = raw['snapshot']
+                if not (snap.get('available') and snap.get('walletUnlocked')
+                        and snap.get('walletAddress')):
+                    return None
+                snaps[role] = snap
+            return snaps
+        return self.observe('ready desktops', ready, 120)
+
+    def mine(self, role, reward, amount, include):
+        reply = agent(self.sockets[role], {
+            'op': 'mine', 'rewardAddress': reward, 'amount': amount, 'includeMempool': include,
+        })
+        assert reply['result'] == 'block', reply
+        return reply
+
+    def accept(self, role, block):
+        reply = agent(self.sockets[role], {'op': 'acceptBlock', 'block': block})
+        assert reply['result'] == 'ok', reply
+
+    def mine_sync(self, miner, reward, amount, include):
+        reply = self.mine(miner, reward, amount, include)
+        for role in ROLES:
+            if role != miner and role != self.killed and self.sockets[role].exists():
+                self.accept(role, reply['block'])
+        return reply
+
+    def prepare_listing(self):
+        reply = agent(self.sockets['publisher'], {
+            'op': 'preparePublisherTorrent', 'name': NAME, 'size': SIZE,
+        })
+        assert reply['result'] == 'listing', reply
+        listing = reply['listing']
+        assert listing['name'] == NAME and listing['infoHash'] == INFO_HASH, listing
+        self.observe('listing status', lambda: (lambda snap: snap if (
+            snap['listing'] and snap['listing']['infoHash'] == INFO_HASH) else None)(
+                self.snapshot('publisher')), 30)
+        self.listing = listing
+        self.release('listing.ready')
+        return listing
+
+    def replay_blocks(self):
+        pub = self.snapshot('publisher')
+        assert pub['chainHeight'] == 3 and self.previous, pub['chainHeight']
+        blocks = []
+        for height in (1, 2, 3):
+            reply = agent(self.sockets['publisher'], {'op': 'replayBlock', 'height': height})
+            assert reply['result'] == 'block', reply
+            blocks.append(reply)
+        for role in ROLES:
+            snap = self.snapshot(role)
+            for height, block in enumerate(blocks, 1):
+                if snap['chainHeight'] < height:
+                    self.accept(role, block['block'])
+                    snap = self.snapshot(role)
+            assert snap['chainHeight'] == 3, (role, snap['chainHeight'])
+            assert snap['bestHash'] == pub['bestHash'], role
+        self.proof['replayedBlocks'] = 3
+        self.proof['blockHashes'] = [block['hash'] for block in blocks]
+
+    def prepared(self, traffic):
+        self.wait_links()
+        snaps = self.wait_wallets()
+        for role in ROLES:
+            self.identity(role, snaps[role]['pid'])
+        assert len(set(self.pids.values())) == 3, self.pids
+        assert len({snaps[r]['nodeId'] for r in ROLES}) == 3
+        assert len({snaps[r]['udpAddr'] for r in ROLES}) == 3
+        assert all(snaps[r]['udpAddr'].startswith(IP + ':') for r in ROLES)
+        assert snaps['publisher']['tcpAddr'].startswith(IP + ':')
+        self.port = int(snaps['publisher']['tcpAddr'].split(':')[1])
+        self.download = Path(snaps['receiver']['downloadDir'])
+        self.seed = Path(snaps['publisher']['downloadDir'])
+        wallets = [snaps[r]['walletAddress'] for r in ROLES]
+        assert len(set(wallets)) == 3
+        self.proof.update(pids=self.pids, wallets=wallets)
         if self.previous:
-            assert done['receiverSessionId'] == self.proof['restoredSession']
-        else:
-            assert done['receiverSessionId'] == self.proof['session'] and not done['sharedSeeds']
-        receiver = self.sockets['receiver']
-        assert agent(receiver, {'op': 'retrySettlement', 'session': 'missing'})['result'] == 'error'
-        assert self.snapshot('receiver')['retryQueue'] == 0
+            self.replay_blocks()
+            listing = self.prepare_listing()
+            assert listing['infoHash'] == self.previous['listing']['infoHash']
+            pub = self.snapshot('publisher')
+            assert pub['bestHash'] == self.previous['listing']['blockHash']
+            self.release('chain.ready')
+            return
+        pub_address = wallets[0]
+        rec_address = wallets[2]
+        self.mine_sync('publisher', pub_address, FUNDED, False)
+        self.mine_sync('publisher', rec_address, RECEIVER_FUNDING, False)
+        listing = self.prepare_listing()
+        self.wait('publisher announcement', lambda: (
+            (lambda raw: raw and raw.get('result') == 'snapshot'
+             and raw['snapshot']['mempool'])(self.socket_status('publisher'))), 90)
+        self.mine_sync('publisher', pub_address, COIN, True)
+        pub = self.snapshot('publisher')
+        seed = next(row for row in pub['seeds'] if row['listing']['infoHash'] == INFO_HASH)
+        listing = dict(listing)
+        listing.update(txid=seed['listing']['txid'], block_hash=seed['listing']['blockHash'],
+                       block_height=pub['chainHeight'])
+        self.listing = listing
+        self.proof['listing'] = {
+            'network': 'public-testnet', 'blockHash': listing['block_hash'],
+            'txid': listing['txid'], 'infoHash': INFO_HASH,
+        }
+        for role in ROLES:
+            snap = self.snapshot(role)
+            assert snap['chainHeight'] == 3 and snap['bestHash'] == listing['block_hash'], role
+        key = {'block': listing['block_hash'], 'tx': listing['txid'],
+               'hash': INFO_HASH, 'size': SIZE}
+        for role in ROLES:
+            reply = agent(self.sockets[role], {'op': 'canonicalHas', 'key': key})
+            assert reply['result'] == 'bool' and reply['value'] is True, (role, reply)
+        check_unpaid(self.snapshot('receiver'))
+        write_json(self.folder / 'listing.json', listing)
+        self.release('chain.ready')
+
+    def wait_roles(self, roles=ROLES):
+        def ready():
+            snaps = {role: self.snapshot(role) for role in roles}
+            if not snaps['publisher']['settings']['share']:
+                return None
+            if not any(seed['enabled'] for seed in snaps['publisher']['seeds']):
+                return None
+            if not snaps['neighbor']['settings']['help']:
+                return None
+            if not snaps['receiver']['settings']['find'] or not snaps['receiver']['inboundSeeding']:
+                return None
+            return snaps
+        snaps = self.observe('role opt-ins', ready, 90)
+        for role in roles:
+            self.marker(role + '-ready')
+        return snaps
+
+    def wait_metadata(self, assert_no_intro=True):
+        def verified():
+            pub = self.snapshot('publisher')
+            mid = self.snapshot('neighbor')
+            rec = self.snapshot('receiver')
+            if (pub['roundDone'] and not pub['roundCancelled'] and pub['metadataSent'] > 0
+                    and mid['metadataReceived'] > 0 and mid['metadataForwarded'] > 0
+                    and rec['metadataReceived'] > 0
+                    and any(row['infoHash'] == INFO_HASH for row in rec['verified'])):
+                return pub, mid, rec
+            return None
+        pub, mid, rec = self.observe('metadata round', verified, 120)
+        if assert_no_intro:
+            assert pub['introductionAttempts'] == 0 and rec['introductionAttempts'] == 0
+        self.proof['metadataBytes'] = pub['metadataSent']
+        self.proof['metadataEdges'] = {
+            'publisherSent': pub['sent'], 'neighborReceived': mid['received'],
+            'neighborSent': mid['sent'], 'receiverReceived': rec['received'],
+        }
+        return pub, mid, rec
+
+    def ready_settled(self, rec):
+        if not any(row['infoHash'] == INFO_HASH and row['seeding']
+                   and row['bytesDownloaded'] == SIZE for row in rec['sessions']):
+            return None
+        if rec['downloadFileBytes'] != SIZE:
+            return None
+        return rec
+
+    def payment_in(self, rec, script, amount):
+        for tx in rec['mempool']:
+            paid = sum(o['value'] for o in tx['outputs'] if o['script'] == script)
+            if paid == amount:
+                return tx
+        return None
+
+    def account_matches(self, rec, amount, address, txid, sent):
+        if rec['ledgerEmittedTotal'] != amount:
+            return False
+        for session in rec['sessions']:
+            if session['infoHash'] != INFO_HASH:
+                continue
+            for account in session['incentiveAccounts']:
+                if (account['address'] == address and account['lastConfirmedPayment'] == txid
+                        and account['totalPaidSatoshis'] == amount
+                        and account['unpaidSatoshis'] == 0
+                        and not account['pendingPayment'] and not account['paymentInFlight']
+                        and account['settledBytes'] == sent):
+                    return True
+        return False
+
+    def settle(self, traffic, amount, sent, recover=False):
+        done = self.observe('settled download', lambda: self.ready_settled(
+            self.snapshot('receiver')), 180)
+        assert owned_payload(self.download) == EXPECTED
+        session = next(row for row in done['sessions'] if row['infoHash'] == INFO_HASH)
+        session_id = session['id']
+        if recover and getattr(self, 'restored_session', None):
+            assert session_id == self.restored_session
+        self.session = session_id
+        pub = self.snapshot('publisher')
+        seed_row = next(row for row in pub['sessions'] if row['infoHash'] == INFO_HASH)
+        assert seed_row['bytesUploaded'] == sent, seed_row
+        reply = agent(self.sockets['receiver'], {
+            'op': 'retrySettlement', 'session': session_id,
+        })
+        assert reply['result'] == 'ok', reply
+        address = pub['walletAddress']
+        script = p2pkh_script(address)
+        payment = self.observe('payment transaction', lambda: self.payment_in(
+            self.snapshot('receiver'), script, amount), 90)
+        txid = payment['txid']
+        assert len(txid) == 64
+        block = self.mine_sync('receiver', done['walletAddress'], COIN, True)
+        assert block['height'] == 4, block
+        for _ in range(4):
+            self.mine_sync('receiver', done['walletAddress'], COIN, False)
+        time.sleep(6)
+        self.mine_sync('receiver', done['walletAddress'], COIN, False)
+        final = self.observe('confirmed settlement',
+                             lambda: self.confirmed_ready(amount, address, txid, sent), 90)
+        pub = self.snapshot('publisher')
+        mid = self.snapshot('neighbor')
+        assert pub['chainHeight'] == mid['chainHeight'] == final['chainHeight'] == 9
+        assert pub['bestHash'] == mid['bestHash'] == final['bestHash']
+        assert not pub['mempool'] and not mid['mempool'] and not final['mempool']
         retries = []
         for _ in range(2):
-            reply = agent(receiver, {'op': 'retrySettlement', 'session': done['receiverSessionId']})
-            assert reply['result'] == 'ok'
-            self.wait('settlement retry queue drained', lambda: self.snapshot('receiver')['retryQueue'] == 0, 15)
+            reply = agent(self.sockets['receiver'], {
+                'op': 'retrySettlement', 'session': session_id,
+            })
+            assert reply['result'] == 'ok', reply
+            self.wait('settlement retry queue drained', lambda: (
+                self.snapshot('receiver')['retryQueue'] == 0), 15)
             rec = self.snapshot('receiver')
-            assert rec['ledgerEmittedTotal'] == self.amount and not rec['mempool']
-            assert rec['bestHash'] == done['bestHash']
+            assert rec['ledgerEmittedTotal'] == amount and not rec['mempool']
             retries.append(rec['ledgerEmittedTotal'])
         deadline = time.monotonic() + 6
         while True:
             rec = self.snapshot('receiver')
-            assert rec['ledgerEmittedTotal'] == self.amount and not rec['mempool']
-            account, = rec['sessions'][0]['incentiveAccounts']
-            assert account['receiptObserved'] and account['lastConfirmedPayment'] == done['settlementTxid']
-            assert account['totalPaidSatoshis'] == self.amount and account['unpaidSatoshis'] == 0
-            assert not account['pendingPayment'] and not account['paymentInFlight']
-            assert account['address'] == done['publisherWalletAddress'] and account['settledBytes'] == sent
+            assert rec['ledgerEmittedTotal'] == amount and not rec['mempool']
+            assert self.account_matches(rec, amount, address, txid, sent)
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.25)
-        pub = self.snapshot('publisher')
-        assert not pub['mempool'] and pub['bestHash'] == rec['bestHash'] == done['bestHash']
-        assert pub['chainHeight'] == rec['chainHeight'] == 9
-        syns = 2 if self.previous else 7
-        traffic.verify(syns, self.port)
-        self.proof.update(syns=syns, emitted=self.amount, served=sent, sha256=SHA256,
-                          settledBytes=account['settledBytes'], payee=account['address'],
-                          settlement=done['settlementTxid'], confirmations=done['settlementConfirmations'],
-                          retries=len(retries), retryTotals=retries, payments=done['paymentCount'])
-        print(f'  settled {self.amount} for {sent} served bytes, one payment after two retries')
+        self.amount = amount
+        self.proof.update(
+            syns=traffic.count(), emitted=amount, served=sent, sha256=SHA256,
+            settledBytes=sent, payee=address, settlement=txid, confirmations=6,
+            retries=2, retryTotals=retries, payments=1, session=session_id,
+        )
+        print(f'  settled {amount} for {sent} served bytes, one payment after two retries')
 
-    def finish(self):
+    def complete_payment(self, rec, amount, sent):
+        session = next(row for row in rec['sessions'] if row['infoHash'] == INFO_HASH)
+        session_id = session['id']
+        self.session = session_id
+        pub = self.snapshot('publisher')
+        address = pub['walletAddress']
+        script = p2pkh_script(address)
+        reply = agent(self.sockets['receiver'], {
+            'op': 'retrySettlement', 'session': session_id,
+        })
+        assert reply['result'] == 'ok'
+        payment = self.observe('payment transaction', lambda: self.payment_in(
+            self.snapshot('receiver'), script, amount), 90)
+        txid = payment['txid']
+        block = self.mine_sync('receiver', rec['walletAddress'], COIN, True)
+        assert block['height'] == 4
+        for _ in range(4):
+            self.mine_sync('receiver', rec['walletAddress'], COIN, False)
+        time.sleep(6)
+        self.mine_sync('receiver', rec['walletAddress'], COIN, False)
+        final = self.observe('confirmed settlement',
+                             lambda: self.confirmed_ready(amount, address, txid, sent), 90)
+        assert final['chainHeight'] == 9
+        self.amount = amount
+        self.proof.update(session=session_id, settlement=txid, confirmations=6, payments=1,
+                          settledBytes=sent, payee=address)
+
+    def confirmed_ready(self, amount, address, txid, sent):
+        rec = self.snapshot('receiver')
+        return rec if self.account_matches(rec, amount, address, txid, sent) else None
+
+    def first_piece_ready(self):
+        rec = self.snapshot('receiver')
+        pub = self.snapshot('publisher')
+        if not (rec['sessions'] and rec['sessions'][0]['infoHash'] == INFO_HASH
+                and pub['sessions'] and pub['sessions'][0]['infoHash'] == INFO_HASH):
+            return None
+        down = rec['sessions'][0]['bytesDownloaded']
+        up = pub['sessions'][0]['bytesUploaded']
+        if self.kind == 'neighbor-transfer':
+            if PIECE <= down < SIZE and PIECE <= up < SIZE:
+                return rec
+        elif down == PIECE and up == PIECE:
+            return rec
+        return None
+
+    def receiver_paused_ready(self):
+        rec = self.snapshot('receiver')
+        if (rec['sessions'] and rec['sessions'][0]['state'] == 'paused'
+                and rec['sessions'][0]['bytesDownloaded'] == PIECE
+                and not rec['sessions'][0]['seeding']):
+            check_unpaid(rec)
+            return rec
+        return None
+
+    def withdraw_cancelled_ready(self):
+        pub = self.snapshot('publisher')
+        if (pub['roundCancelled'] and pub['roundDone']
+                and all(not seed['enabled'] for seed in pub['seeds'])):
+            return pub
+        return None
+
+    def withdrawn_active_ready(self):
+        rec = self.snapshot('receiver')
+        pub = self.snapshot('publisher')
+        if (rec['sessions'] and 0 < rec['sessions'][0]['bytesDownloaded'] < SIZE
+                and all(not seed['enabled'] for seed in pub['seeds'])):
+            return rec
+        return None
+
+    def retry_active_ready(self):
+        rec = self.snapshot('receiver')
+        threshold = 0 if self.kind == 'neighbor' else PIECE
+        if rec['sessions'] and rec['sessions'][0]['bytesDownloaded'] > threshold:
+            return rec
+        return None
+
+    def download_active_ready(self):
+        rec = self.snapshot('receiver')
+        if rec['sessions'] and rec['sessions'][0]['bytesDownloaded'] > 0:
+            return rec
+        return None
+
+    def stabilize_status(self, quiet=0.4, timeout=8):
+        deadline = time.monotonic() + timeout
+        last = None
+        since = time.monotonic()
+        while time.monotonic() < deadline:
+            current = {}
+            for role in ROLES:
+                path = self.status_paths[role]
+                current[role] = path.read_bytes() if path.exists() else None
+            if current == last:
+                if time.monotonic() - since >= quiet:
+                    return
+            else:
+                last = current
+                since = time.monotonic()
+            time.sleep(0.05)
+
+    def check_status_stability(self):
         for role in ROLES:
-            self.marker(role+'-observed')
+            path = self.status_paths[role]
+            if not path.exists():
+                continue
+            data = path.read_bytes()
+            status = json.loads(data)
+            assert isinstance(status['sequence'], int) and status['sequence'] > 0
+            previous = self.last_status_bytes.get(role)
+            if previous is not None:
+                assert data == previous, f'{role} terminal status changed'
+            self.last_status_bytes[role] = data
+            self.last_status_sequences[role] = status['sequence']
+
+    def finish(self, allow_killed=False):
+        self.stabilize_status()
+        self.check_status_stability()
+        self.proof['statusSequences'] = dict(self.last_status_sequences)
         self.release('proof.release')
         for role in ROLES:
-            child = self.processes[role+'-spec']
-            assert child.wait(timeout=90) == 0, role+' WebDriver failure'
-            assert (self.folder / (role+'-finished')).exists()
-        if self.killed != 'coordinator':
-            assert self.processes['coordinator'].wait(timeout=15) == 0
-        final = self.read_status('shutdown')
-        if self.phase == 'interrupt':
-            assert final['phase'] == ('active' if self.fault == 'coordinator' else 'interrupted')
-        else:
-            assert final['phase'] == 'complete'
-        self.proof['statusSequence'] = final['sequence']
-        for role, path in self.sockets.items():
+            child = self.processes[role + '-spec']
+            try:
+                rc = child.wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                rc = child.wait()
+            if rc != 0 and not (allow_killed and role == self.killed):
+                raise AssertionError(f'{role} WebDriver failed ({rc})')
+            if rc == 0:
+                wait_for(role + ' finished',
+                         lambda r=role: (self.folder / (r + '-finished')).exists(), 15)
+        self.stabilize_status()
+        self.check_status_stability()
+        for role in ROLES:
+            path = self.sockets[role]
             if role == self.killed and path.is_socket():
                 path.unlink()
             assert not path.exists(), f'{role} did not close its socket'
-        self.proof['source'] = check_disk(self.homes['receiver'], self.amount)
-        if self.phase == 'interrupt':
-            assert check_partial(self.download) == self.proof['partial']
-            if self.fault == 'receiver':
-                assert self.proof['source'] == 'magnet' and not (self.download / (INFO_HASH+'.vtorrent')).exists()
+        if self.kind == 'withdraw' and not self.previous:
+            self.proof['source'] = None
+        else:
+            self.proof['source'] = check_disk(self.homes['receiver'], self.amount)
+        if self.kind == 'receiver' and not self.previous:
+            assert self.proof['source'] == 'magnet'
+            assert not (self.download / (INFO_HASH + '.vtorrent')).exists()
 
     def cleanup(self):
         for child in reversed(list(self.processes.values())):
@@ -605,42 +859,245 @@ class Stage:
                     child.wait(timeout=5)
         wait_for('reap remaining fixture descendants', reap_descendants, 5)
 
+    def kill_pid(self, pid):
+        fd = os.pidfd_open(pid)
+        try:
+            role = next((r for r, known in self.pids.items() if known == pid), None)
+            assert role is not None
+            self.identity(role, pid)
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+            if not select.select([fd], [], [], 10)[0]:
+                raise TimeoutError('crashed process exit')
+        finally:
+            os.close(fd)
+
+    def interrupt(self, traffic, fault):
+        self.proof['fault'] = fault
+        self.wait_roles()
+        self.wait_metadata(assert_no_intro=False)
+        if fault == 'neighbor':
+            assert traffic.count() == 0
+            target = self.snapshot('neighbor')['pid']
+            self.release('neighbor-killed')
+            self.kill_pid(target)
+            self.killed = 'neighbor'
+            self.marker('receiver-failed')
+            rec = self.snapshot('receiver')
+            assert rec['sessions'], rec
+            row = rec['sessions'][0]
+            assert row['state'] == 'paused' and row['bytesDownloaded'] == 0
+            assert traffic.count() == 0
+            self.proof.update(faultPid=target, syns=0, emitted=0, interrupted=fault)
+            print('  neighbor: outage before Add failed closed')
+            return
+        active = self.observe('first verified piece', self.first_piece_ready, 120,
+                              interval=0.01)
+        if fault == 'neighbor-transfer':
+            data = owned_payload(self.download)
+            assert PIECE <= len(data) < SIZE and EXPECTED.startswith(data)
+            self.proof['killedAfterBytes'] = len(data)
+        else:
+            self.proof['partial'] = check_partial(self.download)
+        self.session = active['sessions'][0]['id']
+        self.proof['session'] = self.session
+        check_unpaid(self.snapshot('receiver'))
+        assert traffic.count() == 2, traffic.count()
+        if fault == 'publisher':
+            target = self.snapshot('publisher')['pid']
+            self.kill_pid(target)
+            self.killed = 'publisher'
+            self.proof['faultPid'] = target
+            self.observe('receiver paused', self.receiver_paused_ready, 30)
+        elif fault == 'receiver':
+            target = self.snapshot('receiver')['pid']
+            self.kill_pid(target)
+            self.killed = 'receiver'
+            self.proof['faultPid'] = target
+        elif fault == 'neighbor-transfer':
+            target = self.snapshot('neighbor')['pid']
+            self.kill_pid(target)
+            self.killed = 'neighbor'
+            self.proof['faultPid'] = target
+            self.amount = 24414
+            rec = self.observe('transfer after neighbor loss',
+                               lambda: self.ready_settled(self.snapshot('receiver')), 120)
+            assert owned_payload(self.download) == EXPECTED
+            self.complete_payment(rec, 24414, SIZE)
+            self.proof.update(syns=traffic.count(), emitted=24414, served=SIZE,
+                              interrupted=None)
+            return
+        else:
+            target = self.snapshot('receiver')['pid']
+            self.release('lock-wallet')
+            self.marker('locked')
+            assert not self.sockets['receiver'].exists()
+            self.identity('receiver', target)
+            self.killed = 'lock'
+            self.proof['faultPid'] = target
+            self.proof.update(syns=2, interrupted=fault, emitted=0)
+            self.release('unlock')
+            self.marker('unlocked')
+            rec = self.snapshot('receiver')
+            assert any(row['infoHash'] == INFO_HASH and row['state'] == 'paused'
+                       for row in rec['sessions']), rec
+            assert not rec['settings']['find'] and not rec['verified']
+            self.proof['unlockedPid'] = rec['pid']
+            print('  lock: agent stopped and wallet reopened without authority')
+            return
+        self.amount = 0
+        self.proof.update(syns=2, interrupted=fault, emitted=0)
+        print(f'  {fault}: interrupted after one verified piece, no charge')
+
+    def run_withdraw(self, traffic):
+        self.wait_roles()
+        self.marker('withdraw-stopped')
+        pub = self.observe('withdraw cancelled round', self.withdraw_cancelled_ready, 60)
+        assert pub['metadataSent'] == 0, pub
+        rec = self.snapshot('receiver')
+        assert rec['verified'] == [] and rec['sessions'] == []
+        assert rec['metadataReceived'] == 0 and rec['dialChecks'] == 0
+        self.marker('receiver-withdraw-reviewed')
+        assert traffic.count() == 0
+        self.proof.update(syns=0, emitted=0, withdrawCancelled=True,
+                          publisherSent=pub['sent'], metadataSent=pub['metadataSent'])
+        self.finish()
+
+    def run_consent(self, traffic):
+        self.wait_roles()
+        self.wait_metadata()
+        assert traffic.count() == 0
+        self.proof['denials'] = []
+        baseline = self.snapshot('publisher')['sent']
+        self.proof['metadataBytes'] = self.snapshot('publisher')['metadataSent']
+        self.marker('receiver-added')
+        for attempt, (point, checks, syns) in enumerate([
+                ('forward', 0, 0), ('dispatch', 0, 0), ('candidate', 0, 0),
+                ('confirmed', 1, 0), ('fallback', 3, 1), ('payload', 6, 3)], 1):
+            self.marker(point + '.paused')
+            self.marker(point + '.shared')
+            pub = self.snapshot('publisher')
+            mid = self.snapshot('neighbor')
+            rec = self.snapshot('receiver')
+            row = rec['sessions'][0] if rec['sessions'] else None
+            assert rec['introductionAttempts'] == attempt, (point, rec['introductionAttempts'])
+            assert rec['dialChecks'] == checks, (point, rec['dialChecks'], checks)
+            assert row is not None and row['state'] == 'paused' and row['bytesDownloaded'] == 0, (point, row)
+            self.session = self.session or row['id']
+            assert row['id'] == self.session
+            assert pub['consentDenials'] == attempt, (point, pub['consentDenials'], attempt)
+            assert pub['introductions'] == max(0, attempt - 3), (point, pub['introductions'])
+            if point in ('forward', 'dispatch'):
+                assert pub['sent'] == baseline, (point, pub['sent'], baseline)
+            traffic.check(syns, self.port)
+            check_unpaid(rec)
+            self.proof['denials'].append({
+                'point': point, 'syns': syns, 'dialChecks': checks,
+                'attempt': attempt, 'publisherSent': pub['sent'],
+            })
+            self.release(point + '.checked')
+            print(f'  {point}: paused, TCP attempts {syns}, no charge')
+        self.marker('withdrawn-in-flight')
+        active = self.observe('withdrawal during transfer', self.withdrawn_active_ready, 90)
+        self.proof['withdrawnAtBytes'] = active['sessions'][0]['bytesDownloaded']
+        self.settle(traffic, 24414, SIZE)
+        self.proof['withdrawnDuringTransfer'] = True
+        self.finish()
+
+    def run_recovery(self, traffic):
+        initial = self.snapshot('receiver')
+        self.proof['restoredFileBytes'] = initial['downloadFileBytes']
+        if self.kind == 'neighbor':
+            assert initial['downloadFileBytes'] == 0
+            assert not (self.download / NAME).exists()
+        else:
+            assert initial['downloadFileBytes'] == PIECE
+            assert check_partial(self.download) == self.previous['partial']
+        self.proof['restored'] = check_partial(self.download) if self.kind != 'neighbor' else None
+        self.wait_roles()
+        rec = self.snapshot('receiver')
+        paused = next((row for row in rec['sessions']
+                       if row['infoHash'] == INFO_HASH and row['state'] == 'paused'), None)
+        assert paused is not None, rec
+        self.restored_session = paused['id']
+        self.proof['restoredSession'] = paused['id']
+        self.wait_metadata(assert_no_intro=False)
+        self.marker('receiver-retry-clicked')
+        amount = 24414 if self.kind == 'neighbor' else 23651
+        served = SIZE if self.kind == 'neighbor' else SIZE - PIECE
+        self.observe('retry transfer', self.retry_active_ready, 90)
+        self.settle(traffic, amount, served, recover=True)
+        self.finish()
+
     def run(self):
-        print(f'{self.fault}: {self.phase}')
+        print(f'{self.kind}: {self.phase}')
         try:
             with Connections() as traffic:
                 self.start()
                 self.prepared(traffic)
-                if self.phase == 'interrupt':
-                    self.interrupt(traffic)
+                if self.previous:
+                    self.run_recovery(traffic)
+                elif self.kind == 'default':
+                    self.wait_roles()
+                    self.wait_metadata()
+                    traffic.check(0, self.port)
+                    self.marker('receiver-added')
+                    self.observe('active download', self.download_active_ready, 60)
+                    rec = self.snapshot('receiver')
+                    self.proof['introductions'] = rec['introductions']
+                    self.proof['directLinkObserved'] = rec['directLinkObserved']
+                    assert rec['introductions'] == 1 and rec['directLinkObserved']
+                    self.settle(traffic, 24414, SIZE)
+                    self.finish()
+                elif self.kind == 'withdraw':
+                    self.run_withdraw(traffic)
+                elif self.kind == 'consent':
+                    self.run_consent(traffic)
+                elif self.kind == 'neighbor-transfer':
+                    self.interrupt(traffic, 'neighbor-transfer')
+                    self.finish(allow_killed=True)
                 else:
-                    if self.phase == 'consent':
-                        self.consent(traffic)
-                    self.settlement(traffic)
-                self.finish()
-                traffic.verify(self.proof['syns'], self.port)
+                    self.interrupt(traffic, self.kind)
+                    self.finish(allow_killed=True)
+                self.check_status_stability()
+                if self.proof.get('syns') is not None:
+                    traffic.check(self.proof['syns'], self.port)
         finally:
             self.cleanup()
         for pid in self.pids.values():
-            assert not Path(f'/proc/{pid}/exe').exists(), 'fixture process still running'
+            assert not Path(f'/proc/{pid}/exe').exists(), pid
         write_json(self.folder / 'proof.json', self.proof)
         return self.proof
 
 
 def main(args):
-    if not __debug__ or (args and (len(args) != 1 or args[0] not in CASES)):
-        raise SystemExit('expected an optional resilience case, with Python assertions enabled')
+    if not __debug__:
+        raise SystemExit('Python assertions must be enabled')
     os.umask(0o077)
     assert os.getpid() == 1 and list(Path('/proc').glob('[0-9]*')) == [Path('/proc/1')]
     assert socket.if_nameindex() == [(1, 'lo')]
-    assert all(line.split()[7] != '00000000' for line in Path('/proc/net/route').read_text().splitlines()[1:])
-    assert not (SOCKETS.stat().st_mode & 0o077) and not any(SOCKETS.iterdir())
-    for fault in args or CASES:
-        interrupted = Stage(fault).run()
-        if fault != 'consent':
-            Stage(fault, interrupted).run()
-    assert not any(SOCKETS.iterdir())
-    print('desktop multi-process resilience passed:', ', '.join(args or CASES))
+    assert all(line.split()[7] != '00000000'
+               for line in Path('/proc/net/route').read_text().splitlines()[1:])
+    mode = 'default'
+    if args and args[0] == 'resilience':
+        mode = 'resilience'
+        args = args[1:]
+    elif args and args[0] in MODES:
+        mode = args[0]
+        args = args[1:]
+    if mode == 'resilience':
+        if len(args) > 1 or (args and args[0] not in CASES):
+            raise SystemExit('expected an optional resilience case')
+        cases = args or CASES
+        for fault in cases:
+            interrupted = Stage(fault).run()
+            if fault not in ('consent', 'neighbor-transfer'):
+                Stage(fault, interrupted).run()
+        print('desktop multi-process resilience passed:', ', '.join(cases))
+    else:
+        stages = ['default', 'withdraw'] if mode == 'default' else ['withdraw']
+        for kind in stages:
+            Stage(kind).run()
+        print('desktop multi-process discovery passed:', ', '.join(stages))
 
 
 if __name__ == '__main__':

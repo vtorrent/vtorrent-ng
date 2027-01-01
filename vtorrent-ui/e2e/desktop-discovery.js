@@ -1,10 +1,30 @@
 /* global browser, $, $$ */
 import fs from 'node:fs'
+import path from 'node:path'
 import { requireTestnet, selectTestnetForCreation } from './desktop-network.js'
 
 export const passphrase = 'discovery-webdriver-pass'
 export const statusPath = process.env.VTORRENT_E2E_FIXTURE_STATUS
+export const fixtureName = 'desktop-discovery-one.bin'
+export const stageDir = process.env.VTORRENT_E2E_STAGE_DIR ||
+  path.dirname(path.dirname(statusPath))
 export const roundReadyPath = statusPath.replace(/status\.json$/, 'status.round-active')
+export const fixtureDir = role => path.join(stageDir, role)
+export const barrierPath = (role, name) => path.join(fixtureDir(role), 'barrier', name)
+export const signalBarrier = (role, name) => fs.writeFileSync(
+  barrierPath(role, name), '', { flag: 'wx', mode: 0o600 })
+export const waitBarrier = (role, name, timeout = 60000) =>
+  waitForFile(barrierPath(role, name), timeout)
+export const stageFile = name => path.join(stageDir, name)
+export const signalStage = name => fs.writeFileSync(
+  stageFile(name), '', { flag: 'wx', mode: 0o600 })
+export const waitStage = (name, timeout = 60000) => waitForFile(stageFile(name), timeout)
+export const waitReady = async (timeout = 90000) => {
+  await waitStatus(status => status?.available && status?.walletUnlocked &&
+    status?.walletAddress && status?.chainHeight >= 3, timeout,
+  'app profile did not become ready')
+  return readStatus()
+}
 
 export function readStatus() {
   try {
@@ -87,8 +107,10 @@ export async function announceSeed(name) {
   await $('[data-testid="torrent-catalog-passphrase"]').setValue(passphrase)
   await $('[data-testid="torrent-catalog-announce"]').click()
   await (await $('[data-testid="torrent-catalog-result"]')).waitForDisplayed({ timeout: 30000 })
-  await waitStatus(status => status.listings?.[0]?.txid, 60000,
-    'announcement was not mined into the shared fixture chain')
+  await waitStatus(status => status.listing?.infoHash &&
+    status.seeds?.some(seed => seed.listing?.infoHash === status.listing.infoHash &&
+      seed.listing?.txid), 60000,
+  'announcement was not mined into the shared fixture chain')
 }
 
 export async function waitFixtureReady() {
@@ -218,6 +240,19 @@ export async function waitTrackerReview() {
     const input = document.querySelector('input[placeholder="https://tracker.example/announce"]')
     return !!input && document.body.textContent.includes('Add without tracker')
   }), { timeout: 30000, timeoutMsg: 'tracker review did not open' })
+}
+
+export async function lockWallet() {
+  const lock = await $('[aria-label="Lock Wallet"]')
+  await lock.waitForDisplayed({ timeout: 30000 })
+  await lock.click()
+  await (await $('#card-open')).waitForDisplayed({ timeout: 60000 })
+}
+
+export async function finishRole() {
+  await lockWallet()
+  const role = process.env.VTORRENT_E2E_ROLE
+  if (role) signalStage(role + '-finished')
 }
 
 export async function waitProofRelease(timeout = 60000) {
