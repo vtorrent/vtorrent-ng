@@ -546,7 +546,10 @@ claim more than the shipped code.
   runs five cases. An optional final argument selects `consent`, `publisher`,
   `receiver`, `lock`, or `coordinator`. The launcher uses a private PID
   namespace and counts TCP SYNs to the seed on the isolated loopback interface.
-  It also checks the files and incentive ledger.
+  It also checks the files and incentive ledger. The coordinator numbers each
+  status write. The launcher rejects older records, conflicting records with
+  the same number, and changes to the three process IDs after setup. It checks
+  the final outcome again at shutdown and records the last sequence number.
   The `consent` case withdraws sharing before forwarding, just before the
   publisher sends its candidate, after the candidate reply, after direct
   confirmation, before plaintext fallback, and between metadata and payload
@@ -562,6 +565,8 @@ claim more than the shipped code.
   For a desktop interruption the coordinator checks the requested fault, the
   process ID and whether the affected agent socket has closed. A failed
   snapshot during transfer fails the run.
+  If the coordinator dies, its last status describes the first verified piece.
+  The launcher checks the exit signal and queries both surviving desktops.
   With the coordinator down, the receiver cancels the transfer and checks that
   a retry fails without another connection. Recovery reopens the same profiles
   and replays the original three blocks into a fresh middle node. The publisher
@@ -579,8 +584,8 @@ claim more than the shipped code.
   payment intents after shutdown. The worker has no per-request completion
   signal.
 
-  To exercise the connection counter, child cleanup, partial file, and payment
-  checks without launching the desktops, run
+  To check the connection counter, child cleanup, status order, partial file,
+  and payment state without launching the desktops, run
   `unshare -Urnpf --mount-proc --kill-child python3 -I scripts/tests/test_discovery_resilience.py`.
 
   These [recovery cases](superpowers/specs/2027-01-01-multiprocess-discovery-resilience-design.md)

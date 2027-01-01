@@ -267,6 +267,7 @@ struct SessionSummary {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MultiStatus {
+    sequence: u64,
     phase: String,
     error: Option<String>,
     scenario: String,
@@ -1003,7 +1004,8 @@ impl Coordinator {
     }
 }
 
-fn write_status(cfg: &CoordinatorConfig, status: &MultiStatus) -> Result<(), String> {
+fn write_status(cfg: &CoordinatorConfig, status: &mut MultiStatus) -> Result<(), String> {
+    status.sequence = status.sequence.checked_add(1).ok_or(FAILED)?;
     let bytes = serde_json::to_vec_pretty(status).map_err(|error| error.to_string())?;
     write_json_file(&cfg.status, &bytes)
 }
@@ -1897,7 +1899,7 @@ async fn monitor(coord: Arc<Coordinator>) -> Result<(), String> {
         if !coord.stop.is_cancelled() {
             status.phase = "error".into();
             status.error = Some(error.clone());
-            let _ = write_status(&coord.cfg, &status);
+            let _ = write_status(&coord.cfg, &mut status);
         }
     }
     result

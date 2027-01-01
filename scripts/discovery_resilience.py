@@ -196,6 +196,7 @@ class Stage:
         self.sockets = {role: SOCKETS / f'{fault}-{self.phase}-{role}.sock'
                         for role in (*ROLES, 'coordinator')}
         self.status = self.folder / 'status.json'
+        self.last_status = None
         self.processes = {}
         self.pids = {}
         self.proof = {'case': fault, 'stage': self.phase}
@@ -213,6 +214,15 @@ class Stage:
             assert status.get(role+'Pid') == pid, f'{role} PID changed during {label}'
         if status.get('error'):
             raise RuntimeError(f'coordinator failed during {label}')
+        assert status['scenario'] == self.phase, f'wrong scenario during {label}'
+        sequence = status['sequence']
+        assert type(sequence) is int and sequence > 0
+        previous = self.last_status
+        if previous is not None and status != previous:
+            assert sequence > previous['sequence'], f'stale coordinator status during {label}'
+            if previous['phase'] in ('complete', 'interrupted') or self.killed == 'coordinator':
+                assert status == dict(previous, sequence=sequence), f'terminal status changed during {label}'
+        self.last_status = status
         return status
 
     def _wait(self, label, predicate, seconds):
@@ -437,6 +447,11 @@ class Stage:
             self.marker(role+'-armed')
         active = self.observe('first verified piece', lambda s: s['receiverBytes'] == PIECE
                               and s['seedUploadedBytes'] == PIECE)
+        assert active['phase'] == 'active' and active['interrupted'] is None
+        assert active['receiverSessionId'] and active['sessionCount'] == 1
+        assert active['chainHeight'] == 3 and active['downloadFileBytes'] == PIECE
+        assert active['paymentCount'] == active['ledgerEmittedTotal'] == active['settlementConfirmations'] == 0
+        assert not active['settlementConfirmed'] and not active['settlementTxid']
         assert active['introductionConfirmed'] and active['directLinkObserved']
         assert active['introductionAttempts'] == active['introductions'] == 1 and active['dialChecks'] == 2
         traffic.verify(2, self.port)
@@ -458,7 +473,7 @@ class Stage:
         if self.fault != 'coordinator':
             self.release(barrier+'.release')
             stopped = self.observe('confirmed interruption', lambda s: s['phase'] == 'interrupted', 10)
-            assert stopped['interrupted'] == self.fault and stopped[target+'Pid'] == self.pids[target]
+            assert stopped == dict(active, sequence=stopped['sequence'], phase='interrupted', interrupted=self.fault)
         self.proof['faultPid'] = self.pids[target]
         if self.fault == 'lock':
             self.release('unlock')
@@ -550,7 +565,12 @@ class Stage:
             assert (self.folder / (role+'-finished')).exists()
         if self.killed != 'coordinator':
             assert self.processes['coordinator'].wait(timeout=15) == 0
-        self.read_status('shutdown')
+        final = self.read_status('shutdown')
+        if self.phase == 'interrupt':
+            assert final['phase'] == ('active' if self.fault == 'coordinator' else 'interrupted')
+        else:
+            assert final['phase'] == 'complete'
+        self.proof['statusSequence'] = final['sequence']
         for role, path in self.sockets.items():
             if role == self.killed and path.is_socket():
                 path.unlink()

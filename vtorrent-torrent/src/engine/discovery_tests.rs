@@ -19,6 +19,20 @@ async fn serve_metadata(listener: &TcpListener, hash: [u8; 20], info: &[u8]) {
     }
 }
 
+fn magnet_session(hash: [u8; 20]) -> (String, Arc<RwLock<SessionManager>>) {
+    let magnet = Metainfo::from_magnet_link(&MagnetLink {
+        info_hash: hash,
+        display_name: None,
+        trackers: vec![],
+        size_hint: None,
+    });
+    let mut manager = SessionManager::new();
+    let id = manager
+        .add_session(TorrentSession::new(magnet, "local".into()))
+        .unwrap();
+    (id, Arc::new(RwLock::new(manager)))
+}
+
 #[tokio::test]
 async fn discovery_magnet_recovers_only_verified_owned_pieces_after_a_crash() {
     use crate::engine_disk::write_piece_to_disk;
@@ -43,17 +57,7 @@ async fn discovery_magnet_recovers_only_verified_owned_pieces_after_a_crash() {
         if checkpoint {
             std::fs::write(&resume, [0x80]).unwrap();
         }
-        let magnet = Metainfo::from_magnet_link(&MagnetLink {
-            info_hash: hash,
-            display_name: None,
-            trackers: vec![],
-            size_hint: None,
-        });
-        let mut manager = SessionManager::new();
-        let id = manager
-            .add_session(TorrentSession::new(magnet, "local".into()))
-            .unwrap();
-        let sessions = Arc::new(RwLock::new(manager));
+        let (id, sessions) = magnet_session(hash);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let calls = AtomicUsize::new(0);
         let peer = DiscoveryPeer::new(
@@ -101,6 +105,95 @@ async fn discovery_magnet_recovers_only_verified_owned_pieces_after_a_crash() {
 }
 
 #[tokio::test]
+async fn discovery_magnet_downloads_only_the_damaged_piece_despite_a_stale_checkpoint() {
+    use crate::engine_disk::write_piece_to_disk;
+    let data = [[7; 16384], [9; 16384]].concat();
+    let (meta, raw) = Metainfo::fixture_single_file("recover.bin", &data, 16384).unwrap();
+    let hash = meta.info_hash;
+    let dir = tempfile::tempdir().unwrap();
+    assert!(write_piece_to_disk(&meta, dir.path(), 0, &[8; 16384]).await);
+    assert!(write_piece_to_disk(&meta, dir.path(), 1, &data[16384..]).await);
+    let resume = resume_file_path(dir.path(), &hash);
+    std::fs::write(&resume, [0x80]).unwrap();
+
+    let (id, sessions) = magnet_session(hash);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let expected = raw.clone();
+    let peer = DiscoveryPeer::new(
+        id.clone(),
+        hash,
+        listener.local_addr().unwrap(),
+        CancellationToken::new(),
+        |_| true,
+        move |info| info == expected,
+    );
+    let server = async {
+        serve_metadata(&listener, hash, &raw).await;
+        let (socket, _) = listener.accept().await.unwrap();
+        let stream = socket.into_std().unwrap();
+        let socket = TcpStream::from_std(stream.try_clone().unwrap()).unwrap();
+        let (_, _, mut conn) = PeerConnection::accept(socket, &[hash]).await.unwrap();
+        conn.accept_reply(hash, [9; 20]).await.unwrap();
+        for msg in [
+            PeerMessage::Bitfield { bits: vec![0xc0] },
+            PeerMessage::Unchoke,
+            PeerMessage::Extended {
+                id: 0,
+                payload: metadata::build_extension_handshake(1, raw.len() as u64),
+            },
+        ] {
+            conn.send(&msg).await.unwrap();
+        }
+        let mut requests = Vec::new();
+        while let Ok(msg) = conn.recv().await {
+            if let PeerMessage::Request {
+                index,
+                begin,
+                length,
+            } = msg
+            {
+                requests.push((index, begin, length));
+                if requests.len() == 1 {
+                    conn.send(&PeerMessage::Piece {
+                        index: 0,
+                        begin: 0,
+                        data: data[..16384].to_vec(),
+                    })
+                    .await
+                    .unwrap();
+                    // Drain any additional requests queued before the receiver sees EOF.
+                    stream.shutdown(std::net::Shutdown::Write).unwrap();
+                }
+            }
+        }
+        assert_eq!(requests, [(0, 0, 16384)]);
+    };
+    let engine = run_engine_with_discovery(
+        id.clone(),
+        sessions.clone(),
+        dir.path().into(),
+        0,
+        Arc::new(crate::limits::TorrentRateLimiter::new(0, 0)),
+        Default::default(),
+        CancellationToken::new(),
+        None,
+        None,
+        peer,
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(server, engine)
+    })
+    .await
+    .unwrap();
+    assert!(std::fs::read(dir.path().join(&meta.name)).unwrap() == data);
+    assert_eq!(std::fs::read(resume).unwrap(), [0xc0]);
+    let guard = sessions.read().await;
+    let session = guard.get_session(&id).unwrap();
+    assert_eq!(session.bytes_downloaded, 32768);
+    assert_eq!(session.state, SessionState::Seeding);
+}
+
+#[tokio::test]
 async fn discovery_rechecks_eligibility_for_each_dial() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -123,17 +216,7 @@ async fn discovery_rechecks_eligibility_for_each_dial() {
 async fn discovery_checks_raw_metadata_before_persistence_and_live_guard_in_payload_task() {
     for (valid, payload) in [(false, false), (true, false), (true, true)] {
         let hash = Sha1::digest(INFO).into();
-        let mut manager = SessionManager::new();
-        let magnet = Metainfo::from_magnet_link(&MagnetLink {
-            info_hash: hash,
-            display_name: None,
-            trackers: vec![],
-            size_hint: None,
-        });
-        let id = manager
-            .add_session(TorrentSession::new(magnet, "local".into()))
-            .unwrap();
-        let sessions = Arc::new(RwLock::new(manager));
+        let (id, sessions) = magnet_session(hash);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("metadata.torrent");
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -199,17 +282,7 @@ async fn discovery_checks_raw_metadata_before_persistence_and_live_guard_in_payl
 async fn discovery_withdrawal_interrupts_stalled_metadata() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let token = CancellationToken::new();
-    let magnet = Metainfo::from_magnet_link(&MagnetLink {
-        info_hash: [1; 20],
-        display_name: None,
-        trackers: vec![],
-        size_hint: None,
-    });
-    let mut manager = SessionManager::new();
-    let id = manager
-        .add_session(TorrentSession::new(magnet, "local".into()))
-        .unwrap();
-    let sessions = Arc::new(RwLock::new(manager));
+    let (id, sessions) = magnet_session([1; 20]);
     let dir = tempfile::tempdir().unwrap();
     let peer = DiscoveryPeer::new(
         id.clone(),
