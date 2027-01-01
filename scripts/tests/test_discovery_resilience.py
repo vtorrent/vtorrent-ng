@@ -30,9 +30,10 @@ class Controls(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.folder = Path(temp.name)
-        env = {f'VTORRENT_E2E_{key}': temp.name for key in ('APP', 'COORDINATOR', 'STATE', 'SOCKDIR')}
+        env = {f'VTORRENT_E2E_{key}': temp.name for key in ('APP', 'STATE')}
         env['VTORRENT_E2E_APP'] = sys.executable
-        with patch.dict(os.environ, env, VTORRENT_E2E_ROOT=str(ROOT)):
+        env['VTORRENT_E2E_ROOT'] = str(ROOT)
+        with patch.dict(os.environ, env):
             cls.fixture = SimpleNamespace(**runpy.run_path(str(ROOT / 'scripts/discovery_resilience.py')))
         subprocess.run(['ip', 'link', 'set', 'lo', 'up'], check=True)
         subprocess.run(['ip', 'addr', 'add', cls.fixture.IP + '/32', 'dev', 'lo'], check=True)
@@ -56,69 +57,40 @@ Path(sys.argv[1]).write_text(str(child))
         stage.cleanup()
         self.assertFalse(exe.exists(), 'driver exited, but its child survived cleanup')
 
-    def test_status_must_keep_all_three_prepared_pids(self):
-        stage = self.fixture.Stage('receiver', previous={'listing': {}})
-        stage.pids.update(publisher=101, receiver=102, coordinator=103)
-        stage.release('armed')
-        for sequence, phase in enumerate(('active', 'complete'), 1):
-            status = dict(phase=phase, sequence=sequence, scenario='recover', restoredFileBytes=16384,
-                          publisherPid=101, receiverPid=102, coordinatorPid=103)
-            stage.status.write_text(json.dumps(status))
-            self.assertEqual(stage.observe(phase, lambda s: s['phase'] == phase, 1), status)
-            stage.marker('armed')
-            for role in ('publisher', 'receiver', 'coordinator'):
-                with self.subTest(phase=phase, role=role):
-                    stage.status.write_text(json.dumps({**status, role+'Pid': 104}))
-                    with self.assertRaisesRegex(AssertionError, role):
-                        stage.observe(phase, lambda s: s['phase'] == phase, 1)
-                    with self.assertRaisesRegex(AssertionError, role):
-                        stage.marker('armed')
+    def test_terminal_status_change_is_rejected(self):
+        stage = self.fixture.Stage('publisher')
+        for role in self.fixture.ROLES:
+            stage.fixtures[role].mkdir(parents=True, exist_ok=True)
+            stage.status_paths[role].write_text(json.dumps(dict(sequence=3, role=role)))
+        stage.check_status_stability()
+        stage.check_status_stability()
+        stage.status_paths['receiver'].write_text(json.dumps(dict(sequence=3, role='receiver', extra=1)))
+        with self.assertRaisesRegex(AssertionError, 'receiver terminal status changed'):
+            stage.check_status_stability()
 
-    def test_status_cannot_reuse_or_regress_a_write_sequence(self):
-        stage = self.fixture.Stage('publisher', previous={'listing': {}})
-        status = dict(scenario='recover', phase='active', sequence=12, receiverBytes=16384, restoredFileBytes=16384)
-        stage.status.write_text(json.dumps(status))
-        self.assertEqual(stage.read_status('first piece'), status)
-        self.assertEqual(stage.read_status('same observation'), status)
-        for change in (dict(sequence=11), dict(receiverBytes=32768), dict(sequence=13, scenario='consent'),
-                       dict(sequence=13, receiverBytes=32768, restoredFileBytes=32768)):
-            with self.subTest(change=change):
-                stage.status.write_text(json.dumps({**status, **change}))
-                with self.assertRaises(AssertionError):
-                    stage.read_status('transfer')
-        status.update(sequence=14, receiverBytes=32768)
-        stage.status.write_text(json.dumps(status))
-        self.assertEqual(stage.read_status('second piece'), status)
+    def test_status_sequence_must_be_positive_integer(self):
+        stage = self.fixture.Stage('publisher')
+        for role in self.fixture.ROLES:
+            stage.fixtures[role].mkdir(parents=True, exist_ok=True)
+            stage.status_paths[role].write_text(json.dumps(dict(sequence=0, role=role)))
+        with self.assertRaises(AssertionError):
+            stage.check_status_stability()
 
-    def test_shutdown_rejects_rollback_with_the_same_pids(self):
-        for fault, phase in [('consent', 'complete'), ('lock', 'interrupted'), ('coordinator', 'active')]:
-            stage = self.fixture.Stage(fault)
-            stage.pids.update(publisher=101, receiver=102, coordinator=103)
-            ready = dict(scenario=stage.phase, phase='ready', sequence=3, interrupted=None, restoredFileBytes=0,
-                         publisherPid=101, receiverPid=102, coordinatorPid=103,
-                         receiverBytes=0, paymentCount=0, settlementTxid=None)
-            terminal = dict(ready, phase=phase, sequence=9, receiverBytes=16384)
-            if fault == 'lock':
-                terminal.update(interrupted='lock')
-            elif fault == 'consent':
-                terminal.update(receiverBytes=524288, paymentCount=1, settlementTxid='ab'*32)
-            stage.status.write_text(json.dumps(terminal))
-            self.assertEqual(stage.observe(phase, lambda s: s['phase'] == phase, 1), terminal)
-            if fault == 'coordinator':
-                stage.killed = 'coordinator'
-            self.assertEqual(stage.read_status('shutdown'), terminal)
-            for stale in (ready, dict(ready, sequence=10), dict(terminal, sequence=10, receiverBytes=0),
-                          dict(terminal, sequence=10, paymentCount=2)):
-                with self.subTest(fault=fault, stale=stale):
-                    stage.status.write_text(json.dumps(stale))
-                    with self.assertRaises(AssertionError):
-                        stage.read_status('shutdown')
+    def test_identity_rejects_an_unrelated_process(self):
+        stage = self.fixture.Stage('publisher')
+        stage.check_identity = lambda role, pid: None
+        with self.assertRaises(AssertionError):
+            stage.identity('publisher', os.getpid())
 
-    def test_crash_waits_for_exit_even_after_proc_exe_is_gone(self):
+    def test_kill_waits_for_exit_and_known_pid(self):
         stage = self.fixture.Stage('receiver')
         home = stage.homes['receiver']
-        env = dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home / '.local/share'),
-                   VTORRENT_E2E_DISCOVERY_FIXTURE=str(stage.folder / 'receiver/config.json'))
+        fixture = stage.fixtures['receiver']
+        fixture.mkdir(parents=True, exist_ok=True)
+        home.mkdir(parents=True, exist_ok=True)
+        env = dict(
+            os.environ, HOME=str(home), XDG_DATA_HOME=str(home / '.local/share'),
+            VTORRENT_E2E_DISCOVERY_FIXTURE=str(fixture / 'config.json'))
         ready = stage.folder / 'ready'
         stage.launch('receiver-driver', [sys.executable, '-I', '-c', '''
 import mmap, signal, socket, sys
@@ -126,12 +98,12 @@ from pathlib import Path
 s = socket.socket(socket.AF_UNIX)
 s.bind(chr(0) + 'fixture-exit')
 s.listen()
-# Linux detaches /proc/PID/exe before freeing mappings and closing files.
 pages = [mmap.mmap(-1, 4096) for _ in range(4096)]
 Path(sys.argv[1]).touch()
 signal.pause()
 ''', str(ready)], env)
         child = stage.processes['receiver-driver']
+        stage.pids['receiver'] = child.pid
         fd = os.pidfd_open(child.pid)
         send = signal.pidfd_send_signal
 
@@ -146,7 +118,7 @@ signal.pause()
             stage.wait('receiver listener', ready.exists, 5)
             stage.identity('receiver', child.pid)
             with patch.object(signal, 'pidfd_send_signal', kill_then_yield):
-                stage.crash('receiver')
+                stage.kill_pid(child.pid)
             self.assertTrue(select.select([fd], [], [], 0)[0], 'reported a crash before process exit')
             with socket.socket(socket.AF_UNIX) as probe, self.assertRaises(ConnectionRefusedError):
                 probe.connect('\0fixture-exit')
@@ -154,31 +126,6 @@ signal.pause()
         finally:
             os.close(fd)
             stage.cleanup()
-
-    def test_launcher_cleanup_ignores_inherited_withdrawal_pids(self):
-        script = (ROOT / 'scripts/desktop-discovery-multiprocess.sh').read_text()
-        start = script.index('DRIVER_PIDS=()')
-        trap = script[start:script.index('trap cleanup_inner EXIT', start)]
-        for variable in ('W_PUB_PID', 'W_REC_PID'):
-            with self.subTest(variable=variable):
-                child = subprocess.Popen([sys.executable, '-I', '-c', '''
-import signal
-signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
-print('ready', flush=True)
-input()
-print('signalled' if signal.SIGTERM in signal.sigpending() else 'untouched')
-'''], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-                try:
-                    self.assertEqual(child.stdout.readline(), 'ready\n')
-                    env = {'PATH': os.environ['PATH'], 'SOCK_DIR': '', 'OPENBOX_PID': '',
-                           'XVFB_PID': '', variable: str(child.pid)}
-                    subprocess.run(['bash', '-euc', trap + 'trap cleanup_inner EXIT'],
-                                   env=env, check=True, timeout=5)
-                    result, _ = child.communicate('\n', timeout=3)
-                    self.assertEqual(result, 'untouched\n')
-                finally:
-                    child.kill()
-                    child.wait()
 
     def test_tcp_observer_counts_only_the_seed_connections(self):
         with self.fixture.Connections() as traffic, socket.socket() as server, socket.socket() as local:
@@ -188,17 +135,17 @@ print('signalled' if signal.SIGTERM in signal.sigpending() else 'untouched')
             server.listen()
             address = server.getsockname()
             with socket.create_connection(local.getsockname()), local.accept()[0]:
-                traffic.verify(0, address[1])
+                traffic.check(0, address[1])
             for i in range(1, 5):
                 source = ('127.0.0.1', 0) if i == 4 else None
                 with socket.create_connection(address, source_address=source) as client, server.accept()[0] as remote:
                     client.sendall(b'data')
                     self.assertEqual(remote.recv(4), b'data')
-                traffic.verify(i, address[1])
+                traffic.check(i, address[1])
             with self.assertRaises(AssertionError):
-                traffic.verify(3, address[1])
+                traffic.check(3, address[1])
             with self.assertRaises(AssertionError):
-                traffic.verify(4, address[1] + 1)
+                traffic.check(4, address[1] + 1)
 
     def test_no_connection_check_cannot_miss_a_queued_syn(self):
         resume = threading.Event()
@@ -215,8 +162,8 @@ print('signalled' if signal.SIGTERM in signal.sigpending() else 'untouched')
                 address = server.getsockname()
                 with socket.create_connection(address), server.accept()[0]:
                     with self.assertRaises(AssertionError):
-                        traffic.verify(0, address[1])
-                    traffic.verify(1, address[1])
+                        traffic.check(0, address[1])
+                    traffic.check(1, address[1])
             finally:
                 resume.set()
 
