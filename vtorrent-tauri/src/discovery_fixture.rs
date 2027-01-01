@@ -1740,45 +1740,38 @@ async fn run_multi(
         attachment,
         listing: Mutex::new(None),
     });
-    let accept_stop = stop.clone();
-    let accept_state = state.clone();
-    let mut accept = tokio::spawn(async move {
-        let mut connections = tokio::task::JoinSet::new();
-        loop {
-            tokio::select! {
-                biased;
-                _ = accept_stop.cancelled() => break,
-                Some(_) = connections.join_next(), if !connections.is_empty() => continue,
-                result = listener.accept() => {
-                    let Ok((stream, _)) = result else { break };
-                    let state = accept_state.clone();
-                    connections.spawn(async move {
-                        handle_agent_connection(stream, state).await;
-                    });
-                }
-            }
-        }
-        connections.abort_all();
-        while connections.join_next().await.is_some() {}
-    });
-    let outcome = tokio::select! {
-        _ = stop.cancelled() => Ok(()),
-        result = &mut accept => match result {
-            Ok(()) if !stop.is_cancelled() => Err("fixture agent listener stopped".to_string()),
-            Ok(()) => Ok(()),
-            Err(error) => Err(error.to_string()),
-        },
-    };
-    if !accept.is_finished() {
-        accept.abort();
-    }
-    let _ = accept.await;
+    let outcome = serve_agent(listener, stop, |stream| {
+        handle_agent_connection(stream, state.clone())
+    })
+    .await;
     let _ = std::fs::remove_file(&multi.agent_socket);
     state.attachment.close();
     if let Some(seeder) = state.seeder.lock().await.take() {
         seeder.stop(&state.live).await;
     }
     fixture_node.stop_discovery_fixture().await;
+    outcome
+}
+
+async fn serve_agent<F: std::future::Future<Output = ()> + Send + 'static>(
+    listener: UnixListener,
+    stop: &CancellationToken,
+    handle: impl Fn(tokio::net::UnixStream) -> F,
+) -> Result<(), String> {
+    let mut connections = tokio::task::JoinSet::new();
+    let outcome = loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => break Ok(()),
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+            result = listener.accept() => match result {
+                Ok((stream, _)) => { connections.spawn(handle(stream)); }
+                Err(error) => break Err(format!("fixture agent listener stopped: {error}")),
+            },
+        }
+    };
+    drop(listener);
+    connections.shutdown().await;
     outcome
 }
 
@@ -2218,6 +2211,55 @@ async fn accept_block(state: &RpcState, store: &BlockStore, block: &Block) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn agent_listener_failure_returns_an_error_once() {
+        let (socket, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        drop(peer);
+        let fd = std::os::fd::OwnedFd::from(socket);
+        let listener = UnixListener::from_std(fd.into()).unwrap();
+        let result = timeout(
+            Duration::from_secs(2),
+            serve_agent(listener, &CancellationToken::new(), |_| async {
+                panic!("accepted a non-listening socket")
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn agent_cancellation_drains_open_requests_before_returning() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let parent = std::fs::File::open(dir.path()).unwrap();
+        let path = PathBuf::from(format!("/proc/self/fd/{}/agent.sock", parent.as_raw_fd()));
+        let listener = bind_multi_agent_socket(&path).unwrap();
+        let stop = CancellationToken::new();
+        let started = stop.clone();
+        let _client = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let active = Arc::new(());
+        let handle = active.clone();
+        timeout(
+            Duration::from_secs(2),
+            serve_agent(listener, &stop, move |stream| {
+                let started = started.clone();
+                let held = handle.clone();
+                async move {
+                    started.cancel();
+                    std::future::pending::<()>().await;
+                    drop((stream, held));
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(Arc::strong_count(&active), 1);
+        assert!(tokio::net::UnixStream::connect(path).await.is_err());
+    }
 
     #[test]
     fn fixture_network_requires_only_loopback_without_default_route() {
