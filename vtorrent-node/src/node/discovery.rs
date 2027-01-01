@@ -109,9 +109,13 @@ impl Transport {
             "duplicate fixture"
         );
         ensure!(!self.0.stopped.load(Ordering::Acquire), "fixture stopped");
+        let generation = self.authenticated(id, addr);
         let mut peers = self.0.peers.lock().unwrap();
-        if let Some(peer) = peers.get(&id) {
+        if let Some(peer) = peers.get_mut(&id) {
             ensure!(peer.addr == addr, "identity already enrolled");
+            if peer.generation.is_none() {
+                peer.generation = generation;
+            }
             return Ok(());
         }
         peers.insert(
@@ -119,7 +123,7 @@ impl Transport {
             Peer {
                 remote: None,
                 addr,
-                generation: None,
+                generation,
             },
         );
         Ok(())
@@ -476,6 +480,43 @@ mod tests {
         assert_eq!(Some(reverse), y.link(x.id()));
         a.stop_discovery_fixture().await;
         b.stop_discovery_fixture().await;
+    }
+
+    #[tokio::test]
+    async fn enroll_remote_after_connect_observes_existing_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = node();
+        let mut b = node();
+        let (_, wa) = a.enable_discovery();
+        let (_, wb) = b.enable_discovery();
+        for (node, name) in [(&mut a, "a"), (&mut b, "b")] {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            node.start_discovery_loopback_for_test(socket, dir.path().join(name))
+                .await
+                .unwrap();
+        }
+        let x = wa.borrow().clone().unwrap();
+        let y = wb.borrow().clone().unwrap();
+        x.enroll_remote(y.id(), y.local_addr()).unwrap();
+        x.connect(y.id(), y.local_addr()).await.unwrap();
+        for _ in 0..100 {
+            if y.0.overlay.current_connection(&hex::encode(x.id())).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(y
+            .0
+            .overlay
+            .current_connection(&hex::encode(x.id()))
+            .is_some());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        y.enroll_remote(x.id(), x.local_addr()).unwrap();
+        assert_eq!(
+            y.observed(y.link(x.id()).expect("incoming connection generation")),
+            Some(x.local_addr())
+        );
+        assert_eq!(x.observed(x.link(y.id()).unwrap()), Some(y.local_addr()));
     }
 
     #[tokio::test]
