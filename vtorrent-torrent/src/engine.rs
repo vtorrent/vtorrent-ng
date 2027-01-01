@@ -1022,6 +1022,7 @@ async fn run_engine_from(
     }
 
     // If this is a magnet link (no pieces), fetch the info dict from a peer.
+    let recover_magnet = introduced.is_some() && metainfo.pieces.is_empty();
     let mut metainfo = metainfo;
     if introduced.is_some() || metainfo.pieces.is_empty() {
         let mut accepted = false;
@@ -1139,7 +1140,19 @@ async fn run_engine_from(
             .unwrap_or_else(|e| e.into_inner())
             .set_selection(selection);
     }
-    {
+    if recover_magnet {
+        // A crash can leave owned pieces without a checkpoint or persisted metadata.
+        match crate::engine_disk::verified_owned_pieces(&metainfo, &download_dir, &cancel, &|_| {})
+            .await
+        {
+            Ok(Some(tracker)) => {
+                scheduler.lock().unwrap_or_else(|e| e.into_inner()).tracker = tracker
+            }
+            Ok(None) => {}
+            Err(_) if cancel.is_cancelled() => return,
+            Err(error) => tracing::warn!("Could not recover Discover pieces: {error}"),
+        }
+    } else {
         // Phase 1: load the bitfield and list claimed pieces (lock dropped
         // before any await — StdMutexGuard is not Send).
         let claimed: Vec<u32> = {

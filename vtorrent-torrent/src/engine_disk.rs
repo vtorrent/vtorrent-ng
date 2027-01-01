@@ -1179,6 +1179,31 @@ async fn adopt_owned_pieces<F: Fn(u32) + Send + Sync>(
     cancel: &CancellationToken,
     after_piece: &F,
 ) -> std::io::Result<u32> {
+    let Some(tracker) = verified_owned_pieces(metainfo, download_dir, cancel, after_piece).await?
+    else {
+        return Ok(0);
+    };
+    let verified = tracker.have_count() as u32;
+    if verified == 0 {
+        return Ok(0);
+    }
+    let resume_path = resume_file_path(download_dir, &metainfo.info_hash);
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(&resume_path).await?;
+    file.write_all(&tracker.serialize_have_bitfield()).await?;
+    file.sync_all().await?;
+    Ok(verified)
+}
+
+pub(crate) async fn verified_owned_pieces<F: Fn(u32) + Send + Sync>(
+    metainfo: &Metainfo,
+    download_dir: &std::path::Path,
+    cancel: &CancellationToken,
+    after_piece: &F,
+) -> std::io::Result<Option<PieceTracker>> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -1205,7 +1230,7 @@ async fn adopt_owned_pieces<F: Fn(u32) + Send + Sync>(
         return Err(invalid());
     }
     let Some(base) = torrent_base(download_dir, metainfo, false).await else {
-        return Ok(0);
+        return Ok(None);
     };
     // Only repair data that already carries this torrent's ownership marker.
     // Legacy unowned partial data must go through the explicit migration tool,
@@ -1214,33 +1239,19 @@ async fn adopt_owned_pieces<F: Fn(u32) + Send + Sync>(
     let expected_marker = marker_value(&metainfo.info_hash);
     match read_marker(&marker).await {
         Ok(value) if value == expected_marker => {}
-        _ => return Ok(0),
+        _ => return Ok(None),
     }
 
     let mut tracker = PieceTracker::new(metainfo.piece_count);
-    let mut verified = 0;
     for piece in 0..metainfo.piece_count {
         check_cancelled(cancel)?;
         if piece_on_disk_matches(metainfo, download_dir, piece).await {
             after_piece(piece);
             tracker.mark_have(piece);
-            verified += 1;
         }
     }
     check_cancelled(cancel)?;
-    if verified == 0 {
-        return Ok(0);
-    }
-
-    let resume_path = resume_file_path(download_dir, &metainfo.info_hash);
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW);
-    let mut file = options.open(&resume_path).await?;
-    file.write_all(&tracker.serialize_have_bitfield()).await?;
-    file.sync_all().await?;
-    Ok(verified)
+    Ok(Some(tracker))
 }
 
 /// Adopt verified pieces from a legacy partial download that has no ownership

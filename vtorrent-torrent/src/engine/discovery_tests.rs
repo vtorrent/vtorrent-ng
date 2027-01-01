@@ -4,6 +4,102 @@ use tokio::net::TcpListener;
 
 const INFO: &[u8] = b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:abcdefghijklmnopqrste";
 
+async fn serve_metadata(listener: &TcpListener, hash: [u8; 20], info: &[u8]) {
+    let (socket, _) = listener.accept().await.unwrap();
+    let (_, _, mut conn) = PeerConnection::accept(socket, &[hash]).await.unwrap();
+    conn.accept_reply(hash, [9; 20]).await.unwrap();
+    for (id, payload) in [
+        (0, metadata::build_extension_handshake(1, info.len() as u64)),
+        (1, metadata::build_data(0, info.len() as u64, info)),
+    ] {
+        conn.recv().await.unwrap();
+        conn.send(&PeerMessage::Extended { id, payload })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn discovery_magnet_recovers_only_verified_owned_pieces_after_a_crash() {
+    use crate::engine_disk::write_piece_to_disk;
+    let data = vec![7; 32768];
+    let (meta, raw) = Metainfo::fixture_single_file("partial.bin", &data, 16384).unwrap();
+    let hash = meta.info_hash;
+    for (owned, checkpoint, valid) in [
+        (true, false, true),
+        (true, true, true),
+        (false, false, true),
+        (false, true, true),
+        (true, false, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let resume = resume_file_path(dir.path(), &hash);
+        if owned {
+            assert!(write_piece_to_disk(&meta, dir.path(), 0, &[8; 16384]).await);
+            assert!(write_piece_to_disk(&meta, dir.path(), 1, &data[16384..]).await);
+        } else {
+            std::fs::write(dir.path().join(&meta.name), &data).unwrap();
+        }
+        if checkpoint {
+            std::fs::write(&resume, [0x80]).unwrap();
+        }
+        let magnet = Metainfo::from_magnet_link(&MagnetLink {
+            info_hash: hash,
+            display_name: None,
+            trackers: vec![],
+            size_hint: None,
+        });
+        let mut manager = SessionManager::new();
+        let id = manager
+            .add_session(TorrentSession::new(magnet, "local".into()))
+            .unwrap();
+        let sessions = Arc::new(RwLock::new(manager));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let calls = AtomicUsize::new(0);
+        let peer = DiscoveryPeer::new(
+            id.clone(),
+            hash,
+            listener.local_addr().unwrap(),
+            CancellationToken::new(),
+            move |_| calls.fetch_add(1, Ordering::SeqCst) == 0,
+            move |_| valid,
+        );
+        let engine = run_engine_with_discovery(
+            id.clone(),
+            sessions.clone(),
+            dir.path().into(),
+            0,
+            Arc::new(crate::limits::TorrentRateLimiter::new(0, 0)),
+            Default::default(),
+            CancellationToken::new(),
+            None,
+            None,
+            peer,
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(serve_metadata(&listener, hash, &raw), engine)
+        })
+        .await
+        .unwrap();
+        let guard = sessions.read().await;
+        let session = guard.get_session(&id).unwrap();
+        assert_eq!(session.state, SessionState::Stopped);
+        assert!(session.incentive_accounts.is_empty());
+        assert_eq!(
+            session.bytes_downloaded,
+            if valid && owned { 16384 } else { 0 }
+        );
+        if valid {
+            assert_eq!(
+                std::fs::read(resume).unwrap(),
+                [if owned { 0x40 } else { 0 }]
+            );
+        } else {
+            assert!(!resume.exists());
+        }
+    }
+}
+
 #[tokio::test]
 async fn discovery_rechecks_eligibility_for_each_dial() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -59,19 +155,7 @@ async fn discovery_checks_raw_metadata_before_persistence_and_live_guard_in_payl
             },
         );
         let server = async {
-            let (socket, _) = listener.accept().await.unwrap();
-            let (_, _, mut conn) = PeerConnection::accept(socket, &[hash]).await.unwrap();
-            conn.accept_reply(hash, [9; 20]).await.unwrap();
-            for (id, payload) in [
-                (0, metadata::build_extension_handshake(1, INFO.len() as u64)),
-                (1, metadata::build_data(0, INFO.len() as u64, INFO)),
-            ] {
-                conn.recv().await.unwrap();
-                conn.send(&PeerMessage::Extended { id, payload })
-                    .await
-                    .unwrap();
-            }
-            drop(conn);
+            serve_metadata(&listener, hash, INFO).await;
             if payload {
                 let (socket, _) = listener.accept().await.unwrap();
                 let (_, _, mut conn) = PeerConnection::accept(socket, &[hash]).await.unwrap();
