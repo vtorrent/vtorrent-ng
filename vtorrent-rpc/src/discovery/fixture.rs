@@ -480,6 +480,7 @@ pub type RemoteRole = agent::Role;
 pub(super) enum Handle {
     Local(Arc<Network>),
     Remote(Arc<RemoteFixture>),
+    Peer(Arc<super::peer::PeerRuntime>),
 }
 
 impl Handle {
@@ -487,36 +488,48 @@ impl Handle {
         match self {
             Self::Local(network) => network.live(),
             Self::Remote(remote) => remote.live(),
+            Self::Peer(peer) => peer.live(),
         }
     }
     pub fn publisher(&self, service: &Service) -> bool {
         match self {
             Self::Local(network) => network.publisher(service),
             Self::Remote(remote) => remote.role == agent::Role::Publisher,
+            Self::Peer(_) => true,
         }
     }
     pub fn receiver(&self, service: &Service) -> bool {
         match self {
             Self::Local(network) => network.receiver(service),
             Self::Remote(remote) => remote.role == agent::Role::Receiver,
+            Self::Peer(_) => true,
         }
     }
     pub fn receiver_state(&self, state: &AppState) -> bool {
         match self {
             Self::Local(network) => Arc::ptr_eq(&state.discovery, &network.states[2].discovery),
             Self::Remote(remote) => remote.role == agent::Role::Receiver,
+            Self::Peer(peer) => peer.owns(state),
         }
     }
     pub fn now(&self) -> u64 {
         match self {
             Self::Local(network) => network.now(),
             Self::Remote(remote) => remote.now(),
+            Self::Peer(peer) => peer.now(),
         }
     }
     pub fn stop_token(&self) -> CancellationToken {
         match self {
             Self::Local(network) => network.stop.clone(),
             Self::Remote(remote) => remote.stop.clone(),
+            Self::Peer(peer) => peer.stop_token(),
+        }
+    }
+    pub fn metrics(&self) -> Option<super::peer::PeerMetrics> {
+        match self {
+            Self::Peer(peer) => Some(peer.metrics()),
+            Self::Local(_) | Self::Remote(_) => None,
         }
     }
     pub async fn introduce(
@@ -529,6 +542,7 @@ impl Handle {
         match self {
             Self::Local(network) => network.introduce(session, grant, stop).await,
             Self::Remote(remote) => remote.introduce(state, session, grant, stop).await,
+            Self::Peer(peer) => peer.introduce(state, session, grant, stop).await,
         }
     }
 }
@@ -910,7 +924,7 @@ impl Fixture {
     }
 }
 
-fn rate(state: &AppState, inbound: bool, settings: Settings) -> u64 {
+pub(super) fn rate(state: &AppState, inbound: bool, settings: Settings) -> u64 {
     let limit = if inbound {
         state.torrent_limits.download_rate()
     } else {
@@ -1442,7 +1456,7 @@ pub async fn agent_publisher_records(
         .collect())
 }
 
-async fn approved_records(
+pub(super) async fn approved_records(
     state: &AppState,
     mut capacity: usize,
 ) -> Vec<(Record, agent::ConsentDto)> {

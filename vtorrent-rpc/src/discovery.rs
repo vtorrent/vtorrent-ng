@@ -228,6 +228,13 @@ impl Service {
     pub fn generation(&self) -> u64 {
         self.local().generation
     }
+    pub fn now(&self) -> u64 {
+        self.network().map(|handle| handle.now()).unwrap_or(0)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn peer_metrics(&self) -> Option<peer::PeerMetrics> {
+        self.network().ok().and_then(|handle| handle.metrics())
+    }
     pub async fn shutdown(&self) {
         let mut l = self.local();
         if let Some(f) = l.fixture.upgrade() {

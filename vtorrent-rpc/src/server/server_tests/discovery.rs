@@ -21,6 +21,8 @@ use vtorrent_torrent::{
 #[cfg(feature = "discovery-lab")]
 mod hosts;
 mod introduction;
+#[cfg(feature = "discovery-lab")]
+mod peer;
 
 const IP: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 9);
 const PIECE: usize = 16384;
