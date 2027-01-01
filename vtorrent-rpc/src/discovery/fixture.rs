@@ -302,6 +302,65 @@ async fn withdrawal_stops_pending_contact() {
 }
 
 #[tokio::test]
+async fn abandoned_receive_releases_the_inbox_for_a_retry() {
+    use tokio::io::AsyncBufReadExt;
+    let state = AppState::new();
+    let (tx, inbox) = tokio::sync::mpsc::channel(4);
+    let inbox = AsyncMutex::new(inbox);
+    let route = Route::from_parts([1; 32], 1);
+    let (client, stream) = UnixStream::pair().unwrap();
+    let mut reader = BufReader::new(stream);
+    let receive = agent_receive_frame(&state, &inbox, route, b"LAB1old", WINDOW, reader.fill_buf());
+    tokio::pin!(receive);
+    tokio::select! {
+        biased;
+        _ = &mut receive => panic!("receive finished without a frame"),
+        _ = tokio::task::yield_now() => {}
+    }
+    assert!(inbox.try_lock().is_err());
+    drop(client);
+    assert!(timeout(Duration::from_secs(1), &mut receive)
+        .await
+        .expect("abandoned receive still owns the inbox")
+        .is_err());
+    tx.try_send((route, b"LAB1new".to_vec())).unwrap();
+    let (_client, stream) = UnixStream::pair().unwrap();
+    let mut reader = BufReader::new(stream);
+    let data = agent_receive_frame(&state, &inbox, route, b"LAB1new", WINDOW, reader.fill_buf())
+        .await
+        .unwrap();
+    assert_eq!(data, b"LAB1new");
+    assert_eq!(state.discovery.local().drops, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn agent_receive_budget_includes_the_inbox_wait() {
+    let state = AppState::new();
+    let (tx, inbox) = tokio::sync::mpsc::channel(1);
+    let inbox = AsyncMutex::new(inbox);
+    let guard = inbox.lock().await;
+    let route = Route::from_parts([1; 32], 1);
+    tx.try_send((route, b"LAB1retry".to_vec())).unwrap();
+    let wait = Duration::from_millis(30);
+    let (result, _) = tokio::join!(
+        agent_receive_frame(
+            &state,
+            &inbox,
+            route,
+            b"LAB1old",
+            wait,
+            std::future::pending::<()>()
+        ),
+        async {
+            sleep(wait * 2).await;
+            drop(guard);
+        }
+    );
+    assert!(result.is_err());
+    assert_eq!(inbox.lock().await.try_recv().unwrap().1, b"LAB1retry");
+}
+
+#[tokio::test]
 async fn stale_packets_are_charged_and_drained() {
     let state = AppState::new();
     let (tx, mut inbox) = tokio::sync::mpsc::channel(128);
@@ -1323,11 +1382,21 @@ async fn dispatch(
 
 pub async fn agent_receive_frame(
     state: &AppState,
-    inbox: &mut Inbox,
+    inbox: &AsyncMutex<Inbox>,
     expected: Route,
     bytes: &[u8],
+    wait: Duration,
+    disconnected: impl Future,
 ) -> Result<Vec<u8>, String> {
-    receive(state, inbox, expected, bytes).await
+    tokio::select! {
+        biased;
+        _ = disconnected => Err(FAILED.into()),
+        _ = sleep(wait) => Err(FAILED.into()),
+        frame = async {
+            let mut inbox = inbox.lock().await;
+            receive(state, &mut inbox, expected, bytes).await
+        } => frame,
+    }
 }
 
 fn capture_approval(state: &AppState, key: Key) -> Option<(agent::ConsentDto, CancellationToken)> {

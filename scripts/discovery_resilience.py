@@ -143,10 +143,18 @@ def agent(path, request):
             return json.loads(stream.readline(1024 * 1024))
 
 
+def owned_payload(directory):
+    payload = directory / NAME
+    marker = directory / f'.vtorrent-torrent-{INFO_HASH}'
+    for path in (payload, marker):
+        assert path.resolve(strict=True) == path and path.is_file(), f'expected regular file: {path.name}'
+    assert marker.read_bytes() == f'v1:{INFO_HASH}\n'.encode()
+    return payload.read_bytes()
+
+
 def check_partial(directory):
-    data = (directory / NAME).read_bytes()
+    data = owned_payload(directory)
     assert data == EXPECTED[:PIECE], 'expected only the first verified piece'
-    assert (directory / f'.vtorrent-torrent-{INFO_HASH}').read_text() == f'v1:{INFO_HASH}\n'
     return {'piece': 0, 'length': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
 
 
@@ -215,6 +223,8 @@ class Stage:
         if status.get('error'):
             raise RuntimeError(f'coordinator failed during {label}')
         assert status['scenario'] == self.phase, f'wrong scenario during {label}'
+        if status['phase'] != 'starting':
+            assert status['restoredFileBytes'] == (PIECE if self.previous else 0), f'wrong restored length during {label}'
         sequence = status['sequence']
         assert type(sequence) is int and sequence > 0
         previous = self.last_status
@@ -330,7 +340,7 @@ class Stage:
         self.seed = Path(status['publisherDownloadDir'])
         pub, rec = [self.snapshot(role) for role in ROLES]
         assert self.download == Path(rec['downloadDir']) and self.seed == Path(pub['downloadDir'])
-        assert (self.seed / NAME).read_bytes() == EXPECTED
+        assert owned_payload(self.seed) == EXPECTED
         assert pub['walletAddress'] != rec['walletAddress']
         assert status['introductionAttempts'] == status['dialChecks'] == 0
         self.proof.update(pids=self.pids, wallets=[pub['walletAddress'], rec['walletAddress']])
@@ -515,7 +525,7 @@ class Stage:
         assert done['introductionAttempts'] == (1 if self.previous else 7)
         assert done['dialChecks'] == (2 if self.previous else 10)
         assert done['paymentCount'] == 1 and done['settlementConfirmations'] == 6
-        assert (self.download / NAME).read_bytes() == (self.seed / NAME).read_bytes() == EXPECTED
+        assert owned_payload(self.download) == owned_payload(self.seed) == EXPECTED
         if self.previous:
             assert done['receiverSessionId'] == self.proof['restoredSession']
         else:

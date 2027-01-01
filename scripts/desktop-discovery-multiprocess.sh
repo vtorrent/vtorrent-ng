@@ -445,7 +445,8 @@ assert status['ledgerEmittedTotal'] == status['expectedCharge'], status
 assert status['verifiedTxids'] == [status['listings'][0]['txid']], status
 assert status['listings'][0]['txid'] and status['listings'][0]['blockHash'], status
 assert status['downloadFileBytes'] == status['listings'][0]['size'], status
-assert status['seedUploadedBytes'] > 0, status
+assert status['restoredFileBytes'] == 0, status
+assert status['seedUploadedBytes'] == status['downloadFileBytes'], status
 assert status['sent'] > 0 and status['received'] > 0, status
 assert status['publisherSent'] > 0 and status['publisherReceived'] > 0, status
 assert status['middleSent'] > 0 and status['middleReceived'] > 0, status

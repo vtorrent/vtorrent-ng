@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::BufReader,
+    io::{AsyncBufReadExt, BufReader},
     net::{TcpListener, UdpSocket, UnixListener},
     sync::Mutex,
     task::JoinHandle,
@@ -1837,7 +1837,8 @@ async fn handle_agent_connection(stream: tokio::net::UnixStream, state: Arc<Mult
     let Ok(request) = agent::read_json_line::<_, agent::Request>(&mut reader).await else {
         return;
     };
-    let reply = match handle_agent_request(&state, request).await {
+    // Each connection carries one request. EOF or extra input cancels a pending receive.
+    let reply = match handle_agent_request(&state, request, reader.fill_buf()).await {
         Ok(response) => response,
         Err(error) => agent::Response::Error { error },
     };
@@ -1847,6 +1848,7 @@ async fn handle_agent_connection(stream: tokio::net::UnixStream, state: Arc<Mult
 async fn handle_agent_request(
     state: &Arc<MultiAgent>,
     request: agent::Request,
+    disconnected: impl std::future::Future,
 ) -> Result<agent::Response, String> {
     match request {
         agent::Request::Snapshot { file_name } => {
@@ -1996,13 +1998,15 @@ async fn handle_agent_request(
             let link = link.to_link()?;
             let expected =
                 hex::decode(&expected).map_err(|_| "invalid fixture frame".to_string())?;
-            let mut inbox = state.inbox.lock().await;
-            timeout(
+            agent_receive_frame(
+                &state.live,
+                &state.inbox,
+                link,
+                &expected,
                 Duration::from_millis(timeout_ms.clamp(1, 15_000)),
-                agent_receive_frame(&state.live, &mut inbox, link, &expected),
+                disconnected,
             )
-            .await
-            .map_err(|_| "Discovery exchange failed".to_string())??;
+            .await?;
             Ok(agent::Response::Ok)
         }
         agent::Request::PublisherRecords { capacity, now: _ } => {

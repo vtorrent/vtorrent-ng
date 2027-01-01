@@ -552,6 +552,9 @@ claim more than the shipped code.
   status write. The launcher rejects older records, conflicting records with
   the same number, and changes to the three process IDs after setup. It checks
   the final outcome again at shutdown and records the last sequence number.
+  `restoredFileBytes` records the receiver's initial file length before opt-in.
+  `downloadFileBytes` tracks the file as it grows. The launcher checks that the
+  payload and ownership marker are regular files at their original paths.
   The `consent` case withdraws sharing before forwarding, just before the
   publisher sends its candidate, after the candidate reply, after direct
   confirmation, before plaintext fallback, and between metadata and payload
@@ -559,6 +562,9 @@ claim more than the shipped code.
   the metadata total. All six attempts pause. Sharing the same seed again
   leaves the old approval invalid. **Try again** starts a new introduction. Withdrawal
   during an established payload connection permits that connection to finish.
+  A desktop waiting for a discovery frame uses the remaining exchange time,
+  including time spent waiting for the inbox. It stops waiting if the
+  coordinator closes the request socket.
   The full 524,288 bytes cost 24,414 base units.
 
   Each interruption occurs after one verified 16,384-byte piece, before a

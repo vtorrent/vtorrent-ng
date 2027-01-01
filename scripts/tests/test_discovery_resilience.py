@@ -61,7 +61,7 @@ Path(sys.argv[1]).write_text(str(child))
         stage.pids.update(publisher=101, receiver=102, coordinator=103)
         stage.release('armed')
         for sequence, phase in enumerate(('active', 'complete'), 1):
-            status = dict(phase=phase, sequence=sequence, scenario='recover',
+            status = dict(phase=phase, sequence=sequence, scenario='recover', restoredFileBytes=16384,
                           publisherPid=101, receiverPid=102, coordinatorPid=103)
             stage.status.write_text(json.dumps(status))
             self.assertEqual(stage.observe(phase, lambda s: s['phase'] == phase, 1), status)
@@ -76,11 +76,12 @@ Path(sys.argv[1]).write_text(str(child))
 
     def test_status_cannot_reuse_or_regress_a_write_sequence(self):
         stage = self.fixture.Stage('publisher', previous={'listing': {}})
-        status = dict(scenario='recover', phase='active', sequence=12, receiverBytes=16384)
+        status = dict(scenario='recover', phase='active', sequence=12, receiverBytes=16384, restoredFileBytes=16384)
         stage.status.write_text(json.dumps(status))
         self.assertEqual(stage.read_status('first piece'), status)
         self.assertEqual(stage.read_status('same observation'), status)
-        for change in (dict(sequence=11), dict(receiverBytes=32768), dict(sequence=13, scenario='consent')):
+        for change in (dict(sequence=11), dict(receiverBytes=32768), dict(sequence=13, scenario='consent'),
+                       dict(sequence=13, receiverBytes=32768, restoredFileBytes=32768)):
             with self.subTest(change=change):
                 stage.status.write_text(json.dumps({**status, **change}))
                 with self.assertRaises(AssertionError):
@@ -93,7 +94,7 @@ Path(sys.argv[1]).write_text(str(child))
         for fault, phase in [('consent', 'complete'), ('lock', 'interrupted'), ('coordinator', 'active')]:
             stage = self.fixture.Stage(fault)
             stage.pids.update(publisher=101, receiver=102, coordinator=103)
-            ready = dict(scenario=stage.phase, phase='ready', sequence=3, interrupted=None,
+            ready = dict(scenario=stage.phase, phase='ready', sequence=3, interrupted=None, restoredFileBytes=0,
                          publisherPid=101, receiverPid=102, coordinatorPid=103,
                          receiverBytes=0, paymentCount=0, settlementTxid=None)
             terminal = dict(ready, phase=phase, sequence=9, receiverBytes=16384)
@@ -259,6 +260,20 @@ print('signalled' if signal.SIGTERM in signal.sigpending() else 'untouched')
         marker.write_text('v1:' + info_hash + '\n')
         self.assertEqual(self.fixture.check_partial(folder)['sha256'],
                          '826e40c8c04af9c820cfb5f579234b0c8b83da955bc485ab54624bc74c3cf804')
+        for path in (target, marker, folder):
+            with self.subTest(link=path.name):
+                other = path.rename(path.with_name('elsewhere'))
+                path.symlink_to(other)
+                try:
+                    with self.assertRaises(AssertionError):
+                        self.fixture.check_partial(folder)
+                finally:
+                    path.unlink()
+                    other.rename(path)
+        marker.write_bytes(f'v1:{info_hash}\r\n'.encode())
+        with self.assertRaises(AssertionError):
+            self.fixture.check_partial(folder)
+        marker.write_bytes(f'v1:{info_hash}\n'.encode())
         for data in (b'', bytes(16384), piece[:-1], self.fixture.EXPECTED[:32768], piece + bytes([3]) * 16384):
             target.write_bytes(data)
             with self.assertRaises(AssertionError):

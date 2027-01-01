@@ -450,13 +450,18 @@ impl AgentClient {
         link: &Route,
         bytes: &[u8],
         batch: bool,
+        until: Instant,
     ) -> Result<Vec<u8>, String> {
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(FAILED.into());
+        }
         match self
             .call(AgentRequest::ReceiveFrame {
                 link: agent::LinkDto::from_link(*link),
                 expected: hex::encode(bytes),
                 batch,
-                timeout_ms: u64::try_from(WINDOW.as_millis()).unwrap_or(5000),
+                timeout_ms: remaining.as_millis().max(1) as u64,
             })
             .await?
         {
@@ -874,7 +879,7 @@ impl Coordinator {
     async fn packet_middle_pub(
         &self,
         bytes: &[u8],
-        batch: bool,
+        until: Instant,
     ) -> Result<(Route, Vec<u8>), String> {
         let setup = self.setup().ok_or(FAILED)?;
         let outbound = self
@@ -882,7 +887,7 @@ impl Coordinator {
             .transport
             .link(setup.publisher_id)
             .ok_or(FAILED)?;
-        fixture::charge(&self.middle.state, false, batch, bytes.len())?;
+        fixture::charge(&self.middle.state, false, false, bytes.len())?;
         self.middle
             .transport
             .send(outbound, bytes)
@@ -894,7 +899,10 @@ impl Coordinator {
             .await?
             .ok_or(FAILED)?
             .to_link()?;
-        let data = self.publisher.receive_frame(&inbound, bytes, batch).await?;
+        let data = self
+            .publisher
+            .receive_frame(&inbound, bytes, false, until)
+            .await?;
         if self.publisher.observed(&inbound).await?.is_none() {
             return Err(FAILED.into());
         }
@@ -904,6 +912,7 @@ impl Coordinator {
         &self,
         bytes: &[u8],
         batch: bool,
+        until: Instant,
     ) -> Result<(Route, Vec<u8>), String> {
         let setup = self.setup().ok_or(FAILED)?;
         let outbound = self
@@ -923,7 +932,10 @@ impl Coordinator {
             .await?
             .ok_or(FAILED)?
             .to_link()?;
-        let data = self.receiver.receive_frame(&inbound, bytes, batch).await?;
+        let data = self
+            .receiver
+            .receive_frame(&inbound, bytes, batch, until)
+            .await?;
         if self.receiver.observed(&inbound).await?.is_none() {
             return Err(FAILED.into());
         }
@@ -954,6 +966,7 @@ impl Coordinator {
         &self,
         bytes: &[u8],
         consent: &agent::ConsentDto,
+        until: Instant,
     ) -> Result<(Route, Vec<u8>), String> {
         let setup = self.setup().ok_or(FAILED)?;
         let publisher_id = setup.publisher_id;
@@ -973,13 +986,20 @@ impl Coordinator {
         self.publisher
             .send_frame(&outbound, bytes, std::slice::from_ref(consent))
             .await?;
-        let data = self.receiver.receive_frame(&inbound, bytes, false).await?;
+        let data = self
+            .receiver
+            .receive_frame(&inbound, bytes, false, until)
+            .await?;
         if self.receiver.observed(&inbound).await?.is_none() {
             return Err(FAILED.into());
         }
         Ok((inbound, data))
     }
-    async fn packet_recv_pub(&self, bytes: &[u8], batch: bool) -> Result<(Route, Vec<u8>), String> {
+    async fn packet_recv_pub(
+        &self,
+        bytes: &[u8],
+        until: Instant,
+    ) -> Result<(Route, Vec<u8>), String> {
         let setup = self.setup().ok_or(FAILED)?;
         let publisher_id = setup.publisher_id;
         let receiver_id = setup.receiver_id;
@@ -996,7 +1016,10 @@ impl Coordinator {
             .ok_or(FAILED)?
             .to_link()?;
         self.receiver.send_frame(&outbound, bytes, &[]).await?;
-        let data = self.publisher.receive_frame(&inbound, bytes, batch).await?;
+        let data = self
+            .publisher
+            .receive_frame(&inbound, bytes, false, until)
+            .await?;
         if self.publisher.observed(&inbound).await?.is_none() {
             return Err(FAILED.into());
         }
@@ -1121,7 +1144,6 @@ fn refresh_status(
     status.publisher_download_dir = publisher.download_dir.clone();
     let path = Path::new(&receiver.download_dir).join(&setup.listing.name);
     status.download_file_bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-    status.restored_file_bytes = status.download_file_bytes;
     if !status.receiver_exact && status.download_file_bytes == setup.listing.size {
         if let Ok(bytes) = std::fs::read(&path) {
             status.receiver_exact = bytes.len() as u64 == setup.listing.size
@@ -1295,7 +1317,7 @@ async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Resul
             return Err("fixture stopped".into());
         }
         let publisher = coord.publisher.snapshot(None).await;
-        let receiver = coord.receiver.snapshot(None).await;
+        let receiver = coord.receiver.snapshot(Some(FILE_NAME.into())).await;
         if let (Ok(publisher), Ok(receiver)) = (publisher, receiver) {
             status.publisher_pid = publisher.pid;
             status.receiver_pid = receiver.pid;
@@ -1317,6 +1339,14 @@ async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Resul
         }
         sleep(Duration::from_millis(150)).await;
     };
+    let restored = match coord.cfg.scenario {
+        Scenario::Recover(_) => PIECE,
+        _ => 0,
+    };
+    if receiver.download_file_bytes != restored as u64 {
+        return Err("unexpected initial receiver file length".into());
+    }
+    status.restored_file_bytes = receiver.download_file_bytes;
     let publisher_id = parse_identity(&publisher.node_id)?;
     let publisher_udp = agent::parse_addr(&publisher.udp_addr)?;
     let receiver_id = parse_identity(&receiver.node_id)?;
@@ -1368,7 +1398,7 @@ async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Resul
     let deadline = Instant::now() + Duration::from_secs(5);
     coord.wait_middle_link(&publisher_id, deadline).await?;
     coord.wait_middle_link(&receiver_id, deadline).await?;
-    let served = if let Scenario::Recover(original) = &coord.cfg.scenario {
+    if let Scenario::Recover(original) = &coord.cfg.scenario {
         let key = coord
             .recover_middle(original, &publisher, &receiver)
             .await?;
@@ -1376,7 +1406,6 @@ async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Resul
         inner.target_key = Some(key);
         inner.progress.announced = true;
         status.replayed_blocks = agent::LISTING_HEIGHT;
-        coord.cfg.size - PIECE
     } else {
         if publisher.chain_height != 0 || receiver.chain_height != 0 {
             return Err("expected fresh fixture profiles".into());
@@ -1392,8 +1421,8 @@ async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Resul
                 false,
             )
             .await?;
-        coord.cfg.size
-    };
+    }
+    let served = coord.cfg.size - restored;
     let listing = coord
         .publisher
         .prepare_listing(FILE_NAME, coord.cfg.size)
@@ -1531,7 +1560,8 @@ async fn run_metadata_round(
         if packets.is_empty() {
             return Err(FAILED.into());
         }
-        timeout(WINDOW, async {
+        let until = Instant::now() + WINDOW;
+        tokio::time::timeout_at(until, async {
             for packet in packets {
                 let (source_rate, dest_rate) = if hop == 0 {
                     (publisher_rate, middle_rate)
@@ -1549,7 +1579,7 @@ async fn run_metadata_round(
                 let (link, data) = if hop == 0 {
                     coord.packet_pub_middle(&packet, &consents).await?
                 } else {
-                    coord.packet_middle_recv(&packet, true).await?
+                    coord.packet_middle_recv(&packet, true, until).await?
                 };
                 receiver_frames.push(ProtocolLink(link.0, link.1), Instant::now(), &data);
             }
@@ -1916,15 +1946,15 @@ async fn control(
     let bytes = frame.encode();
     let (link, data) = match (from, to) {
         (2, 1) => coord.packet_recv_middle(&bytes).await?,
-        (1, 0) => coord.packet_middle_pub(&bytes, false).await?,
+        (1, 0) => coord.packet_middle_pub(&bytes, until).await?,
         (0, 1) => {
             coord
                 .packet_pub_middle(&bytes, std::slice::from_ref(consent))
                 .await?
         }
-        (1, 2) => coord.packet_middle_recv(&bytes, false).await?,
-        (2, 0) => coord.packet_recv_pub(&bytes, false).await?,
-        (0, 2) => coord.packet_pub_recv(&bytes, consent).await?,
+        (1, 2) => coord.packet_middle_recv(&bytes, false, until).await?,
+        (2, 0) => coord.packet_recv_pub(&bytes, until).await?,
+        (0, 2) => coord.packet_pub_recv(&bytes, consent, until).await?,
         _ => return Err(FAILED.into()),
     };
     let pending = Pending {
@@ -2485,6 +2515,43 @@ mod tests {
             &format!("{devices}  eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"),
             routes
         ));
+    }
+
+    #[tokio::test]
+    async fn agent_receive_uses_only_the_remaining_exchange_budget() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let parent = std::fs::File::open(dir.path()).unwrap();
+        let socket = PathBuf::from(format!("/proc/self/fd/{}/agent.sock", parent.as_raw_fd()));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let client = AgentClient { socket };
+        let route = Route::from_parts([3; 32], 1);
+        let until = Instant::now() + Duration::from_secs(1);
+        let agent = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = agent::read_json_line(&mut BufReader::new(&mut stream))
+                .await
+                .unwrap();
+            let AgentRequest::ReceiveFrame { timeout_ms, .. } = request else {
+                panic!("expected a frame receive");
+            };
+            agent::write_json_line(&mut stream, &AgentResponse::Ok)
+                .await
+                .unwrap();
+            timeout_ms
+        };
+        let (reply, budget) = timeout(Duration::from_secs(3), async {
+            tokio::join!(client.receive_frame(&route, b"LAB1", false, until), agent)
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply.unwrap(), b"LAB1");
+        assert!((1..=1000).contains(&budget), "sent a {budget} ms timeout");
+        tokio::select! {
+            result = client.receive_frame(&route, b"LAB1", false, Instant::now()) => assert!(result.is_err()),
+            _ = listener.accept() => panic!("sent a receive after the deadline"),
+            _ = sleep(Duration::from_secs(1)) => panic!("expired receive did not return"),
+        }
     }
 
     #[tokio::test]
