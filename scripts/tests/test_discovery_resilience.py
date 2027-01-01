@@ -57,24 +57,44 @@ Path(sys.argv[1]).write_text(str(child))
         stage.cleanup()
         self.assertFalse(exe.exists(), 'driver exited, but its child survived cleanup')
 
+    def status_stage(self):
+        stage = self.fixture.Stage(self._testMethodName)
+        for pid, role in enumerate(self.fixture.ROLES, 10):
+            stage.pids[role] = pid
+            stage.fixtures[role].mkdir(mode=0o700)
+            self.fixture.write_json(stage.status_paths[role], dict(sequence=3, role=role, pid=pid))
+        return stage
+
     def test_terminal_status_change_is_rejected(self):
-        stage = self.fixture.Stage('publisher')
-        for role in self.fixture.ROLES:
-            stage.fixtures[role].mkdir(parents=True, exist_ok=True)
-            stage.status_paths[role].write_text(json.dumps(dict(sequence=3, role=role)))
+        stage = self.status_stage()
         stage.check_status_stability()
         stage.check_status_stability()
-        stage.status_paths['receiver'].write_text(json.dumps(dict(sequence=3, role='receiver', extra=1)))
+        stage.status_paths['receiver'].write_text(json.dumps(dict(sequence=4, role='receiver', pid=12)))
         with self.assertRaisesRegex(AssertionError, 'receiver terminal status changed'):
             stage.check_status_stability()
 
-    def test_status_sequence_must_be_positive_integer(self):
-        stage = self.fixture.Stage('publisher')
-        for role in self.fixture.ROLES:
-            stage.fixtures[role].mkdir(parents=True, exist_ok=True)
-            stage.status_paths[role].write_text(json.dumps(dict(sequence=0, role=role)))
+    def test_missing_terminal_status_is_rejected(self):
+        stage = self.status_stage()
+        stage.status_paths['neighbor'].unlink()
         with self.assertRaises(AssertionError):
             stage.check_status_stability()
+
+    def test_stale_status_or_reused_sequence_is_rejected(self):
+        stage = self.status_stage()
+        stage.read_status('receiver')
+        for change in [dict(sequence=2), dict(pid=11), dict(extra=True), dict(role='publisher')]:
+            status = dict(sequence=3, role='receiver', pid=12)
+            status.update(change)
+            self.fixture.write_json(stage.status_paths['receiver'], status)
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                stage.read_status('receiver')
+
+    def test_status_sequence_must_be_positive_integer(self):
+        stage = self.status_stage()
+        for sequence in [True, 0, -1, 1.1]:
+            self.fixture.write_json(stage.status_paths['receiver'], dict(sequence=sequence, role='receiver', pid=12))
+            with self.subTest(sequence=sequence), self.assertRaises(AssertionError):
+                stage.check_status_stability()
 
     def test_identity_rejects_an_unrelated_process(self):
         stage = self.fixture.Stage('publisher')
@@ -180,6 +200,76 @@ signal.pause()
         stage.assert_lookup_counts(None, snap, 1, 1, 2)
         with self.assertRaises(AssertionError):
             stage.assert_lookup_counts(None, dict(snap, dialChecks=3), 1, 1, 2)
+        with self.assertRaises(AssertionError):
+            stage.assert_lookup_counts(None, dict(snap, introductions=2), 1, 1, 2)
+
+    def test_duplicate_payment_or_extra_mempool_transaction_is_rejected(self):
+        stage = self.fixture.Stage('neighbor-transfer')
+        payment = dict(txid='a' * 64, outputs=[dict(value=24414, script='recipient')])
+        self.assertIs(stage.payment_in(dict(mempool=[payment]), 'recipient', 24414), payment)
+        with self.assertRaises(AssertionError):
+            stage.payment_in(dict(mempool=[payment, dict(payment, txid='b' * 64)]), 'recipient', 24414)
+
+    def test_neighbor_outage_only_releases_add_after_exit(self):
+        stage = self.fixture.Stage('neighbor')
+        killed = []
+        stage.wait_roles = lambda: None
+        stage.wait_metadata = lambda *args, **kw: None
+        stage.snapshot = lambda role: dict(pid=17, sessions=[dict(state='paused', id='paused',
+            bytesDownloaded=0, seeding=False, incentiveAccounts=[])], introductions=0, dialChecks=0,
+            mempool=[], ledgerEmittedTotal=0, downloadFileBytes=0)
+        stage.kill_pid = lambda pid: killed.append(pid)
+        stage.marker = lambda name: None
+        stage.download = self.folder / 'missing'
+        def release(name):
+            if name == 'neighbor-killed':
+                self.assertEqual(killed, [17])
+                raise StopIteration
+        stage.release = release
+        with self.fixture.Connections() as traffic, self.assertRaises(StopIteration):
+            stage.interrupt(traffic, 'neighbor')
+
+    def test_only_zero_piece_checkpoint_is_allowed_after_payload_denial(self):
+        stage = self.fixture.Stage(self._testMethodName)
+        stage.download = stage.folder
+        checkpoint = stage.download / (self.fixture.INFO_HASH + '.vtorrent')
+        checkpoint.write_bytes(bytes(4))
+        stage.assert_no_payload(empty_checkpoint=True)
+        with self.assertRaises(AssertionError):
+            stage.assert_no_payload()
+        checkpoint.write_bytes(b'\x80\x00\x00\x00')
+        with self.assertRaises(AssertionError):
+            stage.assert_no_payload(empty_checkpoint=True)
+
+    def test_paid_stage_requires_two_drained_retries_and_stability(self):
+        stage = self.fixture.Stage('neighbor-transfer')
+        stage.amount = 24414
+        good = dict(retries=2, retryQueues=[0, 0], retryTotals=[24414, 24414], stableSeconds=6)
+        stage.proof.update(good)
+        stage.check_retries()
+        for change in [dict(retries=1), dict(retryQueues=[0, 1]), dict(retryTotals=[24414]),
+                       dict(retryTotals=[24414, 48828]), dict(stableSeconds=5)]:
+            stage.proof.update({**good, **change})
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                stage.check_retries()
+
+    def test_interrupted_disk_state_requires_a_paused_discover_session(self):
+        home = self.folder / 'interrupted'
+        folder = home / '.vtorrent/testnet'
+        folder.mkdir(parents=True)
+        path = folder / 'torrents.json'
+        row = dict(paused=True, waiting=False, discover_origin=True, source_type='magnet',
+                   source='magnet:?xt=urn:btih:41601dcc2da1dc60ada37e9bed38e03acf77e3e1')
+        self.fixture.write_json(path, dict(sessions=[row]))
+        self.assertEqual(self.fixture.check_disk(home, 0), 'magnet')
+        for change in [dict(paused=False), dict(waiting=True), dict(discover_origin=False), dict(source='other')]:
+            self.fixture.write_json(path, dict(sessions=[{**row, **change}]))
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                self.fixture.check_disk(home, 0)
+        (folder / 'downloads').mkdir()
+        (folder / 'downloads' / (self.fixture.INFO_HASH + '.vtorrent')).touch()
+        with self.assertRaises(AssertionError):
+            self.fixture.check_disk(home, 0)
 
     def test_disk_rejects_a_payment_intent_or_pending_debt(self):
         home = self.folder / 'home'

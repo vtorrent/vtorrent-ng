@@ -31,6 +31,7 @@ describe('vTorrent coordinator-free receiver journey', () => {
     await browser.waitUntil(async () => (await $$('[data-testid="discover-entry"]')).length > 0,
       { timeout: 30000, timeoutMsg: 'Discover did not list the fixture torrent' })
     await waitEntryText(fixtureName, 'Verified for lookup', 90000)
+    await waitStage('lookup-ready', 60000)
     const entry = await findEntry(fixtureName)
     if (!entry) throw new Error('verified fixture entry disappeared')
     await clickEntryButton(entry, 'Add')

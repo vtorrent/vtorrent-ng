@@ -46,11 +46,6 @@ async function publisher() {
         await waitStage('forward.paused', 90000)
         await share(true)
         signalStage('forward.shared')
-      } else if (point === 'confirmed') {
-        signalBarrier('receiver', 'confirmed.release')
-        await waitStage('confirmed.paused', 90000)
-        await share(true)
-        signalStage('confirmed.shared')
       } else {
         await share(true)
         signalBarrier(target, point + '.release')
@@ -113,6 +108,7 @@ async function receiver() {
   await pollStatus(status => status.roundDone && status.verified?.some(row => row.infoHash), 90000, 100)
   await navigate('/discover')
   await waitEntryText(fixtureName, 'Verified for lookup', 30000)
+  await waitStage('lookup-ready', 60000)
   const start = recovering ? 'Try again' : 'Add'
   const entry = await waitEntryButton(fixtureName, start, 30000)
   await clickEntryButton(entry, start)

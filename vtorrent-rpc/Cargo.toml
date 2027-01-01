@@ -63,4 +63,3 @@ vtorrent-node = { path = "../vtorrent-node", features = ["test-util"] }
 vtorrent-overlay = { path = "../vtorrent-overlay", features = ["test-util"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.4", features = ["util"] }
-

@@ -1,4 +1,4 @@
-/* global describe, it, browser, $$ */
+/* global describe, it, browser, $, $$ */
 import {
   clickEntryButton,
   createTestnetWallet,
@@ -38,6 +38,8 @@ describe('vTorrent coordinator-free withdrawal receiver journey', () => {
     if (!entry) throw new Error('withdrawn fixture entry disappeared')
     await clickEntryButton(entry, 'Add')
     await waitTrackerReview()
+    await (await $('button=Cancel')).click()
+    await (await $('input[placeholder="https://tracker.example/announce"]')).waitForExist({ reverse: true })
     const after = readStatus()
     if (after.sessions?.length || after.verified?.length) {
       throw new Error('withdrawn evidence initiated lookup or created a session')

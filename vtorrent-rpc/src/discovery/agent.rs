@@ -332,6 +332,7 @@ pub enum Response {
         block: String,
         height: u32,
         hash: String,
+        txids: Vec<String>,
     },
     Listing {
         listing: PublisherListingDto,
@@ -342,6 +343,21 @@ pub enum Response {
     Error {
         error: String,
     },
+}
+
+impl Response {
+    pub fn block(block: &Block, height: u32) -> Result<Self, String> {
+        Ok(Self::Block {
+            block: encode_block(block)?,
+            height,
+            hash: hex::encode(block.hash()),
+            txids: block
+                .transactions
+                .iter()
+                .map(|tx| hex::encode(tx.txid()))
+                .collect(),
+        })
+    }
 }
 
 pub fn parse_addr(value: &str) -> Result<SocketAddr, String> {
@@ -510,6 +526,23 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+
+    #[test]
+    fn fixture_block_reports_included_transactions_in_order() {
+        let mut block = vtorrent_node::genesis::create_genesis_block();
+        let mut extra = block.transactions[0].clone();
+        extra.lock_time = 42;
+        let ids = [
+            hex::encode(block.transactions[0].txid()),
+            hex::encode(extra.txid()),
+        ];
+        block.transactions = vec![block.transactions[0].clone(), extra];
+        let reply = Response::block(&block, 4).unwrap();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap()["txids"],
+            serde_json::json!(ids)
+        );
     }
 
     #[test]

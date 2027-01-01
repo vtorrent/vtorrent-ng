@@ -119,14 +119,18 @@ struct MultiConfig {
     barrier_dir: Option<PathBuf>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct StatusWriter {
     sequence: u64,
     last_content: Option<String>,
+    terminal: bool,
 }
 
 impl StatusWriter {
     fn prepare<T: Serialize>(&mut self, value: &T) -> Result<Option<Vec<u8>>, String> {
+        if self.terminal {
+            return Ok(None);
+        }
         let mut value = serde_json::to_value(value).map_err(|error| error.to_string())?;
         let content = {
             let Some(object) = value.as_object_mut() else {
@@ -138,16 +142,17 @@ impl StatusWriter {
         if self.last_content.as_deref() == Some(content.as_str()) {
             return Ok(None);
         }
-        self.sequence = self
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| "fixture status sequence overflow".to_string())?;
+        static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+        self.sequence = NEXT_SEQUENCE
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| "fixture status sequence overflow".to_string())?;
         let Some(object) = value.as_object_mut() else {
             return Err("fixture status must be an object".into());
         };
         object.insert("sequence".into(), serde_json::Value::from(self.sequence));
         let bytes = serde_json::to_vec_pretty(&value).map_err(|error| error.to_string())?;
         self.last_content = Some(content);
+        self.terminal = value.get("terminal").and_then(|v| v.as_bool()) == Some(true);
         Ok(Some(bytes))
     }
 }
@@ -1790,7 +1795,7 @@ async fn run_multi(
         }
     };
     if let Err(error) = fixture_node
-        .start_discovery_fixture(socket, cfg.root.join("agent-fixture.key"))
+        .start_discovery_fixture(socket, data_dir.join("agent-fixture.key"))
         .await
     {
         let _ = std::fs::remove_file(&multi.agent_socket);
@@ -1893,6 +1898,10 @@ async fn run_multi(
     let task_stop = status_stop.clone();
     let status_state = state.clone();
     let status_path = cfg.status.clone();
+    let terminal_request = multi
+        .barrier_dir
+        .as_ref()
+        .map(|dir| dir.join("terminal.request"));
     let status_task = tokio::spawn(async move {
         let mut ticks = tokio::time::interval(Duration::from_millis(150));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1902,8 +1911,11 @@ async fn run_multi(
                 _ = task_stop.cancelled() => break,
                 _ = ticks.tick() => {}
             }
-            if let Err(error) = write_multi_status(&status_state, &status_path).await {
-                tracing::debug!("fixture status update failed: {error}");
+            let terminal = terminal_request.as_ref().is_some_and(|path| path.is_file());
+            match write_multi_status(&status_state, &status_path, terminal).await {
+                Ok(()) if terminal => break,
+                Ok(()) => {}
+                Err(error) => tracing::debug!("fixture status update failed: {error}"),
             }
         }
     });
@@ -1922,14 +1934,19 @@ async fn run_multi(
     outcome
 }
 
-async fn write_multi_status(state: &Arc<MultiAgent>, path: &Path) -> Result<(), String> {
+async fn write_multi_status(
+    state: &Arc<MultiAgent>,
+    path: &Path,
+    terminal: bool,
+) -> Result<(), String> {
     let snapshot = build_multi_snapshot(state, Some(FILES[0].to_string())).await?;
-    let bytes = {
-        let mut writer = state.status.lock().unwrap_or_else(|e| e.into_inner());
-        writer.prepare(&snapshot)?
-    };
-    if let Some(bytes) = bytes {
+    let mut writer = state.status.lock().unwrap_or_else(|e| e.into_inner());
+    let mut next = writer.clone();
+    let mut record = serde_json::to_value(snapshot).map_err(|e| e.to_string())?;
+    record["terminal"] = terminal.into();
+    if let Some(bytes) = next.prepare(&record)? {
         write_status_bytes(path, &bytes)?;
+        *writer = next;
     }
     Ok(())
 }
@@ -2001,11 +2018,7 @@ async fn handle_agent_request(
                 include_mempool,
             )
             .await?;
-            Ok(agent::Response::Block {
-                block: agent::encode_block(&block)?,
-                height,
-                hash: hex::encode(block.hash()),
-            })
+            agent::Response::block(&block, height)
         }
         agent::Request::AcceptBlock { block } => {
             let block = agent::decode_block(&block)?;
@@ -2021,11 +2034,7 @@ async fn handle_agent_request(
             let block = chain
                 .get_block_at_height(height.get())
                 .ok_or("missing fixture block")?;
-            Ok(agent::Response::Block {
-                block: agent::encode_block(block)?,
-                height: height.get(),
-                hash: hex::encode(block.hash()),
-            })
+            agent::Response::block(block, height.get())
         }
         agent::Request::PreparePublisherTorrent { name, size } => {
             if state.role != agent::Role::Publisher {
@@ -2636,13 +2645,14 @@ mod tests {
         let first = serde_json::json!({"role":"neighbor","settings":{"find":false}});
         let bytes = writer.prepare(&first).unwrap().unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["sequence"], 1);
+        let initial = value["sequence"].as_u64().unwrap();
+        assert!(initial > 0);
         assert!(writer.prepare(&first).unwrap().is_none());
-        assert_eq!(writer.sequence, 1);
+        assert_eq!(writer.sequence, initial);
         let changed = serde_json::json!({"role":"neighbor","settings":{"find":true}});
         let bytes = writer.prepare(&changed).unwrap().unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["sequence"], 2);
+        assert!(value["sequence"].as_u64().unwrap() > initial);
         let dir = private_root();
         let path = dir.path().join("status.json");
         write_status_bytes(&path, &bytes).unwrap();
@@ -2650,6 +2660,32 @@ mod tests {
         assert!(writer.prepare(&changed).unwrap().is_none());
         write_status_bytes(&path, &terminal).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), terminal);
+    }
+
+    #[test]
+    fn terminal_peer_status_rejects_later_teardown_changes() {
+        let mut writer = StatusWriter::default();
+        let live = serde_json::json!({"role":"publisher","links":["neighbor"]});
+        let terminal = serde_json::json!({"role":"publisher","links":["neighbor"],"terminal":true});
+        let closing = serde_json::json!({"role":"publisher","links":[]});
+        assert!(writer.prepare(&live).unwrap().is_some());
+        assert!(writer.prepare(&terminal).unwrap().is_some());
+        let sequence = writer.sequence;
+        assert!(writer.prepare(&closing).unwrap().is_none());
+        assert_eq!(writer.sequence, sequence);
+    }
+
+    #[test]
+    fn peer_status_sequence_survives_wallet_lock_and_runtime_restart() {
+        let snapshot = serde_json::json!({"role":"receiver","pid":std::process::id()});
+        let publish = || {
+            let mut writer = StatusWriter::default();
+            let bytes = writer.prepare(&snapshot).unwrap().unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            value["sequence"].as_u64().unwrap()
+        };
+        let before_lock = publish();
+        assert!(publish() > before_lock);
     }
 
     #[tokio::test]

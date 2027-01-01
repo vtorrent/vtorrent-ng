@@ -544,7 +544,11 @@ claim more than the shipped code.
   persisted state after shutdown, per-app monotonic atomic Rust status
   sequences with stable terminal content, three distinct PIDs, executable
   paths, profiles, wallets, node IDs and UDP endpoints, and no coordinator
-  process or socket. The withdrawal stage proves that stopping sharing while
+  process or socket. Each surviving app writes a final snapshot on request
+  before UI teardown. This ends status updates only. The driver compares it
+  with live state and checks that shutdown leaves the bytes unchanged. For a
+  killed app, the last atomic record is final once its process exits.
+  The withdrawal stage proves that stopping sharing while
   a metadata round is paused cancels the publisher round before any frame,
   leaves no receiver evidence or session, opens tracker review on Add, and
   produces no TCP attempt or payment.
@@ -571,8 +575,10 @@ claim more than the shipped code.
   tips, replays heights 1 to 3, verifies the original publisher file, restores
   one paused Discover download, requires fresh opt-ins and explicit retry,
   refetches metadata over BEP-9 and serves 507,904 more bytes for one payment
-  of 23,651 base units and six confirmations. A hard-killed receiver leaves
-  only a magnet and no sidecar before recovery. `neighbor` kills the neighbor
+  of 23,651 base units and six confirmations. A hard-killed receiver retains
+  a paused magnet and no `.vtorrent` piece checkpoint. The engine writes
+  verified `.torrent` metadata before payload transfer and fetches it again
+  on retry. `neighbor` kills the neighbor
   before Add, proves the lookup fails closed with no candidate or TCP attempt,
   then recovers with fresh opt-ins and completes a fresh transfer for 24,414
   base units. `neighbor-transfer` kills the neighbor after the first verified

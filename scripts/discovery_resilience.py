@@ -19,7 +19,6 @@ import urllib.request
 ROLES = ('publisher', 'neighbor', 'receiver')
 CASES = ('consent', 'publisher', 'receiver', 'lock', 'neighbor', 'neighbor-transfer')
 MODES = ('default', 'withdraw')
-POINTS = ('forward', 'dispatch', 'candidate', 'confirmed', 'fallback', 'payload')
 IP = '9.9.9.9'
 PIECE = 16384
 SIZE = 524288
@@ -58,7 +57,7 @@ def wait_for(label, predicate, seconds=60, interval=0.05):
             result = predicate()
             if result:
                 return result
-        except Exception as error:
+        except (OSError, json.JSONDecodeError) as error:
             last = error
         time.sleep(interval)
     if last is not None:
@@ -134,14 +133,6 @@ class Connections:
             assert not dropped, 'dropped packet observations'
             assert self.syns == [port] * count, (self.syns, count, port)
 
-    def count(self):
-        with self.lock:
-            assert self.thread.is_alive()
-            self.drain()
-            _, dropped = struct.unpack('II', self.socket.getsockopt(263, 6, 8))
-            assert not dropped, 'dropped packet observations'
-            return len(self.syns)
-
     def __enter__(self):
         self.thread.start()
         return self
@@ -177,6 +168,17 @@ def check_partial(directory, length=PIECE):
     return {'piece': 0, 'length': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
 
 
+def metadata_version(download):
+    path = download.parent / 'torrents' / f'{INFO_HASH}.torrent'
+    if not os.path.lexists(path):
+        return None
+    assert path.is_file() and path.resolve() == path and path.stat().st_nlink == 1
+    data = path.read_bytes()
+    assert data.startswith(b'd4:infod') and data.endswith(b'ee')
+    assert hashlib.sha1(data[7:-1]).hexdigest() == INFO_HASH
+    return path.stat().st_ino
+
+
 def check_unpaid(snapshot):
     assert snapshot['ledgerEmittedTotal'] == 0, snapshot
     assert not snapshot['mempool'], snapshot
@@ -201,11 +203,17 @@ def check_disk(home, amount):
             assert not (debt['unpaid_satoshis'] or debt['pending_txid'] or debt['pending_satoshis']
                         or debt['payment_in_flight'] or debt['review_required'])
     sessions = read_json(directory / 'torrents.json')['sessions']
-    assert sessions
+    assert len(sessions) == 1
+    row = sessions[0]
     if amount:
-        assert all(not row.get('discover_origin') and row['source_type'] == 'file'
-                   for row in sessions)
-    return sessions[0]['source_type']
+        assert not row.get('discover_origin') and row['source_type'] == 'file'
+    else:
+        assert row['discover_origin'] and row['paused'] and not row['waiting']
+        assert row['source_type'] in ('magnet', 'file')
+        if row['source_type'] == 'magnet':
+            assert row['source'] == f'magnet:?xt=urn:btih:{INFO_HASH}'
+            assert not os.path.lexists(directory / 'downloads' / f'{INFO_HASH}.vtorrent')
+    return row['source_type']
 
 
 def p2pkh_script(address):
@@ -240,10 +248,10 @@ class Stage:
         self.download = None
         self.seed = None
         self.port = 0
-        self.listing = None
         self.session = None
         self.last_status_bytes = {}
         self.last_status_sequences = {}
+        self.terminal_status = {}
 
     def expected_syns(self):
         if self.previous:
@@ -314,6 +322,8 @@ class Stage:
             assert snap['walletUnlocked'] and snap['available'] and not snap['suspended'], snap
             assert Path(snap['downloadDir']).resolve() == self.homes[role] / '.vtorrent/testnet/downloads'
         self.identity(role, snap['pid'])
+        if 'initialSequences' in self.proof:
+            self.read_status(role)
         return snap
 
     def start(self):
@@ -492,7 +502,7 @@ class Stage:
     def mine_sync(self, miner, reward, amount, include):
         reply = self.mine(miner, reward, amount, include)
         for role in ROLES:
-            if role != miner and role != self.killed and self.sockets[role].exists():
+            if role != miner and role != self.killed:
                 self.accept(role, reply['block'])
         return reply
 
@@ -502,31 +512,34 @@ class Stage:
         })
         assert reply['result'] == 'listing', reply
         listing = reply['listing']
-        assert listing['name'] == NAME and listing['infoHash'] == INFO_HASH, listing
+        assert listing['name'] == NAME and listing['infoHash'] == INFO_HASH
+        assert listing['size'] == SIZE and listing['expectedSha256'] == SHA256
+        assert owned_payload(self.seed) == EXPECTED
         self.observe('listing status', lambda: (lambda snap: snap if (
             snap['listing'] and snap['listing']['infoHash'] == INFO_HASH) else None)(
                 self.snapshot('publisher')), 30)
-        self.listing = listing
         self.release('listing.ready')
-        return listing
 
     def replay_blocks(self):
-        pub = self.snapshot('publisher')
-        assert pub['chainHeight'] == 3 and self.previous, pub['chainHeight']
         blocks = []
         for height in (1, 2, 3):
             reply = agent(self.sockets['publisher'], {'op': 'replayBlock', 'height': height})
-            assert reply['result'] == 'block', reply
+            assert reply['result'] == 'block' and reply['height'] == height
+            assert reply['hash'] == self.previous['blockHashes'][height - 1]
+            expected = [self.previous['listing']['txid']] if height == 3 else []
+            assert reply['txids'][1:] == expected
             blocks.append(reply)
         for role in ROLES:
             snap = self.snapshot(role)
+            assert snap['chainHeight'] <= 3 and not snap['mempool']
+            if snap['chainHeight']:
+                assert snap['bestHash'] == blocks[snap['chainHeight'] - 1]['hash']
             for height, block in enumerate(blocks, 1):
                 if snap['chainHeight'] < height:
                     self.accept(role, block['block'])
                     snap = self.snapshot(role)
-            assert snap['chainHeight'] == 3, (role, snap['chainHeight'])
-            assert snap['bestHash'] == pub['bestHash'], role
-        self.proof['replayedBlocks'] = 3
+                    assert snap['chainHeight'] == height and snap['bestHash'] == block['hash']
+        self.proof['replayedBlocks'] = len(blocks)
         self.proof['blockHashes'] = [block['hash'] for block in blocks]
 
     def prepared(self, traffic):
@@ -534,8 +547,31 @@ class Stage:
         snaps = self.wait_wallets()
         for role in ROLES:
             self.identity(role, snaps[role]['pid'])
+            self.wait(role + ' initial status', self.status_paths[role].is_file, 10)
+            self.read_status(role)
+            snap = snaps[role]
+            assert Path(snap['downloadDir']) == self.homes[role] / '.vtorrent/testnet/downloads'
+            assert snap['settings'] == dict(share=False, help=False, find=False, kib=8)
+            assert not snap['verified'] and not any(seed['enabled'] for seed in snap['seeds'])
+            assert snap['sent'] == snap['received'] == 0
+            self.assert_lookup_counts(snap, 0, 0, 0)
+        self.proof['initialSequences'] = dict(self.last_status_sequences)
         assert len(set(self.pids.values())) == 3, self.pids
-        assert len({snaps[r]['nodeId'] for r in ROLES}) == 3
+        apps = set()
+        for proc in Path('/proc').glob('[0-9]*'):
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                exe = (proc / 'exe').readlink()
+                assert 'discovery-coordinator' not in exe.name
+                if exe == APP:
+                    apps.add(int(proc.name))
+        assert apps == set(self.pids.values())
+        assert 'coordinator' not in Path('/proc/net/unix').read_text()
+        assert not list(self.folder.rglob('*coordinator*'))
+        self.proof['packagedProcesses'] = len(apps)
+        ids = {r: snaps[r]['nodeId'] for r in ROLES}
+        assert len(set(ids.values())) == 3
+        assert snaps['publisher']['links'] == snaps['receiver']['links'] == [ids['neighbor']]
+        assert set(snaps['neighbor']['links']) == {ids['publisher'], ids['receiver']}
         assert len({snaps[r]['udpAddr'] for r in ROLES}) == 3
         assert all(snaps[r]['udpAddr'].startswith(IP + ':') for r in ROLES)
         assert snaps['publisher']['tcpAddr'].startswith(IP + ':')
@@ -544,49 +580,47 @@ class Stage:
         self.seed = Path(snaps['publisher']['downloadDir'])
         wallets = [snaps[r]['walletAddress'] for r in ROLES]
         assert len(set(wallets)) == 3
-        self.proof.update(pids=self.pids, wallets=wallets)
+        self.proof.update(pids=self.pids, wallets=wallets, nodeIds=ids)
+        check_unpaid(snaps['receiver'])
+        traffic.check(0, self.port)
         if self.previous:
+            assert wallets == self.previous['wallets'] and ids == self.previous['nodeIds']
+            assert set(self.pids.values()).isdisjoint(self.previous['pids'].values())
             self.replay_blocks()
-            listing = self.prepare_listing()
-            assert listing['infoHash'] == self.previous['listing']['infoHash']
-            pub = self.snapshot('publisher')
-            assert pub['bestHash'] == self.previous['listing']['blockHash']
-            self.release('chain.ready')
-            return
-        pub_address = wallets[0]
-        rec_address = wallets[2]
-        self.mine_sync('publisher', pub_address, FUNDED, False)
-        self.mine_sync('publisher', rec_address, RECEIVER_FUNDING, False)
-        listing = self.prepare_listing()
-        self.wait('publisher announcement', lambda: (
-            (lambda raw: raw and raw.get('result') == 'snapshot'
-             and raw['snapshot']['mempool'])(self.socket_status('publisher'))), 90)
-        self.mine_sync('publisher', pub_address, COIN, True)
+            self.prepare_listing()
+            txid = self.previous['listing']['txid']
+        else:
+            assert not snaps['receiver']['sessions']
+            assert all(snap['chainHeight'] == 0 for snap in snaps.values())
+            first = self.mine_sync('publisher', wallets[0], FUNDED, False)
+            second = self.mine_sync('publisher', wallets[2], RECEIVER_FUNDING, False)
+            self.prepare_listing()
+            self.wait('publisher announcement', lambda: self.snapshot('publisher')['mempool'], 90)
+            third = self.mine_sync('publisher', wallets[0], COIN, True)
+            assert [first['height'], second['height'], third['height']] == [1, 2, 3]
+            assert len(first['txids']) == len(second['txids']) == 1
+            _, txid = third['txids']
+            self.proof['blockHashes'] = [first['hash'], second['hash'], third['hash']]
         pub = self.snapshot('publisher')
-        seed = next(row for row in pub['seeds'] if row['listing']['infoHash'] == INFO_HASH)
-        listing = dict(listing)
-        listing.update(txid=seed['listing']['txid'], block_hash=seed['listing']['blockHash'],
-                       block_height=pub['chainHeight'])
-        self.listing = listing
-        self.proof['listing'] = {
-            'network': 'public-testnet', 'blockHash': listing['block_hash'],
-            'txid': listing['txid'], 'infoHash': INFO_HASH,
-        }
+        block_hash = self.proof['blockHashes'][-1]
+        listing = dict(network='public-testnet', blockHash=block_hash, txid=txid, infoHash=INFO_HASH)
+        assert [seed['listing'] for seed in pub['seeds']] == [listing]
+        if self.previous:
+            assert listing == self.previous['listing']
+        self.proof['listing'] = listing
+        key = dict(block=block_hash, tx=txid, hash=INFO_HASH, size=SIZE)
         for role in ROLES:
             snap = self.snapshot(role)
-            assert snap['chainHeight'] == 3 and snap['bestHash'] == listing['block_hash'], role
-        key = {'block': listing['block_hash'], 'tx': listing['txid'],
-               'hash': INFO_HASH, 'size': SIZE}
-        for role in ROLES:
+            assert snap['chainHeight'] == 3 and snap['bestHash'] == block_hash, role
+            assert not snap['mempool']
             reply = agent(self.sockets[role], {'op': 'canonicalHas', 'key': key})
             assert reply['result'] == 'bool' and reply['value'] is True, (role, reply)
         check_unpaid(self.snapshot('receiver'))
-        write_json(self.folder / 'listing.json', listing)
         self.release('chain.ready')
 
-    def wait_roles(self, roles=ROLES):
+    def wait_roles(self):
         def ready():
-            snaps = {role: self.snapshot(role) for role in roles}
+            snaps = {role: self.snapshot(role) for role in ROLES}
             if not snaps['publisher']['settings']['share']:
                 return None
             if not any(seed['enabled'] for seed in snaps['publisher']['seeds']):
@@ -597,11 +631,13 @@ class Stage:
                 return None
             return snaps
         snaps = self.observe('role opt-ins', ready, 90)
-        for role in roles:
+        for role, opt_in in zip(ROLES, ('share', 'help', 'find')):
+            settings = snaps[role]['settings']
+            assert [key for key in ('share', 'help', 'find') if settings[key]] == [opt_in]
             self.marker(role + '-ready')
         return snaps
 
-    def wait_metadata(self, assert_no_intro=True):
+    def wait_metadata(self, traffic):
         def verified():
             pub = self.snapshot('publisher')
             mid = self.snapshot('neighbor')
@@ -613,14 +649,33 @@ class Stage:
                 return pub, mid, rec
             return None
         pub, mid, rec = self.observe('metadata round', verified, 120)
-        if assert_no_intro:
-            assert pub['introductionAttempts'] == 0 and rec['introductionAttempts'] == 0
+        assert rec['verified'] == [self.proof['listing']]
+        assert not mid['verified'] and not mid['sessions']
+        for snap in (pub, mid, rec):
+            self.assert_lookup_counts(snap, 0, 0, 0)
+        if self.previous:
+            row, = rec['sessions']
+            assert row['state'] == 'paused' and row['id'] == self.proof['restoredSession']
+        else:
+            assert not rec['sessions']
+        check_unpaid(rec)
         self.proof['metadataBytes'] = pub['metadataSent']
         self.proof['metadataEdges'] = {
-            'publisherSent': pub['sent'], 'neighborReceived': mid['received'],
-            'neighborSent': mid['sent'], 'receiverReceived': rec['received'],
+            'publisherSent': pub['metadataSent'], 'neighborReceived': mid['metadataReceived'],
+            'neighborSent': mid['metadataForwarded'], 'receiverReceived': rec['metadataReceived'],
         }
-        return pub, mid, rec
+        self.prior_metadata = metadata_version(self.download)
+        assert (self.prior_metadata is not None) == bool(self.previous and self.kind != 'neighbor')
+        traffic.check(0, self.port)
+        self.proof['beforeLookup'] = dict(attempts=rec['introductionAttempts'], syns=0,
+                                          dialChecks=rec['dialChecks'], introductions=rec['introductions'])
+        if self.kind != 'neighbor' or self.previous:
+            self.release('lookup-ready')
+
+    def check_metadata_fetch(self):
+        current = metadata_version(self.download)
+        assert current is not None and current != self.prior_metadata
+        self.proof['freshMetadata'] = True
 
     def ready_settled(self, rec):
         if not any(row['infoHash'] == INFO_HASH and row['seeding']
@@ -631,35 +686,35 @@ class Stage:
         return rec
 
     def payment_in(self, rec, script, amount):
-        for tx in rec['mempool']:
-            paid = sum(o['value'] for o in tx['outputs'] if o['script'] == script)
-            if paid == amount:
-                return tx
-        return None
+        if not rec['mempool']:
+            return None
+        assert len(rec['mempool']) == 1, 'unexpected transaction count'
+        tx = rec['mempool'][0]
+        assert [o['value'] for o in tx['outputs'] if o['script'] == script] == [amount]
+        return tx
 
     def account_matches(self, rec, amount, address, txid, sent):
-        if rec['ledgerEmittedTotal'] != amount:
+        if rec['ledgerEmittedTotal'] != amount or len(rec['sessions']) != 1:
             return False
-        for session in rec['sessions']:
-            if session['infoHash'] != INFO_HASH:
-                continue
-            for account in session['incentiveAccounts']:
-                if (account['address'] == address and account['lastConfirmedPayment'] == txid
-                        and account['totalPaidSatoshis'] == amount
-                        and account['unpaidSatoshis'] == 0
-                        and not account['pendingPayment'] and not account['paymentInFlight']
-                        and account['settledBytes'] == sent):
-                    return True
-        return False
+        row = rec['sessions'][0]
+        if (row['infoHash'] != INFO_HASH or row['id'] != self.session or not row['seeding']
+                or len(row['incentiveAccounts']) != 1):
+            return False
+        account = row['incentiveAccounts'][0]
+        return (account['address'] == address and account['lastConfirmedPayment'] == txid
+                and account['receiptObserved'] and account['totalPaidSatoshis'] == amount
+                and account['unpaidSatoshis'] == 0 and account['settledBytes'] == sent
+                and not account['pendingPayment'] and not account['paymentInFlight'])
 
-    def settle(self, traffic, amount, sent, recover=False):
+    def settle(self, traffic, amount, sent):
         done = self.observe('settled download', lambda: self.ready_settled(
             self.snapshot('receiver')), 180)
-        assert owned_payload(self.download) == EXPECTED
-        session = next(row for row in done['sessions'] if row['infoHash'] == INFO_HASH)
+        assert owned_payload(self.download) == owned_payload(self.seed) == EXPECTED
+        self.check_metadata_fetch()
+        session, = done['sessions']
         session_id = session['id']
-        if recover and getattr(self, 'restored_session', None):
-            assert session_id == self.restored_session
+        if self.session is not None:
+            assert session_id == self.session
         self.session = session_id
         pub = self.snapshot('publisher')
         seed_row = next(row for row in pub['sessions'] if row['infoHash'] == INFO_HASH)
@@ -675,19 +730,35 @@ class Stage:
         txid = payment['txid']
         assert len(txid) == 64
         block = self.mine_sync('receiver', done['walletAddress'], COIN, True)
-        assert block['height'] == 4, block
-        for _ in range(4):
-            self.mine_sync('receiver', done['walletAddress'], COIN, False)
+        assert block['height'] == 4 and block['txids'][1:] == [txid]
+        for height in range(5, 9):
+            next_block = self.mine_sync('receiver', done['walletAddress'], COIN, False)
+            assert next_block['height'] == height and len(next_block['txids']) == 1
         time.sleep(6)
-        self.mine_sync('receiver', done['walletAddress'], COIN, False)
+        assert not self.confirmed_ready(amount, address, txid, sent), 'premature payment confirmation'
+        tip = self.mine_sync('receiver', done['walletAddress'], COIN, False)
+        assert tip['height'] == 9 and len(tip['txids']) == 1
         final = self.observe('confirmed settlement',
                              lambda: self.confirmed_ready(amount, address, txid, sent), 90)
-        pub = self.snapshot('publisher')
-        mid = self.snapshot('neighbor')
-        assert pub['chainHeight'] == mid['chainHeight'] == final['chainHeight'] == 9
-        assert pub['bestHash'] == mid['bestHash'] == final['bestHash']
-        assert not pub['mempool'] and not mid['mempool'] and not final['mempool']
+        assert not final['retryQueue']
+
+        def stable():
+            for role in ROLES:
+                if role == self.killed:
+                    continue
+                snap = self.snapshot(role)
+                assert snap['chainHeight'] == tip['height'] and snap['bestHash'] == tip['hash']
+                assert not snap['mempool'] and not snap['retryQueue']
+                if role == 'receiver':
+                    assert self.account_matches(snap, amount, address, txid, sent)
+                    rec = snap
+            return rec
+
+        stable()
+        bad = agent(self.sockets['receiver'], {'op': 'retrySettlement', 'session': 'missing'})
+        assert bad['result'] == 'error' and self.snapshot('receiver')['retryQueue'] == 0
         retries = []
+        drains = []
         for _ in range(2):
             reply = agent(self.sockets['receiver'], {
                 'op': 'retrySettlement', 'session': session_id,
@@ -695,65 +766,37 @@ class Stage:
             assert reply['result'] == 'ok', reply
             self.wait('settlement retry queue drained', lambda: (
                 self.snapshot('receiver')['retryQueue'] == 0), 15)
-            rec = self.snapshot('receiver')
-            assert rec['ledgerEmittedTotal'] == amount and not rec['mempool']
+            rec = stable()
+            drains.append(rec['retryQueue'])
             retries.append(rec['ledgerEmittedTotal'])
-        deadline = time.monotonic() + 6
+        start = time.monotonic()
         while True:
-            rec = self.snapshot('receiver')
-            assert rec['ledgerEmittedTotal'] == amount and not rec['mempool']
-            assert self.account_matches(rec, amount, address, txid, sent)
-            if time.monotonic() >= deadline:
+            rec = stable()
+            if time.monotonic() - start >= 6:
                 break
             time.sleep(0.25)
+        final_pub = self.snapshot('publisher')
+        assert rec['directLinkObserved'] and final_pub['directLinkObserved']
         if self.kind == 'consent':
             self.assert_lookup_counts(rec, 7, 4, 10)
-            final_pub = self.snapshot('publisher')
             assert final_pub['introductions'] == 4 and final_pub['consentDenials'] == 6, final_pub
         else:
             self.assert_lookup_counts(rec, 1, 1, 2)
-            final_pub = self.snapshot('publisher')
             assert final_pub['introductions'] == 1, final_pub
         syns = self.expected_syns()
         traffic.check(syns, self.port)
         self.amount = amount
         self.proof.update(
             syns=syns, emitted=amount, served=sent, sha256=SHA256,
-            settledBytes=sent, payee=address, settlement=txid, confirmations=6,
-            retries=2, retryTotals=retries, payments=1, session=session_id,
+            settledBytes=sent, payee=address, settlement=txid, tip=tip['hash'],
+            confirmations=tip['height'] - block['height'] + 1,
+            retries=len(retries), retryTotals=retries, retryQueues=drains,
+            stableSeconds=int(time.monotonic() - start), payments=len(block['txids']) - 1,
+            session=session_id, directLinkObserved=rec['directLinkObserved'],
+            introductions=rec['introductions'], dialChecks=rec['dialChecks'],
+            introductionAttempts=rec['introductionAttempts'],
         )
         print(f'  settled {amount} for {sent} served bytes, one payment after two retries')
-
-    def complete_payment(self, rec, amount, sent):
-        session = next(row for row in rec['sessions'] if row['infoHash'] == INFO_HASH)
-        session_id = session['id']
-        self.session = session_id
-        pub = self.snapshot('publisher')
-        address = pub['walletAddress']
-        script = p2pkh_script(address)
-        reply = agent(self.sockets['receiver'], {
-            'op': 'retrySettlement', 'session': session_id,
-        })
-        assert reply['result'] == 'ok'
-        payment = self.observe('payment transaction', lambda: self.payment_in(
-            self.snapshot('receiver'), script, amount), 90)
-        txid = payment['txid']
-        block = self.mine_sync('receiver', rec['walletAddress'], COIN, True)
-        assert block['height'] == 4
-        for _ in range(4):
-            self.mine_sync('receiver', rec['walletAddress'], COIN, False)
-        time.sleep(6)
-        self.mine_sync('receiver', rec['walletAddress'], COIN, False)
-        final = self.observe('confirmed settlement',
-                             lambda: self.confirmed_ready(amount, address, txid, sent), 90)
-        assert final['chainHeight'] == 9
-        self.assert_lookup_counts(rec, 1, 1, 2)
-        self.assert_lookup_counts(final, 1, 1, 2)
-        pub = self.snapshot('publisher')
-        assert pub['introductions'] == 1, pub
-        self.amount = amount
-        self.proof.update(session=session_id, settlement=txid, confirmations=6, payments=1,
-                          settledBytes=sent, payee=address, syns=self.expected_syns())
 
     def confirmed_ready(self, amount, address, txid, sent):
         rec = self.snapshot('receiver')
@@ -811,15 +854,32 @@ class Stage:
             return rec
         return None
 
+    def read_status(self, role):
+        path = self.status_paths[role]
+        assert path.is_file() and path.resolve() == path, f'{role} missing or unsafe status'
+        metadata = path.stat()
+        assert metadata.st_uid == os.getuid() and metadata.st_nlink == 1
+        assert metadata.st_mode & 0o777 == 0o600
+        data = path.read_bytes()
+        status = json.loads(data)
+        assert status['role'] == role and status['pid'] == self.pids[role]
+        assert not status.get('error'), f'{role} fixture failed'
+        sequence = status['sequence']
+        assert type(sequence) is int and sequence > 0
+        previous = self.last_status_sequences.get(role, 0)
+        assert sequence >= previous, f'{role} status sequence regressed'
+        if sequence == previous:
+            assert self.last_status_bytes[role] == data, f'{role} status sequence reused'
+        self.last_status_sequences[role] = sequence
+        self.last_status_bytes[role] = data
+        return status
+
     def stabilize_status(self, quiet=0.4, timeout=8):
         deadline = time.monotonic() + timeout
         last = None
         since = time.monotonic()
         while time.monotonic() < deadline:
-            current = {}
-            for role in ROLES:
-                path = self.status_paths[role]
-                current[role] = path.read_bytes() if path.exists() else None
+            current = {role: self.read_status(role)['sequence'] for role in ROLES}
             if current == last:
                 if time.monotonic() - since >= quiet:
                     return
@@ -827,25 +887,45 @@ class Stage:
                 last = current
                 since = time.monotonic()
             time.sleep(0.05)
+        raise TimeoutError('per-app status did not stabilize')
 
     def check_status_stability(self):
         for role in ROLES:
-            path = self.status_paths[role]
-            if not path.exists():
-                continue
-            data = path.read_bytes()
-            status = json.loads(data)
-            assert isinstance(status['sequence'], int) and status['sequence'] > 0
-            previous = self.last_status_bytes.get(role)
-            if previous is not None:
-                assert data == previous, f'{role} terminal status changed'
-            self.last_status_bytes[role] = data
-            self.last_status_sequences[role] = status['sequence']
+            status = self.read_status(role)
+            data = self.last_status_bytes[role]
+            previous = self.terminal_status.setdefault(role, data)
+            if previous != data:
+                before = json.loads(previous)
+                changed = sorted(k for k in status if before.get(k) != status[k])
+                raise AssertionError(f'{role} terminal status changed: {changed}')
+
+    def check_retries(self):
+        assert self.proof['retries'] == 2 and self.proof['retryQueues'] == [0, 0]
+        assert self.proof['retryTotals'] == [self.amount, self.amount]
+        assert self.proof['stableSeconds'] >= 6
 
     def finish(self, allow_killed=False):
+        for role in ROLES:
+            if role != self.killed:
+                assert not self.read_status(role).get('terminal')
+                (self.barriers[role] / 'terminal.request').touch(mode=0o600, exist_ok=False)
+        for role in ROLES:
+            if role != self.killed:
+                self.wait(role + ' terminal record', lambda r=role: self.read_status(r)['terminal'], 10)
         self.stabilize_status()
         self.check_status_stability()
         self.proof['statusSequences'] = dict(self.last_status_sequences)
+        self.proof['statusDigests'] = {r: hashlib.sha256(b).hexdigest()
+                                       for r, b in self.terminal_status.items()}
+        for role in ROLES:
+            status = self.read_status(role)
+            assert status['sequence'] > self.proof['initialSequences'][role]
+            assert status['nodeId'] == self.proof['nodeIds'][role]
+            if role != self.killed:
+                live = self.snapshot(role)
+                for key in ('chainHeight', 'bestHash', 'ledgerEmittedTotal', 'dialChecks',
+                            'introductions', 'introductionAttempts', 'settings', 'downloadFileBytes'):
+                    assert live[key] == status[key], (role, key, 'stale status')
         self.release('proof.release')
         for role in ROLES:
             child = self.processes[role + '-spec']
@@ -872,7 +952,25 @@ class Stage:
             self.proof['source'] = check_disk(self.homes['receiver'], self.amount)
         if self.kind == 'receiver' and not self.previous:
             assert self.proof['source'] == 'magnet'
-            assert not (self.download / (INFO_HASH + '.vtorrent')).exists()
+            assert not os.path.lexists(self.download / (INFO_HASH + '.vtorrent'))
+        if self.amount:
+            self.check_retries()
+            assert owned_payload(self.download) == EXPECTED and metadata_version(self.download)
+        elif 'partial' in self.proof:
+            assert check_partial(self.download) == self.proof['partial']
+        else:
+            self.assert_no_payload()
+            assert metadata_version(self.download) is None
+
+    def assert_no_payload(self, empty_checkpoint=False):
+        for name in (NAME, f'.vtorrent-torrent-{INFO_HASH}'):
+            assert not os.path.lexists(self.download / name), 'unexpected receiver file'
+        checkpoint = self.download / f'{INFO_HASH}.vtorrent'
+        if empty_checkpoint:
+            assert checkpoint.resolve() == checkpoint and checkpoint.is_file()
+            assert checkpoint.stat().st_nlink == 1 and checkpoint.read_bytes() == bytes(4)
+        else:
+            assert not os.path.lexists(checkpoint)
 
     def cleanup(self):
         for child in reversed(list(self.processes.values())):
@@ -902,21 +1000,24 @@ class Stage:
     def interrupt(self, traffic, fault):
         self.proof['fault'] = fault
         self.wait_roles()
-        self.wait_metadata(assert_no_intro=False)
+        self.wait_metadata(traffic)
         if fault == 'neighbor':
             traffic.check(0, self.port)
             target = self.snapshot('neighbor')['pid']
-            self.release('neighbor-killed')
             self.kill_pid(target)
             self.killed = 'neighbor'
+            self.release('neighbor-killed')
             self.marker('receiver-failed')
             rec = self.snapshot('receiver')
             assert rec['sessions'], rec
             row = rec['sessions'][0]
             assert row['state'] == 'paused' and row['bytesDownloaded'] == 0
             assert rec['introductions'] == 0 and rec['dialChecks'] == 0, rec
+            check_unpaid(rec)
+            self.assert_no_payload()
             traffic.check(0, self.port)
-            self.proof.update(faultPid=target, syns=self.expected_syns(), emitted=0, interrupted=fault)
+            self.proof.update(faultPid=target, syns=self.expected_syns(), emitted=0, interrupted=fault,
+                              session=row['id'], afterFault=row['state'])
             print('  neighbor: outage before Add failed closed')
             return
         active = self.observe('first verified piece', self.first_piece_ready, 120,
@@ -927,7 +1028,15 @@ class Stage:
             self.proof['killedAfterBytes'] = len(data)
         else:
             self.proof['partial'] = check_partial(self.download)
+            self.observe('Rust status records first piece', lambda: (
+                self.read_status('receiver')['downloadFileBytes'] == PIECE and
+                self.read_status('publisher')['sessions'][0]['bytesUploaded'] == PIECE), 10)
         self.assert_lookup_counts(active, 1, 1, 2)
+        assert active['directLinkObserved']
+        self.proof.update(introductionAttempts=active['introductionAttempts'],
+                          introductions=active['introductions'], dialChecks=active['dialChecks'],
+                          directLinkObserved=active['directLinkObserved'])
+        self.check_metadata_fetch()
         self.session = active['sessions'][0]['id']
         self.proof['session'] = self.session
         check_unpaid(self.snapshot('receiver'))
@@ -937,7 +1046,9 @@ class Stage:
             self.kill_pid(target)
             self.killed = 'publisher'
             self.proof['faultPid'] = target
-            self.observe('receiver paused', self.receiver_paused_ready, 30)
+            rec = self.observe('receiver paused', self.receiver_paused_ready, 30)
+            assert rec['sessions'][0]['id'] == self.session
+            self.proof['afterFault'] = rec['sessions'][0]['state']
         elif fault == 'receiver':
             target = self.snapshot('receiver')['pid']
             self.kill_pid(target)
@@ -948,27 +1059,18 @@ class Stage:
             self.kill_pid(target)
             self.killed = 'neighbor'
             self.proof['faultPid'] = target
-            self.amount = 24414
-            rec = self.observe('transfer after neighbor loss',
-                               lambda: self.ready_settled(self.snapshot('receiver')), 120)
-            assert owned_payload(self.download) == EXPECTED
-            self.assert_lookup_counts(rec, 1, 1, 2)
-            self.complete_payment(rec, 24414, SIZE)
-            self.assert_lookup_counts(self.snapshot('receiver'), 1, 1, 2)
-            pub = self.snapshot('publisher')
-            assert pub['introductions'] == 1, pub
-            syns = self.expected_syns()
-            traffic.check(syns, self.port)
-            self.proof.update(syns=syns, emitted=24414, served=SIZE,
-                              interrupted=None)
+            remaining = self.snapshot('receiver')['sessions'][0]
+            assert remaining['id'] == self.session and remaining['bytesDownloaded'] < SIZE
+            self.proof.update(interrupted=None, bytesAfterExit=remaining['bytesDownloaded'])
+            self.settle(traffic, 24414, SIZE)
             return
         else:
             target = self.snapshot('receiver')['pid']
+            self.proof['beforeLockSequence'] = self.read_status('receiver')['sequence']
             self.release('lock-wallet')
             self.marker('locked')
             assert not self.sockets['receiver'].exists()
             self.identity('receiver', target)
-            self.killed = 'lock'
             self.proof['faultPid'] = target
             self.proof.update(syns=self.expected_syns(), interrupted=fault, emitted=0)
             self.release('unlock')
@@ -977,6 +1079,10 @@ class Stage:
             assert any(row['infoHash'] == INFO_HASH and row['state'] == 'paused'
                        for row in rec['sessions']), rec
             assert not rec['settings']['find'] and not rec['verified']
+            self.assert_lookup_counts(rec, 0, 0, 0)
+            check_unpaid(rec)
+            self.observe('new status after unlock', lambda: (
+                self.read_status('receiver')['sequence'] > self.proof['beforeLockSequence']), 10)
             self.proof['unlockedPid'] = rec['pid']
             print('  lock: agent stopped and wallet reopened without authority')
             return
@@ -993,18 +1099,17 @@ class Stage:
         assert rec['verified'] == [] and rec['sessions'] == []
         assert rec['metadataReceived'] == 0 and rec['dialChecks'] == 0
         self.marker('receiver-withdraw-reviewed')
-        assert traffic.count() == 0
+        check_unpaid(self.snapshot('receiver'))
+        traffic.check(0, self.port)
         self.proof.update(syns=0, emitted=0, withdrawCancelled=True,
                           publisherSent=pub['sent'], metadataSent=pub['metadataSent'])
         self.finish()
 
     def run_consent(self, traffic):
         self.wait_roles()
-        self.wait_metadata()
-        assert traffic.count() == 0
+        self.wait_metadata(traffic)
         self.proof['denials'] = []
-        baseline = self.snapshot('publisher')['sent']
-        self.proof['metadataBytes'] = self.snapshot('publisher')['metadataSent']
+        baseline = self.proof['metadataBytes']
         self.marker('receiver-added')
         for attempt, (point, checks, syns) in enumerate([
                 ('forward', 0, 0), ('dispatch', 0, 0), ('candidate', 0, 0),
@@ -1012,24 +1117,30 @@ class Stage:
             self.marker(point + '.paused')
             self.marker(point + '.shared')
             pub = self.snapshot('publisher')
-            mid = self.snapshot('neighbor')
             rec = self.snapshot('receiver')
-            row = rec['sessions'][0] if rec['sessions'] else None
+            row, = rec['sessions']
             assert rec['introductionAttempts'] == attempt, (point, rec['introductionAttempts'])
             assert rec['introductions'] == max(0, attempt - 3), (point, rec['introductions'])
             assert rec['dialChecks'] == checks, (point, rec['dialChecks'], checks)
-            assert row is not None and row['state'] == 'paused' and row['bytesDownloaded'] == 0, (point, row)
+            assert row['state'] == 'paused' and row['bytesDownloaded'] == 0, (point, row)
+            assert rec['downloadFileBytes'] == pub['sessions'][0]['bytesUploaded'] == 0
+            self.assert_no_payload(empty_checkpoint=point == 'payload')
+            assert (metadata_version(self.download) is not None) == (point == 'payload')
+            assert any(seed['enabled'] for seed in pub['seeds'])
             self.session = self.session or row['id']
             assert row['id'] == self.session
             assert pub['consentDenials'] == attempt, (point, pub['consentDenials'], attempt)
             assert pub['introductions'] == max(0, attempt - 3), (point, pub['introductions'])
             if point in ('forward', 'dispatch'):
                 assert pub['sent'] == baseline, (point, pub['sent'], baseline)
+            else:
+                assert pub['sent'] > baseline
             traffic.check(syns, self.port)
             check_unpaid(rec)
             self.proof['denials'].append({
                 'point': point, 'syns': syns, 'dialChecks': checks,
-                'attempt': attempt, 'publisherSent': pub['sent'],
+                'attempt': attempt, 'publisherSent': pub['sent'], 'denials': pub['consentDenials'],
+                'introductions': rec['introductions'], 'state': row['state'],
             })
             self.release(point + '.checked')
             print(f'  {point}: paused, TCP attempts {syns}, no charge')
@@ -1051,19 +1162,17 @@ class Stage:
             assert initial['downloadFileBytes'] == PIECE
             assert check_partial(self.download) == self.previous['partial']
         self.proof['restored'] = check_partial(self.download) if self.kind != 'neighbor' else None
-        self.wait_roles()
-        rec = self.snapshot('receiver')
-        paused = next((row for row in rec['sessions']
-                       if row['infoHash'] == INFO_HASH and row['state'] == 'paused'), None)
-        assert paused is not None, rec
-        self.restored_session = paused['id']
+        paused, = initial['sessions']
+        assert paused['infoHash'] == INFO_HASH and paused['state'] == 'paused'
+        self.session = paused['id']
         self.proof['restoredSession'] = paused['id']
-        self.wait_metadata(assert_no_intro=False)
+        self.wait_roles()
+        self.wait_metadata(traffic)
         self.marker('receiver-retry-clicked')
         amount = 24414 if self.kind == 'neighbor' else 23651
         served = SIZE if self.kind == 'neighbor' else SIZE - PIECE
         self.observe('retry transfer', self.retry_active_ready, 90)
-        self.settle(traffic, amount, served, recover=True)
+        self.settle(traffic, amount, served)
         self.finish()
 
     def run(self):
@@ -1076,8 +1185,7 @@ class Stage:
                     self.run_recovery(traffic)
                 elif self.kind == 'default':
                     self.wait_roles()
-                    self.wait_metadata()
-                    traffic.check(0, self.port)
+                    self.wait_metadata(traffic)
                     self.marker('receiver-added')
                     self.observe('active download', self.download_active_ready, 60)
                     rec = self.snapshot('receiver')
@@ -1098,9 +1206,9 @@ class Stage:
                     self.interrupt(traffic, self.kind)
                     self.finish(allow_killed=True)
                 self.check_status_stability()
-                if self.proof.get('syns') is not None:
-                    assert self.proof['syns'] == self.expected_syns()
-                    traffic.check(self.expected_syns(), self.port)
+                assert self.proof['syns'] == self.expected_syns()
+                traffic.check(self.expected_syns(), self.port)
+                self.proof['observedSyns'] = len(traffic.syns)
         finally:
             self.cleanup()
         for pid in self.pids.values():
