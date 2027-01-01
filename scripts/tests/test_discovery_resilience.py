@@ -57,21 +57,61 @@ Path(sys.argv[1]).write_text(str(child))
         self.assertFalse(exe.exists(), 'driver exited, but its child survived cleanup')
 
     def test_status_must_keep_all_three_prepared_pids(self):
-        stage = self.fixture.Stage('coordinator')
+        stage = self.fixture.Stage('receiver', previous={'listing': {}})
         stage.pids.update(publisher=101, receiver=102, coordinator=103)
         stage.release('armed')
-        for phase in ('active', 'complete'):
-            status = dict(phase=phase, publisherPid=101, receiverPid=102, coordinatorPid=103)
+        for sequence, phase in enumerate(('active', 'complete'), 1):
+            status = dict(phase=phase, sequence=sequence, scenario='recover',
+                          publisherPid=101, receiverPid=102, coordinatorPid=103)
             stage.status.write_text(json.dumps(status))
             self.assertEqual(stage.observe(phase, lambda s: s['phase'] == phase, 1), status)
             stage.marker('armed')
             for role in ('publisher', 'receiver', 'coordinator'):
                 with self.subTest(phase=phase, role=role):
                     stage.status.write_text(json.dumps({**status, role+'Pid': 104}))
-                    with self.assertRaises(AssertionError):
+                    with self.assertRaisesRegex(AssertionError, role):
                         stage.observe(phase, lambda s: s['phase'] == phase, 1)
-                    with self.assertRaises(AssertionError):
+                    with self.assertRaisesRegex(AssertionError, role):
                         stage.marker('armed')
+
+    def test_status_cannot_reuse_or_regress_a_write_sequence(self):
+        stage = self.fixture.Stage('publisher', previous={'listing': {}})
+        status = dict(scenario='recover', phase='active', sequence=12, receiverBytes=16384)
+        stage.status.write_text(json.dumps(status))
+        self.assertEqual(stage.read_status('first piece'), status)
+        self.assertEqual(stage.read_status('same observation'), status)
+        for change in (dict(sequence=11), dict(receiverBytes=32768), dict(sequence=13, scenario='consent')):
+            with self.subTest(change=change):
+                stage.status.write_text(json.dumps({**status, **change}))
+                with self.assertRaises(AssertionError):
+                    stage.read_status('transfer')
+        status.update(sequence=14, receiverBytes=32768)
+        stage.status.write_text(json.dumps(status))
+        self.assertEqual(stage.read_status('second piece'), status)
+
+    def test_shutdown_rejects_rollback_with_the_same_pids(self):
+        for fault, phase in [('consent', 'complete'), ('lock', 'interrupted'), ('coordinator', 'active')]:
+            stage = self.fixture.Stage(fault)
+            stage.pids.update(publisher=101, receiver=102, coordinator=103)
+            ready = dict(scenario=stage.phase, phase='ready', sequence=3, interrupted=None,
+                         publisherPid=101, receiverPid=102, coordinatorPid=103,
+                         receiverBytes=0, paymentCount=0, settlementTxid=None)
+            terminal = dict(ready, phase=phase, sequence=9, receiverBytes=16384)
+            if fault == 'lock':
+                terminal.update(interrupted='lock')
+            elif fault == 'consent':
+                terminal.update(receiverBytes=524288, paymentCount=1, settlementTxid='ab'*32)
+            stage.status.write_text(json.dumps(terminal))
+            self.assertEqual(stage.observe(phase, lambda s: s['phase'] == phase, 1), terminal)
+            if fault == 'coordinator':
+                stage.killed = 'coordinator'
+            self.assertEqual(stage.read_status('shutdown'), terminal)
+            for stale in (ready, dict(ready, sequence=10), dict(terminal, sequence=10, receiverBytes=0),
+                          dict(terminal, sequence=10, paymentCount=2)):
+                with self.subTest(fault=fault, stale=stale):
+                    stage.status.write_text(json.dumps(stale))
+                    with self.assertRaises(AssertionError):
+                        stage.read_status('shutdown')
 
     def test_crash_waits_for_exit_even_after_proc_exe_is_gone(self):
         stage = self.fixture.Stage('receiver')

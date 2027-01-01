@@ -2517,6 +2517,26 @@ mod tests {
     }
 
     #[test]
+    fn coordinator_status_advances_on_each_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = CoordinatorConfig {
+            publisher_socket: dir.path().join("p.sock"),
+            receiver_socket: dir.path().join("r.sock"),
+            coordinator_socket: dir.path().join("c.sock"),
+            status: dir.path().join("status.json"),
+            size: DEFAULT_SIZE,
+            scenario: Scenario::Consent,
+        };
+        let mut status = MultiStatus::default();
+        for sequence in 1..=2 {
+            write_status(&cfg, &mut status).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&cfg.status).unwrap()).unwrap();
+            assert_eq!(saved["sequence"], sequence);
+        }
+    }
+
+    #[test]
     fn snapshot_errors_after_one_piece_do_not_prove_an_interruption() {
         let status = MultiStatus {
             phase: "active".into(),
