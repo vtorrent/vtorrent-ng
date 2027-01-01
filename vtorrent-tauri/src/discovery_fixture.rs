@@ -2274,6 +2274,14 @@ mod tests {
         std::fs::write(&path, &corrupt).unwrap();
         assert!(restore().await.is_err());
         assert!(std::fs::read(&path).unwrap() == corrupt);
+        let mut oversized = data.clone();
+        oversized.push(0);
+        std::fs::write(&path, &oversized).unwrap();
+        assert!(
+            restore().await.is_err(),
+            "accepted trailing publisher bytes"
+        );
+        assert!(std::fs::read(&path).unwrap() == oversized);
         assert!(state
             .torrent_sessions
             .read()

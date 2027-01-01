@@ -56,6 +56,23 @@ Path(sys.argv[1]).write_text(str(child))
         stage.cleanup()
         self.assertFalse(exe.exists(), 'driver exited, but its child survived cleanup')
 
+    def test_status_must_keep_all_three_prepared_pids(self):
+        stage = self.fixture.Stage('coordinator')
+        stage.pids.update(publisher=101, receiver=102, coordinator=103)
+        stage.release('armed')
+        for phase in ('active', 'complete'):
+            status = dict(phase=phase, publisherPid=101, receiverPid=102, coordinatorPid=103)
+            stage.status.write_text(json.dumps(status))
+            self.assertEqual(stage.observe(phase, lambda s: s['phase'] == phase, 1), status)
+            stage.marker('armed')
+            for role in ('publisher', 'receiver', 'coordinator'):
+                with self.subTest(phase=phase, role=role):
+                    stage.status.write_text(json.dumps({**status, role+'Pid': 104}))
+                    with self.assertRaises(AssertionError):
+                        stage.observe(phase, lambda s: s['phase'] == phase, 1)
+                    with self.assertRaises(AssertionError):
+                        stage.marker('armed')
+
     def test_crash_waits_for_exit_even_after_proc_exe_is_gone(self):
         stage = self.fixture.Stage('receiver')
         home = stage.homes['receiver']
