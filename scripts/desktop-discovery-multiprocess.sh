@@ -512,9 +512,15 @@ for pid in "${DRIVER_PIDS[@]}"; do
     stop_group "$pid"
 done
 DRIVER_PIDS=()
+coord_rc=0
 kill -TERM "$COORD_PID" 2>/dev/null || true
-wait "$COORD_PID" 2>/dev/null || true
+wait "$COORD_PID" || coord_rc=$?
 COORD_PID=""
+if (( coord_rc != 0 )); then
+    echo "error: coordinator exited with status $coord_rc" >&2
+    tail -80 "$STATE/coordinator.log" >&2 || true
+    exit 1
+fi
 
 MP2="$STATE/mp-withdraw"
 mkdir -p -m 700 "$MP2" "$MP2/coord" "$MP2/fixture-publisher" "$MP2/fixture-receiver"
@@ -675,6 +681,19 @@ if (( wp_rc != 0 || wr_rc != 0 || w_proof_ok == 0 )); then
     echo "---- withdrawal coordinator log ----" >&2
     tail -80 "$STATE/withdraw-coordinator.log" >&2 || true
     show_failure withdraw
+    exit 1
+fi
+for pid in "${DRIVER_PIDS[@]}"; do
+    stop_group "$pid"
+done
+DRIVER_PIDS=()
+coord_rc=0
+kill -TERM "$COORD_PID" 2>/dev/null || true
+wait "$COORD_PID" || coord_rc=$?
+COORD_PID=""
+if (( coord_rc != 0 )); then
+    echo "error: withdrawal coordinator exited with status $coord_rc" >&2
+    tail -80 "$STATE/withdraw-coordinator.log" >&2 || true
     exit 1
 fi
 echo "desktop multi-process discovery proof passed"

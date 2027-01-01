@@ -1936,6 +1936,16 @@ async fn handle_coordinator_request(
     }
 }
 
+async fn shutdown_rpc_server_with(mut server: tokio::task::JoinHandle<()>, wait: Duration) {
+    match timeout(wait, &mut server).await {
+        Ok(_) => {}
+        Err(_) => {
+            server.abort();
+            let _ = server.await;
+        }
+    }
+}
+
 async fn serve_rpc(listener: UnixListener, coord: Arc<Coordinator>) {
     let mut connections = tokio::task::JoinSet::new();
     loop {
@@ -2032,7 +2042,7 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
         }),
         stop: stop.clone(),
     });
-    let mut server = tokio::spawn(serve_rpc(listener, coord.clone()));
+    let server = tokio::spawn(serve_rpc(listener, coord.clone()));
     let signal_stop = stop.clone();
     tokio::spawn(async move {
         let mut terminate =
@@ -2060,10 +2070,7 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
     });
     let result = monitor(coord.clone()).await;
     coord.stop.cancel();
-    if timeout(Duration::from_secs(2), &mut server).await.is_err() {
-        server.abort();
-    }
-    let _ = server.await;
+    shutdown_rpc_server_with(server, Duration::from_secs(2)).await;
     let _ = std::fs::remove_file(&cfg.coordinator_socket);
     coord
         .middle
@@ -2092,6 +2099,18 @@ mod tests {
             &format!("{devices}  eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"),
             routes
         ));
+    }
+
+    #[tokio::test]
+    async fn rpc_shutdown_tolerates_finished_and_hung_tasks() {
+        shutdown_rpc_server_with(tokio::spawn(async {}), Duration::from_millis(50)).await;
+        shutdown_rpc_server_with(
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }),
+            Duration::from_millis(10),
+        )
+        .await;
     }
 
     #[test]
