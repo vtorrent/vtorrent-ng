@@ -323,9 +323,6 @@ pub(super) async fn handle_inbox(
     if !bytes.starts_with(TAG) {
         return;
     }
-    if fixture::charge(&runtime.state, true, true, bytes.len()).is_err() {
-        return;
-    }
     if runtime.transport.observed(route).is_none() || bytes.len() < 12 || bytes.len() > 1200 {
         runtime.note_drop("stale frame");
         return;

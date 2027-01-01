@@ -167,6 +167,20 @@ signal.pause()
             finally:
                 resume.set()
 
+    def test_expected_syns_and_lookup_counts_are_independent(self):
+        stage = self.fixture.Stage
+        for kind, previous, expected in [
+            ('consent', None, 7), ('withdraw', None, 0), ('neighbor', None, 0),
+            ('neighbor', {'listing': {}}, 2), ('publisher', None, 2),
+            ('neighbor-transfer', None, 2),
+        ]:
+            self.assertEqual(
+                stage.expected_syns(SimpleNamespace(kind=kind, previous=previous)), expected)
+        snap = dict(introductionAttempts=1, introductions=1, dialChecks=2)
+        stage.assert_lookup_counts(None, snap, 1, 1, 2)
+        with self.assertRaises(AssertionError):
+            stage.assert_lookup_counts(None, dict(snap, dialChecks=3), 1, 1, 2)
+
     def test_disk_rejects_a_payment_intent_or_pending_debt(self):
         home = self.folder / 'home'
         folder = home / '.vtorrent/testnet'

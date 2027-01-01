@@ -42,10 +42,20 @@ struct Peer {
     generation: Option<ConnectionId>,
 }
 
+pub type InboundCharge = Arc<dyn Fn(bool, usize) -> bool + Send + Sync>;
+pub type InboundDrop = Arc<dyn Fn(&'static str) + Send + Sync>;
+
+#[derive(Clone)]
+struct InboundHooks {
+    charge: InboundCharge,
+    drop: InboundDrop,
+}
+
 struct State {
     id: Identity,
     overlay: Overlay,
     peers: Mutex<HashMap<Identity, Peer>>,
+    inbound: Mutex<Option<InboundHooks>>,
     stopped: AtomicBool,
 }
 
@@ -64,6 +74,26 @@ impl Transport {
     }
     pub fn local_addr(&self) -> SocketAddr {
         self.0.overlay.local_addr
+    }
+
+    pub fn set_inbound_hooks(&self, charge: InboundCharge, drop: InboundDrop) {
+        *self.0.inbound.lock().unwrap() = Some(InboundHooks { charge, drop });
+    }
+
+    pub fn clear_inbound_hooks(&self) {
+        self.0.inbound.lock().unwrap().take();
+    }
+
+    fn charge_inbound(&self, metadata: bool, bytes: usize) -> bool {
+        let hooks = self.0.inbound.lock().unwrap().clone();
+        hooks.is_none_or(|hooks| (hooks.charge)(metadata, bytes))
+    }
+
+    fn drop_inbound(&self, failure: &'static str) {
+        let hooks = self.0.inbound.lock().unwrap().clone();
+        if let Some(hooks) = hooks {
+            (hooks.drop)(failure);
+        }
     }
 
     /// Allow this pair of live fixtures to authenticate each other, without dialing.
@@ -284,20 +314,37 @@ impl Route {
         if !payload.starts_with(b"LAB") && !payload.starts_with(b"BMT") {
             return false;
         }
-        let mut id = [0; 32];
-        if supported(payload) && hex::decode_to_slice(from, &mut id).is_ok() {
-            let link = Link(id, generation);
-            if self
-                .status
-                .borrow()
-                .as_ref()
-                .and_then(|t| t.observed(link))
-                .is_some()
-            {
-                if let Ok(slot) = self.ingress.try_reserve() {
-                    slot.send((link, payload.to_vec()));
+        let transport = self.status.borrow().as_ref().cloned();
+        if let Some(transport) = transport.as_ref() {
+            if !transport.charge_inbound(payload.starts_with(b"BMT1"), payload.len()) {
+                return true;
+            }
+        }
+        if supported(payload) {
+            let mut id = [0; 32];
+            if hex::decode_to_slice(from, &mut id).is_ok() {
+                let link = Link(id, generation);
+                if transport
+                    .as_ref()
+                    .is_some_and(|t| t.observed(link).is_some())
+                {
+                    match self.ingress.try_reserve() {
+                        Ok(slot) => {
+                            slot.send((link, payload.to_vec()));
+                            return true;
+                        }
+                        Err(_) => {
+                            if let Some(transport) = transport.as_ref() {
+                                transport.drop_inbound("inbox full");
+                            }
+                            return true;
+                        }
+                    }
                 }
             }
+        }
+        if let Some(transport) = transport.as_ref() {
+            transport.drop_inbound("stale frame");
         }
         true
     }
@@ -399,6 +446,7 @@ impl Node {
                 id,
                 overlay,
                 peers: Mutex::default(),
+                inbound: Mutex::default(),
                 stopped: AtomicBool::new(false),
             }))));
         Ok(())
@@ -618,5 +666,84 @@ mod tests {
         assert!(wb.borrow().is_none());
         assert!(y.observed(reverse).is_none());
         assert!(inbox.is_closed());
+    }
+
+    #[tokio::test]
+    async fn dispatch_charges_invalid_stale_and_saturated_frames_before_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = node();
+        let mut b = node();
+        let (_, wa) = a.enable_discovery();
+        let (mut inbox, wb) = b.enable_discovery();
+        for (node, name) in [(&mut a, "a"), (&mut b, "b")] {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            node.start_discovery_loopback_for_test(socket, dir.path().join(name))
+                .await
+                .unwrap();
+        }
+        let x = wa.borrow().clone().unwrap();
+        let y = wb.borrow().clone().unwrap();
+        x.enroll(&y).unwrap();
+        let _link = x.connect(y.id(), y.local_addr()).await.unwrap();
+        let reverse = y.link(x.id()).unwrap();
+        let charges = Arc::new(Mutex::new(Vec::new()));
+        let drops = Arc::new(Mutex::new(Vec::new()));
+        let (charge_log, drop_log) = (charges.clone(), drops.clone());
+        y.set_inbound_hooks(
+            Arc::new(move |metadata, bytes| {
+                charge_log.lock().unwrap().push((metadata, bytes));
+                true
+            }),
+            Arc::new(move |failure| drop_log.lock().unwrap().push(failure)),
+        );
+        let route = b.discovery.as_ref().unwrap();
+        let from = hex::encode(x.id());
+        let dispatch = |payload: &[u8], link: Link| route.dispatch(&from, link.1, payload);
+        assert!(!dispatch(b"hello", reverse));
+        assert!(dispatch(b"LAB1x", reverse));
+        let (received, payload) = timeout(Duration::from_secs(1), inbox.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received, reverse);
+        assert_eq!(payload, b"LAB1x");
+        assert_eq!(*charges.lock().unwrap(), vec![(false, 5)]);
+        assert!(drops.lock().unwrap().is_empty());
+        charges.lock().unwrap().clear();
+        let oversized_lab = [b"LAB1".as_slice(), &[0; 509]].concat();
+        let oversized_bmt = [b"BMT1".as_slice(), &[0; 1197]].concat();
+        for bytes in [
+            b"LAB2x".as_slice(),
+            b"BMT2x".as_slice(),
+            oversized_lab.as_slice(),
+            oversized_bmt.as_slice(),
+        ] {
+            assert!(dispatch(bytes, reverse));
+        }
+        assert!(dispatch(b"LAB1x", Link::from_parts(x.id(), 1)));
+        assert!(route.dispatch("zz", reverse.1, b"LAB1x"));
+        assert_eq!(
+            *charges.lock().unwrap(),
+            vec![
+                (false, 5),
+                (false, 5),
+                (false, 513),
+                (true, 1201),
+                (false, 5),
+                (false, 5),
+            ]
+        );
+        assert_eq!(*drops.lock().unwrap(), vec!["stale frame"; 6]);
+        charges.lock().unwrap().clear();
+        drops.lock().unwrap().clear();
+        for _ in 0..128 {
+            assert!(dispatch(b"LAB1x", reverse));
+        }
+        assert!(dispatch(b"LAB1x", reverse));
+        assert_eq!(charges.lock().unwrap().len(), 129);
+        assert_eq!(*drops.lock().unwrap(), vec!["inbox full"]);
+        assert_eq!(inbox.len(), 128);
+        a.stop_discovery_fixture().await;
+        b.stop_discovery_fixture().await;
     }
 }

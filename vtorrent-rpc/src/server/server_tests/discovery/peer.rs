@@ -549,6 +549,58 @@ async fn neighbor_revalidates_catalog_before_forwarding_a_paused_request() {
 }
 
 #[tokio::test]
+async fn neighbor_revalidates_generation_and_catalog_before_candidate_reply() {
+    for clear_catalog in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let states = states(root.path()).await;
+        let mut timing = timing();
+        timing.round = Duration::from_secs(60);
+        let mesh = Mesh::start(states.clone(), timing).await;
+        let listing = enable_roles(&states).await;
+        wait_verified(&states, &listing).await;
+        write_private(&mesh.barriers[0].join("dispatch.arm"), b"arm");
+        let state = states[2].clone();
+        let listing_task = listing.clone();
+        let lookup = tokio::spawn(async move {
+            let id = queued_receiver(&state, &listing_task).await;
+            state
+                .discovery
+                .reserve(&state, &listing_task, &id)
+                .await
+                .unwrap();
+            state.discovery.lookup(&state, &id).await.map(|_| id)
+        });
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if mesh.barriers[0].join("dispatch.waiting").is_file() {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("publisher dispatch barrier did not appear");
+        if clear_catalog {
+            states[1].torrent_catalog.write().await.entries.clear();
+        } else {
+            states[1].discovery.invalidate();
+        }
+        write_private(&mesh.barriers[0].join("dispatch.release"), b"release");
+        assert!(timeout(Duration::from_secs(5), lookup)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        assert_eq!(states[0].discovery.peer_metrics().unwrap().introductions, 0);
+        let receiver = states[2].discovery.peer_metrics().unwrap();
+        assert_eq!(receiver.introduction_attempts, 1);
+        assert_eq!(receiver.introductions, 0);
+        assert_eq!(receiver.dial_checks, 0);
+        mesh.close().await;
+    }
+}
+
+#[tokio::test]
 async fn remote_withdrawal_limit_lets_neighbor_forward_before_publisher_denial() {
     let root = tempfile::tempdir().unwrap();
     let states = states(root.path()).await;

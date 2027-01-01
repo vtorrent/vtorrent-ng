@@ -80,7 +80,7 @@ enum ReplyKind {
 }
 
 enum Guard {
-    Help,
+    Relay(u64),
     Find,
     Publisher(ConsentDto),
 }
@@ -105,6 +105,31 @@ fn peer_entry(runtime: &PeerRuntime, id: &[u8; 32]) -> Option<PeerEntry> {
         .iter()
         .find(|peer| peer.node_id.eq_ignore_ascii_case(&id))
         .cloned()
+}
+
+fn relay_allowed(runtime: &PeerRuntime, generation: u64) -> bool {
+    let local = runtime.state.discovery.local();
+    local.settings.help && !local.suspended && local.generation == generation
+}
+
+async fn relay_current(runtime: &PeerRuntime, key: Key, generation: u64) -> bool {
+    if !relay_allowed(runtime, generation) {
+        return false;
+    }
+    let valid = canonical(&runtime.state).await.contains(&key);
+    valid && relay_allowed(runtime, generation)
+}
+
+async fn relay_key(runtime: &PeerRuntime, listing: [u8; 32]) -> Option<(Key, u64)> {
+    let generation = runtime.state.discovery.generation();
+    if !relay_allowed(runtime, generation) {
+        return None;
+    }
+    let key = canonical(&runtime.state)
+        .await
+        .into_iter()
+        .find(|key| key.tx == listing)?;
+    relay_allowed(runtime, generation).then_some((key, generation))
 }
 
 pub(super) fn expire(runtime: &PeerRuntime, now: Instant) {
@@ -133,9 +158,6 @@ pub(super) async fn handle_inbox(
     bytes: Vec<u8>,
     now: Instant,
 ) {
-    if fixture::charge(&runtime.state, true, false, bytes.len()).is_err() {
-        return;
-    }
     if runtime.transport.observed(route).is_none() {
         runtime.note_drop("stale frame");
         return;
@@ -205,7 +227,9 @@ async fn send_guarded(
         }
         let local = runtime.state.discovery.local();
         let allowed = match &guard {
-            Guard::Help => local.settings.help && !local.suspended,
+            Guard::Relay(generation) => {
+                local.settings.help && !local.suspended && local.generation == *generation
+            }
             Guard::Find => local.settings.find && !local.suspended,
             Guard::Publisher(consent) => {
                 local.settings.share
@@ -344,14 +368,10 @@ async fn handle_request(
         runtime.note_drop("stale frame");
         return;
     };
-    if !canonical(&runtime.state)
-        .await
-        .iter()
-        .any(|key| key.tx == frame.request.listing)
-    {
+    let Some((listing, generation)) = relay_key(runtime, frame.request.listing).await else {
         runtime.note_drop("stale frame");
         return;
-    }
+    };
     {
         let mut state = runtime.intro.lock().unwrap();
         if !state.budget.admit(now, route.0, frame.request) {
@@ -362,15 +382,18 @@ async fn handle_request(
     let until = now + runtime.timing.window;
     let runtime = runtime.clone();
     tasks.spawn(async move {
-        relay_forward(runtime, route, target, frame, until).await;
+        relay_forward(runtime, route, target, frame, listing, generation, until).await;
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn relay_forward(
     runtime: Arc<PeerRuntime>,
     requester: Route,
     target: Route,
     frame: Frame,
+    listing: Key,
+    generation: u64,
     until: Instant,
 ) {
     let stop = runtime.stop.clone();
@@ -387,34 +410,43 @@ async fn relay_forward(
         return;
     }
     let request = frame.request;
-    if !canonical(&runtime.state)
-        .await
-        .iter()
-        .any(|key| key.tx == request.listing)
-    {
+    if !relay_current(&runtime, listing, generation).await {
         return;
     }
-    let key = (LinkKey::new(target), request);
+    let wait_key = (LinkKey::new(target), request);
     let (tx, rx) = oneshot::channel();
     {
         let mut state = runtime.intro.lock().unwrap();
-        if state.candidate_wait.contains_key(&key) {
+        if state.candidate_wait.contains_key(&wait_key) {
             return;
         }
-        state.candidate_wait.insert(key, tx);
+        state.candidate_wait.insert(wait_key, tx);
     }
     let forward = Frame {
         request,
         message: Message::Forward(requester.0),
     };
-    if send_before(&runtime, target, forward, &stop, Guard::Help, until)
-        .await
-        .is_err()
+    if send_before(
+        &runtime,
+        target,
+        forward,
+        &stop,
+        Guard::Relay(generation),
+        until,
+    )
+    .await
+    .is_err()
     {
-        runtime.intro.lock().unwrap().candidate_wait.remove(&key);
+        runtime
+            .intro
+            .lock()
+            .unwrap()
+            .candidate_wait
+            .remove(&wait_key);
         return;
     }
-    let Ok(reply) = await_reply(&runtime, ReplyKind::Candidate, key, rx, until, &stop).await else {
+    let Ok(reply) = await_reply(&runtime, ReplyKind::Candidate, wait_key, rx, until, &stop).await
+    else {
         return;
     };
     let Message::Candidate(id, addr) = reply.message else {
@@ -423,6 +455,7 @@ async fn relay_forward(
     if reply.request != request
         || id != target.0
         || runtime.transport.observed(target) != Some(addr)
+        || !relay_current(&runtime, listing, generation).await
     {
         return;
     }
@@ -434,7 +467,7 @@ async fn relay_forward(
             message: Message::Candidate(id, addr),
         },
         &stop,
-        Guard::Help,
+        Guard::Relay(generation),
         until,
     )
     .await;

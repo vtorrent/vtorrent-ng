@@ -245,6 +245,20 @@ class Stage:
         self.last_status_bytes = {}
         self.last_status_sequences = {}
 
+    def expected_syns(self):
+        if self.previous:
+            return 2
+        if self.kind in ('withdraw', 'neighbor'):
+            return 0
+        if self.kind == 'consent':
+            return 7
+        return 2
+
+    def assert_lookup_counts(self, snapshot, attempts, introductions, checks):
+        assert snapshot['introductionAttempts'] == attempts, snapshot
+        assert snapshot['introductions'] == introductions, snapshot
+        assert snapshot['dialChecks'] == checks, snapshot
+
     def launch(self, name, command, env=None, cwd=ROOT):
         with (self.folder / f'{name}.log').open('xb') as log:
             self.processes[name] = subprocess.Popen(
@@ -692,9 +706,19 @@ class Stage:
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.25)
+        if self.kind == 'consent':
+            self.assert_lookup_counts(rec, 7, 4, 10)
+            final_pub = self.snapshot('publisher')
+            assert final_pub['introductions'] == 4 and final_pub['consentDenials'] == 6, final_pub
+        else:
+            self.assert_lookup_counts(rec, 1, 1, 2)
+            final_pub = self.snapshot('publisher')
+            assert final_pub['introductions'] == 1, final_pub
+        syns = self.expected_syns()
+        traffic.check(syns, self.port)
         self.amount = amount
         self.proof.update(
-            syns=traffic.count(), emitted=amount, served=sent, sha256=SHA256,
+            syns=syns, emitted=amount, served=sent, sha256=SHA256,
             settledBytes=sent, payee=address, settlement=txid, confirmations=6,
             retries=2, retryTotals=retries, payments=1, session=session_id,
         )
@@ -723,9 +747,13 @@ class Stage:
         final = self.observe('confirmed settlement',
                              lambda: self.confirmed_ready(amount, address, txid, sent), 90)
         assert final['chainHeight'] == 9
+        self.assert_lookup_counts(rec, 1, 1, 2)
+        self.assert_lookup_counts(final, 1, 1, 2)
+        pub = self.snapshot('publisher')
+        assert pub['introductions'] == 1, pub
         self.amount = amount
         self.proof.update(session=session_id, settlement=txid, confirmations=6, payments=1,
-                          settledBytes=sent, payee=address)
+                          settledBytes=sent, payee=address, syns=self.expected_syns())
 
     def confirmed_ready(self, amount, address, txid, sent):
         rec = self.snapshot('receiver')
@@ -876,7 +904,7 @@ class Stage:
         self.wait_roles()
         self.wait_metadata(assert_no_intro=False)
         if fault == 'neighbor':
-            assert traffic.count() == 0
+            traffic.check(0, self.port)
             target = self.snapshot('neighbor')['pid']
             self.release('neighbor-killed')
             self.kill_pid(target)
@@ -886,8 +914,9 @@ class Stage:
             assert rec['sessions'], rec
             row = rec['sessions'][0]
             assert row['state'] == 'paused' and row['bytesDownloaded'] == 0
-            assert traffic.count() == 0
-            self.proof.update(faultPid=target, syns=0, emitted=0, interrupted=fault)
+            assert rec['introductions'] == 0 and rec['dialChecks'] == 0, rec
+            traffic.check(0, self.port)
+            self.proof.update(faultPid=target, syns=self.expected_syns(), emitted=0, interrupted=fault)
             print('  neighbor: outage before Add failed closed')
             return
         active = self.observe('first verified piece', self.first_piece_ready, 120,
@@ -898,10 +927,11 @@ class Stage:
             self.proof['killedAfterBytes'] = len(data)
         else:
             self.proof['partial'] = check_partial(self.download)
+        self.assert_lookup_counts(active, 1, 1, 2)
         self.session = active['sessions'][0]['id']
         self.proof['session'] = self.session
         check_unpaid(self.snapshot('receiver'))
-        assert traffic.count() == 2, traffic.count()
+        traffic.check(2, self.port)
         if fault == 'publisher':
             target = self.snapshot('publisher')['pid']
             self.kill_pid(target)
@@ -922,8 +952,14 @@ class Stage:
             rec = self.observe('transfer after neighbor loss',
                                lambda: self.ready_settled(self.snapshot('receiver')), 120)
             assert owned_payload(self.download) == EXPECTED
+            self.assert_lookup_counts(rec, 1, 1, 2)
             self.complete_payment(rec, 24414, SIZE)
-            self.proof.update(syns=traffic.count(), emitted=24414, served=SIZE,
+            self.assert_lookup_counts(self.snapshot('receiver'), 1, 1, 2)
+            pub = self.snapshot('publisher')
+            assert pub['introductions'] == 1, pub
+            syns = self.expected_syns()
+            traffic.check(syns, self.port)
+            self.proof.update(syns=syns, emitted=24414, served=SIZE,
                               interrupted=None)
             return
         else:
@@ -934,7 +970,7 @@ class Stage:
             self.identity('receiver', target)
             self.killed = 'lock'
             self.proof['faultPid'] = target
-            self.proof.update(syns=2, interrupted=fault, emitted=0)
+            self.proof.update(syns=self.expected_syns(), interrupted=fault, emitted=0)
             self.release('unlock')
             self.marker('unlocked')
             rec = self.snapshot('receiver')
@@ -945,7 +981,7 @@ class Stage:
             print('  lock: agent stopped and wallet reopened without authority')
             return
         self.amount = 0
-        self.proof.update(syns=2, interrupted=fault, emitted=0)
+        self.proof.update(syns=self.expected_syns(), interrupted=fault, emitted=0)
         print(f'  {fault}: interrupted after one verified piece, no charge')
 
     def run_withdraw(self, traffic):
@@ -980,6 +1016,7 @@ class Stage:
             rec = self.snapshot('receiver')
             row = rec['sessions'][0] if rec['sessions'] else None
             assert rec['introductionAttempts'] == attempt, (point, rec['introductionAttempts'])
+            assert rec['introductions'] == max(0, attempt - 3), (point, rec['introductions'])
             assert rec['dialChecks'] == checks, (point, rec['dialChecks'], checks)
             assert row is not None and row['state'] == 'paused' and row['bytesDownloaded'] == 0, (point, row)
             self.session = self.session or row['id']
@@ -1005,6 +1042,7 @@ class Stage:
 
     def run_recovery(self, traffic):
         initial = self.snapshot('receiver')
+        self.assert_lookup_counts(initial, 0, 0, 0)
         self.proof['restoredFileBytes'] = initial['downloadFileBytes']
         if self.kind == 'neighbor':
             assert initial['downloadFileBytes'] == 0
@@ -1045,6 +1083,7 @@ class Stage:
                     rec = self.snapshot('receiver')
                     self.proof['introductions'] = rec['introductions']
                     self.proof['directLinkObserved'] = rec['directLinkObserved']
+                    self.assert_lookup_counts(rec, 1, 1, 2)
                     assert rec['introductions'] == 1 and rec['directLinkObserved']
                     self.settle(traffic, 24414, SIZE)
                     self.finish()
@@ -1060,7 +1099,8 @@ class Stage:
                     self.finish(allow_killed=True)
                 self.check_status_stability()
                 if self.proof.get('syns') is not None:
-                    traffic.check(self.proof['syns'], self.port)
+                    assert self.proof['syns'] == self.expected_syns()
+                    traffic.check(self.expected_syns(), self.port)
         finally:
             self.cleanup()
         for pid in self.pids.values():

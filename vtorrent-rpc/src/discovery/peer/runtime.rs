@@ -105,6 +105,7 @@ impl PeerAttachment {
                 let _ = connector.await;
             }
         }
+        self.runtime.transport.clear_inbound_hooks();
         self.state
             .discovery
             .local()
@@ -201,6 +202,26 @@ impl PeerRuntime {
             .discovery
             .local()
             .attach(Arc::downgrade(&handle));
+        let weak = Arc::downgrade(&runtime);
+        let charge_weak = weak.clone();
+        runtime.transport.set_inbound_hooks(
+            Arc::new(move |metadata, bytes| {
+                let Some(runtime) = charge_weak.upgrade() else {
+                    return true;
+                };
+                if runtime.stop.is_cancelled() {
+                    return true;
+                }
+                fixture::charge(&runtime.state, true, metadata, bytes).is_ok()
+            }),
+            Arc::new(move |failure| {
+                if let Some(runtime) = weak.upgrade() {
+                    if runtime.live() {
+                        runtime.note_drop(failure);
+                    }
+                }
+            }),
+        );
         let connector_runtime = runtime.clone();
         let connector = tokio::spawn(async move {
             connector_runtime.connect_initial().await;
