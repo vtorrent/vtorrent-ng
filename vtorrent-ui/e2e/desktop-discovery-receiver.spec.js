@@ -15,10 +15,12 @@ function readStatus() {
 }
 
 async function waitStatus(predicate, timeout, message) {
-  await browser.waitUntil(() => {
+  const observed = await browser.waitUntil(() => {
     const status = readStatus()
-    return !!status && predicate(status)
+    return status && (status.phase === 'error' || predicate(status)) ? status : false
   }, { timeout, timeoutMsg: message })
+  if (observed.phase === 'error') throw new Error(`fixture error: ${observed.error}`)
+  return observed
 }
 
 async function enableDiscovery(labelText) {
@@ -107,9 +109,8 @@ describe('vTorrent installed discovery receiver journey', () => {
     }
     const statusCard = await $('[data-testid="testnet-status-card"]')
     await statusCard.waitForDisplayed({ timeout: 90000 })
-    await waitStatus(status => ['ready', 'active', 'error'].includes(status.phase),
+    const initial = await waitStatus(status => ['ready', 'active'].includes(status.phase),
       30000, 'fixture did not start cleanly')
-    const initial = readStatus()
     if (initial.error) throw new Error(`fixture error: ${initial.error}`)
     const name = initial.listings?.[0]?.name
     if (!name) throw new Error('fixture did not publish a listing')
@@ -137,8 +138,11 @@ describe('vTorrent installed discovery receiver journey', () => {
         30000, 'download did not start')
       const active = await waitEntryButton(name, 'Cancel')
       await clickEntryButton(active, 'Cancel')
-      await waitStatus(status => status.receiverState === 'paused', 30000, 'Discover session did not pause')
-      console.log(`installed receiver paused at ${readStatus().receiverBytes} bytes`)
+      const paused = await waitStatus(status => status.receiverState === 'paused', 30000, 'Discover session did not pause')
+      if (paused.receiverBytes !== 16384 || paused.receiptObserved || paused.ledgerEmittedTotal !== 0) {
+        throw new Error('expected a pause after one piece and before the first receipt')
+      }
+      console.log(`installed receiver paused at ${paused.receiverBytes} bytes`)
       return
     }
 
@@ -160,11 +164,12 @@ describe('vTorrent installed discovery receiver journey', () => {
     }, { timeout: 30000, timeoutMsg: 'verified retry entry not found after restart' })
     await clickEntryButton(target, 'Try again')
     await waitStatus(status => status.receiverSessionId && !status.error, 30000, 'retry did not create a live session')
-    await waitStatus(status => status.phase === 'complete', 120000, 'retry did not complete with settlement')
-    const done = readStatus()
+    const done = await waitStatus(status => status.phase === 'complete', 120000, 'retry did not complete with settlement')
     if (done.sessionCount !== 1) throw new Error(`expected one reused session, found ${done.sessionCount}`)
     if (!done.receiverExact || !done.receiverSeeding) throw new Error('downloaded file or reseeding was not verified')
-    if (!done.settlementConfirmed || !done.settlementTxid || done.expectedCharge !== 24414 ||
+    if (done.restoredFileBytes !== 16384 || done.seedUploadedBytes !== 507904 ||
+        !done.receiptObserved || done.settledBytes !== done.seedUploadedBytes ||
+        !done.settlementConfirmed || !done.settlementTxid || done.expectedCharge !== 23651 ||
         done.ledgerEmittedTotal !== done.expectedCharge) {
       throw new Error('incentive settlement was not confirmed or matched the expected charge')
     }

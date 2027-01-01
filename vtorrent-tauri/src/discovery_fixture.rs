@@ -180,6 +180,8 @@ struct RunStatus {
     round_done: bool,
     verified_txids: Vec<String>,
     shared_seeds: usize,
+    receipt_observed: bool,
+    settled_bytes: u64,
     settlement_txid: Option<String>,
     settlement_confirmed: bool,
     ledger_emitted_total: u64,
@@ -202,6 +204,36 @@ struct RunStatus {
     evidence_expired: bool,
     crashed: bool,
     seed_uploaded_bytes: u64,
+}
+
+impl RunStatus {
+    fn expect_receiver_transfer(
+        &mut self,
+        path: &Path,
+        size: usize,
+        retry: bool,
+    ) -> Result<u64, String> {
+        let restored = std::fs::symlink_metadata(path)
+            .ok()
+            .filter(|meta| meta.is_file())
+            .map_or(0, |meta| meta.len());
+        let mut upload = size as u64;
+        if retry {
+            if restored == 0
+                || restored >= upload
+                || !restored.is_multiple_of(PIECE as u64)
+                || std::fs::read(path).map_err(|_| "missing fixture partial file")?
+                    != payload(0, restored as usize)
+            {
+                return Err("expected an intact partial fixture download".into());
+            }
+            upload -= restored;
+        }
+        self.restored_file_bytes = restored;
+        self.download_file_bytes = restored;
+        self.expected_charge = vtorrent_torrent::incentive::calculate_owed_for_bytes(upload);
+        Ok(upload)
+    }
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -799,7 +831,7 @@ async fn run_receiver(
     cfg: &Config,
     live: Arc<RpcState>,
     store: Arc<BlockStore>,
-    _data_dir: &Path,
+    data_dir: &Path,
     stop: &CancellationToken,
     status: &mut RunStatus,
 ) -> Result<(), String> {
@@ -831,14 +863,13 @@ async fn run_receiver(
     let app_script = script(&app_address)?;
     let live_download = live.download_dir.read().await.clone();
     status.app_download_dir = live_download.display().to_string();
-    let expected_charge = vtorrent_torrent::incentive::calculate_owed_for_bytes(cfg.size as u64);
-    status.expected_charge = expected_charge;
     status.restored_chain_height = live.chain.lock().await.best_height() as u64;
     status.chain_height = status.restored_chain_height;
-    status.restored_file_bytes = std::fs::metadata(live_download.join(FILES[0]))
-        .map(|meta| meta.len())
-        .unwrap_or(0);
-    status.download_file_bytes = status.restored_file_bytes;
+    let expected_download = live_download.join(FILES[0]);
+    let needs_settlement = cfg.scenario == Scenario::Default && cfg.stage == 2;
+    let expected_upload =
+        status.expect_receiver_transfer(&expected_download, cfg.size, needs_settlement)?;
+    let expected_charge = status.expected_charge;
 
     if stop.is_cancelled() {
         return Ok(());
@@ -968,7 +999,6 @@ async fn run_receiver(
                 | Scenario::Queue
                 | Scenario::Crash
         );
-        let needs_settlement = scenario == Scenario::Default && cfg.stage == 2;
         let mut round_done = false;
         let mut verified_since: Option<std::time::Instant> = None;
         let mut invalidated = false;
@@ -980,8 +1010,6 @@ async fn run_receiver(
             .map_err(|_| "fixture info hash invalid".to_string())?
             .try_into()
             .map_err(|_| "fixture info hash length".to_string())?;
-        let expected_download = live_download.join(FILES[0]);
-
         loop {
             if stop.is_cancelled() {
                 break;
@@ -1078,7 +1106,13 @@ async fn run_receiver(
                     .list_sessions()
                     .into_iter()
                     .find(|s| s.metainfo.info_hash == app_info_hash)
-                    .map(|s| (s.id.clone(), s.state, s.bytes_downloaded, s.error.clone()))
+                    .map(|s| {
+                        if let Some(account) = s.incentive_accounts.get(&seed_address) {
+                            status.receipt_observed |= account.peer_epoch.is_some();
+                            status.settled_bytes = account.settled_peer_uploaded;
+                        }
+                        (s.id.clone(), s.state, s.bytes_downloaded, s.error.clone())
+                    })
             };
             if let Some((id, state, bytes, error)) = session {
                 status.receiver_session_id = Some(id.clone());
@@ -1154,6 +1188,12 @@ async fn run_receiver(
                             .filter(|output| output.script_pubkey == seed_script)
                             .map(|output| output.value)
                             .sum();
+                        if status.seed_uploaded_bytes != expected_upload {
+                            return Err(format!(
+                                "fixture seed uploaded {} bytes, expected {expected_upload}",
+                                status.seed_uploaded_bytes
+                            ));
+                        }
                         if paid != expected_charge {
                             return Err(format!(
                                 "fixture payment amount {paid} did not match {expected_charge}"
@@ -1202,9 +1242,12 @@ async fn run_receiver(
                             .and_then(|s| s.incentive_accounts.get(&seed_address).cloned())
                     } {
                         if account.last_confirmed_payment == Some(txid) {
-                            if account.total_paid_satoshis != expected_charge
+                            if account.peer_epoch.is_none()
+                                || account.settled_peer_uploaded != expected_upload
+                                || account.total_paid_satoshis != expected_charge
                                 || account.unpaid_satoshis != 0
                                 || account.pending_payment.is_some()
+                                || account.payment_in_flight
                             {
                                 return Err(format!(
                                 "fixture settlement account mismatch: paid={} unpaid={} pending={}",
@@ -1215,23 +1258,20 @@ async fn run_receiver(
                             }
                             status.settlement_txid = Some(hex::encode(txid));
                             status.settlement_confirmed = true;
-                            status.ledger_emitted_total =
-                                vtorrent_rpc::incentive::ledger::IncentiveLedger::load(
-                                    &_data_dir.join("incentive-ledger.json"),
-                                )
-                                .map(|ledger| ledger.emitted_total)
-                                .unwrap_or(0);
                         }
                     }
                 }
             }
-            if needs_settlement && status.settlement_confirmed {
+            if scenario == Scenario::Default
+                && (status.receiver_state.as_deref() == Some("paused")
+                    || status.settlement_confirmed)
+            {
                 status.ledger_emitted_total =
                     vtorrent_rpc::incentive::ledger::IncentiveLedger::load(
-                        &_data_dir.join("incentive-ledger.json"),
+                        &data_dir.join("incentive-ledger.json"),
                     )
-                    .map(|ledger| ledger.emitted_total)
-                    .unwrap_or(status.ledger_emitted_total);
+                    .map_err(|_| "could not read the fixture incentive ledger")?
+                    .emitted_total;
             }
             if status.receiver_seeding
                 && status.receiver_exact
@@ -2261,6 +2301,42 @@ async fn accept_block(state: &RpcState, store: &BlockStore, block: &Block) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receiver_retry_excludes_verified_pieces_from_settlement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILES[0]);
+        let mut status = RunStatus::default();
+        for (restored, upload, charge) in [
+            (0, 524_288, 24_414),
+            (16_384, 507_904, 23_651),
+            (49_152, 475_136, 22_125),
+        ] {
+            std::fs::write(&path, payload(0, restored)).unwrap();
+            let actual = status
+                .expect_receiver_transfer(&path, DEFAULT_SIZE, restored > 0)
+                .unwrap();
+            assert_eq!(status.restored_file_bytes, restored as u64);
+            assert_eq!(actual, upload);
+            assert_eq!(status.expected_charge, charge);
+        }
+    }
+
+    #[test]
+    fn receiver_retry_rejects_missing_corrupt_or_incomplete_pieces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILES[0]);
+        let retry = || RunStatus::default().expect_receiver_transfer(&path, DEFAULT_SIZE, true);
+        assert!(retry().is_err());
+        for bytes in [
+            vec![0; PIECE],
+            payload(0, PIECE + 1),
+            payload(0, DEFAULT_SIZE),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(retry().is_err());
+        }
+    }
 
     #[tokio::test]
     async fn recovery_cannot_replace_a_missing_or_corrupt_publisher_file() {

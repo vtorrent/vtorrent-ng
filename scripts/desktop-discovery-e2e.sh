@@ -234,18 +234,31 @@ PY
 
 receiver_home="$STATE/receiver-home"
 mkdir -m 700 "$receiver_home"
-start_stage receiver-1 desktop-discovery-receiver.spec.js receiver 1 32768 4444 \
+# The metadata budget must fit both 809-byte records before the first piece stalls the seed.
+start_stage receiver-1 desktop-discovery-receiver.spec.js receiver 1 1024 4444 \
     "$receiver_home" "$STATE/fixture-receiver-1"
-python3 - "$STATE/fixture-receiver-1/status.json" <<'PY'
-import json, sys
+python3 -I - "$STATE/fixture-receiver-1/status.json" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
 with open(sys.argv[1]) as f:
     status = json.load(f)
 assert status['phase'] == 'active', status
 assert status['receiverState'] == 'paused', status
-assert status['receiverBytes'] > 0, status
+assert status['receiverBytes'] == status['seedUploadedBytes'] == status['downloadFileBytes'] == 16384, status
 assert status['sessionCount'] == 1, status
-assert status['expectedCharge'] == 24414, status
-assert 0 < status['downloadFileBytes'] < status['listings'][0]['size'], status
+assert not status['receiptObserved'] and not status['settlementTxid'] and not status['settlementConfirmed'], status
+assert status['settledBytes'] == status['ledgerEmittedTotal'] == 0, status
+listing = status['listings'][0]
+assert status['expectedCharge'] == 24414 and listing['size'] == 524288, status
+downloads = Path(sys.argv[1]).parents[1] / 'receiver-home/.vtorrent/testnet/downloads'
+assert downloads == Path(status['appDownloadDir'])
+partial = downloads / 'desktop-discovery-one.bin'
+assert partial.resolve() == partial and partial.is_file()
+assert hashlib.sha256(partial.read_bytes()).hexdigest() == '826e40c8c04af9c820cfb5f579234b0c8b83da955bc485ab54624bc74c3cf804'
+info = listing['infoHash']
+assert info == '41601dcc2da1dc60ada37e9bed38e03acf77e3e1'
+marker = downloads / f'.vtorrent-torrent-{info}'
+assert marker.resolve() == marker and marker.is_file() and marker.read_bytes() == f'v1:{info}\n'.encode()
 print('receiver stage 1 paused at', status['receiverBytes'], 'bytes')
 PY
 cp -a "$receiver_home" "$STATE/fallback-home"
@@ -265,7 +278,7 @@ chmod 600 "$STATE/fallback-home/.vtorrent/testnet/torrents.json"
 
 start_stage receiver-2 desktop-discovery-receiver.spec.js receiver 2 0 4445 \
     "$receiver_home" "$STATE/fixture-receiver-2"
-python3 - "$STATE/fixture-receiver-1/status.json" "$STATE/fixture-receiver-2/status.json" <<'PY'
+python3 -I - "$STATE/fixture-receiver-1/status.json" "$STATE/fixture-receiver-2/status.json" <<'PY'
 import json, sys
 with open(sys.argv[1]) as f:
     first = json.load(f)
@@ -274,13 +287,16 @@ with open(sys.argv[2]) as f:
 assert status['phase'] == 'complete', status
 assert status['receiverExact'] and status['receiverSeeding'], status
 assert status['settlementConfirmed'] and status['settlementTxid'], status
-assert status['expectedCharge'] == 24414, status
-assert status['ledgerEmittedTotal'] == status['expectedCharge'], status
+assert status['listings'][0]['infoHash'] == first['listings'][0]['infoHash'], status
+assert status['receiverBytes'] == status['downloadFileBytes'] == status['listings'][0]['size'] == 524288, status
+assert status['restoredFileBytes'] == first['downloadFileBytes'] == 16384, status
+served = status['receiverBytes'] - status['restoredFileBytes']
+assert status['receiptObserved'] and status['settledBytes'] == status['seedUploadedBytes'] == served == 507904, status
+assert status['ledgerEmittedTotal'] == status['expectedCharge'] == served * 50000000 // (1 << 30) == 23651, status
 assert status['sessionCount'] == 1, status
 assert status['inboundSeeding'], status
 assert status['restoredChainHeight'] == first['chainHeight'], (first, status)
-assert status['restoredFileBytes'] >= first['downloadFileBytes'] and status['restoredFileBytes'] > 0, (first, status)
-print('receiver stage 2 settled', status['settlementTxid'], 'ledger', status['ledgerEmittedTotal'])
+print('receiver stage 2 settled', status['settlementTxid'], 'ledger', status['ledgerEmittedTotal'], 'served', served)
 PY
 
 start_stage receiver-fallback desktop-discovery-fallback.spec.js receiver 2 0 4447 \

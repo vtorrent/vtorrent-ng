@@ -501,10 +501,12 @@ claim more than the shipped code.
   loopback-only namespace. It requires an owner-only fixture config, no
   default route and no bootstrap or DHT traffic. The receiver journey creates
   a wallet, enables opt-in discovery and inbound seeding, waits for verified
-  metadata, starts a throttled download, pauses it, restarts the same profile
-  while checking the chain tip and partial file survived, retries the paused
-  session with fresh evidence, verifies the exact file and reseeding, and
-  confirms the exact 24,414-base-unit incentive settlement. The
+  metadata, and pauses a throttled download after one verified 16,384-byte
+  piece, before the first receipt. It checks ownership and the piece contents,
+  reopens the same profile, checks the restored chain height and partial file,
+  and retries with fresh evidence. The receiver verifies the complete file and
+  starts seeding. The proof checks that the new upload and signed receipt cover
+  the remaining 507,904 bytes and that the ledger records 23,651 base units. The
   publisher journey uses the packaged UI to announce a trackerless public seed,
   enable sharing and per-seed consent, serve a synthetic receiver and verify
   exact bytes and reseeding. Additional packaged resilience journeys cover
