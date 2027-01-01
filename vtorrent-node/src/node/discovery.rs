@@ -351,6 +351,33 @@ impl Node {
         self.install_discovery(overlay, events)
     }
 
+    #[cfg(feature = "discovery-lab")]
+    pub async fn start_discovery_loopback_for_test(
+        &mut self,
+        socket: UdpSocket,
+        key: PathBuf,
+    ) -> Result<()> {
+        ensure!(
+            self.discovery.is_some()
+                && self.overlay.is_none()
+                && self.config.testnet
+                && !self.config.public_testnet
+                && self.config.isolated
+                && !self.config.bootstrap_enabled
+                && !self.config.use_dht
+                && self.config.extra_seeds.is_empty(),
+            "expected isolated testnet fixture"
+        );
+        let (overlay, events) = match Overlay::start_loopback_for_test(socket, key).await {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.discovery.as_ref().unwrap().status.send_replace(None);
+                return Err(e.into());
+            }
+        };
+        self.install_discovery(overlay, events)
+    }
+
     fn install_discovery(
         &mut self,
         overlay: Overlay,
@@ -419,6 +446,36 @@ mod tests {
         assert!(status.has_changed().unwrap());
         assert!(status.borrow_and_update().is_none());
         assert!(n.overlay.is_none());
+    }
+
+    #[tokio::test]
+    async fn loopback_transport_exchanges_frames_between_enrolled_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = node();
+        let mut b = node();
+        let (_, wa) = a.enable_discovery();
+        let (mut inbox, wb) = b.enable_discovery();
+        for (node, name) in [(&mut a, "a"), (&mut b, "b")] {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            node.start_discovery_loopback_for_test(socket, dir.path().join(name))
+                .await
+                .unwrap();
+        }
+        let x = wa.borrow().clone().unwrap();
+        let y = wb.borrow().clone().unwrap();
+        assert!(x.connect(y.id(), y.local_addr()).await.is_err());
+        x.enroll(&y).unwrap();
+        let link = x.connect(y.id(), y.local_addr()).await.unwrap();
+        assert_eq!(x.observed(link), Some(y.local_addr()));
+        x.send(link, b"LAB1x").await.unwrap();
+        let (reverse, payload) = timeout(Duration::from_secs(2), inbox.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(payload, b"LAB1x");
+        assert_eq!(Some(reverse), y.link(x.id()));
+        a.stop_discovery_fixture().await;
+        b.stop_discovery_fixture().await;
     }
 
     #[tokio::test]

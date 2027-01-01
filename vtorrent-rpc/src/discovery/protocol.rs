@@ -19,6 +19,8 @@ pub(crate) enum Message {
     Candidate(Identity, SocketAddr),
     Challenge([u8; 16]),
     Confirm([u8; 16], u16),
+    Recheck,
+    Allow([u8; 16], u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +82,31 @@ impl Pending {
     pub fn matches(&self, now: Instant, link: Link, frame: Frame) -> bool {
         self.link == link && self.request == frame.request && now < self.until
     }
+}
+
+#[test]
+fn recheck_and_allow_round_trip_and_limits() {
+    let request = Request {
+        listing: [7; 32],
+        nonce: [8; 16],
+    };
+    for message in [Message::Recheck, Message::Allow([9; 16], 4242)] {
+        let frame = Frame { request, message };
+        let mut bytes = frame.encode();
+        assert_eq!(Frame::decode(&bytes), Some(frame));
+        bytes.push(0);
+        assert!(Frame::decode(&bytes).is_none());
+        bytes.pop();
+        bytes.resize(513, 0);
+        assert!(Frame::decode(&bytes).is_none());
+    }
+    let frame = Frame {
+        request,
+        message: Message::Allow([9; 16], 4242),
+    };
+    let mut changed = frame;
+    changed.request.nonce[0] ^= 1;
+    assert_ne!(Frame::decode(&frame.encode()), Some(changed));
 }
 
 #[test]

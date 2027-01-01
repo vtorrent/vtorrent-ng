@@ -101,6 +101,8 @@ pub(crate) mod batches;
 pub mod coordinator;
 #[cfg(target_os = "linux")]
 mod fixture;
+#[cfg(all(feature = "discovery-lab", target_os = "linux"))]
+pub mod peer;
 #[cfg(not(target_os = "linux"))]
 mod fixture {
     use super::*;
