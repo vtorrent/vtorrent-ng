@@ -30,7 +30,7 @@ const FAILED: &str = "Discovery exchange failed";
 async fn control_deadline_excludes_admission_wait() {
     let lock = AsyncMutex::new(());
     let guard = lock.lock().await;
-    let work = admitted(&lock, |_| {
+    let work = admitted(&lock, |_, _| {
         Box::pin(async {
             sleep(Duration::from_secs(4)).await;
             Ok(())
@@ -44,6 +44,21 @@ async fn control_deadline_excludes_admission_wait() {
         work
     );
     assert!(result.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn introduction_cannot_complete_at_or_after_the_deadline() {
+    for millis in [4999, 5000, 5001] {
+        let approved = AsyncMutex::new(false);
+        let result = admitted(&approved, |mut guard, _| async move {
+            sleep(Duration::from_millis(millis)).await;
+            *guard = true;
+            Ok(())
+        })
+        .await;
+        assert_eq!(result.is_ok(), millis < 5000, "completed after {millis} ms");
+        assert_eq!(*approved.try_lock().unwrap(), millis < 5000);
+    }
 }
 
 #[test]
@@ -169,14 +184,17 @@ fn finite_defaults_and_assembly_window_limit_complete_records() {
     assert_eq!(budget, 0);
 }
 
-async fn admitted<'a, T, R, F: std::future::Future<Output = Result<R, String>>>(
+pub(super) async fn admitted<'a, T, R, F: std::future::Future<Output = Result<R, String>>>(
     lock: &'a AsyncMutex<T>,
-    work: impl FnOnce(tokio::sync::MutexGuard<'a, T>) -> F,
+    work: impl FnOnce(tokio::sync::MutexGuard<'a, T>, Instant) -> F,
 ) -> Result<R, String> {
     let guard = lock.lock().await;
-    timeout(WINDOW, work(guard))
-        .await
-        .map_err(|_| "Introduction timed out")?
+    let until = Instant::now() + WINDOW;
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(until) => Err("Introduction timed out".into()),
+        result = work(guard, until) => result,
+    }
 }
 
 async fn while_consented<T>(
@@ -346,6 +364,7 @@ impl RemoteFixture {
         &self,
         state: &AppState,
         session: &str,
+        introduction: [u8; 16],
         grant: Grant,
         key: Key,
         seed_id: [u8; 32],
@@ -385,6 +404,7 @@ impl RemoteFixture {
         let request = agent::CoordinatorRequest::Eligibility {
             role: self.role,
             session: session.to_owned(),
+            introduction,
             grant: agent::GrantDto::from_grant(grant),
             key: agent::KeyDto::from_key(key),
             seed_id: hex::encode(seed_id),
@@ -419,13 +439,15 @@ impl RemoteFixture {
         if stop.is_cancelled() {
             return Err(STALE.into());
         }
-        let (seed_id, seed_udp_addr, seed_tcp_addr, hash) = match reply {
+        let (introduction, seed_id, seed_udp_addr, seed_tcp_addr, hash) = match reply {
             agent::CoordinatorReply::Introduction {
+                introduction,
                 seed_id,
                 seed_udp_addr,
                 seed_tcp_addr,
                 hash,
             } => (
+                introduction,
                 agent::parse_identity(&seed_id)?,
                 agent::parse_addr(&seed_udp_addr)?,
                 agent::parse_addr(&seed_tcp_addr)?,
@@ -487,6 +509,7 @@ impl RemoteFixture {
                     .eligible(
                         &state,
                         &session,
+                        introduction,
                         grant,
                         key,
                         seed_id,
@@ -890,8 +913,7 @@ impl Network {
         grant: Grant,
         stop: CancellationToken,
     ) -> Result<DiscoveryPeer, String> {
-        admitted(&self.mesh, |mut m| async move {
-            let until = Instant::now() + WINDOW;
+        admitted(&self.mesh, |mut m, until| async move {
             let versions = self.generations();
             self.check(grant, versions).await?;
             let [seed, relay, down] = m.peers.each_ref().map(|p| p.io.clone());
@@ -990,6 +1012,9 @@ impl Network {
                     return Err(FAILED.into());
                 }
                 self.check(grant, versions).await?;
+                if Instant::now() >= until {
+                    return Err(FAILED.into());
+                }
                 Ok(direct)
             })
             .await?;

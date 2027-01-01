@@ -539,13 +539,44 @@ claim more than the shipped code.
   packaged app and coordinator. A second packaged pair proves that per-seed
   withdrawal in the publisher app cancels a pending pre-grant cross-process
   metadata round while the receiver process fails closed without verified
-  evidence or a session; it does not exercise revocation of an already-granted
-  in-flight transfer. This is an
-  injected fixture topology inside a private namespace, not production peer
-  negotiation, NAT reachability, public testnet discovery or installed-client
-  acceptance on other operating systems. The
+  evidence or a session. The
   [multi-process design](superpowers/specs/2026-12-31-multiprocess-discovery-design.md)
   describes the boundaries.
+- **Withdrawal and interrupted downloads**: `scripts/desktop-discovery-multiprocess.sh --resilience`
+  runs five cases. An optional final argument selects `consent`, `publisher`,
+  `receiver`, `lock`, or `coordinator`. The launcher uses a private PID
+  namespace and counts TCP SYNs to the seed on the isolated loopback interface.
+  It also checks the files and incentive ledger.
+  The `consent` case withdraws sharing after the candidate reply, after direct
+  confirmation, before plaintext fallback, and between metadata and payload
+  connections. Each attempt pauses. Sharing the same seed again leaves the
+  old approval invalid. **Try again** starts a new introduction. Withdrawal
+  during an established payload connection permits that connection to finish.
+  The full 524,288 bytes cost 24,414 base units.
+
+  Each interruption occurs after one verified 16,384-byte piece, before a
+  signed receipt. The launcher kills the publisher, receiver, or coordinator
+  in separate cases. The `lock` case locks and reopens the receiver wallet.
+  With the coordinator down, the receiver cancels the transfer and checks that
+  a retry fails without another connection. Recovery reopens the same profiles
+  and replays the original three blocks into a fresh middle node. The publisher
+  verifies its original file before registering the seed again. The receiver
+  restores one paused download. Both users must opt in again. The receiver
+  needs fresh verified metadata and an explicit retry before transfer resumes.
+  Even when a hard kill leaves only a magnet and no resume checkpoint, the
+  receiver verifies the owned piece after fetching the metadata over BEP-9.
+  The publisher serves 507,904 more bytes. The proof checks reseeding, one
+  payment of 23,651 base units, six confirmations, and two separate settlement
+  retries that leave the ledger unchanged.
+
+  To exercise the connection counter, child cleanup, partial file, and payment
+  checks without launching the desktops, run
+  `unshare -Urnpf --mount-proc --kill-child python3 -I scripts/tests/test_discovery_resilience.py`.
+
+  These [recovery cases](superpowers/specs/2027-01-01-multiprocess-discovery-resilience-design.md)
+  use a trusted coordinator and private Unix sockets on Linux. They exclude
+  crashes during payment submission, production peer negotiation, NAT traversal,
+  public testnet discovery, and installed clients on other operating systems.
 - **Public metadata experiment**: `scripts/test-torrent-discovery.sh --batches`
   runs the [batch design](superpowers/specs/2026-12-31-public-metadata-batches-design.md)
   in an isolated Linux namespace. A consenting seed sends two public `info`

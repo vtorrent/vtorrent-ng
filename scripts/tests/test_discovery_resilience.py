@@ -1,0 +1,144 @@
+"""Negative controls for the isolated Linux discovery launcher."""
+
+import json
+import os
+from pathlib import Path
+import runpy
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+ISOLATED = sys.platform == 'linux' and os.getpid() == 1 and __debug__
+COMMAND = 'unshare -Urnpf --mount-proc --kill-child python3 -I scripts/tests/test_discovery_resilience.py'
+
+
+@unittest.skipUnless(ISOLATED, COMMAND)
+class Controls(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        assert list(Path('/proc').glob('[0-9]*')) == [Path('/proc/1')]
+        assert socket.if_nameindex() == [(1, 'lo')]
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.folder = Path(temp.name)
+        env = {f'VTORRENT_E2E_{key}': temp.name for key in ('APP', 'COORDINATOR', 'STATE', 'SOCKDIR')}
+        with patch.dict(os.environ, env, VTORRENT_E2E_ROOT=str(ROOT)):
+            cls.fixture = SimpleNamespace(**runpy.run_path(str(ROOT / 'scripts/discovery_resilience.py')))
+        subprocess.run(['ip', 'link', 'set', 'lo', 'up'], check=True)
+        subprocess.run(['ip', 'addr', 'add', cls.fixture.IP + '/32', 'dev', 'lo'], check=True)
+
+    def test_dead_driver_with_a_live_descendant(self):
+        stage = self.fixture.Stage('publisher')
+        pidfile = stage.folder / 'pid'
+        stage.launch('driver', [sys.executable, '-I', '-c', '''
+import os, signal, sys
+from pathlib import Path
+child = os.fork()
+if child == 0:
+    signal.pause()
+    os._exit(0)
+Path(sys.argv[1]).write_text(str(child))
+''', str(pidfile)])
+        self.assertEqual(stage.processes['driver'].wait(timeout=3), 0)
+        child = int(pidfile.read_text())
+        exe = Path('/proc') / str(child) / 'exe'
+        self.assertTrue(exe.exists())
+        stage.cleanup()
+        self.assertFalse(exe.exists(), 'driver exited, but its child survived cleanup')
+
+    def test_tcp_observer_counts_only_the_seed_connections(self):
+        with self.fixture.Connections() as traffic, socket.socket() as server, socket.socket() as local:
+            local.bind(('127.0.0.1', 0))
+            local.listen()
+            server.bind((self.fixture.IP, 0))
+            server.listen()
+            address = server.getsockname()
+            with socket.create_connection(local.getsockname()), local.accept()[0]:
+                traffic.verify(0, address[1])
+            for i in range(1, 5):
+                source = ('127.0.0.1', 0) if i == 4 else None
+                with socket.create_connection(address, source_address=source) as client, server.accept()[0] as remote:
+                    client.sendall(b'data')
+                    self.assertEqual(remote.recv(4), b'data')
+                traffic.verify(i, address[1])
+            with self.assertRaises(AssertionError):
+                traffic.verify(3, address[1])
+            with self.assertRaises(AssertionError):
+                traffic.verify(4, address[1] + 1)
+
+    def test_no_connection_check_cannot_miss_a_queued_syn(self):
+        resume = threading.Event()
+
+        class DelayedReader(self.fixture.Connections):
+            def observe(self):
+                resume.wait(5)
+                super().observe()
+
+        with DelayedReader() as traffic, socket.socket() as server:
+            try:
+                server.bind((self.fixture.IP, 0))
+                server.listen()
+                address = server.getsockname()
+                with socket.create_connection(address), server.accept()[0]:
+                    with self.assertRaises(AssertionError):
+                        traffic.verify(0, address[1])
+                    traffic.verify(1, address[1])
+            finally:
+                resume.set()
+
+    def test_disk_rejects_a_payment_intent_or_pending_debt(self):
+        home = self.folder / 'home'
+        folder = home / '.vtorrent/testnet'
+        folder.mkdir(parents=True)
+        sessions = [dict(discover_origin=False, source_type='file')]
+        (folder / 'torrents.json').write_text(json.dumps(dict(sessions=sessions)))
+        ledger = folder / 'incentive-ledger.json'
+        intents = folder / 'incentive-payment-intents.json'
+        debt = dict(unpaid_satoshis=0, pending_txid=None, pending_satoshis=0,
+                    payment_in_flight=False, review_required=False)
+
+        def save(**changes):
+            book = dict(emitted_total=23651, reservations={}, debts=[{**debt, **changes}])
+            ledger.write_text(json.dumps(book))
+
+        save()
+        intents.write_text('[]')
+        self.assertEqual(self.fixture.check_disk(home, 23651), 'file')
+        intents.write_text('[{"amount_satoshis": 23651}]')
+        with self.assertRaises(AssertionError):
+            self.fixture.check_disk(home, 23651)
+        intents.write_text('[]')
+        for changes in [dict(review_required=True), dict(pending_satoshis=23651), dict(payment_in_flight=True)]:
+            save(**changes)
+            with self.assertRaises(AssertionError):
+                self.fixture.check_disk(home, 23651)
+
+    def test_partial_must_be_owned_and_match_exactly_one_piece(self):
+        folder = self.folder / 'partial'
+        folder.mkdir()
+        target = folder / self.fixture.NAME
+        info_hash = '41601dcc2da1dc60ada37e9bed38e03acf77e3e1'
+        marker = folder / ('.vtorrent-torrent-' + info_hash)
+        piece = self.fixture.EXPECTED[:16384]
+        target.write_bytes(piece)
+        with self.assertRaises(FileNotFoundError):
+            self.fixture.check_partial(folder)
+        marker.write_text('v1:' + info_hash + '\n')
+        self.assertEqual(self.fixture.check_partial(folder)['sha256'],
+                         '826e40c8c04af9c820cfb5f579234b0c8b83da955bc485ab54624bc74c3cf804')
+        for data in (b'', bytes(16384), piece[:-1], self.fixture.EXPECTED[:32768], piece + bytes([3]) * 16384):
+            target.write_bytes(data)
+            with self.assertRaises(AssertionError):
+                self.fixture.check_partial(folder)
+
+
+if __name__ == '__main__':
+    if not ISOLATED:
+        raise SystemExit(COMMAND)
+    unittest.main(verbosity=2)

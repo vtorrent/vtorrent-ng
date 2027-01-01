@@ -5,6 +5,11 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 umask 077
+if [[ $# -gt 2 || ($# -ge 1 && $1 != --resilience) ||
+      ($# -eq 2 && ! $2 =~ ^(consent|publisher|receiver|lock|coordinator)$) ]]; then
+    echo 'usage: desktop-discovery-multiprocess.sh [--resilience [consent|publisher|receiver|lock|coordinator]]' >&2
+    exit 2
+fi
 export PATH="$HOME/.install-action/bin:$PATH"
 export TMPDIR="$PWD/target/test-tmp" TMP="$PWD/target/test-tmp" TEMP="$PWD/target/test-tmp"
 export CARGO_NET_OFFLINE=true CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4 NO_COLOR=1
@@ -229,6 +234,12 @@ cleanup_inner() {
     fi
 }
 trap cleanup_inner EXIT
+
+if [[ ${1:-} == --resilience ]]; then
+    shift
+    unshare --pid --fork --mount-proc --kill-child python3 -I -u "$ROOT/scripts/discovery_resilience.py" "$@"
+    exit 0
+fi
 
 MP="$STATE/mp"
 mkdir -p -m 700 "$MP" "$MP/coord" "$MP/fixture-publisher" "$MP/fixture-receiver"
@@ -699,4 +710,4 @@ fi
 echo "desktop multi-process discovery proof passed"
 INNER
 
-unshare -Urn bash "$state/inside.sh"
+unshare -Urn bash "$state/inside.sh" "$@"

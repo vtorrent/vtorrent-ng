@@ -175,6 +175,9 @@ pub struct IncentiveAccountDto {
     pub total_paid_satoshis: u64,
     pub unpaid_satoshis: u64,
     pub pending_payment: bool,
+    pub payment_in_flight: bool,
+    pub receipt_observed: bool,
+    pub settled_bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -220,6 +223,7 @@ pub struct Snapshot {
     pub download_file_bytes: u64,
     pub inbound_seeding: bool,
     pub ledger_emitted_total: u64,
+    pub retry_queue: usize,
     pub listing: Option<PublisherListingDto>,
     pub error: Option<String>,
 }
@@ -232,6 +236,30 @@ pub struct PublisherListingDto {
     pub size: u64,
     pub expected_sha256: String,
     pub session_id: String,
+}
+
+pub const LISTING_HEIGHT: u32 = 3;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(try_from = "u32")]
+pub struct ReplayHeight(u32);
+
+impl TryFrom<u32> for ReplayHeight {
+    type Error = &'static str;
+
+    fn try_from(height: u32) -> Result<Self, Self::Error> {
+        if (1..=LISTING_HEIGHT).contains(&height) {
+            Ok(Self(height))
+        } else {
+            Err("invalid fixture replay height")
+        }
+    }
+}
+
+impl ReplayHeight {
+    pub fn get(self) -> u32 {
+        self.0
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -252,6 +280,9 @@ pub enum Request {
     },
     AcceptBlock {
         block: String,
+    },
+    ReplayBlock {
+        height: ReplayHeight,
     },
     PreparePublisherTorrent {
         name: String,
@@ -308,7 +339,7 @@ pub enum Request {
         now: u64,
     },
     RetrySettlement {
-        info_hash: String,
+        session: String,
     },
     CanonicalHas {
         key: KeyDto,
@@ -375,6 +406,7 @@ pub enum CoordinatorRequest {
     Eligibility {
         role: Role,
         session: String,
+        introduction: [u8; 16],
         grant: GrantDto,
         key: KeyDto,
         seed_id: String,
@@ -392,6 +424,7 @@ pub enum CoordinatorRequest {
 )]
 pub enum CoordinatorReply {
     Introduction {
+        introduction: [u8; 16],
         seed_id: String,
         seed_udp_addr: String,
         seed_tcp_addr: String,
@@ -518,6 +551,7 @@ mod tests {
         let request = CoordinatorRequest::Eligibility {
             role: Role::Receiver,
             session: "session".into(),
+            introduction: [1; 16],
             grant: GrantDto::from_grant(Grant::from_parts(key(), 100, 7)),
             key: KeyDto::from_key(key()),
             seed_id: "00".repeat(32),
@@ -528,6 +562,7 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
         assert!(matches!(decoded, CoordinatorRequest::Eligibility { .. }));
         let reply = CoordinatorReply::Introduction {
+            introduction: [1; 16],
             seed_id: "00".repeat(32),
             seed_udp_addr: "9.9.9.9:1".into(),
             seed_tcp_addr: "9.9.9.9:2".into(),
@@ -536,6 +571,42 @@ mod tests {
         let decoded: CoordinatorReply =
             serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
         assert!(matches!(decoded, CoordinatorReply::Introduction { .. }));
+    }
+
+    #[test]
+    fn fixture_retry_must_target_a_live_session_instead_of_an_arbitrary_hash() {
+        let by_hash = serde_json::json!({"op": "retrySettlement", "infoHash": "ab".repeat(20)});
+        assert!(serde_json::from_value::<Request>(by_hash).is_err());
+        let request = serde_json::json!({"op": "retrySettlement", "session": "download"});
+        let retry = serde_json::from_value::<Request>(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(retry).unwrap(), request);
+    }
+
+    #[test]
+    fn eligibility_requires_the_specific_introduction_even_when_the_grant_is_reused() {
+        let mut request = serde_json::json!({
+            "op": "eligibility", "role": "receiver", "session": "download",
+            "grant": GrantDto::from_grant(Grant::from_parts(key(), 100, 7)),
+            "key": KeyDto::from_key(key()), "seedId": "00".repeat(32),
+            "seedUdpAddr": "9.9.9.9:1", "seedTcpAddr": "9.9.9.9:2",
+        });
+        assert!(serde_json::from_value::<CoordinatorRequest>(request.clone()).is_err());
+        request["introduction"] = serde_json::to_value([1u8; 16]).unwrap();
+        let dial = serde_json::from_value::<CoordinatorRequest>(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(dial).unwrap(), request);
+    }
+
+    #[test]
+    fn fixture_replay_only_accepts_original_three_heights() {
+        for height in [0, 1, 2, 3, 4, u32::MAX] {
+            let request = serde_json::json!({"op": "replayBlock", "height": height});
+            let result = serde_json::from_value::<Request>(request.clone());
+            if (1..=3).contains(&height) {
+                assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), request);
+            } else {
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[test]

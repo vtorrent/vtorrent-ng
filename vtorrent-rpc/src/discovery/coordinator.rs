@@ -24,7 +24,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use vtorrent_node::{
-    block::Block,
+    block::{Block, Transaction},
     chain::BlockAcceptance,
     consensus::COIN,
     node::{
@@ -50,12 +50,27 @@ const MIDDLE_SETTINGS: Settings = Settings {
     kib: 8,
 };
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Scenario {
     #[default]
     Default,
     Withdraw,
+    Consent,
+    Interrupt,
+    Recover(Listing),
+}
+
+impl Scenario {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Withdraw => "withdraw",
+            Self::Consent => "consent",
+            Self::Interrupt => "interrupt",
+            Self::Recover(_) => "recover",
+        }
+    }
 }
 
 fn default_size() -> usize {
@@ -266,6 +281,10 @@ struct MultiStatus {
     shared_seeds: usize,
     settlement_txid: Option<String>,
     settlement_confirmed: bool,
+    settlement_confirmations: u32,
+    payment_count: usize,
+    best_hash: String,
+    replayed_blocks: u32,
     ledger_emitted_total: u64,
     expected_charge: u64,
     chain_height: u64,
@@ -302,6 +321,10 @@ struct MultiStatus {
     metadata_round_completed: bool,
     metadata_hops: u8,
     introduction_confirmed: bool,
+    introduction_attempts: u64,
+    introductions: u64,
+    dial_checks: u64,
+    consent_denials: u64,
     direct_link_observed: bool,
     seed_uploaded_bytes: u64,
     receiver_wallet_address: Option<String>,
@@ -454,6 +477,24 @@ impl AgentClient {
             _ => Err(FAILED.into()),
         }
     }
+    async fn replay_block(&self, height: u32) -> Result<Block, String> {
+        let request = AgentRequest::ReplayBlock {
+            height: height.try_into()?,
+        };
+        let AgentResponse::Block {
+            block,
+            height: returned,
+            hash,
+        } = self.call(request).await?
+        else {
+            return Err(FAILED.into());
+        };
+        let block = agent::decode_block(&block)?;
+        if returned != height || hex::encode(block.hash()) != hash {
+            return Err("invalid replayed fixture block".into());
+        }
+        Ok(block)
+    }
     async fn prepare_listing(
         &self,
         name: &str,
@@ -560,10 +601,10 @@ impl AgentClient {
             _ => Err(FAILED.into()),
         }
     }
-    async fn retry_settlement(&self, info_hash: &str) -> Result<(), String> {
+    async fn retry_settlement(&self, session: &str) -> Result<(), String> {
         match self
             .call(AgentRequest::RetrySettlement {
-                info_hash: info_hash.to_owned(),
+                session: session.to_owned(),
             })
             .await?
         {
@@ -593,8 +634,10 @@ struct SetupInfo {
 }
 
 struct IntroRecord {
+    checks: u64,
     versions: [u64; 3],
-    key: Key,
+    grant: Grant,
+    introduction: [u8; 16],
     consent: agent::ConsentDto,
     seed_id: [u8; 32],
     seed_udp: SocketAddr,
@@ -602,8 +645,17 @@ struct IntroRecord {
     receiver_udp: SocketAddr,
 }
 
+impl IntroRecord {
+    fn matches(&self, grant: Grant, introduction: [u8; 16]) -> bool {
+        self.introduction == introduction && self.grant.parts() == grant.parts()
+    }
+}
+
 #[derive(Default)]
 struct Progress {
+    introduction_attempts: u64,
+    dial_checks: u64,
+    consent_denials: u64,
     announced: bool,
     round_attempted: bool,
     round_done: bool,
@@ -1031,7 +1083,6 @@ fn refresh_status(
             if !seed.listing.txid.is_empty() {
                 listing.txid = seed.listing.txid.clone();
                 listing.block_hash = seed.listing.block_hash.clone();
-                listing.block_height = publisher.chain_height as u64;
             }
         }
     }
@@ -1057,12 +1108,152 @@ fn refresh_status(
     status.round_cancelled = inner.progress.round_cancelled;
     (status.metadata_round_completed, status.metadata_hops) = metadata_status(&inner.progress);
     status.introduction_confirmed = inner.intros_completed > 0;
+    status.introduction_attempts = inner.progress.introduction_attempts;
+    status.introductions = inner.intros_completed;
+    status.dial_checks = inner.progress.dial_checks;
+    status.consent_denials = inner.progress.consent_denials;
     status.direct_link_observed = inner.direct_link_observed;
     if let Some(txid) = inner.progress.settlement_txid {
         status.settlement_txid = Some(hex::encode(txid));
     }
     status.settlement_confirmed = inner.progress.settlement_confirmed;
     Ok(())
+}
+
+fn verify_recovery(
+    listing: &Listing,
+    publisher: (u32, &str),
+    receiver: (u32, &str),
+    rows: &[Key],
+) -> Result<Key, String> {
+    if publisher != receiver || publisher != (agent::LISTING_HEIGHT, listing.block_hash.as_str()) {
+        return Err("fixture recovery requires both original three-block tips".into());
+    }
+    rows.iter()
+        .copied()
+        .find(|key| key.listing() == *listing)
+        .ok_or(STALE.into())
+}
+
+async fn consent_wait(
+    dir: &Path,
+    name: &str,
+    until: Instant,
+    stop: &CancellationToken,
+) -> Result<(), String> {
+    let release = dir.join(format!("{name}.release"));
+    if release.try_exists().map_err(|_| FAILED)? || stop.is_cancelled() {
+        return Err(FAILED.into());
+    }
+    std::fs::File::create_new(dir.join(format!("{name}.waiting"))).map_err(|_| FAILED)?;
+    while Instant::now() < until && !stop.is_cancelled() {
+        if release.is_file() {
+            return Ok(());
+        }
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = sleep(Duration::from_millis(20)) => {}
+        }
+    }
+    Err("fixture consent wait timed out or stopped".into())
+}
+
+fn verify_payment(
+    payments: &[(u32, &Transaction)],
+    expected: [u8; 32],
+    script: &[u8],
+    amount: u64,
+) -> Result<(), String> {
+    let [(height, tx)] = payments else {
+        return Err("expected exactly one post-announcement payment".into());
+    };
+    let mut outputs = tx.outputs.iter().filter(|out| out.script_pubkey == script);
+    if *height != agent::LISTING_HEIGHT + 1
+        || tx.txid() != expected
+        || outputs.next().map(|out| out.value) != Some(amount)
+        || outputs.next().is_some()
+    {
+        return Err("unexpected payment block, transaction or recipient amount".into());
+    }
+    Ok(())
+}
+
+impl Coordinator {
+    async fn recover_middle(
+        &self,
+        original: &Listing,
+        publisher: &agent::Snapshot,
+        receiver: &agent::Snapshot,
+    ) -> Result<Key, String> {
+        if !publisher.mempool.is_empty()
+            || !receiver.mempool.is_empty()
+            || receiver.ledger_emitted_total != 0
+            || !matches!(receiver.sessions.as_slice(), [row] if row.state == "paused" && row.info_hash == original.info_hash)
+        {
+            return Err("expected a paused, unpaid Discover session".into());
+        }
+        for height in 1..=agent::LISTING_HEIGHT {
+            let block = self.publisher.replay_block(height).await?;
+            if self.apply_middle_block_async(&block).await? != height {
+                return Err("unexpected fixture replay height".into());
+            }
+        }
+        let key = verify_recovery(
+            original,
+            (publisher.chain_height, &publisher.best_hash),
+            (receiver.chain_height, &receiver.best_hash),
+            &canonical(&self.middle.state).await,
+        )?;
+        if key.size != self.cfg.size as u64
+            || !self.publisher.canonical_has(key).await?
+            || !self.receiver.canonical_has(key).await?
+        {
+            return Err(STALE.into());
+        }
+        Ok(key)
+    }
+
+    async fn verify_settlement(
+        &self,
+        setup: &SetupInfo,
+        status: &mut MultiStatus,
+        txid: [u8; 32],
+        publisher: &agent::Snapshot,
+        receiver: &agent::Snapshot,
+    ) -> Result<(), String> {
+        let script =
+            vtorrent_wallet::tx_builder::output_script_for_address(&setup.publisher_address)
+                .map_err(|e| e.to_string())?;
+        let chain = self.middle.state.chain.lock().await;
+        let tip = chain.best_height();
+        let hash = hex::encode(chain.best_hash().ok_or(FAILED)?);
+        if tip != agent::LISTING_HEIGHT + 6
+            || publisher.best_hash != hash
+            || receiver.best_hash != hash
+            || publisher.chain_height != tip
+            || receiver.chain_height != tip
+            || !publisher.mempool.is_empty()
+            || !receiver.mempool.is_empty()
+        {
+            return Err("fixture settlement tips or mempools disagree".into());
+        }
+        let mut payments = Vec::new();
+        for height in agent::LISTING_HEIGHT + 1..=tip {
+            let block = chain.get_block_at_height(height).ok_or(FAILED)?;
+            payments.extend(
+                block
+                    .transactions
+                    .iter()
+                    .filter(|tx| !tx.is_coinbase())
+                    .map(|tx| (height, tx)),
+            );
+        }
+        verify_payment(&payments, txid, &script, setup.expected_charge)?;
+        status.payment_count = payments.len();
+        status.settlement_confirmations = tip - payments[0].0 + 1;
+        status.best_hash = hash;
+        Ok(())
+    }
 }
 
 async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Result<(), String> {
@@ -1146,22 +1337,47 @@ async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Resul
     let deadline = Instant::now() + Duration::from_secs(5);
     coord.wait_middle_link(&publisher_id, deadline).await?;
     coord.wait_middle_link(&receiver_id, deadline).await?;
-    coord
-        .mine_on(agent::Role::Publisher, &publisher_address, FUNDED, false)
-        .await?;
-    coord
-        .mine_on(
-            agent::Role::Publisher,
-            &receiver_address,
-            RECEIVER_FUNDING,
-            false,
-        )
-        .await?;
+    let served = if let Scenario::Recover(original) = &coord.cfg.scenario {
+        let key = coord
+            .recover_middle(original, &publisher, &receiver)
+            .await?;
+        let mut inner = coord.inner.lock().await;
+        inner.target_key = Some(key);
+        inner.progress.announced = true;
+        status.replayed_blocks = agent::LISTING_HEIGHT;
+        coord.cfg.size - PIECE
+    } else {
+        if publisher.chain_height != 0 || receiver.chain_height != 0 {
+            return Err("expected fresh fixture profiles".into());
+        }
+        coord
+            .mine_on(agent::Role::Publisher, &publisher_address, FUNDED, false)
+            .await?;
+        coord
+            .mine_on(
+                agent::Role::Publisher,
+                &receiver_address,
+                RECEIVER_FUNDING,
+                false,
+            )
+            .await?;
+        coord.cfg.size
+    };
     let listing = coord
         .publisher
         .prepare_listing(FILE_NAME, coord.cfg.size)
         .await?;
     let publisher_snapshot = coord.publisher.snapshot(Some(FILE_NAME.into())).await?;
+    if let Scenario::Recover(original) = &coord.cfg.scenario {
+        if listing.info_hash != original.info_hash
+            || !publisher_snapshot
+                .seeds
+                .iter()
+                .any(|seed| seed.listing == *original && !seed.enabled)
+        {
+            return Err("original fixture seed unavailable".into());
+        }
+    }
     let publisher_tcp = agent::parse_addr(
         publisher_snapshot
             .tcp_addr
@@ -1171,8 +1387,7 @@ async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Resul
     if publisher_tcp.ip() != IP || publisher_tcp.port() == 0 {
         return Err("publisher seeder must bind the fixture namespace address".into());
     }
-    let expected_charge =
-        vtorrent_torrent::incentive::calculate_owed_for_bytes(coord.cfg.size as u64);
+    let expected_charge = vtorrent_torrent::incentive::calculate_owed_for_bytes(served as u64);
     let setup = Arc::new(SetupInfo {
         publisher_id,
         publisher_udp,
@@ -1186,7 +1401,6 @@ async fn setup_and_ready(coord: &Coordinator, status: &mut MultiStatus) -> Resul
     });
     *coord.setup.lock().unwrap_or_else(|e| e.into_inner()) = Some(setup.clone());
     status.phase = "ready".into();
-    status.scenario = format!("{:?}", coord.cfg.scenario).to_lowercase();
     status.expected_file = Some(listing.name.clone());
     status.expected_sha256 = Some(listing.expected_sha256.clone());
     status.seed_session_id = Some(listing.session_id.clone());
@@ -1357,6 +1571,15 @@ async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<
         let (publisher, receiver) = match coord.snapshot_pair(Some(FILE_NAME.to_string())).await {
             Ok(pair) => pair,
             Err(error) => {
+                if coord.cfg.scenario == Scenario::Interrupt
+                    && status.receiver_bytes == PIECE as u64
+                    && status.seed_uploaded_bytes == PIECE as u64
+                    && status.ledger_emitted_total == 0
+                    && status.settlement_txid.is_none()
+                {
+                    status.phase = "interrupted".into();
+                    return write_status(&coord.cfg, status);
+                }
                 if inner.progress.settlement_confirmed
                     || (coord.cfg.scenario == Scenario::Withdraw && status.withdrawal_verified)
                 {
@@ -1367,6 +1590,12 @@ async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<
         };
         refresh_status(status, coord, &inner, &publisher, &receiver, &setup)?;
         if !publisher.mempool.is_empty() {
+            if inner.progress.announced
+                || publisher.chain_height != agent::LISTING_HEIGHT - 1
+                || publisher.mempool.len() != 1
+            {
+                return Err("unexpected publisher transaction".into());
+            }
             coord
                 .mine_on(agent::Role::Publisher, &setup.publisher_address, COIN, true)
                 .await?;
@@ -1461,13 +1690,11 @@ async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<
                 .sessions
                 .iter()
                 .find(|session| session.info_hash == setup.listing.info_hash);
-            let ready = status.receiver_exact && matching.is_some_and(|session| session.seeding);
-            if ready {
+            if let Some(session) =
+                matching.filter(|session| status.receiver_exact && session.seeding)
+            {
                 if !inner.progress.settlement_requested {
-                    coord
-                        .receiver
-                        .retry_settlement(&setup.listing.info_hash)
-                        .await?;
+                    coord.receiver.retry_settlement(&session.id).await?;
                     inner.progress.settlement_requested = true;
                 }
                 if inner.progress.settlement_txid.is_none() && inner.progress.settlement_blocks == 0
@@ -1521,17 +1748,20 @@ async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<
                         .await?;
                     inner.progress.settlement_blocks += 1;
                 }
-                if let (Some(txid), Some(session)) = (inner.progress.settlement_txid, matching) {
+                if let Some(txid) = inner.progress.settlement_txid {
                     let expected_txid = hex::encode(txid);
                     if let Some(account) = session
                         .incentive_accounts
                         .iter()
                         .find(|account| account.address == setup.publisher_address)
                     {
-                        if account.last_confirmed_payment.as_deref() == Some(&expected_txid) {
+                        if account.last_confirmed_payment.as_deref() == Some(&expected_txid)
+                            && receiver.ledger_emitted_total == setup.expected_charge
+                        {
                             if account.total_paid_satoshis != setup.expected_charge
                                 || account.unpaid_satoshis != 0
                                 || account.pending_payment
+                                || account.payment_in_flight
                             {
                                 return Err(format!(
                                     "fixture settlement account mismatch: paid={} unpaid={} pending={}",
@@ -1540,6 +1770,9 @@ async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<
                                     account.pending_payment
                                 ));
                             }
+                            coord
+                                .verify_settlement(&setup, status, txid, &publisher, &receiver)
+                                .await?;
                             inner.progress.settlement_confirmed = true;
                             status.settlement_confirmed = true;
                             status.settlement_txid = Some(expected_txid);
@@ -1571,7 +1804,7 @@ async fn monitor_inner(coord: &Coordinator, status: &mut MultiStatus) -> Result<
 
 async fn monitor(coord: Arc<Coordinator>) -> Result<(), String> {
     let mut status = MultiStatus {
-        scenario: format!("{:?}", coord.cfg.scenario).to_lowercase(),
+        scenario: coord.cfg.scenario.name().into(),
         coordinator_pid: process::id(),
         ..Default::default()
     };
@@ -1616,6 +1849,16 @@ async fn control(
 }
 
 impl Coordinator {
+    async fn wait_for_consent_action(&self, point: &str, until: Instant) -> Result<(), String> {
+        consent_wait(
+            self.cfg.status.parent().ok_or(FAILED)?,
+            point,
+            until,
+            &self.stop,
+        )
+        .await
+    }
+
     async fn check_enabled(&self, versions: [u64; 3]) -> Result<bool, String> {
         let (publisher, receiver) = self.snapshot_pair(Some(FILE_NAME.to_string())).await?;
         Ok(self.enabled(&publisher, &receiver, versions).await)
@@ -1626,13 +1869,19 @@ impl Coordinator {
         role: agent::Role,
         session: &str,
         grant: Grant,
+        until: Instant,
     ) -> Result<agent::CoordinatorReply, String> {
         if role != agent::Role::Receiver || self.stop.is_cancelled() {
             return Err(OFF.into());
         }
         let setup = self.setup().ok_or(OFF)?;
         let key = grant.key;
-        if setup.listing.info_hash != hex::encode(key.hash) || setup.listing.size != key.size {
+        inner.progress.introduction_attempts += 1;
+        inner.intros.remove(session);
+        if inner.target_key != Some(key)
+            || setup.listing.info_hash != hex::encode(key.hash)
+            || setup.listing.size != key.size
+        {
             return Err(STALE.into());
         }
         let (publisher, receiver) = self.snapshot_pair(Some(FILE_NAME.to_string())).await?;
@@ -1647,7 +1896,6 @@ impl Coordinator {
         self.receiver
             .receiver_check(grant, receiver.generation, session)
             .await?;
-        let until = Instant::now() + WINDOW;
         let key_dto = agent::KeyDto::from_key(key);
         let request = Request {
             listing: key.tx,
@@ -1697,10 +1945,18 @@ impl Coordinator {
         if control(self, 1, 2, frame(offer), until).await? != candidate {
             return Err(FAILED.into());
         }
+        if self.cfg.scenario == Scenario::Consent && inner.progress.introduction_attempts == 1 {
+            self.wait_for_consent_action("candidate", until).await?;
+        }
         self.receiver
             .receiver_check(grant, receiver.generation, session)
             .await?;
-        self.publisher.check_consent(&consent).await?;
+        if let Err(error) = self.publisher.check_consent(&consent).await {
+            if error == STALE {
+                inner.progress.consent_denials += 1;
+            }
+            return Err(error);
+        }
         if !self.check_enabled(versions).await? {
             return Err(STALE.into());
         }
@@ -1756,14 +2012,16 @@ impl Coordinator {
             .receiver_check(grant, receiver.generation, session)
             .await?;
         self.publisher.check_consent(&consent).await?;
-        if !self.check_enabled(versions).await? {
+        if !self.check_enabled(versions).await? || Instant::now() >= until {
             return Err(STALE.into());
         }
         inner.intros.insert(
             session.to_owned(),
             IntroRecord {
+                checks: 0,
                 versions,
-                key,
+                grant,
+                introduction: request.nonce,
                 consent,
                 seed_id: setup.publisher_id,
                 seed_udp: setup.publisher_udp,
@@ -1774,6 +2032,7 @@ impl Coordinator {
         inner.intros_completed += 1;
         inner.direct_link_observed = true;
         Ok(agent::CoordinatorReply::Introduction {
+            introduction: request.nonce,
             seed_id: hex::encode(setup.publisher_id),
             seed_udp_addr: setup.publisher_udp.to_string(),
             seed_tcp_addr: setup.publisher_tcp.to_string(),
@@ -1786,6 +2045,7 @@ impl Coordinator {
         inner: &mut Inner,
         role: agent::Role,
         session: &str,
+        introduction: [u8; 16],
         grant: Grant,
         key: Key,
         seed_id: [u8; 32],
@@ -1798,10 +2058,10 @@ impl Coordinator {
         let Some(setup) = self.setup() else {
             return false;
         };
-        let Some(intro) = inner.intros.get(session) else {
+        let Some(intro) = inner.intros.get_mut(session) else {
             return false;
         };
-        if intro.key != key
+        if !intro.matches(grant, introduction)
             || grant.key != key
             || intro.seed_id != seed_id
             || intro.seed_udp != seed_udp
@@ -1814,6 +2074,25 @@ impl Coordinator {
             || intro.receiver_udp != setup.receiver_udp
         {
             return false;
+        }
+        intro.checks += 1;
+        inner.progress.dial_checks += 1;
+        if self.cfg.scenario == Scenario::Consent {
+            let point = match (inner.progress.introduction_attempts, intro.checks) {
+                (2, 1) => Some("confirmed"),
+                (3, 2) => Some("fallback"),
+                (4, 3) => Some("payload"),
+                _ => None,
+            };
+            if let Some(point) = point {
+                if self
+                    .wait_for_consent_action(point, Instant::now() + WINDOW)
+                    .await
+                    .is_err()
+                {
+                    return false;
+                }
+            }
         }
         let versions = intro.versions;
         let Ok((publisher, receiver)) = self.snapshot_pair(Some(FILE_NAME.to_string())).await
@@ -1853,8 +2132,19 @@ impl Coordinator {
         let Ok(receiver_link) = receiver_link.to_link() else {
             return false;
         };
-        self.receiver.observed(&receiver_link).await.ok().flatten() == Some(setup.publisher_udp)
-            && self.publisher.check_consent(&intro.consent).await.is_ok()
+        if self.receiver.observed(&receiver_link).await.ok().flatten() != Some(setup.publisher_udp)
+        {
+            return false;
+        }
+        match self.publisher.check_consent(&intro.consent).await {
+            Ok(()) => true,
+            Err(error) => {
+                if error == STALE {
+                    inner.progress.consent_denials += 1;
+                }
+                false
+            }
+        }
     }
 }
 
@@ -1873,10 +2163,12 @@ async fn handle_coordinator_request(
                     error: FAILED.into(),
                 };
             };
-            let mut inner = coord.inner.lock().await;
-            match coord
-                .introduce_locked(&mut inner, role, &session, grant)
-                .await
+            match fixture::admitted(&coord.inner, |mut inner, until| async move {
+                coord
+                    .introduce_locked(&mut inner, role, &session, grant, until)
+                    .await
+            })
+            .await
             {
                 Ok(reply) => reply,
                 Err(error) => agent::CoordinatorReply::Error { error },
@@ -1885,6 +2177,7 @@ async fn handle_coordinator_request(
         agent::CoordinatorRequest::Eligibility {
             role,
             session,
+            introduction,
             grant,
             key,
             seed_id,
@@ -1907,7 +2200,15 @@ async fn handle_coordinator_request(
             let mut inner = coord.inner.lock().await;
             let allowed = coord
                 .eligibility_locked(
-                    &mut inner, role, &session, grant, key, seed_id, seed_udp, seed_tcp,
+                    &mut inner,
+                    role,
+                    &session,
+                    introduction,
+                    grant,
+                    key,
+                    seed_id,
+                    seed_udp,
+                    seed_tcp,
                 )
                 .await;
             agent::CoordinatorReply::Eligible { allowed }
@@ -2127,6 +2428,120 @@ mod tests {
             config.status = PathBuf::from(status);
             assert!(validate_config_paths(&config).is_err());
         }
+    }
+
+    #[test]
+    fn delayed_dial_cannot_take_the_place_of_the_next_introduction() {
+        let key = Key {
+            block: [1; 32],
+            tx: [2; 32],
+            hash: [3; 20],
+            size: DEFAULT_SIZE as u64,
+        };
+        let grant = Grant::from_parts(key, 100, 7);
+        let current = IntroRecord {
+            checks: 0,
+            versions: [0; 3],
+            grant,
+            introduction: [5; 16],
+            consent: agent::ConsentDto {
+                key: agent::KeyDto::from_key(key),
+                session_id: "seed".into(),
+                activation: [6; 16],
+            },
+            seed_id: [7; 32],
+            seed_udp: (IP, 1).into(),
+            seed_tcp: (IP, 2).into(),
+            receiver_udp: (IP, 3).into(),
+        };
+        assert!(current.matches(grant, [5; 16]));
+        assert!(!current.matches(grant, [4; 16]));
+        assert!(!current.matches(Grant::from_parts(key, 100, 8), [5; 16]));
+        assert!(!current.matches(Grant::from_parts(key, 101, 7), [5; 16]));
+    }
+
+    #[test]
+    fn settlement_requires_one_correct_payment_in_the_first_confirmation_block() {
+        use vtorrent_node::block::{TxOutput, TxType};
+        let mut tx = Transaction {
+            version: 1,
+            tx_type: TxType::Standard,
+            inputs: vec![],
+            outputs: vec![TxOutput {
+                script_pubkey: vec![1],
+                value: 23_651,
+            }],
+            lock_time: 0,
+            claim_address: None,
+            claim_signature: None,
+            auth: vec![],
+        };
+        let id = tx.txid();
+        assert!(verify_payment(&[(4, &tx)], id, &[1], 23_651).is_ok());
+        assert!(verify_payment(&[(4, &tx), (5, &tx)], id, &[1], 23_651).is_err());
+        assert!(verify_payment(&[(5, &tx)], id, &[1], 23_651).is_err());
+        assert!(verify_payment(&[(4, &tx)], id, &[2], 23_651).is_err());
+        assert!(verify_payment(&[(4, &tx)], id, &[1], 24_414).is_err());
+        assert!(verify_payment(&[(4, &tx)], [0; 32], &[1], 23_651).is_err());
+        tx.outputs.push(tx.outputs[0].clone());
+        assert!(verify_payment(&[(4, &tx)], tx.txid(), &[1], 23_651).is_err());
+    }
+
+    #[test]
+    fn recovery_requires_original_listing_and_matching_three_block_tips() {
+        let key = Key {
+            block: [1; 32],
+            tx: [2; 32],
+            hash: [3; 20],
+            size: DEFAULT_SIZE as u64,
+        };
+        let listing = key.listing();
+        let expected = (3, listing.block_hash.as_str());
+        let other = "04".repeat(32);
+        assert!(verify_recovery(&listing, expected, expected, &[key]).is_ok());
+        for bad in [(2, expected.1), (4, expected.1), (3, other.as_str())] {
+            assert!(verify_recovery(&listing, bad, expected, &[key]).is_err());
+            assert!(verify_recovery(&listing, expected, bad, &[key]).is_err());
+            assert!(verify_recovery(&listing, bad, bad, &[key]).is_err());
+        }
+        for changed in [
+            Key { tx: [9; 32], ..key },
+            Key {
+                hash: [9; 20],
+                ..key
+            },
+        ] {
+            assert!(verify_recovery(&listing, expected, expected, &[changed]).is_err());
+        }
+        assert!(verify_recovery(&listing, expected, expected, &[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn consent_wait_rejects_timeout_cancellation_and_stale_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let stop = CancellationToken::new();
+        let wait = |name| {
+            consent_wait(
+                dir.path(),
+                name,
+                Instant::now() + Duration::from_millis(40),
+                &stop,
+            )
+        };
+        assert!(wait("timed").await.is_err());
+        std::fs::write(dir.path().join("stale.release"), []).unwrap();
+        assert!(wait("stale").await.is_err());
+        let (result, ()) = tokio::join!(
+            consent_wait(dir.path(), "current", Instant::now() + WINDOW, &stop),
+            async {
+                assert!(dir.path().join("current.waiting").exists());
+                std::fs::write(dir.path().join("current.release"), []).unwrap();
+            }
+        );
+        assert!(result.is_ok());
+        assert!(wait("current").await.is_err());
+        stop.cancel();
+        assert!(wait("cancelled").await.is_err());
     }
 
     #[test]

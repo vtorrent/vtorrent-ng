@@ -675,6 +675,15 @@ async fn prepare_torrent(
 ) -> Result<(String, Metainfo, Vec<u8>), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("fixture data directory: {e}"))?;
     std::fs::write(dir.join(name), data).map_err(|e| format!("fixture data write: {e}"))?;
+    register_existing_seed(state, dir, name, data).await
+}
+
+async fn register_existing_seed(
+    state: &RpcState,
+    dir: &Path,
+    name: &str,
+    data: &[u8],
+) -> Result<(String, Metainfo, Vec<u8>), String> {
     let (meta, raw) =
         Metainfo::fixture_single_file(name, data, PIECE as u64).map_err(|e| e.to_string())?;
     adopt_existing_torrent(&meta, dir)
@@ -1584,6 +1593,7 @@ struct MultiAgent {
     store: Arc<BlockStore>,
     data_dir: PathBuf,
     role: RemoteRole,
+    restore_seed: bool,
     transport: Transport,
     inbox: Mutex<Inbox>,
     seeder: Mutex<Option<TorrentSeeder>>,
@@ -1734,6 +1744,7 @@ async fn run_multi(
         store,
         data_dir: data_dir.to_path_buf(),
         role,
+        restore_seed: cfg.stage == 2,
         transport,
         inbox: Mutex::new(inbox),
         seeder: Mutex::new(seeder),
@@ -1831,6 +1842,20 @@ async fn handle_agent_request(
             accept_block(&state.live, &state.store, &block).await?;
             Ok(agent::Response::Ok)
         }
+        agent::Request::ReplayBlock { height } => {
+            let chain = state.live.chain.lock().await;
+            if state.role != RemoteRole::Publisher || chain.best_height() != agent::LISTING_HEIGHT {
+                return Err("replay requires the original publisher tip".into());
+            }
+            let block = chain
+                .get_block_at_height(height.get())
+                .ok_or("missing fixture block")?;
+            Ok(agent::Response::Block {
+                block: agent::encode_block(block)?,
+                height: height.get(),
+                hash: hex::encode(block.hash()),
+            })
+        }
         agent::Request::PreparePublisherTorrent { name, size } => {
             if state.role != RemoteRole::Publisher {
                 return Err("only the publisher prepares a fixture listing".into());
@@ -1843,7 +1868,11 @@ async fn handle_agent_request(
             }
             let data = payload(0, size);
             let dir = state.live.download_dir.read().await.clone();
-            let (session_id, meta, _raw) = prepare_torrent(&state.live, &dir, &name, &data).await?;
+            let (session_id, meta, _raw) = if state.restore_seed {
+                register_existing_seed(&state.live, &dir, &name, &data).await?
+            } else {
+                prepare_torrent(&state.live, &dir, &name, &data).await?
+            };
             let listing = agent::PublisherListingDto {
                 name,
                 info_hash: meta.info_hash_hex(),
@@ -1988,19 +2017,13 @@ async fn handle_agent_request(
                 value: agent_receiver_cache_valid(&state.live, grant, fixture_now())?,
             })
         }
-        agent::Request::RetrySettlement { info_hash } => {
+        agent::Request::RetrySettlement { session } => {
             if state.role != RemoteRole::Receiver {
                 return Err("fixture role cannot request receiver settlement".into());
             }
-            let mut hash = [0u8; 20];
-            hex::decode_to_slice(&info_hash, &mut hash)
-                .map_err(|_| "invalid fixture info hash".to_string())?;
-            state
-                .live
-                .incentive_retry_requests
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(hash);
+            vtorrent_rpc::incentive_failures::request_incentive_retry(&state.live, &session)
+                .await
+                .map_err(|error| error.to_string())?;
             Ok(agent::Response::Ok)
         }
         agent::Request::CanonicalHas { key } => Ok(agent::Response::Bool {
@@ -2075,6 +2098,9 @@ async fn multi_snapshot(
                             total_paid_satoshis: account.total_paid_satoshis,
                             unpaid_satoshis: account.unpaid_satoshis,
                             pending_payment: account.pending_payment.is_some(),
+                            payment_in_flight: account.payment_in_flight,
+                            receipt_observed: account.peer_epoch.is_some(),
+                            settled_bytes: account.settled_peer_uploaded,
                         })
                         .collect::<Vec<_>>(),
                 )
@@ -2111,8 +2137,14 @@ async fn multi_snapshot(
     let ledger_emitted_total = vtorrent_rpc::incentive::ledger::IncentiveLedger::load(
         &state.data_dir.join("incentive-ledger.json"),
     )
-    .map(|ledger| ledger.emitted_total)
-    .unwrap_or(0);
+    .map_err(|_| "could not read the fixture incentive ledger")?
+    .emitted_total;
+    let retry_queue = state
+        .live
+        .incentive_retry_requests
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
     let tcp_addr = if state.role == RemoteRole::Publisher {
         let port = state
             .live
@@ -2150,6 +2182,7 @@ async fn multi_snapshot(
         download_file_bytes,
         inbound_seeding: registry.is_some(),
         ledger_emitted_total,
+        retry_queue,
         listing: state.listing.lock().await.clone(),
         error: None,
     })
@@ -2211,6 +2244,41 @@ async fn accept_block(state: &RpcState, store: &BlockStore, block: &Block) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn recovery_cannot_replace_a_missing_or_corrupt_publisher_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = synthetic(&RpcState::new(), dir.path(), 7).await.unwrap();
+        let data = payload(0, PIECE * 2);
+        let path = dir.path().join(FILES[0]);
+        let restore = || register_existing_seed(&state, dir.path(), FILES[0], &data);
+        assert!(
+            restore().await.is_err(),
+            "recreated a missing publisher file"
+        );
+        assert!(!path.exists());
+        let mut corrupt = data.clone();
+        corrupt[PIECE] ^= 1;
+        std::fs::write(&path, &corrupt).unwrap();
+        assert!(restore().await.is_err());
+        assert!(std::fs::read(&path).unwrap() == corrupt);
+        assert!(state
+            .torrent_sessions
+            .read()
+            .await
+            .list_sessions()
+            .is_empty());
+        std::fs::write(&path, &data).unwrap();
+        let (id, meta, _) = restore().await.unwrap();
+        assert!(state
+            .torrent_sessions
+            .read()
+            .await
+            .get_session(&id)
+            .unwrap()
+            .can_seed());
+        assert_eq!(meta.total_size, data.len() as u64);
+    }
 
     #[tokio::test]
     async fn agent_listener_failure_returns_an_error_once() {
