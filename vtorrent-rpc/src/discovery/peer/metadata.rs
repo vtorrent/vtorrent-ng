@@ -50,7 +50,12 @@ pub(super) fn expire(runtime: &PeerRuntime, state: &mut MetadataState, now: Inst
         .as_ref()
         .is_some_and(|assembly| now >= assembly.expire)
     {
-        state.assembly = None;
+        let assembly = state.assembly.take().unwrap();
+        state.last_completed = Some(
+            state
+                .last_completed
+                .map_or(assembly.round, |last| last.max(assembly.round)),
+        );
         runtime.note_drop("metadata timeout");
     }
     if state
@@ -510,6 +515,22 @@ async fn forward_round(
 mod tests {
     use crate::discovery::Rate;
     use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn oversized_input_debits_its_bucket_and_counts_rejected_bytes() {
+        use crate::{discovery::fixture::charge, state::AppState};
+        let state = AppState::new();
+        assert!(charge(&state, true, false, 513).is_err());
+        assert!(charge(&state, true, false, 1).is_err());
+        assert!(charge(&state, true, true, 1201).is_err());
+        assert!(charge(&state, true, true, 1).is_err());
+        assert_eq!(state.discovery.local().bytes, [0, 1716]);
+        assert_eq!(state.discovery.local().drops, 4);
+        assert!(charge(&state, false, true, 1200).is_ok());
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        assert!(charge(&state, true, false, 512).is_ok());
+        assert!(charge(&state, true, true, 1200).is_ok());
+    }
 
     #[test]
     fn metadata_rate_buckets_do_not_borrow_between_classes() {

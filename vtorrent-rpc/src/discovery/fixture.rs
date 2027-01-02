@@ -689,12 +689,13 @@ fn charge_locked(
 ) -> Result<(), String> {
     let i = inbound as usize;
     let r = rate(s, inbound, l.settings);
-    if !l.rates[i].take(Instant::now(), r, batch, n as u64) {
+    let allowed = l.rates[i].take(Instant::now(), r, batch, n as u64);
+    l.bytes[i] += n as u64;
+    if !allowed {
         l.drops += 1;
         l.last_failure = Some("rate limit");
         return Err(FAILED.into());
     }
-    l.bytes[i] += n as u64;
     Ok(())
 }
 impl Network {

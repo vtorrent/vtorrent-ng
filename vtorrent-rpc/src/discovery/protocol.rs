@@ -19,8 +19,8 @@ pub(crate) enum Message {
     Candidate(Identity, SocketAddr),
     Challenge([u8; 16]),
     Confirm([u8; 16], u16),
-    Recheck,
-    Allow([u8; 16], u16),
+    Recheck(u64),
+    Allow([u8; 16], u16, u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,7 +90,7 @@ fn recheck_and_allow_round_trip_and_limits() {
         listing: [7; 32],
         nonce: [8; 16],
     };
-    for message in [Message::Recheck, Message::Allow([9; 16], 4242)] {
+    for message in [Message::Recheck(1), Message::Allow([9; 16], 4242, 1)] {
         let frame = Frame { request, message };
         let mut bytes = frame.encode();
         assert_eq!(Frame::decode(&bytes), Some(frame));
@@ -102,7 +102,7 @@ fn recheck_and_allow_round_trip_and_limits() {
     }
     let frame = Frame {
         request,
-        message: Message::Allow([9; 16], 4242),
+        message: Message::Allow([9; 16], 4242, 1),
     };
     let mut changed = frame;
     changed.request.nonce[0] ^= 1;

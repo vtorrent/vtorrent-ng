@@ -1919,8 +1919,8 @@ async fn run_multi(
             }
         }
     });
-    let outcome = serve_agent(listener, stop, |stream| {
-        handle_agent_connection(stream, state.clone())
+    let outcome = serve_agent(listener, stop, |stream, token| {
+        handle_agent_connection(stream, state.clone(), token)
     })
     .await;
     status_stop.cancel();
@@ -1954,7 +1954,7 @@ async fn write_multi_status(
 async fn serve_agent<F: std::future::Future<Output = ()> + Send + 'static>(
     listener: UnixListener,
     stop: &CancellationToken,
-    handle: impl Fn(tokio::net::UnixStream) -> F,
+    handle: impl Fn(tokio::net::UnixStream, CancellationToken) -> F,
 ) -> Result<(), String> {
     let mut connections = tokio::task::JoinSet::new();
     let outcome = loop {
@@ -1963,21 +1963,30 @@ async fn serve_agent<F: std::future::Future<Output = ()> + Send + 'static>(
             _ = stop.cancelled() => break Ok(()),
             Some(_) = connections.join_next(), if !connections.is_empty() => continue,
             result = listener.accept() => match result {
-                Ok((stream, _)) => { connections.spawn(handle(stream)); }
+                Ok((stream, _)) => { connections.spawn(handle(stream, stop.clone())); }
                 Err(error) => break Err(format!("fixture agent listener stopped: {error}")),
             },
         }
     };
     drop(listener);
-    connections.shutdown().await;
+    while connections.join_next().await.is_some() {}
     outcome
 }
 
-async fn handle_agent_connection(stream: tokio::net::UnixStream, state: Arc<MultiAgent>) {
+async fn handle_agent_connection(
+    stream: tokio::net::UnixStream,
+    state: Arc<MultiAgent>,
+    stop: CancellationToken,
+) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
-    let Ok(request) = agent::read_json_line::<_, agent::Request>(&mut reader).await else {
-        return;
+    let request = tokio::select! {
+        biased;
+        _ = stop.cancelled() => return,
+        result = agent::read_json_line::<_, agent::Request>(&mut reader) => match result {
+            Ok(request) => request,
+            Err(_) => return,
+        },
     };
     let reply = match handle_agent_request(&state, request).await {
         Ok(response) => response,
@@ -2414,7 +2423,7 @@ mod tests {
         let listener = UnixListener::from_std(fd.into()).unwrap();
         let result = timeout(
             Duration::from_secs(2),
-            serve_agent(listener, &CancellationToken::new(), |_| async {
+            serve_agent(listener, &CancellationToken::new(), |_, _| async {
                 panic!("accepted a non-listening socket")
             }),
         )
@@ -2424,7 +2433,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_cancellation_drains_open_requests_before_returning() {
+    async fn agent_stop_does_not_abort_an_admitted_mutation() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let parent = std::fs::File::open(dir.path()).unwrap();
+        let path = PathBuf::from(format!("/proc/self/fd/{}/agent.sock", parent.as_raw_fd()));
+        let listener = bind_multi_agent_socket(&path).unwrap();
+        let client = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let stop = CancellationToken::new();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        timeout(
+            Duration::from_secs(2),
+            serve_agent(listener, &stop, |_, _| {
+                let started = stop.clone();
+                let tx = tx.clone();
+                async move {
+                    started.cancel();
+                    tokio::task::yield_now().await;
+                    tx.send(()).await.unwrap();
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(rx.try_recv(), Ok(()));
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn agent_cancellation_stops_idle_handlers_and_removes_listener() {
         use std::os::fd::AsRawFd;
         let dir = tempfile::tempdir().unwrap();
         let parent = std::fs::File::open(dir.path()).unwrap();
@@ -2437,12 +2475,12 @@ mod tests {
         let handle = active.clone();
         timeout(
             Duration::from_secs(2),
-            serve_agent(listener, &stop, move |stream| {
+            serve_agent(listener, &stop, move |stream, token| {
                 let started = started.clone();
                 let held = handle.clone();
                 async move {
                     started.cancel();
-                    std::future::pending::<()>().await;
+                    token.cancelled().await;
                     drop((stream, held));
                 }
             }),

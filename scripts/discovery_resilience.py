@@ -65,6 +65,21 @@ def wait_for(label, predicate, seconds=60, interval=0.05):
     raise TimeoutError(label)
 
 
+def endpoint_released(kind, port):
+    with socket.socket(type=kind) as sock:
+        if kind == socket.SOCK_STREAM:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((IP, port))
+        except OSError:
+            return False
+    return True
+
+
+def assert_released(kind, port):
+    assert endpoint_released(kind, port), f'fixture endpoint still bound: {port}'
+
+
 def alloc_ports(count):
     with contextlib.ExitStack() as stack:
         listeners = [stack.enter_context(socket.socket()) for _ in range(count)]
@@ -248,6 +263,7 @@ class Stage:
         self.download = None
         self.seed = None
         self.port = 0
+        self.udp_ports = {}
         self.session = None
         self.last_status_bytes = {}
         self.last_status_sequences = {}
@@ -521,24 +537,24 @@ class Stage:
         self.release('listing.ready')
 
     def replay_blocks(self):
+        saved = self.previous['blockHashes']
+        assert len(saved) == 3
+        for role in ROLES:
+            snap = self.snapshot(role)
+            assert (snap['chainHeight'] == 3 and snap['bestHash'] == saved[-1]
+                    and not snap['mempool']), f'{role} did not retain its saved tip'
         blocks = []
         for height in (1, 2, 3):
             reply = agent(self.sockets['publisher'], {'op': 'replayBlock', 'height': height})
             assert reply['result'] == 'block' and reply['height'] == height
-            assert reply['hash'] == self.previous['blockHashes'][height - 1]
+            assert reply['hash'] == saved[height - 1]
             expected = [self.previous['listing']['txid']] if height == 3 else []
             assert reply['txids'][1:] == expected
             blocks.append(reply)
         for role in ROLES:
             snap = self.snapshot(role)
-            assert snap['chainHeight'] <= 3 and not snap['mempool']
-            if snap['chainHeight']:
-                assert snap['bestHash'] == blocks[snap['chainHeight'] - 1]['hash']
-            for height, block in enumerate(blocks, 1):
-                if snap['chainHeight'] < height:
-                    self.accept(role, block['block'])
-                    snap = self.snapshot(role)
-                    assert snap['chainHeight'] == height and snap['bestHash'] == block['hash']
+            assert snap['chainHeight'] == 3 and snap['bestHash'] == saved[-1], role
+            assert not snap['mempool'], role
         self.proof['replayedBlocks'] = len(blocks)
         self.proof['blockHashes'] = [block['hash'] for block in blocks]
 
@@ -575,6 +591,7 @@ class Stage:
         assert len({snaps[r]['udpAddr'] for r in ROLES}) == 3
         assert all(snaps[r]['udpAddr'].startswith(IP + ':') for r in ROLES)
         assert snaps['publisher']['tcpAddr'].startswith(IP + ':')
+        self.udp_ports = {r: int(snaps[r]['udpAddr'].rsplit(':', 1)[1]) for r in ROLES}
         self.port = int(snaps['publisher']['tcpAddr'].split(':')[1])
         self.download = Path(snaps['receiver']['downloadDir'])
         self.seed = Path(snaps['publisher']['downloadDir'])
@@ -904,6 +921,10 @@ class Stage:
         assert self.proof['retryTotals'] == [self.amount, self.amount]
         assert self.proof['stableSeconds'] >= 6
 
+    def wait_for_app_exit(self, seconds=15):
+        wait_for('fixture apps exit', lambda: all(
+            not Path(f'/proc/{pid}/exe').exists() for pid in self.pids.values()), seconds)
+
     def finish(self, allow_killed=False):
         for role in ROLES:
             if role != self.killed:
@@ -939,6 +960,12 @@ class Stage:
             if rc == 0:
                 wait_for(role + ' finished',
                          lambda r=role: (self.folder / (r + '-finished')).exists(), 15)
+        self.wait_for_app_exit()
+        for role, port in self.udp_ports.items():
+            assert_released(socket.SOCK_DGRAM, port)
+        assert_released(socket.SOCK_STREAM, self.port)
+        self.proof['appsExited'] = len(self.pids)
+        self.proof['endpointsReleased'] = len(self.udp_ports) + 1
         self.stabilize_status()
         self.check_status_stability()
         for role in ROLES:
@@ -1070,6 +1097,10 @@ class Stage:
             self.release('lock-wallet')
             self.marker('locked')
             assert not self.sockets['receiver'].exists()
+            self.wait('locked receiver overlay released', lambda: endpoint_released(
+                socket.SOCK_DGRAM, self.udp_ports['receiver']), 10)
+            assert_released(socket.SOCK_DGRAM, self.udp_ports['receiver'])
+            self.proof['lockEndpointReleased'] = True
             self.identity('receiver', target)
             self.proof['faultPid'] = target
             self.proof.update(syns=self.expected_syns(), interrupted=fault, emitted=0)
@@ -1125,7 +1156,11 @@ class Stage:
             assert row['state'] == 'paused' and row['bytesDownloaded'] == 0, (point, row)
             assert rec['downloadFileBytes'] == pub['sessions'][0]['bytesUploaded'] == 0
             self.assert_no_payload(empty_checkpoint=point == 'payload')
-            assert (metadata_version(self.download) is not None) == (point == 'payload')
+            version = metadata_version(self.download)
+            assert (version is not None) == (point == 'payload')
+            if point == 'payload':
+                self.prior_metadata = version
+                self.proof['metadataDenied'] = True
             assert any(seed['enabled'] for seed in pub['seeds'])
             self.session = self.session or row['id']
             assert row['id'] == self.session

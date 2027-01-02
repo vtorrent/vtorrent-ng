@@ -66,7 +66,7 @@ struct AttachmentTasks {
 
 pub struct PeerAttachment {
     state: Arc<AppState>,
-    runtime: Arc<PeerRuntime>,
+    pub(super) runtime: Arc<PeerRuntime>,
     _handle: Arc<fixture::Handle>,
     stop: CancellationToken,
     tasks: Mutex<AttachmentTasks>,
@@ -346,7 +346,8 @@ impl PeerRuntime {
 
     async fn run_actor(self: Arc<Self>, mut inbox: Inbox) {
         let mut metadata = super::metadata::MetadataState::default();
-        let mut forwards = tokio::task::JoinSet::new();
+        let mut metadata_forwards = tokio::task::JoinSet::new();
+        let mut intro_tasks = tokio::task::JoinSet::new();
         loop {
             if self.stop.is_cancelled() {
                 break;
@@ -362,16 +363,17 @@ impl PeerRuntime {
             tokio::select! {
                 biased;
                 _ = self.stop.cancelled() => break,
-                Some(_) = forwards.join_next(), if !forwards.is_empty() => {}
+                Some(_) = metadata_forwards.join_next(), if !metadata_forwards.is_empty() => {}
+                Some(_) = intro_tasks.join_next(), if !intro_tasks.is_empty() => {}
                 _ = tokio::time::sleep_until(next) => {}
                 frame = inbox.recv() => {
                     match frame {
                         Some((route, bytes)) => {
                             let now = Instant::now();
                             if bytes.starts_with(super::metadata::TAG) {
-                                super::metadata::handle_inbox(&self, &mut metadata, &mut forwards, route, bytes, now).await;
+                                super::metadata::handle_inbox(&self, &mut metadata, &mut metadata_forwards, route, bytes, now).await;
                             } else if bytes.starts_with(b"LAB1") {
-                                super::introduction::handle_inbox(&self, &mut forwards, route, bytes, now).await;
+                                super::introduction::handle_inbox(&self, &mut intro_tasks, route, bytes, now).await;
                             } else {
                                 self.note_drop("stale frame");
                             }
@@ -381,8 +383,10 @@ impl PeerRuntime {
                 }
             }
         }
-        forwards.abort_all();
-        while forwards.join_next().await.is_some() {}
+        metadata_forwards.abort_all();
+        intro_tasks.abort_all();
+        while metadata_forwards.join_next().await.is_some() {}
+        while intro_tasks.join_next().await.is_some() {}
     }
 }
 

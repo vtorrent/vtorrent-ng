@@ -241,6 +241,46 @@ signal.pause()
         with self.assertRaises(AssertionError):
             stage.assert_no_payload(empty_checkpoint=True)
 
+    def test_recovery_refuses_missing_or_divergent_saved_tips_before_replay(self):
+        hashes = ['1' * 64, '2' * 64, '3' * 64]
+        previous = dict(blockHashes=hashes, listing={'txid': '4' * 64})
+        stage = self.fixture.Stage(self._testMethodName, previous)
+        for role in self.fixture.ROLES:
+            for height, tip in ((0, ''), (2, hashes[1]), (3, '5' * 64)):
+                stage.snapshot = lambda who: dict(chainHeight=height if role == who else 3,
+                    bestHash=tip if role == who else hashes[-1], mempool=[])
+                with self.subTest(role=role, height=height), patch.dict(stage.replay_blocks.__globals__,
+                        agent=lambda *_: self.fail('requested a block before validation')):
+                    with self.assertRaisesRegex(AssertionError, 'saved tip'):
+                        stage.replay_blocks()
+
+    def test_retry_cannot_reuse_the_metadata_from_a_denied_dial(self):
+        stage = self.fixture.Stage('consent')
+        stage.prior_metadata = 42
+        with patch.dict(stage.check_metadata_fetch.__globals__, metadata_version=lambda _: 42):
+            with self.assertRaises(AssertionError):
+                stage.check_metadata_fetch()
+        with patch.dict(stage.check_metadata_fetch.__globals__, metadata_version=lambda _: 43):
+            stage.check_metadata_fetch()
+            self.assertTrue(stage.proof['freshMetadata'])
+
+    def test_normal_exit_check_does_not_kill_or_ignore_a_live_app(self):
+        stage = self.fixture.Stage(self._testMethodName)
+        stage.pids['receiver'] = os.getpid()
+        with self.assertRaises(TimeoutError):
+            stage.wait_for_app_exit(seconds=0.01)
+
+    def test_released_endpoints_reject_a_retained_udp_or_tcp_listener(self):
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with socket.socket(type=kind) as sock:
+                sock.bind((self.fixture.IP, 0))
+                if kind == socket.SOCK_STREAM:
+                    sock.listen()
+                port = sock.getsockname()[1]
+                with self.assertRaises(AssertionError):
+                    self.fixture.assert_released(kind, port)
+            self.fixture.assert_released(kind, port)
+
     def test_paid_stage_requires_two_drained_retries_and_stability(self):
         stage = self.fixture.Stage('neighbor-transfer')
         stage.amount = 24414

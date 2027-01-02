@@ -12,7 +12,7 @@ use std::{
     future::{poll_fn, Future},
     net::SocketAddr,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc,
     },
     task::Poll,
@@ -20,10 +20,10 @@ use std::{
 use tokio::{
     sync::oneshot,
     task::JoinSet,
-    time::{sleep_until, Instant},
+    time::{sleep_until, timeout_at, Instant},
 };
 use tokio_util::sync::CancellationToken;
-use vtorrent_node::node::discovery::Link as Route;
+use vtorrent_node::node::discovery::{Link as Route, Transport};
 use vtorrent_torrent::engine::DiscoveryPeer;
 
 const FAILED: &str = "Discovery exchange failed";
@@ -53,14 +53,13 @@ struct ConfirmedIntro {
     key: Key,
     challenge: [u8; 16],
     port: u16,
+    last_dial: u64,
     expires: Instant,
 }
 
 #[derive(Default)]
 pub(super) struct IntroState {
-    candidate_wait: HashMap<(LinkKey, Request), oneshot::Sender<Frame>>,
-    confirm_wait: HashMap<(LinkKey, Request), oneshot::Sender<Frame>>,
-    allow_wait: HashMap<(LinkKey, Request), oneshot::Sender<Frame>>,
+    replies: HashMap<ReplyKey, (oneshot::Sender<Frame>, Instant)>,
     seed_pending: HashMap<([u8; 32], Request), SeedPending>,
     seed_confirmed: HashMap<([u8; 32], Request), ConfirmedIntro>,
     budget: Budget,
@@ -72,17 +71,122 @@ impl IntroState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[cfg(test)]
+impl super::runtime::PeerAttachment {
+    pub(crate) fn reply_count(&self) -> usize {
+        let state = self.runtime.intro.lock().unwrap();
+        state.replies.len()
+    }
+
+    pub(crate) fn confirmed_frames(&self) -> [Vec<u8>; 2] {
+        let state = self.runtime.intro.lock().unwrap();
+        let ((_, request), intro) = state.seed_confirmed.iter().next().unwrap();
+        [
+            Message::Challenge(intro.challenge),
+            Message::Allow(intro.challenge, intro.port, intro.last_dial),
+        ]
+        .map(|message| {
+            Frame {
+                request: *request,
+                message,
+            }
+            .encode()
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum ReplyKind {
     Candidate,
     Confirm,
-    Allow,
+    Allow(u64),
+}
+
+type ReplyKey = (LinkKey, Request, ReplyKind);
+
+struct ReplyWait<'a> {
+    runtime: &'a PeerRuntime,
+    key: ReplyKey,
+    rx: oneshot::Receiver<Frame>,
+}
+
+impl<'a> ReplyWait<'a> {
+    fn new(
+        runtime: &'a PeerRuntime,
+        route: Route,
+        request: Request,
+        kind: ReplyKind,
+        until: Instant,
+    ) -> Result<Self, String> {
+        let key = (LinkKey::new(route), request, kind);
+        let mut state = runtime.intro.lock().unwrap();
+        state
+            .replies
+            .retain(|_, (_, deadline)| Instant::now() < *deadline);
+        if state.replies.len() >= 128 || state.replies.contains_key(&key) {
+            return Err(FAILED.into());
+        }
+        let (tx, rx) = oneshot::channel();
+        state.replies.insert(key, (tx, until));
+        Ok(Self { runtime, key, rx })
+    }
+
+    async fn receive(mut self, until: Instant, stop: &CancellationToken) -> Result<Frame, String> {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => Err(STALE.into()),
+            _ = sleep_until(until) => Err("Introduction timed out".into()),
+            frame = &mut self.rx => frame.map_err(|_| FAILED.to_string()),
+        }
+    }
+}
+
+impl Drop for ReplyWait<'_> {
+    fn drop(&mut self) {
+        self.runtime.intro.lock().unwrap().replies.remove(&self.key);
+    }
 }
 
 enum Guard {
-    Relay(u64),
-    Find,
-    Publisher(ConsentDto),
+    Relay(u64, Route),
+    Find(Option<Route>),
+    Publisher(ConsentDto, Option<Route>),
+}
+
+impl Guard {
+    fn current(&self, runtime: &PeerRuntime) -> bool {
+        let other = match self {
+            Self::Relay(_, route) => Some(*route),
+            Self::Find(route) | Self::Publisher(_, route) => *route,
+        };
+        other.is_none_or(|route| runtime.transport.observed(route).is_some())
+    }
+}
+
+struct NewLink {
+    transport: Transport,
+    route: Option<Route>,
+}
+
+impl NewLink {
+    fn disarm(&mut self) {
+        self.route = None;
+    }
+}
+
+impl Drop for NewLink {
+    fn drop(&mut self) {
+        let Some(route) = self.route.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let transport = self.transport.clone();
+        runtime.spawn(async move {
+            let _ = transport.disconnect(route).await;
+        });
+    }
 }
 
 fn endpoint_allowed(addr: SocketAddr) -> bool {
@@ -134,21 +238,11 @@ async fn relay_key(runtime: &PeerRuntime, listing: [u8; 32]) -> Option<(Key, u64
 
 pub(super) fn expire(runtime: &PeerRuntime, now: Instant) {
     let mut state = runtime.intro.lock().unwrap();
+    state.replies.retain(|_, (_, deadline)| now < *deadline);
     state
         .seed_pending
         .retain(|_, pending| now < pending.deadline);
     state.seed_confirmed.retain(|_, intro| now < intro.expires);
-}
-
-fn deliver(
-    map: &mut HashMap<(LinkKey, Request), oneshot::Sender<Frame>>,
-    key: (LinkKey, Request),
-    frame: Frame,
-) -> bool {
-    let Some(sender) = map.remove(&key) else {
-        return false;
-    };
-    sender.send(frame).is_ok()
 }
 
 pub(super) async fn handle_inbox(
@@ -166,20 +260,17 @@ pub(super) async fn handle_inbox(
         runtime.note_drop("stale frame");
         return;
     };
-    let key = (LinkKey::new(route), frame.request);
+    let deliver = |kind| {
+        let key = (LinkKey::new(route), frame.request, kind);
+        let Some((sender, deadline)) = runtime.intro.lock().unwrap().replies.remove(&key) else {
+            return false;
+        };
+        now < deadline && sender.send(frame).is_ok()
+    };
     let handled = match frame.message {
-        Message::Candidate(..) => {
-            let mut state = runtime.intro.lock().unwrap();
-            deliver(&mut state.candidate_wait, key, frame)
-        }
-        Message::Confirm(..) => {
-            let mut state = runtime.intro.lock().unwrap();
-            deliver(&mut state.confirm_wait, key, frame)
-        }
-        Message::Allow(..) => {
-            let mut state = runtime.intro.lock().unwrap();
-            deliver(&mut state.allow_wait, key, frame)
-        }
+        Message::Candidate(..) => deliver(ReplyKind::Candidate),
+        Message::Confirm(..) => deliver(ReplyKind::Confirm),
+        Message::Allow(_, _, dial) => deliver(ReplyKind::Allow(dial)),
         Message::Request => {
             handle_request(runtime, tasks, route, frame, now).await;
             true
@@ -192,8 +283,8 @@ pub(super) async fn handle_inbox(
             handle_challenge(runtime, route, frame, nonce, now).await;
             true
         }
-        Message::Recheck => {
-            handle_recheck(runtime, route, frame, now).await;
+        Message::Recheck(dial) => {
+            handle_recheck(runtime, route, frame, dial, now).await;
             true
         }
     };
@@ -211,6 +302,7 @@ async fn send_guarded(
 ) -> Result<(), String> {
     let bytes = frame.encode();
     if runtime.transport.observed(route).is_none()
+        || !guard.current(runtime)
         || stop.is_cancelled()
         || runtime.stop.is_cancelled()
     {
@@ -222,17 +314,19 @@ async fn send_guarded(
         if stop.is_cancelled()
             || runtime.stop.is_cancelled()
             || runtime.transport.observed(route).is_none()
+            || !guard.current(runtime)
         {
             return Poll::Ready(Err(STALE.into()));
         }
         let local = runtime.state.discovery.local();
         let allowed = match &guard {
-            Guard::Relay(generation) => {
+            Guard::Relay(generation, _) => {
                 local.settings.help && !local.suspended && local.generation == *generation
             }
-            Guard::Find => local.settings.find && !local.suspended,
-            Guard::Publisher(consent) => {
+            Guard::Find(_) => local.settings.find && !local.suspended,
+            Guard::Publisher(consent, _) => {
                 local.settings.share
+                    && runtime.listener_live()
                     && !local.suspended
                     && fixture::approval_active(&local, consent)
             }
@@ -265,43 +359,20 @@ async fn send_before(
     }
 }
 
-async fn publisher_ready(runtime: &PeerRuntime, key: Key) -> Result<ConsentDto, String> {
-    let (consent, _stop) = fixture::publisher_approval(&runtime.state, key).await?;
-    if !runtime.listener_live() || !canonical(&runtime.state).await.contains(&key) {
-        return Err(STALE.into());
-    }
-    Ok(consent)
-}
-
-async fn wait_reply(
-    rx: oneshot::Receiver<Frame>,
-    until: Instant,
-    stop: &CancellationToken,
-) -> Result<Frame, String> {
-    tokio::select! {
-        biased;
-        _ = stop.cancelled() => Err(STALE.into()),
-        _ = sleep_until(until) => Err("Introduction timed out".into()),
-        frame = rx => frame.map_err(|_| FAILED.to_string()),
-    }
-}
-
-async fn await_reply(
+async fn publisher_ready(
     runtime: &PeerRuntime,
-    kind: ReplyKind,
-    key: (LinkKey, Request),
-    rx: oneshot::Receiver<Frame>,
+    key: Key,
     until: Instant,
-    stop: &CancellationToken,
-) -> Result<Frame, String> {
-    let result = wait_reply(rx, until, stop).await;
-    let mut state = runtime.intro.lock().unwrap();
-    match kind {
-        ReplyKind::Candidate => state.candidate_wait.remove(&key),
-        ReplyKind::Confirm => state.confirm_wait.remove(&key),
-        ReplyKind::Allow => state.allow_wait.remove(&key),
-    };
-    result
+) -> Result<ConsentDto, String> {
+    timeout_at(until, async {
+        let (consent, _stop) = fixture::publisher_approval(&runtime.state, key).await?;
+        if !runtime.listener_live() || !canonical(&runtime.state).await.contains(&key) {
+            return Err(STALE.into());
+        }
+        Ok(consent)
+    })
+    .await
+    .map_err(|_| "Introduction timed out".to_string())?
 }
 
 async fn receiver_check(
@@ -336,6 +407,18 @@ async fn receiver_check(
     Ok(())
 }
 
+async fn receiver_check_before(
+    runtime: &PeerRuntime,
+    state: &AppState,
+    session: &str,
+    grant: Grant,
+    until: Instant,
+) -> Result<(), String> {
+    timeout_at(until, receiver_check(runtime, state, session, grant))
+        .await
+        .map_err(|_| "Introduction timed out".to_string())?
+}
+
 async fn handle_request(
     runtime: &Arc<PeerRuntime>,
     tasks: &mut JoinSet<()>,
@@ -368,7 +451,14 @@ async fn handle_request(
         runtime.note_drop("stale frame");
         return;
     };
-    let Some((listing, generation)) = relay_key(runtime, frame.request.listing).await else {
+    if runtime.transport.observed(target).is_none() {
+        runtime.note_drop("stale frame");
+        return;
+    }
+    let until = now + runtime.timing.window;
+    let Ok(Some((listing, generation))) =
+        timeout_at(until, relay_key(runtime, frame.request.listing)).await
+    else {
         runtime.note_drop("stale frame");
         return;
     };
@@ -379,10 +469,13 @@ async fn handle_request(
             return;
         }
     }
-    let until = now + runtime.timing.window;
     let runtime = runtime.clone();
     tasks.spawn(async move {
-        relay_forward(runtime, route, target, frame, listing, generation, until).await;
+        let _ = timeout_at(
+            until,
+            relay_forward(runtime, route, target, frame, listing, generation, until),
+        )
+        .await;
     });
 }
 
@@ -400,7 +493,10 @@ async fn relay_forward(
     if fixture_barrier(
         runtime.barrier_dir.as_deref(),
         "forward",
-        || true,
+        || {
+            runtime.transport.observed(requester).is_some()
+                && runtime.transport.observed(target).is_some()
+        },
         &stop,
         until,
     )
@@ -413,15 +509,9 @@ async fn relay_forward(
     if !relay_current(&runtime, listing, generation).await {
         return;
     }
-    let wait_key = (LinkKey::new(target), request);
-    let (tx, rx) = oneshot::channel();
-    {
-        let mut state = runtime.intro.lock().unwrap();
-        if state.candidate_wait.contains_key(&wait_key) {
-            return;
-        }
-        state.candidate_wait.insert(wait_key, tx);
-    }
+    let Ok(wait) = ReplyWait::new(&runtime, target, request, ReplyKind::Candidate, until) else {
+        return;
+    };
     let forward = Frame {
         request,
         message: Message::Forward(requester.0),
@@ -431,22 +521,15 @@ async fn relay_forward(
         target,
         forward,
         &stop,
-        Guard::Relay(generation),
+        Guard::Relay(generation, requester),
         until,
     )
     .await
     .is_err()
     {
-        runtime
-            .intro
-            .lock()
-            .unwrap()
-            .candidate_wait
-            .remove(&wait_key);
         return;
     }
-    let Ok(reply) = await_reply(&runtime, ReplyKind::Candidate, wait_key, rx, until, &stop).await
-    else {
+    let Ok(reply) = wait.receive(until, &stop).await else {
         return;
     };
     let Message::Candidate(id, addr) = reply.message else {
@@ -454,6 +537,7 @@ async fn relay_forward(
     };
     if reply.request != request
         || id != target.0
+        || runtime.transport.observed(requester).is_none()
         || runtime.transport.observed(target) != Some(addr)
         || !relay_current(&runtime, listing, generation).await
     {
@@ -467,7 +551,7 @@ async fn relay_forward(
             message: Message::Candidate(id, addr),
         },
         &stop,
-        Guard::Relay(generation),
+        Guard::Relay(generation, target),
         until,
     )
     .await;
@@ -482,6 +566,7 @@ async fn handle_forward(
 ) {
     let sender = hex::encode(route.0);
     let own = self_id(runtime);
+    let until = now + runtime.timing.window;
     if runtime.topology.introduce_from.as_deref() != Some(sender.as_str())
         || requester == own
         || requester == route.0
@@ -490,11 +575,11 @@ async fn handle_forward(
         runtime.note_drop("stale frame");
         return;
     }
-    let Some(key) = canonical(&runtime.state)
-        .await
-        .into_iter()
-        .find(|key| key.tx == frame.request.listing)
-    else {
+    let Ok(keys) = timeout_at(until, canonical(&runtime.state)).await else {
+        runtime.note_drop("stale frame");
+        return;
+    };
+    let Some(key) = keys.into_iter().find(|key| key.tx == frame.request.listing) else {
         runtime.note_drop("stale frame");
         return;
     };
@@ -505,15 +590,14 @@ async fn handle_forward(
             return;
         }
     }
-    let Ok(consent) = publisher_ready(runtime, key).await else {
+    let Ok(consent) = publisher_ready(runtime, key, until).await else {
         runtime.update_metrics(|metrics| metrics.consent_denials += 1);
         return;
     };
-    let until = now + runtime.timing.window;
     if fixture_barrier(
         runtime.barrier_dir.as_deref(),
         "dispatch",
-        || true,
+        || runtime.transport.observed(route).is_some(),
         &runtime.stop,
         until,
     )
@@ -522,7 +606,10 @@ async fn handle_forward(
     {
         return;
     }
-    match publisher_ready(runtime, key).await {
+    if runtime.transport.observed(route).is_none() || Instant::now() >= until {
+        return;
+    }
+    match publisher_ready(runtime, key, until).await {
         Ok(current) if current == consent => {}
         _ => {
             runtime.update_metrics(|metrics| metrics.consent_denials += 1);
@@ -559,7 +646,7 @@ async fn handle_forward(
         route,
         candidate,
         &runtime.stop,
-        Guard::Publisher(consent),
+        Guard::Publisher(consent, None),
         until,
     )
     .await
@@ -587,6 +674,7 @@ async fn handle_challenge(
         state.seed_pending.remove(&(requester, frame.request))
     };
     let Some(pending) = pending else {
+        runtime.note_drop("stale challenge");
         return;
     };
     let Some(entry) = peer_entry(runtime, &requester) else {
@@ -603,7 +691,7 @@ async fn handle_challenge(
     let Some(tcp) = runtime.tcp_addr else {
         return;
     };
-    match publisher_ready(runtime, pending.key).await {
+    match publisher_ready(runtime, pending.key, pending.deadline).await {
         Ok(current) if current == pending.consent && Instant::now() < pending.deadline => {}
         _ => {
             runtime.update_metrics(|metrics| metrics.consent_denials += 1);
@@ -620,6 +708,7 @@ async fn handle_challenge(
         key: pending.key,
         challenge: nonce,
         port: tcp.port(),
+        last_dial: 0,
         expires: confirmed_now + runtime.timing.confirmed,
     };
     {
@@ -645,7 +734,7 @@ async fn handle_challenge(
         route,
         confirm,
         &runtime.stop,
-        Guard::Publisher(pending.consent),
+        Guard::Publisher(pending.consent, Some(pending.neighbor)),
         pending.deadline,
     )
     .await
@@ -665,7 +754,13 @@ async fn handle_challenge(
     });
 }
 
-async fn handle_recheck(runtime: &Arc<PeerRuntime>, route: Route, frame: Frame, now: Instant) {
+async fn handle_recheck(
+    runtime: &Arc<PeerRuntime>,
+    route: Route,
+    frame: Frame,
+    dial: u64,
+    now: Instant,
+) {
     let requester = route.0;
     let Some(entry) = peer_entry(runtime, &requester) else {
         runtime.note_drop("stale frame");
@@ -674,7 +769,8 @@ async fn handle_recheck(runtime: &Arc<PeerRuntime>, route: Route, frame: Frame, 
     let key = (requester, frame.request);
     let confirmed = {
         let mut state = runtime.intro.lock().unwrap();
-        let Some(confirmed) = state.seed_confirmed.get(&key).cloned() else {
+        let Some(confirmed) = state.seed_confirmed.get_mut(&key) else {
+            runtime.note_drop("unknown recheck");
             return;
         };
         if now >= confirmed.expires || LinkKey::new(confirmed.direct) != LinkKey::new(route) {
@@ -682,7 +778,12 @@ async fn handle_recheck(runtime: &Arc<PeerRuntime>, route: Route, frame: Frame, 
             runtime.note_drop("stale frame");
             return;
         }
-        confirmed
+        if dial <= confirmed.last_dial {
+            runtime.note_drop("duplicate recheck");
+            return;
+        }
+        confirmed.last_dial = dial;
+        confirmed.clone()
     };
     if runtime.transport.observed(route) != Some(entry.udp_addr) {
         runtime.note_drop("stale frame");
@@ -691,7 +792,8 @@ async fn handle_recheck(runtime: &Arc<PeerRuntime>, route: Route, frame: Frame, 
     let Some(tcp) = runtime.tcp_addr else {
         return;
     };
-    match publisher_ready(runtime, confirmed.key).await {
+    let until = confirmed.expires.min(now + runtime.timing.recheck);
+    match publisher_ready(runtime, confirmed.key, until).await {
         Ok(current) if current == confirmed.consent && Instant::now() < confirmed.expires => {}
         _ => {
             runtime.update_metrics(|metrics| metrics.consent_denials += 1);
@@ -709,15 +811,15 @@ async fn handle_recheck(runtime: &Arc<PeerRuntime>, route: Route, frame: Frame, 
     }
     let allow = Frame {
         request: frame.request,
-        message: Message::Allow(confirmed.challenge, confirmed.port),
+        message: Message::Allow(confirmed.challenge, confirmed.port, dial),
     };
     if send_before(
         runtime,
         route,
         allow,
         &runtime.stop,
-        Guard::Publisher(confirmed.consent),
-        confirmed.expires,
+        Guard::Publisher(confirmed.consent, None),
+        until,
     )
     .await
     .is_err()
@@ -750,23 +852,19 @@ impl PeerRuntime {
             .link(via_id)
             .filter(|route| self.transport.observed(*route).is_some())
             .ok_or_else(|| FAILED.to_string())?;
-        receiver_check(self, state, session, grant).await?;
+        receiver_check_before(self, state, session, grant, until).await?;
         let request = Request {
             listing: grant.key.tx,
             nonce: rand::random(),
         };
-        let key = (LinkKey::new(via), request);
-        let (tx, rx) = oneshot::channel();
-        {
+        let wait = {
             let mut intro = self.intro.lock().unwrap();
             if !intro.budget.admit(Instant::now(), via_id, request) {
                 return Err(FAILED.into());
             }
-            if intro.candidate_wait.contains_key(&key) {
-                return Err(FAILED.into());
-            }
-            intro.candidate_wait.insert(key, tx);
-        }
+            drop(intro);
+            ReplyWait::new(self, via, request, ReplyKind::Candidate, until)?
+        };
         self.update_metrics(|metrics| metrics.introduction_attempts += 1);
         if send_before(
             self,
@@ -776,16 +874,15 @@ impl PeerRuntime {
                 message: Message::Request,
             },
             &stop,
-            Guard::Find,
+            Guard::Find(Some(via)),
             until,
         )
         .await
         .is_err()
         {
-            self.intro.lock().unwrap().candidate_wait.remove(&key);
             return Err(FAILED.into());
         }
-        let candidate = await_reply(self, ReplyKind::Candidate, key, rx, until, &stop).await?;
+        let candidate = wait.receive(until, &stop).await?;
         let Message::Candidate(seed_id, seed_udp) = candidate.message else {
             return Err(FAILED.into());
         };
@@ -802,7 +899,7 @@ impl PeerRuntime {
         if fixture_barrier(
             self.barrier_dir.as_deref(),
             "candidate",
-            || true,
+            || self.transport.observed(via).is_some(),
             &stop,
             until,
         )
@@ -811,10 +908,13 @@ impl PeerRuntime {
         {
             return Err(STALE.into());
         }
+        if self.transport.observed(via).is_none() {
+            return Err(STALE.into());
+        }
         if Instant::now() >= until {
             return Err("Introduction timed out".into());
         }
-        receiver_check(self, state, session, grant).await?;
+        receiver_check_before(self, state, session, grant, until).await?;
         if Instant::now() >= until {
             return Err("Introduction timed out".into());
         }
@@ -835,6 +935,10 @@ impl PeerRuntime {
             .link(seed_id)
             .filter(|route| self.transport.observed(*route) == Some(seed_udp))
             .ok_or_else(|| FAILED.to_string())?;
+        let mut new_link = NewLink {
+            transport: self.transport.clone(),
+            route: opened.then_some(direct),
+        };
         let result = self
             .continue_intro(
                 state,
@@ -844,12 +948,13 @@ impl PeerRuntime {
                 request,
                 seed_udp,
                 entry,
+                via,
                 direct,
                 until,
             )
             .await;
-        if result.is_err() && opened {
-            let _ = self.transport.disconnect(direct).await;
+        if result.is_ok() {
+            new_link.disarm();
         }
         result
     }
@@ -864,19 +969,12 @@ impl PeerRuntime {
         request: Request,
         seed_udp: SocketAddr,
         entry: PeerEntry,
+        via: Route,
         direct: Route,
         until: Instant,
     ) -> Result<DiscoveryPeer, String> {
         let challenge: [u8; 16] = rand::random();
-        let key = (LinkKey::new(direct), request);
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut intro = self.intro.lock().unwrap();
-            if intro.confirm_wait.contains_key(&key) {
-                return Err(FAILED.into());
-            }
-            intro.confirm_wait.insert(key, tx);
-        }
+        let wait = ReplyWait::new(self, direct, request, ReplyKind::Confirm, until)?;
         if send_before(
             self,
             direct,
@@ -885,16 +983,15 @@ impl PeerRuntime {
                 message: Message::Challenge(challenge),
             },
             &stop,
-            Guard::Find,
+            Guard::Find(Some(via)),
             until,
         )
         .await
         .is_err()
         {
-            self.intro.lock().unwrap().confirm_wait.remove(&key);
             return Err(FAILED.into());
         }
-        let confirm = await_reply(self, ReplyKind::Confirm, key, rx, until, &stop).await?;
+        let confirm = wait.receive(until, &stop).await?;
         let Message::Confirm(nonce, port) = confirm.message else {
             return Err(FAILED.into());
         };
@@ -909,12 +1006,13 @@ impl PeerRuntime {
             || port == 0
             || entry.tcp_addr != Some(endpoint)
             || !endpoint_allowed(endpoint)
+            || self.transport.observed(via).is_none()
             || Instant::now() >= until
         {
             return Err(FAILED.into());
         }
-        receiver_check(self, state, session, grant).await?;
-        if Instant::now() >= until {
+        receiver_check_before(self, state, session, grant, until).await?;
+        if Instant::now() >= until || self.transport.observed(via).is_none() {
             return Err("Introduction timed out".into());
         }
         self.update_metrics(|metrics| {
@@ -928,8 +1026,10 @@ impl PeerRuntime {
         let allow_runtime = runtime.clone();
         let allow_stop = stop.clone();
         let allow_session = session.to_owned();
-        let checks = Arc::new(AtomicUsize::new(0));
+        let checks = Arc::new(AtomicU64::new(0));
         let checks_eligibility = checks.clone();
+        let dials = Arc::new(AtomicU64::new(0));
+        let dials_eligibility = dials.clone();
         Ok(DiscoveryPeer::new(
             session.to_owned(),
             grant.key.hash,
@@ -955,6 +1055,7 @@ impl PeerRuntime {
             let stop = allow_stop.clone();
             let session = allow_session.clone();
             let checks = checks_eligibility.clone();
+            let dials = dials_eligibility.clone();
             async move {
                 if stop.is_cancelled()
                     || !runtime.live()
@@ -962,14 +1063,15 @@ impl PeerRuntime {
                 {
                     return false;
                 }
-                if receiver_check(&runtime, &runtime.state, &session, grant)
+                let check = checks.fetch_add(1, Ordering::SeqCst) + 1;
+                runtime.update_metrics(|metrics| metrics.dial_checks += 1);
+                let local_until = Instant::now() + runtime.timing.recheck;
+                if receiver_check_before(&runtime, &runtime.state, &session, grant, local_until)
                     .await
                     .is_err()
                 {
                     return false;
                 }
-                let check = checks.fetch_add(1, Ordering::SeqCst) + 1;
-                runtime.update_metrics(|metrics| metrics.dial_checks += 1);
                 let barrier = match check {
                     1 => Some("confirmed"),
                     2 => Some("fallback"),
@@ -985,10 +1087,13 @@ impl PeerRuntime {
                         return false;
                     }
                 }
-                if stop.is_cancelled()
-                    || receiver_check(&runtime, &runtime.state, &session, grant)
-                        .await
-                        .is_err()
+                if stop.is_cancelled() {
+                    return false;
+                }
+                let local_until = Instant::now() + runtime.timing.recheck;
+                if receiver_check_before(&runtime, &runtime.state, &session, grant, local_until)
+                    .await
+                    .is_err()
                 {
                     return false;
                 }
@@ -996,40 +1101,40 @@ impl PeerRuntime {
                     listing: grant.key.tx,
                     nonce: request.nonce,
                 };
-                let key = (LinkKey::new(direct), request);
-                let (tx, rx) = oneshot::channel();
-                {
-                    let mut intro = runtime.intro.lock().unwrap();
-                    if intro.allow_wait.contains_key(&key) {
-                        return false;
-                    }
-                    intro.allow_wait.insert(key, tx);
-                }
+                let dial = dials.fetch_add(1, Ordering::SeqCst) + 1;
                 let recheck_until = Instant::now() + runtime.timing.recheck;
+                let wait = match ReplyWait::new(
+                    &runtime,
+                    direct,
+                    request,
+                    ReplyKind::Allow(dial),
+                    recheck_until,
+                ) {
+                    Ok(wait) => wait,
+                    Err(_) => return false,
+                };
                 if send_before(
                     &runtime,
                     direct,
                     Frame {
                         request,
-                        message: Message::Recheck,
+                        message: Message::Recheck(dial),
                     },
                     &stop,
-                    Guard::Find,
+                    Guard::Find(None),
                     recheck_until,
                 )
                 .await
                 .is_err()
                 {
-                    runtime.intro.lock().unwrap().allow_wait.remove(&key);
                     return false;
                 }
-                let reply =
-                    await_reply(&runtime, ReplyKind::Allow, key, rx, recheck_until, &stop).await;
                 matches!(
-                    reply,
+                    wait.receive(recheck_until, &stop).await,
                     Ok(frame)
                         if frame.request == request
-                            && frame.message == Message::Allow(challenge, endpoint.port())
+                            && frame.message
+                                == Message::Allow(challenge, endpoint.port(), dial)
                 )
             }
         }))

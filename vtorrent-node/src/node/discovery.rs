@@ -139,11 +139,11 @@ impl Transport {
             "duplicate fixture"
         );
         ensure!(!self.0.stopped.load(Ordering::Acquire), "fixture stopped");
-        let generation = self.authenticated(id, addr);
         let mut peers = self.0.peers.lock().unwrap();
+        let generation = self.authenticated(id, addr);
         if let Some(peer) = peers.get_mut(&id) {
             ensure!(peer.addr == addr, "identity already enrolled");
-            if peer.generation.is_none() {
+            if generation.is_some() {
                 peer.generation = generation;
             }
             return Ok(());
@@ -243,8 +243,15 @@ impl Transport {
         let mut id = [0u8; 32];
         if !self.0.stopped.load(Ordering::Acquire) && hex::decode_to_slice(node_id, &mut id).is_ok()
         {
+            let addr = self.0.peers.lock().unwrap().get(&id).map(|peer| peer.addr);
+            let Some(addr) = addr else { return };
+            if self.authenticated(id, addr) != Some(generation) {
+                return;
+            }
             if let Some(peer) = self.0.peers.lock().unwrap().get_mut(&id) {
-                peer.generation = Some(generation);
+                if peer.addr == addr {
+                    peer.generation = Some(generation);
+                }
             }
         }
     }
@@ -371,6 +378,18 @@ impl Route {
 
 impl Node {
     /// Register once before starting the isolated fixture overlay.
+    #[cfg(feature = "discovery-lab")]
+    pub fn dispatch_discovery_loopback_for_test(
+        &self,
+        from: &str,
+        link: Link,
+        payload: &[u8],
+    ) -> bool {
+        self.discovery
+            .as_ref()
+            .is_some_and(|route| route.dispatch(from, link.1, payload))
+    }
+
     pub fn enable_discovery(&mut self) -> (Inbox, Status) {
         let (ingress, inbox) = mpsc::channel(128);
         let (status, watch) = watch::channel(None);
@@ -569,6 +588,25 @@ mod tests {
             Some(x.local_addr())
         );
         assert_eq!(x.observed(x.link(y.id()).unwrap()), Some(y.local_addr()));
+        let current = y.link(x.id()).unwrap();
+        y.connected(&hex::encode(x.id()), ConnectionId::fresh());
+        assert_eq!(
+            y.link(x.id()),
+            Some(current),
+            "a late event must not replace the authenticated generation"
+        );
+        y.0.peers
+            .lock()
+            .unwrap()
+            .get_mut(&x.id())
+            .unwrap()
+            .generation = Some(ConnectionId::fresh());
+        y.enroll_remote(x.id(), x.local_addr()).unwrap();
+        assert_eq!(
+            y.link(x.id()),
+            Some(current),
+            "enrollment must reconcile a missed connection event"
+        );
     }
 
     #[tokio::test]
@@ -689,10 +727,15 @@ mod tests {
         let charges = Arc::new(Mutex::new(Vec::new()));
         let drops = Arc::new(Mutex::new(Vec::new()));
         let (charge_log, drop_log) = (charges.clone(), drops.clone());
+        let rejected = drops.clone();
         y.set_inbound_hooks(
             Arc::new(move |metadata, bytes| {
                 charge_log.lock().unwrap().push((metadata, bytes));
-                true
+                let accepted = bytes <= if metadata { 1200 } else { 512 };
+                if !accepted {
+                    rejected.lock().unwrap().push("rate limit");
+                }
+                accepted
             }),
             Arc::new(move |failure| drop_log.lock().unwrap().push(failure)),
         );
@@ -733,7 +776,17 @@ mod tests {
                 (false, 5),
             ]
         );
-        assert_eq!(*drops.lock().unwrap(), vec!["stale frame"; 6]);
+        assert_eq!(
+            *drops.lock().unwrap(),
+            vec![
+                "stale frame",
+                "stale frame",
+                "rate limit",
+                "rate limit",
+                "stale frame",
+                "stale frame",
+            ]
+        );
         charges.lock().unwrap().clear();
         drops.lock().unwrap().clear();
         for _ in 0..128 {

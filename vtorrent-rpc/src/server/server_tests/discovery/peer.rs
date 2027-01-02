@@ -104,6 +104,7 @@ fn write_private(path: &Path, bytes: &[u8]) {
 
 struct Mesh {
     nodes: Vec<Node>,
+    transports: Vec<Transport>,
     states: [Arc<crate::state::AppState>; 3],
     attachments: Vec<PeerAttachment>,
     barriers: [PathBuf; 3],
@@ -245,6 +246,7 @@ impl Mesh {
         }
         let mesh = Self {
             nodes,
+            transports,
             states,
             attachments,
             barriers: [
@@ -280,6 +282,19 @@ impl Mesh {
         .await
         .expect("initial links did not connect");
         mesh
+    }
+
+    async fn barrier(&self, role: usize, point: &str) {
+        timeout(Duration::from_secs(5), async {
+            while !self.barriers[role]
+                .join(format!("{point}.waiting"))
+                .exists()
+            {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("missing fixture barrier");
     }
 
     async fn close(mut self) {
@@ -633,7 +648,7 @@ async fn remote_withdrawal_limit_lets_neighbor_forward_before_publisher_denial()
 }
 
 #[tokio::test]
-async fn cancel_deadline_wrong_generation_duplicate_challenge_and_quota_fail_closed() {
+async fn cancel_and_deadline_fail_closed() {
     let root = tempfile::tempdir().unwrap();
     let states = states(root.path()).await;
     let mut timing = timing();
@@ -691,6 +706,344 @@ async fn cancel_deadline_wrong_generation_duplicate_challenge_and_quota_fail_clo
     let (_id, peer) = reserve_lookup(&states[2], &listing).await;
     assert!(peer.is_err());
     assert!(started.elapsed() >= Duration::from_millis(200));
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn prior_allow_cannot_authorize_a_later_dial_after_withdrawal() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mesh = Mesh::start(states.clone(), timing()).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    let peer = reserve_lookup(&states[2], &listing).await.1.unwrap();
+    assert!(peer.check_eligible().await);
+    let [challenge, allow] = mesh.attachments[0].confirmed_frames();
+    let (publisher, receiver) = (&mesh.transports[0], &mesh.transports[2]);
+    let direct = publisher.link(receiver.id()).unwrap();
+    let before = execute(&states[0], Action::Status).await.unwrap();
+    receiver
+        .send(receiver.link(publisher.id()).unwrap(), &challenge)
+        .await
+        .unwrap();
+    execute(
+        &states[0],
+        Action::Consent {
+            listing,
+            session_id: before.seeds[0].session_id.clone(),
+            enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+    let check = tokio::spawn(async move { peer.check_eligible().await });
+    timeout(Duration::from_secs(2), async {
+        while states[0].discovery.peer_metrics().unwrap().consent_denials == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    publisher.send(direct, &allow).await.unwrap();
+    assert!(
+        !check.await.unwrap(),
+        "duplicate Allow authorized a different dial"
+    );
+    assert_eq!(states[0].discovery.peer_metrics().unwrap().introductions, 1);
+    assert!(execute(&states[0], Action::Status).await.unwrap().drops > before.drops);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn requester_link_loss_during_forward_blocks_dispatch() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mut timing = timing();
+    timing.round = Duration::from_secs(60);
+    timing.window = Duration::from_secs(1);
+    let mesh = Mesh::start(states.clone(), timing).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    let relay_sent = execute(&states[1], Action::Status).await.unwrap().sent;
+    write_private(&mesh.barriers[1].join("forward.arm"), b"arm");
+    let receiver = states[2].clone();
+    let task = tokio::spawn(async move { reserve_lookup(&receiver, &listing).await.1 });
+    mesh.barrier(1, "forward").await;
+    let relay = &mesh.transports[1];
+    assert!(
+        relay
+            .disconnect(relay.link(mesh.transports[2].id()).unwrap())
+            .await
+    );
+    write_private(&mesh.barriers[1].join("forward.release"), b"release");
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(
+        execute(&states[1], Action::Status).await.unwrap().sent,
+        relay_sent
+    );
+    assert_eq!(states[0].discovery.peer_metrics().unwrap().introductions, 0);
+    let receiver = states[2].discovery.peer_metrics().unwrap();
+    assert_eq!(
+        (
+            receiver.dial_checks,
+            receiver.introductions,
+            receiver.introduction_attempts
+        ),
+        (0, 0, 1)
+    );
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn losing_neighbor_after_candidate_cancels_pending_introduction() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mesh = Mesh::start(states.clone(), timing()).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    write_private(&mesh.barriers[2].join("candidate.arm"), b"arm");
+    let receiver = states[2].clone();
+    let task = tokio::spawn(async move { reserve_lookup(&receiver, &listing).await.1 });
+    mesh.barrier(2, "candidate").await;
+    let rec = &mesh.transports[2];
+    assert!(
+        rec.disconnect(rec.link(mesh.transports[1].id()).unwrap())
+            .await
+    );
+    write_private(&mesh.barriers[2].join("candidate.release"), b"release");
+    assert!(task.await.unwrap().is_err());
+    assert!(rec.link(mesh.transports[0].id()).is_none());
+    assert_eq!(states[0].discovery.peer_metrics().unwrap().introductions, 0);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn cancelling_a_waiting_lookup_removes_its_reply_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mesh = Mesh::start(states.clone(), timing()).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    write_private(&mesh.barriers[1].join("forward.arm"), b"arm");
+    let id = queued_receiver(&states[2], &listing).await;
+    let receiver = states[2].clone();
+    receiver
+        .discovery
+        .reserve(&receiver, &listing, &id)
+        .await
+        .unwrap();
+    let task = tokio::spawn({
+        let id = id.clone();
+        async move { receiver.discovery.lookup(&receiver, &id).await }
+    });
+    mesh.barrier(1, "forward").await;
+    assert_eq!(mesh.attachments[2].reply_count(), 1);
+    states[2].discovery.cancel(&id);
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(mesh.attachments[2].reply_count(), 0);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn cancellation_before_confirmation_closes_only_the_new_direct_link() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mesh = Mesh::start(states.clone(), timing()).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    write_private(&mesh.barriers[2].join("candidate.arm"), b"arm");
+    let receiver = states[2].clone();
+    let id = queued_receiver(&receiver, &listing).await;
+    receiver
+        .discovery
+        .reserve(&receiver, &listing, &id)
+        .await
+        .unwrap();
+    let task = tokio::spawn({
+        let id = id.clone();
+        async move { receiver.discovery.lookup(&receiver, &id).await }
+    });
+    mesh.barrier(2, "candidate").await;
+    let sessions = states[0].torrent_sessions.write().await;
+    write_private(&mesh.barriers[2].join("candidate.release"), b"release");
+    let rec = &mesh.transports[2];
+    let publisher = mesh.transports[0].id();
+    timeout(Duration::from_secs(2), async {
+        while rec.link(publisher).is_none() || mesh.attachments[2].reply_count() == 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    states[2].discovery.cancel(&id);
+    assert!(task.await.unwrap().is_err());
+    drop(sessions);
+    timeout(Duration::from_secs(1), async {
+        while rec.link(publisher).is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("abandoned confirmation left the new link open");
+    assert_eq!(mesh.attachments[2].reply_count(), 0);
+    assert!(rec.link(mesh.transports[1].id()).is_some());
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn local_lock_contention_cannot_extend_lookup_or_dial_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mut timing = timing();
+    timing.window = Duration::from_millis(400);
+    let mesh = Mesh::start(states.clone(), timing).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    let receiver = &states[2];
+    let peer = reserve_lookup(receiver, &listing).await.1.unwrap();
+    let id = queued_receiver(receiver, &listing).await;
+    receiver
+        .discovery
+        .reserve(receiver, &listing, &id)
+        .await
+        .unwrap();
+    let lock = receiver.torrent_sessions.write().await;
+    let (lookup, dial) = tokio::join!(
+        timeout(
+            Duration::from_secs(2),
+            receiver.discovery.lookup(receiver, &id)
+        ),
+        timeout(Duration::from_secs(2), peer.check_eligible())
+    );
+    drop(lock);
+    assert!(lookup.expect("lookup stuck on the session lock").is_err());
+    assert!(!dial.expect("dial stuck on the session lock"));
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn expired_metadata_cannot_be_reassembled_from_replayed_frames() {
+    use crate::discovery::{agent_publisher_records, batches::wire::frames};
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mut timing = timing();
+    timing.round = Duration::from_secs(60);
+    timing.window = Duration::from_millis(300);
+    let mesh = Mesh::start(states.clone(), timing).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    let record = agent_publisher_records(&states[0], 65536, 1).await.unwrap()[0]
+        .record
+        .to_record()
+        .unwrap();
+    let partial = frames(12, &[record.clone(), record.clone()]);
+    let first = &mesh.transports[0];
+    let link = first.link(mesh.transports[1].id()).unwrap();
+    let baseline = states[1].discovery.peer_metrics().unwrap();
+    sleep(Duration::from_millis(500)).await;
+    first.send(link, &partial[0]).await.unwrap();
+    timeout(Duration::from_secs(3), async {
+        while execute(&states[1], Action::Status)
+            .await
+            .unwrap()
+            .last_failure
+            != Some("metadata timeout")
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let drops = execute(&states[1], Action::Status).await.unwrap().drops;
+    for packet in frames(12, &[record]) {
+        first.send(link, &packet).await.unwrap();
+    }
+    timeout(Duration::from_secs(2), async {
+        while states[1].discovery.peer_metrics().unwrap().round != 12
+            && execute(&states[1], Action::Status).await.unwrap().drops == drops
+        {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        states[1].discovery.peer_metrics().unwrap().round,
+        baseline.round
+    );
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn runtime_dispatch_charges_oversized_and_invalid_inbound_frames() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mut timing = timing();
+    timing.round = Duration::from_secs(60);
+    let mesh = Mesh::start(states.clone(), timing).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    let before = execute(&states[1], Action::Status).await.unwrap();
+    let link = mesh.transports[1]
+        .link(mesh.transports[0].id())
+        .expect("publisher link");
+    let from = hex::encode(mesh.transports[0].id());
+    let mut received = before.received;
+    let mut drops = before.drops;
+    for (payload, metadata) in [
+        ([b"LAB1".as_slice(), &[1; 509]].concat(), false),
+        (b"LAB1x".to_vec(), false),
+        ([b"BMT1".as_slice(), &[1; 1197]].concat(), true),
+    ] {
+        assert!(mesh.nodes[1].dispatch_discovery_loopback_for_test(&from, link, &payload));
+        received += payload.len() as u64;
+        drops += 1;
+        let after = execute(&states[1], Action::Status).await.unwrap();
+        assert_eq!(
+            after.received,
+            received,
+            "rejected bytes must be charged ({metadata}, {})",
+            payload.len()
+        );
+        assert_eq!(after.drops, drops);
+        assert_eq!(after.last_failure, Some("rate limit"));
+    }
+    let links = states[1].discovery.peer_metrics().unwrap().links;
+    assert!(links.contains(&from) && links.len() == 2);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn pending_introduction_does_not_suppress_new_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let states = states(root.path()).await;
+    let mesh = Mesh::start(states.clone(), timing()).await;
+    let listing = enable_roles(&states).await;
+    wait_verified(&states, &listing).await;
+    write_private(&mesh.barriers[1].join("forward.arm"), b"arm");
+    let receiver = states[2].clone();
+    let task = tokio::spawn(async move { reserve_lookup(&receiver, &listing).await.1 });
+    mesh.barrier(1, "forward").await;
+    let previous = states[1]
+        .discovery
+        .peer_metrics()
+        .unwrap()
+        .metadata_forwarded;
+    timeout(Duration::from_secs(3), async {
+        while states[1]
+            .discovery
+            .peer_metrics()
+            .unwrap()
+            .metadata_forwarded
+            == previous
+        {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("metadata blocked by an unrelated pending introduction");
+    write_private(&mesh.barriers[1].join("forward.release"), b"release");
+    assert!(task.await.unwrap().is_ok());
     mesh.close().await;
 }
 

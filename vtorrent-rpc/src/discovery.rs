@@ -457,12 +457,15 @@ impl Rate {
             now.duration_since(*last).as_nanos() * u128::from(rate) * if metadata { 3 } else { 1 };
         *last = now;
         *balance = (*balance + accrued).min(cap * scale);
+        let limit = cap * scale;
         let cost = u128::from(bytes) * scale;
-        if cost > *balance {
-            return false;
+        let allowed = cost <= limit && cost <= *balance;
+        if allowed {
+            *balance -= cost;
+        } else if cost > limit {
+            *balance = 0;
         }
-        *balance -= cost;
-        true
+        allowed
     }
 }
 

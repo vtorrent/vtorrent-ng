@@ -536,8 +536,10 @@ claim more than the shipped code.
 
   The default journey proves one-hop metadata distribution
   publisher-to-neighbor-to-receiver, verified exact metadata, explicit
-  Discover Add, direct UDP challenge confirmation and per-dial rechecks,
-  direct TCP transfer, exact bytes, ownership markers without hard links,
+  Discover Add, direct UDP challenge confirmation and per-dial rechecks with
+  fresh dial identifiers echoed by Allow, link-generation pinning through
+  confirmation, and rejection of replayed rechecks or Allows.
+  Direct TCP transfer follows with exact bytes, ownership markers without hard links,
   reseeding, and one 24,414-base-unit settlement with six confirmations and
   matching ledger. It also checks two further settlement retry requests, queue
   drains, account and mempool stability through another worker interval,
@@ -546,8 +548,11 @@ claim more than the shipped code.
   paths, profiles, wallets, node IDs and UDP endpoints, and no coordinator
   process or socket. Each surviving app writes a final snapshot on request
   before UI teardown. This ends status updates only. The driver compares it
-  with live state and checks that shutdown leaves the bytes unchanged. For a
-  killed app, the last atomic record is final once its process exits.
+  with live state and checks that shutdown leaves the bytes unchanged. Before
+  emergency cleanup the driver requires every app process to exit and every
+  fixture UDP and publisher TCP endpoint to be bindable again; wallet lock
+  releases the receiver agent socket and overlay UDP port while the app remains
+  open. For a killed app, the last atomic record is final once its process exits.
   The withdrawal stage proves that stopping sharing while
   a metadata round is paused cancels the publisher round before any frame,
   leaves no receiver evidence or session, opens tracker review on Add, and
@@ -573,9 +578,15 @@ claim more than the shipped code.
   16,384-byte piece before a signed receipt and recover by reopening the same
   three profiles with fresh processes. Recovery checks matching three-block
   tips, replays heights 1 to 3, verifies the original publisher file, restores
-  one paused Discover download, requires fresh opt-ins and explicit retry,
+  one paused Discover download after requiring all three apps to retain the
+  original height-three tip, requires fresh opt-ins and explicit retry,
   refetches metadata over BEP-9 and serves 507,904 more bytes for one payment
-  of 23,651 base units and six confirmations. A hard-killed receiver retains
+  of 23,651 base units and six confirmations. The consent retry also requires
+  fresh metadata after the payload-denial dial. Expired metadata assemblies
+  retire their round, metadata forwarding has its own task set, invalid and
+  oversized frames consume their rate bucket and byte accounting, enrollment
+  reconciles the authenticated generation under the peer lock, and agent
+  shutdown drains admitted mutations while cancelling idle readers. A hard-killed receiver retains
   a paused magnet and no `.vtorrent` piece checkpoint. The engine writes
   verified `.torrent` metadata before payload transfer and fetches it again
   on retry. `neighbor` kills the neighbor
